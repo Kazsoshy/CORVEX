@@ -1,22 +1,26 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
-import { Stats } from '../shared/StatsGrid';
+import { ConfirmModal } from '../shared/ConfirmModal';
 import { Pagination } from '../shared/Pagination';
 import { usePagination } from '../../hooks/usePagination';
 import { StatusBadge } from '../StatusBadge';
-import LeafletMap from '../common/LeafletMap';
-import { formatCurrency, formatDisplayDate, formatPhone } from '../../utils/formatters.js';
+import { StatsGrid } from '../shared/StatsGrid';
+import { CollapsibleCard } from '../shared/CollapsibleCard';
+import { NavIcon } from '../../navIcons';
+import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
 import { getCurrentUser } from '../../api/authService.js';
 import {
   getBranchStaff,
-  getBranchCollectorDetail,
-  fetchCollectorSawPriority,
-  previewCollectorCollectionRoute,
-  assignCollectorCollectionRoute,
   getCollectorRouteHistory,
   getCollectorRouteDetail,
+  fetchCollectorUnavailability,
+  updateCollectorUnavailability,
+  fetchCollectorBookCoverage,
+  createCollectorBookCoverage,
+  cancelCollectorBookCoverage,
+  getSpotCashPickups,
 } from '../../api/branchManagerService.js';
 import { SpotCashPickupsPanel } from './SpotCashPickupsPanel.jsx';
 
@@ -39,45 +43,720 @@ function normalizeRouteStatus(status) {
   return value;
 }
 
-function parseCoord(value) {
-  if (value === '' || value == null) return null;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
-}
-
-function validLatLng(lat, lng) {
-  const a = parseCoord(lat);
-  const b = parseCoord(lng);
-  if (a == null || b == null) return null;
-  if (a === 0 && b === 0) return null;
-  return [a, b];
-}
-
-function assignmentStatusLabel(row, assignedIds) {
-  if (row.assignment_block === 'assigned_to_other_collector') {
-    return `Already assigned to ${row.assigned_collector_name || 'another collector'}`;
-  }
-  if (row.assignment_block === 'already_scheduled' || assignedIds.has(String(row.customer_id))) {
-    return 'Already on this route';
-  }
-  if (row.book_status === 'unassigned') return 'Not in this Collector\'s permanent portfolio';
-  if (row.book_status === 'own_book') return 'In permanent portfolio';
-  return 'Eligible';
-}
-
-function roadProviderNote(provider) {
-  if (provider === 'osrm') return 'Visiting order uses road-network travel times.';
-  if (provider === 'haversine-fallback') {
-    return 'Road routing unavailable — visiting order uses straight-line distances.';
-  }
-  if (provider === 'priority-order' || provider === 'saw-fallback') {
-    return 'Visiting order follows priority ranking until road routing is available.';
-  }
-  return null;
-}
-
 function hasMapableStops(collector) {
   return Number(collector?.todayStops || 0) > 0 || Boolean(collector?.hasMapStops);
+}
+
+function availabilityLabel(collector) {
+  if (collector?.unavailable) return 'Unavailable';
+  if (collector?.unavailabilityRequested) return 'Requested';
+  if ((collector?.coveringFor || []).length) return 'Covering';
+  if ((collector?.coveredBy || []).length) return 'Covered';
+  return 'Available';
+}
+
+function primaryHasActiveCover(coverageList, primaryId) {
+  return (coverageList || []).some((row) => String(row.primary_collector_id) === String(primaryId));
+}
+
+function coveringRoutePublished(row) {
+  return Number(row?.covering_published_stops || 0) > 0;
+}
+
+function dayCountLabel(start, end) {
+  const s = new Date(`${String(start || '').slice(0, 10)}T00:00:00`);
+  const e = new Date(`${String(end || start || '').slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) return '';
+  const n = Math.max(1, Math.round((e - s) / 86400000) + 1);
+  return `${n} day${n === 1 ? '' : 's'}`;
+}
+
+function requestDateLabel(row) {
+  const days = dayCountLabel(row.start_date, row.end_date);
+  return `${formatDisplayDate(row.start_date)}${days ? ` · ${days}` : ''}`;
+}
+
+const COVERAGE_STAGES = ['Requested', 'Confirmed', 'Cover assigned', 'Route published'];
+
+function coverageStageIndex(row, coverRow) {
+  if (coverRow) return coveringRoutePublished(coverRow) ? 3 : 2;
+  return row.status === 'Confirmed' ? 1 : 0;
+}
+
+function StageIndicator({ current }) {
+  return (
+    <ol
+      aria-label="Coverage progress"
+      style={{
+        display: 'flex',
+        flexWrap: 'wrap',
+        gap: 6,
+        listStyle: 'none',
+        padding: 0,
+        margin: '8px 0 0',
+        fontSize: '0.78rem',
+      }}
+    >
+      {COVERAGE_STAGES.map((label, idx) => {
+        const done = idx < current;
+        const active = idx === current;
+        return (
+          <li
+            key={label}
+            aria-current={active ? 'step' : undefined}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              padding: '2px 8px',
+              borderRadius: 999,
+              border: '1px solid var(--border, #E2E8F0)',
+              background: active ? 'var(--brand, #153450)' : done ? 'var(--sky-08, #eef4fa)' : 'transparent',
+              color: active ? '#fff' : done ? 'var(--text, #0B2133)' : 'var(--text-secondary)',
+              fontWeight: active ? 700 : 500,
+            }}
+          >
+            {done ? '✓ ' : ''}
+            {label}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function SummaryPill({ label, value, tone = 'neutral' }) {
+  const warn = tone === 'warn';
+  return (
+    <span
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 6,
+        padding: '3px 10px',
+        borderRadius: 999,
+        fontSize: '0.85rem',
+        border: `1px solid ${warn ? 'var(--warning, #b45309)' : 'var(--border, #E2E8F0)'}`,
+        background: warn ? 'rgba(245, 158, 11, 0.14)' : 'var(--sky-08, #eef4fa)',
+        color: warn ? 'var(--warning, #b45309)' : 'var(--text, #0B2133)',
+        fontWeight: warn ? 700 : 500,
+      }}
+    >
+      <strong>{value}</strong>
+      {label}
+    </span>
+  );
+}
+
+const cardStyle = {
+  display: 'block',
+  padding: 12,
+  border: '1px solid var(--border, #E2E8F0)',
+  borderRadius: 10,
+  background: 'var(--surface, #fff)',
+};
+
+function BookCoveragePanel({
+  dispatchDate,
+  onDispatchDateChange,
+  collectors,
+  showToast,
+  onChanged,
+  opsBase,
+  navigate,
+}) {
+  const [unavailability, setUnavailability] = useState([]);
+  const [coverage, setCoverage] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [manageOpen, setManageOpen] = useState(false);
+  const [cardOpen, setCardOpen] = useState(null);
+  const [confirmRow, setConfirmRow] = useState(null);
+  const [rejectRow, setRejectRow] = useState(null);
+  const [cancelRow, setCancelRow] = useState(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const assignFormRef = useRef(null);
+  const [form, setForm] = useState({
+    primary_collector_id: '',
+    covering_collector_id: '',
+    start_date: '',
+    end_date: '',
+    notes: '',
+    unavailability_id: '',
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      setLoading(true);
+      const [uRes, cRes] = await Promise.all([
+        fetchCollectorUnavailability({ date: dispatchDate }),
+        fetchCollectorBookCoverage({ date: dispatchDate }),
+      ]);
+      if (cancelled) return;
+      setUnavailability(uRes.success ? (uRes.data || []) : []);
+      setCoverage(cRes.success ? (cRes.data || []) : []);
+      setLoading(false);
+    }
+    load();
+    return () => { cancelled = true; };
+  }, [dispatchDate]);
+
+  const requestedCount = unavailability.filter((row) => row.status === 'Requested').length;
+  const confirmedUnavailability = unavailability.filter((row) => row.status === 'Confirmed');
+  const confirmedNeedingCover = confirmedUnavailability.filter(
+    (row) => !primaryHasActiveCover(coverage, row.collector_id)
+  );
+  const hasPendingWork = requestedCount > 0 || confirmedNeedingCover.length > 0;
+  const cardIsOpen = cardOpen ?? hasPendingWork;
+
+  const coveringCandidates = useMemo(() => {
+    const list = (collectors || [])
+      .filter((c) => String(c.status || 'Active') === 'Active' && !c.unavailable)
+      .filter((c) => String(c.id) !== String(form.primary_collector_id));
+    return [...list].sort((a, b) => {
+      const aEmpty = Number(a.todayStops || 0) === 0 ? 0 : 1;
+      const bEmpty = Number(b.todayStops || 0) === 0 ? 0 : 1;
+      if (aEmpty !== bEmpty) return aEmpty - bEmpty;
+      return Number(a.accountBookSize || 0) - Number(b.accountBookSize || 0);
+    });
+  }, [collectors, form.primary_collector_id]);
+
+  useEffect(() => {
+    if (!confirmedNeedingCover.length) return;
+    if (form.unavailability_id) {
+      const selected = confirmedNeedingCover.find(
+        (r) => String(r.unavailability_id) === String(form.unavailability_id)
+      );
+      if (!selected) {
+        setForm((prev) => ({
+          ...prev,
+          unavailability_id: '',
+          primary_collector_id: '',
+          covering_collector_id: '',
+          start_date: '',
+          end_date: '',
+        }));
+        return;
+      }
+      const start = selected.start_date?.slice(0, 10) || '';
+      const end = selected.end_date?.slice(0, 10) || '';
+      if (form.start_date === start && form.end_date === end) return;
+      setForm((prev) => ({ ...prev, start_date: start, end_date: end }));
+      return;
+    }
+    if (confirmedNeedingCover.length === 1) {
+      const only = confirmedNeedingCover[0];
+      setForm((prev) => ({
+        ...prev,
+        unavailability_id: String(only.unavailability_id),
+        primary_collector_id: String(only.collector_id),
+        start_date: only.start_date?.slice(0, 10) || '',
+        end_date: only.end_date?.slice(0, 10) || '',
+      }));
+    }
+  }, [confirmedNeedingCover, form.unavailability_id, form.start_date, form.end_date]);
+
+  async function refreshLists() {
+    const [uRes, cRes] = await Promise.all([
+      fetchCollectorUnavailability({ date: dispatchDate }),
+      fetchCollectorBookCoverage({ date: dispatchDate }),
+    ]);
+    setUnavailability(uRes.success ? (uRes.data || []) : []);
+    setCoverage(cRes.success ? (cRes.data || []) : []);
+    onChanged?.();
+  }
+
+  function startAssign(row) {
+    setForm({
+      primary_collector_id: String(row.collector_id),
+      covering_collector_id: '',
+      start_date: row.start_date?.slice(0, 10) || '',
+      end_date: row.end_date?.slice(0, 10) || '',
+      notes: '',
+      unavailability_id: String(row.unavailability_id),
+    });
+    window.setTimeout(() => {
+      assignFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 50);
+  }
+
+  async function runConfirm() {
+    if (!confirmRow) return;
+    const confirmed = confirmRow;
+    setBusy(true);
+    const res = await updateCollectorUnavailability(confirmed.unavailability_id, { status: 'Confirmed' });
+    setBusy(false);
+    if (res.success) {
+      showToast?.(res.message || 'Unavailability confirmed.', 'success');
+      setConfirmRow(null);
+      setForm((prev) => ({
+        ...prev,
+        primary_collector_id: String(confirmed.collector_id),
+        start_date: confirmed.start_date?.slice(0, 10) || '',
+        end_date: confirmed.end_date?.slice(0, 10) || '',
+        unavailability_id: String(confirmed.unavailability_id),
+        covering_collector_id: '',
+      }));
+      setManageOpen(true);
+      await refreshLists();
+    } else {
+      showToast?.(res.message || 'Could not confirm.', 'error');
+    }
+  }
+
+  async function runReject() {
+    const notes = rejectReason.trim();
+    if (!rejectRow) return;
+    if (!notes) {
+      showToast?.('Enter a reason for declining.', 'error');
+      return;
+    }
+    setBusy(true);
+    const res = await updateCollectorUnavailability(rejectRow.unavailability_id, {
+      status: 'Rejected',
+      review_notes: notes,
+    });
+    setBusy(false);
+    if (res.success) {
+      showToast?.(res.message || 'Unavailability declined.', 'success');
+      setRejectRow(null);
+      setRejectReason('');
+      await refreshLists();
+    } else {
+      showToast?.(res.message || 'Could not decline.', 'error');
+    }
+  }
+
+  async function createCoverage(e) {
+    e.preventDefault();
+    if (!form.unavailability_id || !form.primary_collector_id || !form.covering_collector_id || !form.start_date) {
+      showToast?.('Select a confirmed request and a covering collector.', 'error');
+      return;
+    }
+    if (primaryHasActiveCover(coverage, form.primary_collector_id)) {
+      showToast?.('This collector already has an active whole-book cover.', 'error');
+      return;
+    }
+    setBusy(true);
+    const res = await createCollectorBookCoverage({
+      primary_collector_id: Number(form.primary_collector_id),
+      covering_collector_id: Number(form.covering_collector_id),
+      start_date: form.start_date,
+      end_date: form.end_date || form.start_date,
+      notes: form.notes || undefined,
+      unavailability_id: Number(form.unavailability_id),
+    });
+    setBusy(false);
+    if (res.success) {
+      showToast?.(res.message || 'Coverage created.', 'success');
+      const coveringId = form.covering_collector_id;
+      setForm({
+        primary_collector_id: '',
+        covering_collector_id: '',
+        start_date: '',
+        end_date: '',
+        notes: '',
+        unavailability_id: '',
+      });
+      await refreshLists();
+      if (coveringId && navigate && opsBase) {
+        navigate(`${opsBase}/field-operations/collectors/${coveringId}?date=${encodeURIComponent(dispatchDate)}`);
+      }
+    } else {
+      showToast?.(res.message || 'Could not create coverage.', 'error');
+    }
+  }
+
+  async function runCancelCoverage() {
+    const row = cancelRow;
+    if (!row) return;
+    if (coveringRoutePublished(row)) {
+      showToast?.('Cannot cancel cover after the covering collector has a published route.', 'error');
+      setCancelRow(null);
+      return;
+    }
+    setBusy(true);
+    const res = await cancelCollectorBookCoverage(row.coverage_id);
+    setBusy(false);
+    if (res.success) {
+      showToast?.(res.message || 'Coverage cancelled.', 'success');
+      setCancelRow(null);
+      await refreshLists();
+    } else {
+      showToast?.(res.message || 'Could not cancel coverage.', 'error');
+    }
+  }
+
+  function openDispatch(collectorId) {
+    if (!navigate || !opsBase) return;
+    navigate(`${opsBase}/field-operations/collectors/${collectorId}?date=${encodeURIComponent(dispatchDate)}`);
+  }
+
+  const summary = (
+    <div className="flex flex-wrap gap-2 items-center">
+      <SummaryPill label="Requested" value={requestedCount} tone={requestedCount > 0 ? 'warn' : 'neutral'} />
+      <SummaryPill
+        label="Confirmed"
+        value={confirmedUnavailability.length}
+        tone={confirmedNeedingCover.length > 0 ? 'warn' : 'neutral'}
+      />
+      <SummaryPill label="Active covers" value={coverage.length} />
+      {confirmedNeedingCover.length ? (
+        <SummaryPill label="need cover" value={confirmedNeedingCover.length} tone="warn" />
+      ) : null}
+    </div>
+  );
+
+  return (
+    <>
+      <CollapsibleCard
+        title="Unavailability & temporary book coverage"
+        subtitle={`${formatDisplayDate(dispatchDate)} · Collectors request leave → you confirm → assign cover → publish the covering collector's route.`}
+        summary={summary}
+        open={cardIsOpen}
+        onToggle={() => setCardOpen(!cardIsOpen)}
+        actions={(
+          <button className="button secondary" type="button" disabled={loading} onClick={() => setManageOpen(true)}>
+            Manage coverage
+          </button>
+        )}
+      >
+        {loading ? (
+          <p className="muted" style={{ margin: 0 }}>Loading…</p>
+        ) : hasPendingWork ? (
+          <p style={{ margin: 0 }}>
+            {requestedCount ? `${requestedCount} request${requestedCount === 1 ? '' : 's'} awaiting your decision. ` : ''}
+            {confirmedNeedingCover.length
+              ? `${confirmedNeedingCover.length} confirmed collector${confirmedNeedingCover.length === 1 ? '' : 's'} still need a cover.`
+              : ''}
+          </p>
+        ) : (
+          <p className="muted" style={{ margin: 0 }}>No pending coverage work for this work date.</p>
+        )}
+      </CollapsibleCard>
+
+      {manageOpen ? (
+        <div
+          className="modal-overlay modal-overlay--elevated"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="coverage-manage-title"
+          onClick={() => {
+            if (!busy && !confirmRow && !rejectRow && !cancelRow) setManageOpen(false);
+          }}
+        >
+          <div
+            className="modal-content"
+            style={{ maxWidth: 860, width: '100%', maxHeight: '90vh', overflow: 'auto' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header" style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start' }}>
+              <div>
+                <h3 id="coverage-manage-title" style={{ margin: 0 }}>Manage coverage</h3>
+                <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
+                  Work date {formatDisplayDate(dispatchDate)}
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2 items-center">
+                {onDispatchDateChange ? (
+                  <label className="flex flex-col gap-1 text-sm">
+                    <input
+                      type="date"
+                      className="input"
+                      aria-label="Work date"
+                      value={dispatchDate}
+                      disabled={busy}
+                      onChange={(e) => e.target.value && onDispatchDateChange(e.target.value)}
+                    />
+                  </label>
+                ) : null}
+                <button
+                  className="button ghost"
+                  type="button"
+                  aria-label="Close"
+                  title="Close"
+                  disabled={busy}
+                  onClick={() => setManageOpen(false)}
+                  style={{ padding: 6, lineHeight: 0 }}
+                >
+                  <NavIcon name="close" className="nav-svg" />
+                </button>
+              </div>
+            </div>
+
+            {loading ? (
+              <p className="muted">Loading…</p>
+            ) : (
+              <div className="flex flex-col gap-5">
+                <section>
+                  <h4 style={{ marginTop: 0 }}>Collector requests</h4>
+                  {unavailability.length ? (
+                    <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'grid', gap: 10 }}>
+                      {unavailability.map((row) => {
+                        const coverRow = coverage.find(
+                          (c) => String(c.primary_collector_id) === String(row.collector_id)
+                        );
+                        const hasCover = Boolean(coverRow);
+                        const stage = coverageStageIndex(row, coverRow);
+                        return (
+                          <li key={row.unavailability_id} style={cardStyle}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+                              <strong>{row.collector_name}</strong>
+                              <StatusBadge status={row.status} />
+                            </div>
+                            <div style={{ marginTop: 2 }}>{requestDateLabel(row)}</div>
+                            <div className="muted" style={{ marginTop: 2, color: 'var(--text-secondary)' }}>
+                              {row.reason || 'No reason given'}
+                            </div>
+                            <StageIndicator current={stage} />
+                            <div className="flex flex-wrap gap-2 items-center" style={{ marginTop: 10 }}>
+                              {row.status === 'Requested' ? (
+                                <>
+                                  <button className="button" type="button" disabled={busy} onClick={() => setConfirmRow(row)}>
+                                    Confirm
+                                  </button>
+                                  <button
+                                    className="button ghost"
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => {
+                                      setRejectReason('');
+                                      setRejectRow(row);
+                                    }}
+                                  >
+                                    Decline
+                                  </button>
+                                </>
+                              ) : null}
+                              {row.status === 'Confirmed' && !hasCover ? (
+                                <button className="button" type="button" disabled={busy} onClick={() => startAssign(row)}>
+                                  Assign cover
+                                </button>
+                              ) : null}
+                              {hasCover ? (
+                                <span className="muted" style={{ color: 'var(--text-secondary)' }}>
+                                  Covered by {coverRow.covering_collector_name}
+                                </span>
+                              ) : null}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : (
+                    <p className="muted">No collector requests for this work date.</p>
+                  )}
+                </section>
+
+                {confirmedNeedingCover.length ? (
+                  <section ref={assignFormRef}>
+                    <h4>Assign temporary whole-book cover</h4>
+                    <form onSubmit={createCoverage}>
+                      <div className="flex flex-wrap gap-2 items-end">
+                        <label className="flex flex-col gap-1 text-sm">
+                          Confirmed request
+                          <select
+                            className="filter-select"
+                            value={form.unavailability_id}
+                            onChange={(e) => {
+                              const id = e.target.value;
+                              const row = confirmedNeedingCover.find((r) => String(r.unavailability_id) === id);
+                              setForm((p) => ({
+                                ...p,
+                                unavailability_id: id,
+                                primary_collector_id: row ? String(row.collector_id) : '',
+                                covering_collector_id: '',
+                                start_date: row?.start_date?.slice(0, 10) || '',
+                                end_date: row?.end_date?.slice(0, 10) || '',
+                              }));
+                            }}
+                          >
+                            <option value="">Select confirmed request…</option>
+                            {confirmedNeedingCover.map((row) => (
+                              <option key={row.unavailability_id} value={row.unavailability_id}>
+                                {row.collector_name}
+                                {' · '}
+                                {requestDateLabel(row)}
+                                {row.reason ? ` · ${row.reason}` : ''}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="flex flex-col gap-1 text-sm">
+                          Covering collector
+                          <select
+                            className="filter-select"
+                            value={form.covering_collector_id}
+                            onChange={(e) => setForm((p) => ({ ...p, covering_collector_id: e.target.value }))}
+                          >
+                            <option value="">Select…</option>
+                            {coveringCandidates.map((c) => {
+                              const suggested = Number(c.todayStops || 0) === 0;
+                              return (
+                                <option key={c.id} value={c.id}>
+                                  {suggested ? `${c.name} (suggested — no route today)` : c.name}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </label>
+                        <label className="flex flex-col gap-1 text-sm">
+                          From
+                          <input type="date" className="input" value={form.start_date} readOnly />
+                        </label>
+                        <label className="flex flex-col gap-1 text-sm">
+                          To
+                          <input type="date" className="input" value={form.end_date} readOnly />
+                        </label>
+                        <button className="button" type="submit" disabled={busy || !form.unavailability_id}>
+                          Create cover
+                        </button>
+                      </div>
+                      <p className="muted" style={{ marginTop: 8, marginBottom: 0, color: 'var(--text-secondary)' }}>
+                        Dates are locked to the request. Collectors with no published route today are listed first as suggestions.
+                      </p>
+                    </form>
+                  </section>
+                ) : null}
+
+                <section>
+                  <h4>Active whole-book covers</h4>
+                  {coverage.length ? (
+                    <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'grid', gap: 10 }}>
+                      {coverage.map((row) => {
+                        const locked = coveringRoutePublished(row);
+                        const publishedStops = Number(row.covering_published_stops || 0);
+                        return (
+                          <li key={row.coverage_id} style={cardStyle}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+                              <strong>{row.primary_collector_name}</strong>
+                              {locked ? (
+                                <StatusBadge status="Published" />
+                              ) : (
+                                <StatusBadge status="No Route" />
+                              )}
+                            </div>
+                            <div style={{ marginTop: 2 }}>
+                              Covered by <strong>{row.covering_collector_name}</strong>
+                              {' · '}
+                              {requestDateLabel(row)}
+                            </div>
+                            <div className="muted" style={{ marginTop: 2, color: 'var(--text-secondary)' }}>
+                              {locked
+                                ? `Route published · ${publishedStops} stop${publishedStops === 1 ? '' : 's'}`
+                                : 'Route not published yet'}
+                            </div>
+                            {!locked ? (
+                              <p
+                                role="alert"
+                                style={{ margin: '8px 0 0', color: 'var(--warning, #b45309)', fontSize: '0.9rem' }}
+                              >
+                                No published route for {row.covering_collector_name} yet — customers on this book are not on any route.
+                              </p>
+                            ) : (
+                              <p className="muted" style={{ margin: '8px 0 0', color: 'var(--text-secondary)' }}>
+                                Covering collector already has a published route — cancel disabled.
+                              </p>
+                            )}
+                            <div className="flex flex-wrap gap-2 items-center" style={{ marginTop: 10 }}>
+                              {navigate && opsBase ? (
+                                <button
+                                  className={locked ? 'button ghost' : 'button'}
+                                  type="button"
+                                  onClick={() => openDispatch(row.covering_collector_id)}
+                                >
+                                  View {row.covering_collector_name}&apos;s dispatch
+                                </button>
+                              ) : null}
+                              {!locked ? (
+                                <button className="button danger" type="button" disabled={busy} onClick={() => setCancelRow(row)}>
+                                  Cancel cover
+                                </button>
+                              ) : null}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : (
+                    <p className="muted">No active whole-book covers for this work date.</p>
+                  )}
+                </section>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : null}
+
+      <ConfirmModal
+        open={Boolean(confirmRow)}
+        title="Confirm unavailability"
+        description="Confirm this collector request so you can assign temporary whole-book cover."
+        details={confirmRow ? [
+          { label: 'Collector', value: confirmRow.collector_name },
+          { label: 'From', value: formatDisplayDate(confirmRow.start_date) },
+          { label: 'To', value: formatDisplayDate(confirmRow.end_date) },
+          { label: 'Reason', value: confirmRow.reason || 'No reason given', fullWidth: true },
+        ] : []}
+        confirmLabel="Confirm request"
+        busy={busy}
+        onConfirm={runConfirm}
+        onCancel={() => !busy && setConfirmRow(null)}
+      />
+
+      <ConfirmModal
+        open={Boolean(rejectRow)}
+        title="Decline unavailability"
+        description="Tell the collector why this request is declined."
+        details={rejectRow ? [
+          { label: 'Collector', value: rejectRow.collector_name },
+          { label: 'From', value: formatDisplayDate(rejectRow.start_date) },
+          { label: 'To', value: formatDisplayDate(rejectRow.end_date) },
+          { label: 'Their reason', value: rejectRow.reason || 'No reason given', fullWidth: true },
+        ] : []}
+        confirmLabel="Decline request"
+        confirmTone="danger"
+        busy={busy}
+        onConfirm={runReject}
+        onCancel={() => {
+          if (busy) return;
+          setRejectRow(null);
+          setRejectReason('');
+        }}
+      >
+        <label className="flex flex-col gap-1 text-sm" style={{ marginBottom: 12 }}>
+          Reason for declining
+          <textarea
+            className="input"
+            rows={3}
+            value={rejectReason}
+            onChange={(e) => setRejectReason(e.target.value)}
+            placeholder="Required"
+            disabled={busy}
+          />
+        </label>
+      </ConfirmModal>
+
+      <ConfirmModal
+        open={Boolean(cancelRow)}
+        title="Cancel temporary cover"
+        description="The covering collector will no longer cover this book. This cannot be undone."
+        details={cancelRow ? [
+          { label: 'Collector on leave', value: cancelRow.primary_collector_name },
+          { label: 'Covered by', value: cancelRow.covering_collector_name },
+          { label: 'Dates', value: requestDateLabel(cancelRow), fullWidth: true },
+        ] : []}
+        confirmLabel="Cancel cover"
+        cancelLabel="Keep cover"
+        confirmTone="danger"
+        busy={busy}
+        busyLabel="Cancelling…"
+        onConfirm={runCancelCoverage}
+        onCancel={() => !busy && setCancelRow(null)}
+      />
+    </>
+  );
 }
 
 function RowActionsMenu({ label, items }) {
@@ -163,53 +842,79 @@ function RowActionsMenu({ label, items }) {
   );
 }
 
-function deriveRosterSummary(collectors) {
-  const list = Array.isArray(collectors) ? collectors : [];
-  const active = list.filter((c) => String(c.status || 'Active') === 'Active');
-  const counts = {
-    totalActive: active.length,
-    routesPublished: 0,
-    unassigned: 0,
-    plannedStops: 0,
-    completedStops: 0,
-    needsAttention: 0,
-  };
-  for (const collector of active) {
-    const status = normalizeRouteStatus(collector.todayRouteStatus);
-    counts.plannedStops += Number(collector.todayStops) || 0;
-    counts.completedStops += Number(collector.todayCompleted) || 0;
-    if (status === 'Needs Attention') counts.needsAttention += 1;
-    if (status === 'No Route') counts.unassigned += 1;
-    else if (status !== 'No Route') counts.routesPublished += 1;
-  }
-  return counts;
+const ROSTER_SORTERS = {
+  name: (c) => String(c.name || '').toLowerCase(),
+  book: (c) => Number(c.accountBookSize || 0),
+  availability: (c) => availabilityLabel(c),
+  route: (c) => normalizeRouteStatus(c.todayRouteStatus),
+  progress: (c) => {
+    const stops = Number(c.todayStops || 0);
+    return stops > 0 ? Number(c.todayCompleted || 0) / stops : -1;
+  },
+  status: (c) => String(c.status || 'Active'),
+};
+
+function SortableTh({ label, sortKey, sort, onSort }) {
+  const active = sort.key === sortKey;
+  return (
+    <th aria-sort={active ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+      <button
+        type="button"
+        className="button ghost"
+        onClick={() => onSort(sortKey)}
+        style={{
+          padding: 0,
+          background: 'none',
+          border: 'none',
+          font: 'inherit',
+          fontWeight: 'inherit',
+          color: 'inherit',
+          textTransform: 'inherit',
+          letterSpacing: 'inherit',
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 4,
+        }}
+      >
+        {label}
+        <span aria-hidden="true" style={{ opacity: active ? 1 : 0.35, fontSize: '0.75em' }}>
+          {active ? (sort.dir === 'asc' ? '▲' : '▼') : '↕'}
+        </span>
+      </button>
+    </th>
+  );
 }
 
-function buildMarkersFromRows(rows, {
-  idKey = 'customer_id',
-  labelKey = 'route_sequence',
-  nameKey = 'customer_name',
-  statusKey = 'status',
-  color = '#093850',
-} = {}) {
-  return (rows || [])
-    .map((row, index) => {
-      const lat = row.latitude ?? row.lat ?? row.customer_latitude;
-      const lng = row.longitude ?? row.lng ?? row.customer_longitude;
-      const position = validLatLng(lat, lng);
-      if (!position) return null;
-      const stopLabel = row[labelKey] || row.stopNumber || row.stop_number || (index + 1);
-      const name = row[nameKey] || row.customerName || row.account || 'Stop';
-      const status = row[statusKey] || row.visit_status || '';
-      return {
-        id: `m-${row[idKey] || row.visitId || row.visit_id || index}`,
-        position,
-        label: String(stopLabel),
-        color: status === 'Completed' ? '#10b981' : color,
-        popup: `#${stopLabel} ${name}${status ? ` (${status})` : ''}`,
-      };
-    })
-    .filter(Boolean);
+function unavailabilityNote(collector) {
+  const list = collector?.unavailability || [];
+  const row = list.find((r) => r.status === 'Confirmed') || list[0];
+  if (!row) return null;
+  const dates = row.start_date === row.end_date || !row.end_date
+    ? formatDisplayDate(row.start_date)
+    : `${formatDisplayDate(row.start_date)} – ${formatDisplayDate(row.end_date)}`;
+  return `${row.reason || 'No reason given'} · ${dates}`;
+}
+
+function coverNotes(collector, collectorsById) {
+  const notes = [];
+  (collector?.coveredBy || []).forEach((row) => {
+    const name = collectorsById.get(String(row.covering_collector_id))?.name;
+    notes.push(`Covered by ${name || `collector #${row.covering_collector_id}`}`);
+  });
+  (collector?.coveringFor || []).forEach((row) => {
+    const name = collectorsById.get(String(row.primary_collector_id))?.name;
+    notes.push(`Covering ${name || `collector #${row.primary_collector_id}`}`);
+  });
+  return notes;
+}
+
+function openSpotCashCount(result) {
+  if (!result?.success) return null;
+  return (result.data || []).filter(
+    (row) => String(row.invoice_status || row.status || '') === 'Confirmed'
+      && String(row.spot_cash_settlement || '') === 'awaiting_pickup'
+      && !row.assigned_collector_id
+  ).length;
 }
 
 export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
@@ -218,9 +923,12 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
   const [dispatchDate, setDispatchDate] = useState(manilaDateInputValue);
   const [collectors, setCollectors] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [search, setSearch] = useState('');
   const [routeStatus, setRouteStatus] = useState('all');
   const [activeStatus, setActiveStatus] = useState('Active');
+  const [sort, setSort] = useState({ key: null, dir: 'asc' });
+  const [spotCashWaiting, setSpotCashWaiting] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -234,11 +942,50 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
         setCollectors([]);
         showToast?.('Failed to load collectors.', 'error');
       }
+      setHasLoaded(true);
       setLoading(false);
     }
     load();
     return () => { cancelled = true; };
   }, [dispatchDate, showToast]);
+
+  const refreshSpotCashCount = useCallback(async () => {
+    if (orgScope) return;
+    const result = await getSpotCashPickups();
+    setSpotCashWaiting(openSpotCashCount(result));
+  }, [orgScope]);
+
+  useEffect(() => {
+    let cancelled = false;
+    getSpotCashPickups().then((result) => {
+      if (!cancelled && !orgScope) setSpotCashWaiting(openSpotCashCount(result));
+    });
+    return () => { cancelled = true; };
+  }, [orgScope]);
+
+  const collectorsById = useMemo(
+    () => new Map((collectors || []).map((c) => [String(c.id), c])),
+    [collectors]
+  );
+
+  const kpis = useMemo(() => {
+    const active = (collectors || []).filter((c) => String(c.status || 'Active') === 'Active');
+    const noRoute = (c) => normalizeRouteStatus(c.todayRouteStatus) === 'No Route';
+    const stats = [
+      { label: 'Available collectors', value: active.filter((c) => !c.unavailable).length, icon: 'users' },
+      { label: 'Routes published', value: active.filter((c) => !noRoute(c)).length, icon: 'route' },
+      { label: 'Unrouted collectors', value: active.filter(noRoute).length, icon: 'alert-triangle' },
+    ];
+    if (!orgScope) {
+      stats.push({
+        label: 'Spot Cash waiting',
+        value: spotCashWaiting == null ? '—' : spotCashWaiting,
+        icon: 'philippine-peso',
+        title: 'Open Spot Cash pickups not yet assigned to a collector',
+      });
+    }
+    return stats;
+  }, [collectors, orgScope, spotCashWaiting]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -257,22 +1004,43 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
     });
   }, [collectors, search, routeStatus, activeStatus]);
 
-  const summary = useMemo(() => deriveRosterSummary(collectors), [collectors]);
-  const pagination = usePagination(filtered);
+  const sorted = useMemo(() => {
+    const getValue = sort.key ? ROSTER_SORTERS[sort.key] : null;
+    if (!getValue) return filtered;
+    const factor = sort.dir === 'asc' ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      const av = getValue(a);
+      const bv = getValue(b);
+      if (av < bv) return -1 * factor;
+      if (av > bv) return 1 * factor;
+      return 0;
+    });
+  }, [filtered, sort]);
+
+  const pagination = usePagination(sorted, { resetKey: `${sort.key}:${sort.dir}` });
   const rows = pagination.paginatedData;
 
-  if (loading) return <LoadingState variant="dashboard" message="Loading collector dispatch roster..." />;
+  function toggleSort(key) {
+    setSort((prev) => (prev.key === key
+      ? { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' }
+      : { key, dir: 'asc' }));
+  }
+
+  const showAccountStatus = activeStatus !== 'Active';
+  const dispatchPath = (id) => `${opsBase}/field-operations/collectors/${id}?date=${encodeURIComponent(dispatchDate)}`;
+
+  if (loading && !hasLoaded) {
+    return <LoadingState variant="dashboard" message="Loading collector dispatch roster..." />;
+  }
 
   return (
-    <div className="page">
-      {!orgScope ? (
-        <SpotCashPickupsPanel
-          showToast={showToast}
-          navigate={navigate}
-          opsBase={opsBase}
-        />
-      ) : null}
-      <section className="panel content-panel relative overflow-hidden">
+    <div className="page" aria-busy={loading}>
+      <StatsGrid stats={kpis} />
+
+      <section
+        className="panel content-panel relative overflow-hidden mb-4"
+        style={loading ? { opacity: 0.7 } : undefined}
+      >
         <div className="list-section-header" style={{ alignItems: 'flex-start' }}>
           <div>
             <h3>Collector Dispatch</h3>
@@ -296,23 +1064,26 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
 
         <div className="flex flex-wrap gap-2 items-end mb-4">
           <label className="flex flex-col gap-1 text-sm">
-            Work date
+            <span>Work date</span>
             <input
               type="date"
               className="input"
               value={dispatchDate}
-              onChange={(e) => setDispatchDate(e.target.value)}
+              onChange={(e) => e.target.value && setDispatchDate(e.target.value)}
             />
           </label>
-          <button
-            className="button secondary"
-            type="button"
-            onClick={() => setDispatchDate(manilaDateInputValue())}
-          >
-            Today
-          </button>
+          <div className="flex flex-col gap-1 text-sm">
+            <span aria-hidden="true">&nbsp;</span>
+            <button
+              className="button secondary"
+              type="button"
+              onClick={() => setDispatchDate(manilaDateInputValue())}
+            >
+              Today
+            </button>
+          </div>
           <label className="flex flex-col gap-1 text-sm" style={{ minWidth: 220 }}>
-            Search
+            <span>Search</span>
             <input
               className="input"
               placeholder="Name, employee ID, or email"
@@ -321,7 +1092,7 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
             />
           </label>
           <label className="flex flex-col gap-1 text-sm">
-            Route status
+            <span>Route status</span>
             <select className="filter-select" value={routeStatus} onChange={(e) => setRouteStatus(e.target.value)}>
               <option value="all">All</option>
               <option value="No Route">No Route</option>
@@ -332,7 +1103,7 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
             </select>
           </label>
           <label className="flex flex-col gap-1 text-sm">
-            Account status
+            <span>Account status</span>
             <select className="filter-select" value={activeStatus} onChange={(e) => setActiveStatus(e.target.value)}>
               <option value="Active">Active</option>
               <option value="Inactive">Inactive</option>
@@ -340,15 +1111,6 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
             </select>
           </label>
         </div>
-
-        <Stats stats={[
-          { label: 'Active Collectors', value: String(summary.totalActive) },
-          { label: 'Routes Published', value: String(summary.routesPublished) },
-          { label: 'Unassigned Collectors', value: String(summary.unassigned) },
-          { label: 'Planned Stops', value: String(summary.plannedStops) },
-          { label: 'Completed Stops', value: String(summary.completedStops) },
-          { label: 'Needs Attention', value: String(summary.needsAttention) },
-        ]} />
 
         {!filtered.length ? (
           <EmptyState
@@ -365,26 +1127,41 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
               <table className="corvex-table">
                 <thead>
                   <tr>
-                    <th>Collector</th>
+                    <SortableTh label="Collector" sortKey="name" sort={sort} onSort={toggleSort} />
                     {orgScope ? <th>Branch</th> : null}
-                    <th>Portfolio Customers</th>
-                    <th>Today&apos;s Route</th>
-                    <th>Stops</th>
-                    <th>Completed</th>
-                    <th>Remaining</th>
-                    <th>Account Status</th>
+                    <SortableTh label="Portfolio Customers" sortKey="book" sort={sort} onSort={toggleSort} />
+                    <SortableTh label="Availability" sortKey="availability" sort={sort} onSort={toggleSort} />
+                    <SortableTh label="Today's Route" sortKey="route" sort={sort} onSort={toggleSort} />
+                    <SortableTh label="Progress" sortKey="progress" sort={sort} onSort={toggleSort} />
+                    {showAccountStatus ? (
+                      <SortableTh label="Account Status" sortKey="status" sort={sort} onSort={toggleSort} />
+                    ) : null}
                     <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {rows.map((c) => {
                     const routeLabel = normalizeRouteStatus(c.todayRouteStatus);
+                    const noRoute = routeLabel === 'No Route';
                     const canMap = hasMapableStops(c);
+                    const avail = availabilityLabel(c);
+                    const isUnavailable = Boolean(c.unavailable);
+                    const stops = Number(c.todayStops || 0);
+                    const completed = Number(c.todayCompleted || 0);
+                    const pct = stops > 0 ? Math.min(100, Math.round((completed / stops) * 100)) : 0;
+                    const needsRoute = noRoute
+                      && Number(c.accountBookSize || 0) > 0
+                      && String(c.status || 'Active') === 'Active'
+                      && !isUnavailable;
+                    const covers = coverNotes(c, collectorsById);
+                    const unavailNote = isUnavailable || c.unavailabilityRequested ? unavailabilityNote(c) : null;
                     return (
                       <tr
                         key={c.id}
-                        className="clickable-row"
-                        onClick={() => navigate(`${opsBase}/field-operations/collectors/${c.id}?date=${encodeURIComponent(dispatchDate)}`)}
+                        className={isUnavailable ? undefined : 'clickable-row'}
+                        style={isUnavailable ? { opacity: 0.85 } : undefined}
+                        onClick={isUnavailable ? undefined : () => navigate(dispatchPath(c.id))}
+                        title={isUnavailable ? 'Confirmed unavailable for this work date' : undefined}
                       >
                         <td>
                           <strong>{c.name}</strong>
@@ -392,36 +1169,96 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
                         </td>
                         {orgScope ? <td>{c.branchName || '—'}</td> : null}
                         <td>{c.accountBookSize ?? 0}</td>
-                        <td><StatusBadge status={routeLabel} /></td>
-                        <td>{c.todayStops ?? 0}</td>
-                        <td>{c.todayCompleted ?? 0}</td>
-                        <td>{c.todayRemaining ?? 0}</td>
-                        <td><StatusBadge status={c.status || 'Active'} /></td>
+                        <td>
+                          <StatusBadge status={avail} />
+                          {unavailNote ? (
+                            <div style={{ fontSize: '0.8rem', marginTop: 4, color: 'var(--text-secondary)' }}>
+                              {unavailNote}
+                            </div>
+                          ) : null}
+                          {covers.map((note) => (
+                            <div key={note} style={{ fontSize: '0.8rem', marginTop: 2, color: 'var(--text-secondary)' }}>
+                              {note}
+                            </div>
+                          ))}
+                        </td>
+                        <td>
+                          <StatusBadge status={routeLabel} />
+                          {needsRoute ? (
+                            <div style={{ marginTop: 4 }}>
+                              <span
+                                style={{
+                                  display: 'inline-block',
+                                  padding: '1px 8px',
+                                  borderRadius: 999,
+                                  fontSize: '0.75rem',
+                                  fontWeight: 700,
+                                  color: 'var(--warning, #b45309)',
+                                  background: 'rgba(245, 158, 11, 0.14)',
+                                  border: '1px solid var(--warning, #b45309)',
+                                }}
+                              >
+                                Needs route
+                              </span>
+                            </div>
+                          ) : null}
+                        </td>
+                        <td style={{ minWidth: 110 }}>
+                          {stops > 0 ? (
+                            <>
+                              <div style={{ fontWeight: 600 }}>{completed}/{stops}</div>
+                              <div
+                                className="progress-bar"
+                                role="progressbar"
+                                aria-valuemin={0}
+                                aria-valuemax={stops}
+                                aria-valuenow={completed}
+                                aria-label={`${completed} of ${stops} stops completed`}
+                                style={{ height: 4, marginTop: 4, maxWidth: 100 }}
+                              >
+                                <div className="progress-fill" style={{ width: `${pct}%` }} />
+                              </div>
+                            </>
+                          ) : (
+                            <span className="muted">—</span>
+                          )}
+                        </td>
+                        {showAccountStatus ? <td><StatusBadge status={c.status || 'Active'} /></td> : null}
                         <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                          <RowActionsMenu
-                            label={`Actions for ${c.name}`}
-                            items={[
-                              {
-                                key: 'open',
-                                label: 'Open Dispatch',
-                                onSelect: () => navigate(`${opsBase}/field-operations/collectors/${c.id}?date=${encodeURIComponent(dispatchDate)}`),
-                              },
-                              {
-                                key: 'map',
-                                label: canMap ? 'Map' : 'Map (no route)',
-                                disabled: !canMap,
-                                title: canMap
-                                  ? 'Open Field Map for this collector'
-                                  : 'No published route stops for this date',
-                                onSelect: () => navigate(`${opsBase}/leaflet?staff=${encodeURIComponent(c.id)}&date=${encodeURIComponent(dispatchDate)}`),
-                              },
-                              {
-                                key: 'history',
-                                label: 'Route History',
-                                onSelect: () => navigate(`${opsBase}/field-operations/collectors/${c.id}/history`),
-                              },
-                            ]}
-                          />
+                          <div className="flex gap-2 items-center justify-end">
+                            <button
+                              className={noRoute ? 'button' : 'button secondary'}
+                              type="button"
+                              disabled={isUnavailable}
+                              title={isUnavailable
+                                ? 'Confirmed unavailable — assign cover to another collector'
+                                : undefined}
+                              onClick={() => navigate(dispatchPath(c.id))}
+                            >
+                              {noRoute ? 'Build route' : 'View route'}
+                            </button>
+                            <RowActionsMenu
+                              label={`More actions for ${c.name}`}
+                              items={[
+                                {
+                                  key: 'map',
+                                  label: canMap ? 'Map' : 'Map (no route)',
+                                  disabled: isUnavailable || !canMap,
+                                  title: isUnavailable
+                                    ? 'Confirmed unavailable for this work date'
+                                    : canMap
+                                      ? 'Open Field Map for this collector'
+                                      : 'No published route stops for this date',
+                                  onSelect: () => navigate(`${opsBase}/leaflet?staff=${encodeURIComponent(c.id)}&date=${encodeURIComponent(dispatchDate)}`),
+                                },
+                                {
+                                  key: 'history',
+                                  label: 'Route History',
+                                  onSelect: () => navigate(`${opsBase}/field-operations/collectors/${c.id}/history`),
+                                },
+                              ]}
+                            />
+                          </div>
                         </td>
                       </tr>
                     );
@@ -429,597 +1266,40 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
                 </tbody>
               </table>
             </div>
-            <Pagination {...pagination} />
+            {pagination.totalPages > 1 ? <Pagination {...pagination} /> : null}
           </>
         )}
       </section>
-    </div>
-  );
-}
 
-export function CollectorDispatchDetailPage({
-  collectorId,
-  navigate,
-  opsBase,
-  showToast,
-}) {
-  const searchDate = typeof window !== 'undefined'
-    ? new URLSearchParams(window.location.search).get('date')
-    : null;
-  const [scheduledDate, setScheduledDate] = useState(searchDate || manilaDateInputValue());
-  const [detail, setDetail] = useState(null);
-  const [sawRows, setSawRows] = useState([]);
-  const [sawMeta, setSawMeta] = useState(null);
-  const [assignedIds, setAssignedIds] = useState(() => new Set());
-  const [selectedIds, setSelectedIds] = useState(() => new Set());
-  const [previewRows, setPreviewRows] = useState([]);
-  const [previewMeta, setPreviewMeta] = useState(null);
-  const [assignBusy, setAssignBusy] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(null);
-  const [showBlocked, setShowBlocked] = useState(false);
-
-  function syncDateInUrl(nextDate) {
-    navigate(`${opsBase}/field-operations/collectors/${collectorId}?date=${encodeURIComponent(nextDate)}`);
-  }
-
-  async function reload(date) {
-    if (!collectorId) {
-      setDetail(null);
-      setLoadError('Missing collector id.');
-      return;
-    }
-    const [detailResult, sawRes] = await Promise.all([
-      getBranchCollectorDetail(collectorId, { scheduled_date: date }),
-      fetchCollectorSawPriority(collectorId, { scheduled_date: date }),
-    ]);
-    if (detailResult.success) {
-      setDetail(detailResult.data);
-      setLoadError(null);
-    } else {
-      setDetail(null);
-      setLoadError(detailResult.message || 'Collector detail could not be loaded.');
-    }
-    if (sawRes.success) {
-      setSawRows(sawRes.data || []);
-      setSawMeta(sawRes.meta || null);
-      setAssignedIds(new Set((sawRes.meta?.assignedCustomerIds || []).map(String)));
-    } else {
-      setSawRows([]);
-      setSawMeta(null);
-      setAssignedIds(new Set());
-    }
-    setPreviewRows([]);
-    setPreviewMeta(null);
-    setSelectedIds(new Set());
-  }
-
-  useEffect(() => {
-    let cancelled = false;
-    async function load() {
-      setLoading(true);
-      await reload(scheduledDate);
-      if (!cancelled) setLoading(false);
-    }
-    load();
-    return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [collectorId, scheduledDate]);
-
-  const profile = detail?.profile;
-  const publishedRoute = detail?.publishedRoute || detail?.route || [];
-  const routeStats = detail?.routeStats || {};
-  const routeStatus = normalizeRouteStatus(profile?.todayRouteStatus || 'No Route');
-  const eligibleRows = useMemo(
-    () => sawRows.filter((row) => !row.assignment_block && !assignedIds.has(String(row.customer_id))),
-    [sawRows, assignedIds]
-  );
-  const blockedRows = useMemo(
-    () => sawRows.filter((row) => row.assignment_block || assignedIds.has(String(row.customer_id))),
-    [sawRows, assignedIds]
-  );
-  const alreadyAssignedCount = useMemo(() => {
-    const blockedAssigned = blockedRows.filter((row) => (
-      row.assignment_block === 'already_scheduled'
-      || row.assignment_block === 'assigned_to_other_collector'
-      || assignedIds.has(String(row.customer_id))
-    )).length;
-    return Math.max(blockedAssigned, Number(routeStats.alreadyAssignedToday) || 0);
-  }, [blockedRows, assignedIds, routeStats.alreadyAssignedToday]);
-
-  const paginationSaw = usePagination(eligibleRows);
-  const paginationRoute = usePagination(publishedRoute);
-  const paginationPreview = usePagination(previewRows);
-  const paginationBlocked = usePagination(blockedRows);
-
-  const selectedRows = useMemo(
-    () => sawRows.filter((row) => selectedIds.has(String(row.customer_id))),
-    [sawRows, selectedIds]
-  );
-
-  const previewMarkers = useMemo(
-    () => buildMarkersFromRows(previewRows.length ? previewRows : selectedRows, {
-      color: '#1d4ed8',
-    }),
-    [previewRows, selectedRows]
-  );
-  const publishedMarkers = useMemo(
-    () => (detail?.mapMarkers?.length
-      ? detail.mapMarkers.filter((m) => validLatLng(m.position?.[0], m.position?.[1]))
-      : buildMarkersFromRows(publishedRoute, {
-        idKey: 'customerId',
-        labelKey: 'stopNumber',
-        nameKey: 'customerName',
-      })),
-    [detail?.mapMarkers, publishedRoute]
-  );
-
-  const mapMarkers = previewMarkers.length ? previewMarkers : publishedMarkers;
-  const mapBounds = mapMarkers.map((m) => m.position);
-  const mapCenter = mapMarkers[0]?.position || null;
-  const missingCoordCount = (previewRows.length ? previewRows : (selectedIds.size ? selectedRows : publishedRoute))
-    .filter((row) => !validLatLng(
-      row.latitude ?? row.lat ?? row.customer_latitude,
-      row.longitude ?? row.lng ?? row.customer_longitude
-    )).length;
-
-  function toggleSelected(customerId) {
-    const id = String(customerId);
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-    setPreviewRows([]);
-    setPreviewMeta(null);
-  }
-
-  function selectTopN(n = 5) {
-    const picks = eligibleRows.slice(0, n).map((row) => String(row.customer_id));
-    setSelectedIds(new Set(picks));
-    setPreviewRows([]);
-    setPreviewMeta(null);
-  }
-
-  async function runPreview(ids) {
-    const customerIds = (ids || [...selectedIds]).map(Number);
-    if (!customerIds.length) {
-      showToast?.('Select customers to preview a route.', 'error');
-      return;
-    }
-    setAssignBusy(true);
-    const res = await previewCollectorCollectionRoute(collectorId, {
-      scheduled_date: scheduledDate,
-      customer_ids: customerIds,
-    });
-    setAssignBusy(false);
-    if (res.success) {
-      setPreviewRows(res.data || []);
-      setPreviewMeta(res.meta || null);
-      showToast?.('Route preview ready for review.', 'success');
-    } else {
-      showToast?.(res.message || 'Could not preview route.', 'error');
-    }
-  }
-
-  async function publishRoute(ids) {
-    const customerIds = (ids || [...selectedIds]).map(Number);
-    if (!customerIds.length) {
-      showToast?.('Select customers before publishing.', 'error');
-      return;
-    }
-    setAssignBusy(true);
-    const res = await assignCollectorCollectionRoute(collectorId, {
-      scheduled_date: scheduledDate,
-      customer_ids: customerIds,
-    });
-    setAssignBusy(false);
-    if (res.success) {
-      showToast?.(res.message || 'Route published.', 'success');
-      setSelectedIds(new Set());
-      setPreviewRows([]);
-      setPreviewMeta(null);
-      await reload(scheduledDate);
-    } else {
-      showToast?.(res.message || 'Could not publish route.', 'error');
-      if (res.data?.skipped?.length) {
-        await reload(scheduledDate);
-      }
-    }
-  }
-
-  if (loading) return <LoadingState variant="detail" message="Loading collector dispatch..." />;
-  if (!profile) {
-    return (
-      <EmptyState
-        title="Collector not found"
-        description={loadError || 'This collector is not available for your branch.'}
-        actionLabel="Back"
-        onAction={() => navigate(`${opsBase}/field-operations/collectors`)}
-      />
-    );
-  }
-
-  const emptyBook = Boolean(sawMeta?.emptyBook);
-  const portfolioCount = Number(routeStats.portfolioCustomers ?? routeStats.customersInBook ?? profile.accountBookSize ?? 0);
-  const hasPublished = publishedRoute.length > 0;
-  const allCompleted = hasPublished && publishedRoute.every((r) => r.status === 'Completed');
-  const canSelect = !allCompleted;
-  const selectedCount = selectedIds.size;
-  const showOptimize = canSelect && selectedCount > 0;
-  const showPublish = canSelect && selectedCount > 0;
-
-  return (
-    <div className="page">
-      <section className="panel content-panel relative overflow-hidden mb-4">
-        <div className="flex flex-col md:flex-row justify-between gap-4 items-start">
-          <div>
-            <h3>{profile.name}</h3>
-            <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
-              {profile.employeeCode || '—'}
-              {' · '}
-              {profile.branchName || '—'}
-              {' · '}
-              <StatusBadge status={profile.status || 'Active'} />
-              {profile.email ? ` · ${profile.email}` : ''}
-              {profile.phone ? ` · ${formatPhone(profile.phone)}` : ''}
-            </p>
-            <p className="muted" style={{ marginTop: 6, marginBottom: 0 }}>
-              Route status: <StatusBadge status={routeStatus} />
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2 items-end">
-            <label className="flex flex-col gap-1 text-sm">
-              Work date
-              <input
-                type="date"
-                className="input"
-                value={scheduledDate}
-                onChange={(e) => {
-                  const next = e.target.value;
-                  setScheduledDate(next);
-                  syncDateInUrl(next);
-                }}
-              />
-            </label>
-            <button
-              className="button secondary"
-              type="button"
-              onClick={() => {
-                const today = manilaDateInputValue();
-                setScheduledDate(today);
-                syncDateInUrl(today);
-              }}
-            >
-              Today
-            </button>
-            <button
-              className="button secondary"
-              type="button"
-              onClick={() => navigate(`${opsBase}/field-operations/collectors/${collectorId}/history`)}
-            >
-              View Collector Route History
-            </button>
-            <button
-              className="button ghost"
-              type="button"
-              onClick={() => navigate(`${opsBase}/customers`)}
-            >
-              Customer Management
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <Stats stats={[
-        { label: 'Portfolio Customers', value: String(portfolioCount) },
-        { label: 'Eligible Customers', value: String(sawMeta?.stats?.ranked ?? eligibleRows.length ?? 0) },
-        { label: 'Already Assigned Today', value: String(alreadyAssignedCount) },
-        {
-          label: hasPublished ? 'Published Stops' : 'Selected Stops',
-          value: String(hasPublished ? (routeStats.publishedStops ?? publishedRoute.length) : selectedCount),
-        },
-        { label: 'Blocked Customers', value: String(sawMeta?.stats?.blocked ?? blockedRows.length ?? 0) },
-      ]} />
-
-      <section className="panel content-panel relative overflow-hidden">
-        <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4">
-          <div>
-            <h3>Recommended Customers</h3>
-            <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
-              Suggested priority for {formatDisplayDate(scheduledDate)}. Review eligible customers, optimize, then publish.
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2 items-center">
-            {canSelect ? (
-              <>
-                <button className="button secondary" type="button" disabled={assignBusy || !eligibleRows.length} onClick={() => selectTopN(5)}>
-                  Select Top 5
-                </button>
-                <button
-                  className="button secondary"
-                  type="button"
-                  disabled={assignBusy || !showOptimize}
-                  onClick={() => runPreview()}
-                >
-                  Optimize Route
-                </button>
-                <button
-                  className="button"
-                  type="button"
-                  disabled={assignBusy || !showPublish}
-                  onClick={() => publishRoute()}
-                >
-                  Confirm &amp; Publish ({selectedCount})
-                </button>
-              </>
-            ) : (
-              <span className="muted">Route completed for this date — view published stops below.</span>
-            )}
-          </div>
-        </div>
-
-        {emptyBook && !sawRows.length ? (
-          <EmptyState
-            title="No customers are currently assigned to this Collector's permanent collection portfolio."
-            description={sawMeta?.emptyBookMessage
-              || 'Assign this Collector as Assigned Collector on customer records in Customer Management, then return here. Territories define geography, not portfolio ownership.'}
-            actionLabel="Open Customer Management"
-            onAction={() => navigate(`${opsBase}/customers`)}
-          />
-        ) : eligibleRows.length ? (
-          <>
-            <div className="corvex-table-wrapper">
-              <table className="corvex-table">
-                <thead>
-                  <tr>
-                    <th aria-label="Select" />
-                    <th>Suggested Priority</th>
-                    <th>Customer</th>
-                    <th>Contact</th>
-                    <th>Address / Area</th>
-                    <th>Outstanding</th>
-                    <th>Collection Standing</th>
-                    <th>Map Location</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {paginationSaw.paginatedData.map((row) => {
-                    const id = String(row.customer_id);
-                    const hasPin = Boolean(validLatLng(row.latitude ?? row.lat, row.longitude ?? row.lng));
-                    return (
-                      <tr key={id}>
-                        <td>
-                          <input
-                            type="checkbox"
-                            checked={selectedIds.has(id)}
-                            disabled={!canSelect}
-                            title="Select for publish"
-                            onChange={() => toggleSelected(id)}
-                            aria-label={`Select ${row.customer_name}`}
-                          />
-                        </td>
-                        <td><strong>#{row.rank}</strong></td>
-                        <td>
-                          <div>{row.customer_name}</div>
-                          <div className="text-ink/70" style={{ fontSize: '0.85rem' }}>{row.customer_code || '—'}</div>
-                        </td>
-                        <td>{row.contact_number || row.phone || '—'}</td>
-                        <td>{row.address || row.territory_name || '—'}</td>
-                        <td>{formatCurrency(row.outstanding_balance || 0)}</td>
-                        <td>{row.days_overdue != null ? `${row.days_overdue} days overdue` : (row.due_date ? `Due ${formatDisplayDate(row.due_date)}` : '—')}</td>
-                        <td>{hasPin ? 'Pin available' : 'Missing coordinates'}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            <Pagination {...paginationSaw} />
-          </>
-        ) : blockedRows.length ? (
-          <EmptyState
-            title="Some eligible customers are already included in another route for this date."
-            description="Inspect blocked customers below. Duplicate same-day assignments are not allowed."
-            actionLabel={showBlocked ? 'Hide blocked' : 'Inspect blocked customers'}
-            onAction={() => setShowBlocked((v) => !v)}
-          />
-        ) : (
-          <EmptyState
-            title="This Collector has customers in their portfolio, but none currently meets the dispatch eligibility rules for the selected date."
-            description="Eligibility still requires an open balance, valid coordinates, and permanent portfolio ownership. Adjust customer records or try another work date."
-            actionLabel="Open Customer Management"
-            onAction={() => navigate(`${opsBase}/customers`)}
-          />
-        )}
-
-        {blockedRows.length ? (
-          <div style={{ marginTop: 16 }}>
-            <button className="button ghost" type="button" onClick={() => setShowBlocked((v) => !v)}>
-              {showBlocked ? 'Hide' : 'Show'} blocked customers ({blockedRows.length})
-            </button>
-            {showBlocked ? (
-              <>
-                <div className="corvex-table-wrapper" style={{ marginTop: 8 }}>
-                  <table className="corvex-table">
-                    <thead>
-                      <tr>
-                        <th>Customer</th>
-                        <th>Outstanding</th>
-                        <th>Exclusion reason</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {paginationBlocked.paginatedData.map((row) => (
-                        <tr key={`blocked-${row.customer_id}`}>
-                          <td>
-                            <div>{row.customer_name}</div>
-                            <div className="text-ink/70" style={{ fontSize: '0.85rem' }}>{row.customer_code || '—'}</div>
-                          </td>
-                          <td>{formatCurrency(row.outstanding_balance || 0)}</td>
-                          <td>{assignmentStatusLabel(row, assignedIds)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                <Pagination {...paginationBlocked} />
-              </>
-            ) : null}
-          </div>
-        ) : null}
-      </section>
-
-      {previewRows.length ? (
-        <section className="panel content-panel relative overflow-hidden">
-          <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4">
-            <div>
-              <h3>Proposed Visiting Order</h3>
-              <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
-                {roadProviderNote(previewMeta?.roadProvider) || 'Review the recommended stop order before publishing.'}
-                {' '}Suggested priority remains separate from travel sequence.
-              </p>
-            </div>
-            <button
-              className="button"
-              type="button"
-              disabled={assignBusy || !canSelect}
-              onClick={() => publishRoute(previewRows.map((r) => r.customer_id))}
-            >
-              Publish This Route
-            </button>
-          </div>
-          <div className="corvex-table-wrapper">
-            <table className="corvex-table">
-              <thead>
-                <tr>
-                  <th>Stop</th>
-                  <th>Customer</th>
-                  <th>Outstanding</th>
-                  <th>Address</th>
-                  <th>Map Location</th>
-                </tr>
-              </thead>
-              <tbody>
-                {paginationPreview.paginatedData.map((row) => {
-                  const hasPin = Boolean(validLatLng(row.latitude ?? row.lat, row.longitude ?? row.lng));
-                  return (
-                    <tr key={row.customer_id}>
-                      <td><strong>#{row.route_sequence || row.rank}</strong></td>
-                      <td>{row.customer_name}</td>
-                      <td>{formatCurrency(row.outstanding_balance || 0)}</td>
-                      <td>{row.address || '—'}</td>
-                      <td>{hasPin ? 'Pin available' : 'Missing coordinates'}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-          <Pagination {...paginationPreview} />
-        </section>
+      {!orgScope ? (
+        <SpotCashPickupsPanel
+          showToast={showToast}
+          navigate={navigate}
+          opsBase={opsBase}
+          dispatchDate={dispatchDate}
+          onChanged={refreshSpotCashCount}
+        />
       ) : null}
-
-      <section className="panel content-panel relative overflow-hidden">
-        <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4">
-          <div>
-            <h3>
-              {allCompleted
-                ? 'Completed Route'
-                : hasPublished
-                  ? 'Published Route'
-                  : 'Route Map Preview'}
-            </h3>
-            <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
-              {hasPublished
-                ? `Published collection visits for ${formatDisplayDate(scheduledDate)}. Visit completion is separate from payment posting.`
-                : `Select eligible customers to preview the proposed collection route for ${formatDisplayDate(scheduledDate)}.`}
-              {detail?.roadProvider ? ` ${roadProviderNote(detail.roadProvider) || ''}` : ''}
-            </p>
-          </div>
-        </div>
-
-        {publishedRoute.length ? (
-          <>
-            <div className="corvex-table-wrapper">
-              <table className="corvex-table">
-                <thead>
-                  <tr>
-                    <th>Stop</th>
-                    <th>Customer</th>
-                    <th>Address</th>
-                    <th>Outstanding</th>
-                    <th>Visit Status</th>
-                    <th>Visit Outcome</th>
-                    <th>Scheduled Date</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {paginationRoute.paginatedData.map((r) => (
-                    <tr key={`${r.visitId || r.customerId}-${r.stopNumber}`}>
-                      <td><strong>#{r.stopNumber}</strong></td>
-                      <td>{r.customerName || r.account}</td>
-                      <td>{r.address || '—'}</td>
-                      <td>{r.outstandingBalance != null ? formatCurrency(r.outstandingBalance) : '—'}</td>
-                      <td><StatusBadge status={r.status} /></td>
-                      <td>{r.visitOutcome || r.visit_outcome || '—'}</td>
-                      <td>{formatDisplayDate(r.scheduledDate || scheduledDate)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <Pagination {...paginationRoute} />
-          </>
-        ) : (
-          <EmptyState
-            title="No published route for this date"
-            description="Select eligible customers, review the proposed order, then confirm and publish. Empty routes cannot be published."
-          />
-        )}
-
-        <div style={{ marginTop: 16 }}>
-          {mapMarkers.length ? (
-            <>
-              <LeafletMap
-                center={mapCenter}
-                zoom={13}
-                height={400}
-                fitBounds={mapBounds}
-                polylines={detail?.polylines || []}
-                markers={mapMarkers}
-              />
-              {missingCoordCount > 0 ? (
-                <p className="muted" style={{ marginTop: 8 }}>
-                  {missingCoordCount} selected/published stop(s) are missing valid coordinates and are omitted from the map.
-                </p>
-              ) : null}
-            </>
-          ) : (
-            <EmptyState
-              title="No route locations available yet"
-              description="Select eligible customers to preview the proposed collection route. The map only shows real customer coordinates — never a default pin."
-            />
-          )}
-        </div>
-      </section>
-
-      <div className="flex justify-between gap-2 mt-4 flex-wrap">
-        <button
-          className="button secondary"
-          type="button"
-          onClick={() => navigate(`${opsBase}/field-operations/collectors/${collectorId}/history`)}
-        >
-          View Collector Route History
-        </button>
-        <button className="button ghost" type="button" onClick={() => navigate(`${opsBase}/field-operations/collectors`)}>
-          Back to Collector Dispatch
-        </button>
-      </div>
+      {!orgScope ? (
+        <BookCoveragePanel
+          dispatchDate={dispatchDate}
+          onDispatchDateChange={setDispatchDate}
+          collectors={collectors}
+          showToast={showToast}
+          opsBase={opsBase}
+          navigate={navigate}
+          onChanged={() => {
+            getBranchStaff({ date: dispatchDate }).then((result) => {
+              if (result.success) setCollectors(result.data?.collectors || []);
+            });
+          }}
+        />
+      ) : null}
     </div>
   );
 }
+
+export { CollectorDispatchDetailPage } from './CollectorDispatchDetailPage.jsx';
 
 export function CollectorRouteHistoryPage({
   navigate,

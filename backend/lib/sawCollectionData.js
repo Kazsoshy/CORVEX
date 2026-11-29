@@ -8,6 +8,7 @@ import {
 } from './sawCollection.js';
 import { osrmDrivingTable } from './osrm.js';
 import { optimizePriorityAwareRoute } from './routeOrder.js';
+import { loadActiveCoversForCoveringCollector } from './collectorCoverage.js';
 
 /**
  * Candidate pool for collector priority ranking:
@@ -87,20 +88,115 @@ export async function fetchSawSourceRows(pool, { collectorId, branchId }) {
   return result.rows;
 }
 
+/**
+ * Customers from another Primary Collector's permanent book temporarily covered
+ * by this collector on scheduledDate (Active collector_book_coverage).
+ */
+export async function fetchCoveredSawSourceRows(pool, { coveringCollectorId, branchId, scheduledDate }) {
+  const covers = await loadActiveCoversForCoveringCollector(pool, {
+    coveringCollectorId,
+    workDate: scheduledDate,
+  });
+  const primaryIds = [...new Set(covers.map((c) => Number(c.primary_collector_id)).filter((n) => n > 0))];
+  if (!primaryIds.length) return { rows: [], covers: [] };
+
+  const result = await pool.query(
+    `
+    WITH invoice_payments AS (
+      SELECT ch.sales_id, COALESCE(SUM(ch.payment_amount), 0) AS paid
+      FROM credit_history ch
+      WHERE ch.sales_id IS NOT NULL
+      GROUP BY ch.sales_id
+    ),
+    open_invoices AS (
+      SELECT
+        si.customer_id,
+        si.due_date,
+        si.total_amount,
+        CASE
+          WHEN COALESCE(ip.paid, 0) >= si.total_amount THEN 'Paid'
+          WHEN COALESCE(ip.paid, 0) > 0 THEN 'Partial'
+          ELSE 'Unpaid'
+        END AS invoice_status
+      FROM sales_invoices si
+      LEFT JOIN invoice_payments ip ON ip.sales_id = si.sales_invoices_id
+      WHERE si.status IN ('Confirmed', 'Pending Review')
+        AND si.due_date IS NOT NULL
+        AND si.customer_id IS NOT NULL
+    )
+    SELECT
+      c.customer_id,
+      c.customer_code,
+      $1::INTEGER AS collector_id,
+      c.account_manager_id,
+      'coverage'::text AS book_status,
+      COALESCE(
+        NULLIF(TRIM(CONCAT_WS(' ', am.first_name, am.last_name)), ''),
+        NULL
+      ) AS account_manager_name,
+      c.status,
+      COALESCE(ca.outstanding_balance, 0)::FLOAT AS outstanding_balance,
+      oi.invoice_status,
+      oi.due_date,
+      c.latitude::FLOAT AS cust_lat,
+      c.longitude::FLOAT AS cust_lon,
+      b.latitude::FLOAT AS branch_lat,
+      b.longitude::FLOAT AS branch_lon,
+      c.first_name,
+      c.last_name,
+      c.address,
+      c.contact_phone,
+      t.territory_name,
+      COALESCE(t.status, 'Active') AS territory_status
+    FROM customers c
+    JOIN customer_activity ca ON ca.customer_id = c.customer_id
+    JOIN branches b ON b.id = c.branch_id
+    JOIN open_invoices oi ON oi.customer_id = c.customer_id
+    LEFT JOIN users am ON am.id = c.account_manager_id
+    LEFT JOIN territories t ON t.territory_id = c.territory_id
+    WHERE c.branch_id = $2
+      AND c.status = 'Active'
+      AND c.account_manager_id = ANY($3::int[])
+      AND COALESCE(ca.outstanding_balance, 0) > 0
+      AND oi.invoice_status IN ('Unpaid', 'Partial')
+      AND c.latitude IS NOT NULL
+      AND c.longitude IS NOT NULL
+      AND b.latitude IS NOT NULL
+      AND b.longitude IS NOT NULL
+    `,
+    [coveringCollectorId, branchId, primaryIds]
+  );
+  return { rows: result.rows, covers };
+}
+
 export async function computeCollectorSawPriority(pool, { collectorId, branchId, asOfDate, scheduledDate }) {
   if (branchId == null) {
     return {
       asOf: asOfDate || manilaDateString(),
       ranked: [],
-      stats: { eligible: 0, ranked: 0, ownBook: 0, territoryDefault: 0, unassigned: 0 },
-      bookStats: { ownBook: 0, territoryDefault: 0, unassignedEligible: 0 },
+      stats: { eligible: 0, ranked: 0, ownBook: 0, territoryDefault: 0, unassigned: 0, coverage: 0 },
+      bookStats: { ownBook: 0, territoryDefault: 0, unassignedEligible: 0, coverage: 0 },
+      activeCovers: [],
     };
   }
 
-  const raw = await fetchSawSourceRows(pool, { collectorId, branchId });
-  const eligible = filterEligibleRows(raw, collectorId);
   const asOf = asOfDate || manilaDateString();
   const date = scheduledDate || asOf;
+  const ownRaw = await fetchSawSourceRows(pool, { collectorId, branchId });
+  const covered = await fetchCoveredSawSourceRows(pool, {
+    coveringCollectorId: collectorId,
+    branchId,
+    scheduledDate: date,
+  });
+  const seen = new Set(ownRaw.map((r) => Number(r.customer_id)));
+  const mergedRaw = [...ownRaw];
+  for (const row of covered.rows) {
+    const id = Number(row.customer_id);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    mergedRaw.push(row);
+  }
+  const eligible = filterEligibleRows(mergedRaw, collectorId);
   let ranked = runSawPipeline(eligible, { asOfDate: asOf });
 
   // Annotate same-day conflicts (any collector) for BM UI disable/reason.
@@ -133,21 +229,25 @@ export async function computeCollectorSawPriority(pool, { collectorId, branchId,
   }
 
   const ownBook = ranked.filter((r) => r.book_status === 'own_book').length;
+  const coverageBook = ranked.filter((r) => r.book_status === 'coverage').length;
 
   return {
     asOf,
     ranked,
+    activeCovers: covered.covers || [],
     stats: {
-      sourceRows: raw.length,
+      sourceRows: mergedRaw.length,
       eligible: eligible.length,
       ranked: ranked.length,
       ownBook,
+      coverage: coverageBook,
       territoryDefault: 0,
       unassigned: 0,
       blocked: ranked.filter((r) => r.assignment_block).length,
     },
     bookStats: {
       ownBook,
+      coverage: coverageBook,
       territoryDefault: 0,
       unassignedEligible: 0,
     },

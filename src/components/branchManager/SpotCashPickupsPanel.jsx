@@ -8,6 +8,7 @@ import {
 import { formatCurrency } from '../../utils/formatters.js';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
+import { CollapsibleCard } from '../shared/CollapsibleCard';
 
 function collectorOptionId(c) {
   return Number(c.id || c.user_id);
@@ -17,7 +18,16 @@ function collectorOptionLabel(c) {
   return c.name || c.full_name || `Collector ${c.id || c.user_id}`;
 }
 
-export function SpotCashPickupsPanel({ showToast, navigate, opsBase }) {
+function collectorWorkloadLabel(c) {
+  const stops = Number(c.todayStops || 0);
+  const stopText = `${stops} stop${stops === 1 ? '' : 's'}`;
+  if (c.unavailable) return `unavailable · ${stopText}`;
+  return `available · ${stopText}`;
+}
+
+const hintStyle = { fontSize: '0.82rem', color: 'var(--text-secondary)' };
+
+export function SpotCashPickupsPanel({ showToast, navigate, opsBase, dispatchDate, onChanged }) {
   const location = useLocation();
   const focusInvoiceId = useMemo(() => {
     try {
@@ -32,12 +42,14 @@ export function SpotCashPickupsPanel({ showToast, navigate, opsBase }) {
   const [collectors, setCollectors] = useState([]);
   const [assigningId, setAssigningId] = useState(null);
   const [selectedCollector, setSelectedCollector] = useState({});
+  const [cardOpen, setCardOpen] = useState(null);
 
   const load = useCallback(async () => {
     setLoading(true);
+    const staffParams = dispatchDate ? { date: dispatchDate } : {};
     const [pickups, staff] = await Promise.all([
       getSpotCashPickups(),
-      getBranchStaff(),
+      getBranchStaff(staffParams),
     ]);
     setLoading(false);
     if (!pickups.success) {
@@ -57,6 +69,9 @@ export function SpotCashPickupsPanel({ showToast, navigate, opsBase }) {
       ? list.filter((c) => String(c.status || 'Active') === 'Active')
       : [];
     setCollectors(activeCollectors);
+    const availableIds = new Set(
+      activeCollectors.filter((c) => !c.unavailable).map((c) => String(collectorOptionId(c)))
+    );
 
     // Preselect SAW-suggested collector for unassigned pickups (keep any manual choice).
     setSelectedCollector((prev) => {
@@ -64,15 +79,18 @@ export function SpotCashPickupsPanel({ showToast, navigate, opsBase }) {
       for (const row of nextRows) {
         if (row.assigned_collector_id) continue;
         const invId = row.sales_invoices_id;
-        if (next[invId]) continue;
+        if (next[invId] && availableIds.has(String(next[invId]))) continue;
+        if (next[invId] && !availableIds.has(String(next[invId]))) {
+          delete next[invId];
+        }
         const suggestedId = row.suggested_collector?.collector_id;
-        if (suggestedId != null && Number.isFinite(Number(suggestedId))) {
+        if (suggestedId != null && availableIds.has(String(suggestedId))) {
           next[invId] = String(suggestedId);
         }
       }
       return next;
     });
-  }, [showToast]);
+  }, [showToast, dispatchDate]);
 
   useEffect(() => {
     load();
@@ -106,36 +124,44 @@ export function SpotCashPickupsPanel({ showToast, navigate, opsBase }) {
     }
     showToast?.(result.message || 'Pickup assigned.', 'success');
     await load();
+    onChanged?.();
   }
 
-  if (loading) return <LoadingState message="Loading Spot Cash pickups…" />;
+  if (loading && !rows.length && !collectors.length) {
+    return <LoadingState message="Loading Spot Cash pickups…" />;
+  }
+
+  // Default open when there is pending work (or a pickup was just acknowledged and deep-linked).
+  const cardIsOpen = cardOpen ?? (openCount > 0 || Boolean(focusInvoiceId));
+  const countText = rows.length === openCount
+    ? `${openCount} awaiting assignment`
+    : `${openCount} awaiting assignment · ${rows.length} total (${rows.length - openCount} assigned)`;
 
   return (
-    <section className="panel content-panel" style={{ marginBottom: 16 }}>
-      <div className="list-section-header" style={{ alignItems: 'flex-start' }}>
-        <div>
-          <h3 style={{ margin: 0 }}>Spot Cash pickups (today)</h3>
-          <p className="muted" style={{ margin: '4px 0 0' }}>
-            Only BM-acknowledged Cash Spot Cash invoices appear here (one assignment per invoice).
-            Suggested collectors come from today&apos;s SAW Collection stops nearest the customer.
-          </p>
-        </div>
-        <button className="button secondary" type="button" onClick={load}>
+    <CollapsibleCard
+      title="Spot Cash pickups (today)"
+      subtitle={(
+        <>
+          Only BM-acknowledged Spot Cash invoices appear here (one assignment per invoice).
+          Suggested collectors come from today&apos;s SAW Collection stops nearest the customer.
+        </>
+      )}
+      summary={<span style={{ fontSize: '0.9rem' }}><strong>{countText}</strong></span>}
+      open={cardIsOpen}
+      onToggle={() => setCardOpen(!cardIsOpen)}
+      actions={(
+        <button className="button secondary" type="button" disabled={loading} onClick={load}>
           Refresh
         </button>
-      </div>
-
-      <p className="muted" style={{ marginTop: 8 }}>
-        Open unassigned: <strong>{openCount}</strong> · Total awaiting: <strong>{rows.length}</strong>
-      </p>
-
+      )}
+    >
       {!rows.length ? (
         <EmptyState
-          title="No Spot Cash Cash pickups waiting"
-          description="Acknowledged Spot Cash (Cash) invoices appear here after Approval Center. Pending Review sales are not assignable yet."
+          title="No Spot Cash pickups waiting"
+          description="Acknowledged Spot Cash invoices appear here after Approval Center. Pending Review sales are not assignable yet."
         />
       ) : (
-        <div className="corvex-table-wrapper" style={{ marginTop: 12 }}>
+        <div className="corvex-table-wrapper" style={{ marginTop: 4 }}>
           <table className="corvex-table">
             <thead>
               <tr>
@@ -144,7 +170,6 @@ export function SpotCashPickupsPanel({ showToast, navigate, opsBase }) {
                 <th>Amount</th>
                 <th>Agent</th>
                 <th>Assignment</th>
-                <th aria-label="Actions" />
               </tr>
             </thead>
             <tbody>
@@ -159,6 +184,7 @@ export function SpotCashPickupsPanel({ showToast, navigate, opsBase }) {
                 const usingSuggestion = !assigned
                   && suggestedId != null
                   && selectedId === suggestedId;
+                const assigning = assigningId === row.sales_invoices_id;
 
                 return (
                   <tr
@@ -168,14 +194,14 @@ export function SpotCashPickupsPanel({ showToast, navigate, opsBase }) {
                   >
                     <td>
                       <strong>{row.invoice_number}</strong>
-                      <div className="muted" style={{ fontSize: '0.78rem' }}>{row.invoices_date}</div>
+                      <div style={hintStyle}>{row.invoices_date}</div>
                       {focused ? (
-                        <div className="muted" style={{ fontSize: '0.75rem' }}>Just acknowledged — assign a collector</div>
+                        <div style={hintStyle}>Just acknowledged — assign a collector</div>
                       ) : null}
                     </td>
                     <td>
                       {row.customer_name}
-                      <div className="muted" style={{ fontSize: '0.78rem' }}>
+                      <div style={hintStyle}>
                         {[row.customer_code, row.contact_phone].filter(Boolean).join(' · ') || '—'}
                       </div>
                     </td>
@@ -183,39 +209,61 @@ export function SpotCashPickupsPanel({ showToast, navigate, opsBase }) {
                     <td>{row.sales_agent_name || '—'}</td>
                     <td>
                       {assigned ? (
-                        <span>
-                          {row.assigned_collector_name || 'Collector'}
-                          <div className="muted" style={{ fontSize: '0.78rem' }}>{row.visit_status || 'Pending'}</div>
-                        </span>
-                      ) : (
-                        <div style={{ minWidth: 220 }}>
-                          <select
-                            className="filter-select"
-                            value={selectedCollector[row.sales_invoices_id] || ''}
-                            onChange={(e) => setSelectedCollector((prev) => ({
-                              ...prev,
-                              [row.sales_invoices_id]: e.target.value,
-                            }))}
-                            aria-label={`Collector for ${row.invoice_number}`}
+                        <div className="flex flex-wrap gap-2 items-center" style={{ justifyContent: 'space-between' }}>
+                          <span>
+                            {row.assigned_collector_name || 'Collector'}
+                            <div style={hintStyle}>{row.visit_status || 'Pending'}</div>
+                          </span>
+                          <button
+                            className="button ghost"
+                            type="button"
+                            onClick={() => navigate?.(
+                              `${opsBase}/field-operations/collectors/${row.assigned_collector_id}`
+                            )}
                           >
-                            <option value="">Select collector</option>
-                            {collectors.map((c) => {
-                              const id = collectorOptionId(c);
-                              const isSuggested = suggestedId != null && id === suggestedId;
-                              return (
-                                <option key={id} value={id}>
-                                  {isSuggested
-                                    ? `${collectorOptionLabel(c)} (suggested)`
-                                    : collectorOptionLabel(c)}
-                                </option>
-                              );
-                            })}
-                          </select>
-                          {suggestion ? (
-                            <div
-                              className="muted"
-                              style={{ fontSize: '0.75rem', marginTop: 6, lineHeight: 1.35, maxWidth: 280 }}
+                            Open route
+                          </button>
+                        </div>
+                      ) : (
+                        <div style={{ minWidth: 280 }}>
+                          <div className="flex gap-2 items-center">
+                            <select
+                              className="filter-select"
+                              style={{ flex: 1, minWidth: 0 }}
+                              value={selectedCollector[row.sales_invoices_id] || ''}
+                              onChange={(e) => setSelectedCollector((prev) => ({
+                                ...prev,
+                                [row.sales_invoices_id]: e.target.value,
+                              }))}
+                              aria-label={`Collector for ${row.invoice_number}`}
                             >
+                              <option value="">Select collector</option>
+                              {collectors.map((c) => {
+                                const id = collectorOptionId(c);
+                                const isSuggested = suggestedId != null && id === suggestedId && !c.unavailable;
+                                return (
+                                  <option key={id} value={id} disabled={Boolean(c.unavailable)}>
+                                    {`${collectorOptionLabel(c)} (${collectorWorkloadLabel(c)}${isSuggested ? ' · suggested' : ''})`}
+                                  </option>
+                                );
+                              })}
+                            </select>
+                            <button
+                              className="button"
+                              type="button"
+                              disabled={assigning || !selectedId}
+                              onClick={() => handleAssign(row.sales_invoices_id)}
+                              style={{ whiteSpace: 'nowrap' }}
+                            >
+                              {assigning
+                                ? 'Assigning…'
+                                : usingSuggestion
+                                  ? 'Assign suggested'
+                                  : 'Assign'}
+                            </button>
+                          </div>
+                          {suggestion && suggestedId != null && collectors.some((c) => collectorOptionId(c) === suggestedId && !c.unavailable) ? (
+                            <div style={{ ...hintStyle, marginTop: 6, lineHeight: 1.35, maxWidth: 360 }}>
                               {usingSuggestion ? 'Suggested: ' : 'SAW suggestion: '}
                               <strong>{suggestion.collector_name}</strong>
                               {suggestion.nearest_stop_km != null
@@ -225,38 +273,16 @@ export function SpotCashPickupsPanel({ showToast, navigate, opsBase }) {
                                 <div style={{ marginTop: 2 }}>{suggestion.reason}</div>
                               ) : null}
                             </div>
+                          ) : suggestion ? (
+                            <div style={{ ...hintStyle, marginTop: 6 }}>
+                              SAW suggestion unavailable today — pick another available collector.
+                            </div>
                           ) : (
-                            <div className="muted" style={{ fontSize: '0.75rem', marginTop: 6 }}>
-                              No SAW proximity hint — pick any active collector.
+                            <div style={{ ...hintStyle, marginTop: 6 }}>
+                              No SAW proximity hint — pick any available collector.
                             </div>
                           )}
                         </div>
-                      )}
-                    </td>
-                    <td style={{ textAlign: 'right' }}>
-                      {assigned ? (
-                        <button
-                          className="button ghost"
-                          type="button"
-                          onClick={() => navigate?.(
-                            `${opsBase}/field-operations/collectors/${row.assigned_collector_id}`
-                          )}
-                        >
-                          Open route
-                        </button>
-                      ) : (
-                        <button
-                          className="button"
-                          type="button"
-                          disabled={assigningId === row.sales_invoices_id}
-                          onClick={() => handleAssign(row.sales_invoices_id)}
-                        >
-                          {assigningId === row.sales_invoices_id
-                            ? 'Assigning…'
-                            : usingSuggestion
-                              ? 'Assign suggested'
-                              : 'Assign today'}
-                        </button>
                       )}
                     </td>
                   </tr>
@@ -266,6 +292,6 @@ export function SpotCashPickupsPanel({ showToast, navigate, opsBase }) {
           </table>
         </div>
       )}
-    </section>
+    </CollapsibleCard>
   );
 }

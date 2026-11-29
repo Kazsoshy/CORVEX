@@ -9,9 +9,9 @@ import { fetchTerritories } from '../../api/territoriesService.js';
 import { getBranchStaff } from '../../api/branchManagerService.js';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
-import { Stats } from '../shared/StatsGrid';
 import { Pagination } from '../shared/Pagination';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
+import { RowActionMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
 import { NavIcon } from '../../navIcons';
 import LeafletMap from '../common/LeafletMap';
@@ -24,8 +24,6 @@ import {
   formatSecondaryContactName,
 } from '../../utils/customerDisplay';
 import { paymentStanding } from '../../utils/customerStanding.js';
-import { openExternalNavigation } from '../../utils/mapsNavigation.js';
-import { downloadPdf } from '../../utils/dataExport.js';
 
 function staffDisplayName(user) {
   return [user?.first_name, user?.last_name].filter(Boolean).join(' ')
@@ -37,27 +35,25 @@ function money(value) {
   return Math.round(Number(value || 0) * 100) / 100;
 }
 
-function areaOrAddress(customer) {
-  const city = String(customer?.address_city || '').trim();
-  const barangay = String(customer?.address_barangay || '').trim();
-  const address = String(customer?.address || '').trim();
-  if (barangay && city) return `${barangay}, ${city}`;
-  if (city) return city;
-  return address || '—';
-}
-
 function hasValidCoords(customer) {
   const lat = Number(customer?.latitude);
   const lng = Number(customer?.longitude);
   return Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0);
 }
 
-function isTerritoryExceptionHold(customer) {
-  if (String(customer?.status || '') !== 'Pending Identity Review') return false;
-  const profile = customer?.registration_profile_json || {};
-  return String(profile.hold_reason || '') === 'territory_exception'
-    || Boolean(profile.territory_outside_review)
-    || Boolean(customer?.territory_override_note);
+function customerCreditLimit(customer) {
+  return money(
+    customer?.creditInfo?.credit_limit
+    ?? customer?.creditLimit
+    ?? customer?.approved_credit_limit
+    ?? 0
+  );
+}
+
+/** Same Cash vs Installment rule as Sales Customers list. */
+function accountEligibilityLabel(customer) {
+  if (customerCreditLimit(customer) > 0) return 'Installment / Credit';
+  return 'Cash / Spot Cash';
 }
 
 function daysOverdueOf(customer) {
@@ -73,17 +69,12 @@ function daysOverdueOf(customer) {
   return Math.max(0, diff);
 }
 
-function handleCustomerNavigate(customer, showToast) {
-  if (!hasValidCoords(customer) && !String(customer?.address || '').trim()) {
-    showToast?.('No location pin or address is set for navigation.', 'error');
-    return;
-  }
-  const ok = openExternalNavigation({
-    latitude: hasValidCoords(customer) ? customer.latitude : undefined,
-    longitude: hasValidCoords(customer) ? customer.longitude : undefined,
-    address: customer.address,
-  });
-  if (!ok) showToast?.('Unable to open navigation.', 'error');
+function isTerritoryExceptionHold(customer) {
+  if (String(customer?.status || '') !== 'Pending Identity Review') return false;
+  const profile = customer?.registration_profile_json || {};
+  return String(profile.hold_reason || '') === 'territory_exception'
+    || Boolean(profile.territory_outside_review)
+    || Boolean(customer?.territory_override_note);
 }
 
 function standingToApiFilter(value) {
@@ -118,7 +109,6 @@ export function BranchCustomersPage({ navigate, opsBase, showToast }) {
   const [agentLabel, setAgentLabel] = useState('');
   const [territories, setTerritories] = useState([]);
   const [customers, setCustomers] = useState([]);
-  const [stats, setStats] = useState(null);
   const [totalRecords, setTotalRecords] = useState(0);
   const [loading, setLoading] = useState(true);
 
@@ -147,7 +137,6 @@ export function BranchCustomersPage({ navigate, opsBase, showToast }) {
       const params = {
         page: pagination.currentPage,
         limit: DEFAULT_PAGE_SIZE,
-        include_stats: 1,
       };
       if (search.trim()) params.search = search.trim();
       if (
@@ -168,7 +157,6 @@ export function BranchCustomersPage({ navigate, opsBase, showToast }) {
       if (res.success) {
         setCustomers(res.data || []);
         setTotalRecords(Number(res.pagination?.total) || 0);
-        setStats(res.meta?.stats || null);
         if (agentFilter) {
           const named = (res.data || []).find((c) => c.assigned_sales_agent_name)?.assigned_sales_agent_name;
           if (named) setAgentLabel(named);
@@ -178,7 +166,6 @@ export function BranchCustomersPage({ navigate, opsBase, showToast }) {
       } else {
         setCustomers([]);
         setTotalRecords(0);
-        setStats(null);
         showToast?.(res.message || 'Failed to load customers.', 'error');
       }
       setLoading(false);
@@ -196,20 +183,12 @@ export function BranchCustomersPage({ navigate, opsBase, showToast }) {
     page: pagination.currentPage,
   });
 
-  if (loading && !customers.length && !stats) {
+  if (loading && !customers.length) {
     return <LoadingState message="Loading branch customers..." />;
   }
 
   return (
     <div className="page">
-      <Stats stats={[
-        { label: 'Total Customers', value: String(stats?.totalCustomers ?? totalRecords) },
-        { label: 'Active Customers', value: String(stats?.activeCustomers ?? '—') },
-        { label: 'Overdue Customers', value: String(stats?.overdueCustomers ?? '—') },
-        { label: 'Customers With Balance', value: String(stats?.hasBalanceCustomers ?? '—') },
-        { label: 'Total Outstanding', value: formatCurrency(stats?.totalOutstanding || 0) },
-      ]} />
-
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
           <div>
@@ -283,32 +262,6 @@ export function BranchCustomersPage({ navigate, opsBase, showToast }) {
               ))}
             </select>
           </div>
-          <div className="list-section-actions suppliers-toolbar-actions">
-            <button
-              className="button secondary whitespace-nowrap"
-              type="button"
-              onClick={() => {
-                const rows = customers.map((c) => ({
-                  customer: formatCustomerFullName(c),
-                  code: formatCustomerDisplayId(c),
-                  phone: c.contact_phone || '',
-                  area: areaOrAddress(c),
-                  outstanding: money(c.outstandingBalance ?? c.outstanding_balance ?? 0),
-                  standing: paymentStanding(c),
-                  days_overdue: daysOverdueOf(c),
-                  status: c.status || '',
-                  sales_agent: c.assigned_sales_agent_name || '',
-                }));
-                if (downloadPdf(rows, { filename: 'branch-customers.pdf', title: 'Branch Customers' })) {
-                  showToast?.('Customer list exported as PDF.', 'success');
-                } else {
-                  showToast?.('Nothing to export.', 'error');
-                }
-              }}
-            >
-              Export PDF
-            </button>
-          </div>
         </div>
 
         {totalRecords ? (
@@ -319,12 +272,12 @@ export function BranchCustomersPage({ navigate, opsBase, showToast }) {
                   <tr>
                     <th>Customer</th>
                     <th>Phone</th>
-                    <th>Area</th>
+                    <th>Eligibility</th>
                     <th>Outstanding</th>
                     <th>Standing</th>
-                    <th>Days Overdue</th>
                     <th>Status</th>
                     <th>Sales Agent</th>
+                    <th>Collector</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
@@ -332,13 +285,12 @@ export function BranchCustomersPage({ navigate, opsBase, showToast }) {
                   {customers.map((customer) => {
                     const standing = paymentStanding(customer);
                     const code = formatCustomerDisplayId(customer);
-                    const canNavigate = hasValidCoords(customer) || Boolean(String(customer.address || '').trim());
-                    const overdueDays = daysOverdueOf(customer);
+                    const detailPath = `${opsBase}/customers/${customer.customer_id}${returnQuery}`;
                     return (
                       <tr
                         key={customer.customer_id}
                         className="clickable-row"
-                        onClick={() => navigate(`${opsBase}/customers/${customer.customer_id}${returnQuery}`)}
+                        onClick={() => navigate(detailPath)}
                       >
                         <td>
                           <strong>{formatCustomerFullName(customer)}</strong>
@@ -350,41 +302,37 @@ export function BranchCustomersPage({ navigate, opsBase, showToast }) {
                           ) : null}
                         </td>
                         <td>{customer.contact_phone || '—'}</td>
-                        <td title={areaOrAddress(customer)}>{areaOrAddress(customer)}</td>
+                        <td>{accountEligibilityLabel(customer)}</td>
                         <td>{formatCurrency(customer.outstandingBalance ?? customer.outstanding_balance ?? 0)}</td>
                         <td><StatusBadge status={standing} /></td>
-                        <td>{standing === 'Overdue' ? overdueDays : '—'}</td>
                         <td><StatusBadge status={customer.status || 'Active'} /></td>
                         <td>{customer.assigned_sales_agent_name || '—'}</td>
+                        <td>{customer.account_manager_name || '—'}</td>
                         <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                          <button
-                            className="icon-action-button"
-                            type="button"
-                            title="Open"
-                            onClick={() => navigate(`${opsBase}/customers/${customer.customer_id}${returnQuery}`)}
-                          >
-                            <NavIcon name="view" />
-                          </button>
-                          {canNavigate ? (
-                            <button
-                              className="icon-action-button"
-                              type="button"
-                              title="Navigate"
-                              onClick={() => handleCustomerNavigate(customer, showToast)}
-                            >
-                              <NavIcon name="map" />
-                            </button>
-                          ) : null}
-                          {hasValidCoords(customer) ? (
-                            <button
-                              className="icon-action-button"
-                              type="button"
-                              title="View on Field Map"
-                              onClick={() => navigate(`${opsBase}/leaflet?customer=${encodeURIComponent(customer.customer_id)}`)}
-                            >
-                              <NavIcon name="map" />
-                            </button>
-                          ) : null}
+                          <RowActionMenu
+                            label={`Actions for ${formatCustomerFullName(customer)}`}
+                            items={[
+                              {
+                                key: 'view',
+                                label: 'View',
+                                onSelect: () => navigate(detailPath),
+                              },
+                              {
+                                key: 'credit-reviews',
+                                label: 'Credit Reviews',
+                                onSelect: () => navigate(
+                                  `${opsBase}/ci-approvals?customerId=${encodeURIComponent(customer.customer_id)}`
+                                ),
+                              },
+                              {
+                                key: 'payment-history',
+                                label: 'Payment History',
+                                onSelect: () => navigate(
+                                  `${opsBase}/credit-history?customerId=${encodeURIComponent(customer.customer_id)}`
+                                ),
+                              },
+                            ]}
+                          />
                         </td>
                       </tr>
                     );
@@ -427,6 +375,8 @@ export function BranchCustomerDetailPage({
     assigned_sales_agent_id: '',
     account_manager_id: '',
   });
+  /** long_term = change Primary Collector; temporary = Dispatch handoff only (no ownership write). */
+  const [coverageIntent, setCoverageIntent] = useState('long_term');
   const [staffConfirm, setStaffConfirm] = useState(null);
   const [staffBusy, setStaffBusy] = useState(false);
   const [reviewNote, setReviewNote] = useState('');
@@ -505,6 +455,10 @@ export function BranchCustomerDetailPage({
 
   const openStaffConfirm = () => {
     if (!customer) return;
+    if (coverageIntent === 'temporary') {
+      showToast?.('Temporary coverage does not change Primary Collector. Use Collector Dispatch for the covering collector.', 'error');
+      return;
+    }
     const nextSa = staffDraft.assigned_sales_agent_id
       ? Number(staffDraft.assigned_sales_agent_id)
       : null;
@@ -524,6 +478,11 @@ export function BranchCustomerDetailPage({
     const saName = nextSa
       ? staffDisplayName(salesAgents.find((u) => Number(u.id) === nextSa))
       : 'Unassigned';
+    const previousCollectorName = currentCollector
+      ? staffDisplayName(collectors.find((u) => Number(u.id) === currentCollector))
+        || customer.account_manager_name
+        || 'Unassigned'
+      : (customer.account_manager_name || 'Unassigned');
     const collectorName = nextCollector
       ? staffDisplayName(collectors.find((u) => Number(u.id) === nextCollector))
       : 'Unassigned';
@@ -532,6 +491,9 @@ export function BranchCustomerDetailPage({
       account_manager_id: nextCollector,
       saName,
       collectorName,
+      previousCollectorName,
+      collectorChanged: nextCollector !== currentCollector,
+      saChanged: nextSa !== currentSa,
     });
   };
 
@@ -638,7 +600,7 @@ export function BranchCustomerDetailPage({
               }]
               : []),
             { label: 'Assigned Sales Agent', value: customer.assigned_sales_agent_name || '—' },
-            { label: 'Account Manager / Collector', value: customer.account_manager_name || '—' },
+            { label: 'Primary Collector', value: customer.account_manager_name || '—' },
           ]}
         />
       </section>
@@ -708,81 +670,171 @@ export function BranchCustomerDetailPage({
             <div>
               <h3>Field staffing</h3>
               <p className="muted" style={{ marginTop: 4 }}>
-                Reassign receiving-branch Sales Agent or Collector after transfers or staff changes.
+                Permanent ownership (Primary Collector) is separate from today&apos;s published route.
+                Changing Primary Collector does not auto-build or rewrite today&apos;s Dispatch stops.
               </p>
             </div>
           </div>
-          <div className="account-detail-grid two-up">
-            <div className="form-group">
-              <label htmlFor="bm-assign-sa">Sales Agent</label>
-              <select
-                id="bm-assign-sa"
-                className="filter-select"
-                value={staffDraft.assigned_sales_agent_id}
-                disabled={staffBusy || Boolean(staffConfirm)}
-                onChange={(e) => setStaffDraft((prev) => ({
+
+          <div className="segmented-control mb-4" role="group" aria-label="Coverage type">
+            <button
+              type="button"
+              className={coverageIntent === 'long_term' ? 'segment active' : 'segment'}
+              disabled={staffBusy || Boolean(staffConfirm)}
+              onClick={() => {
+                setCoverageIntent('long_term');
+                setStaffConfirm(null);
+              }}
+            >
+              Long-term
+            </button>
+            <button
+              type="button"
+              className={coverageIntent === 'temporary' ? 'segment active' : 'segment'}
+              disabled={staffBusy || Boolean(staffConfirm)}
+              onClick={() => {
+                setCoverageIntent('temporary');
+                setStaffConfirm(null);
+                setStaffDraft((prev) => ({
                   ...prev,
-                  assigned_sales_agent_id: e.target.value,
-                }))}
-              >
-                <option value="">Unassigned</option>
-                {salesAgents.map((u) => (
-                  <option key={u.id} value={u.id}>{staffDisplayName(u)}</option>
-                ))}
-              </select>
-            </div>
-            <div className="form-group">
-              <label htmlFor="bm-assign-collector">Collector / Account Manager</label>
-              <select
-                id="bm-assign-collector"
-                className="filter-select"
-                value={staffDraft.account_manager_id}
-                disabled={staffBusy || Boolean(staffConfirm)}
-                onChange={(e) => setStaffDraft((prev) => ({
-                  ...prev,
-                  account_manager_id: e.target.value,
-                }))}
-              >
-                <option value="">Unassigned</option>
-                {collectors.map((u) => (
-                  <option key={u.id} value={u.id}>{staffDisplayName(u)}</option>
-                ))}
-              </select>
-            </div>
+                  account_manager_id: customer.account_manager_id
+                    ? String(customer.account_manager_id)
+                    : '',
+                }));
+              }}
+            >
+              Temporary
+            </button>
           </div>
-          {staffConfirm ? (
-            <div className="panel" style={{ padding: 12, marginTop: 12, border: '1px solid var(--border-color, #ddd)' }}>
-              <strong>Confirm staffing change?</strong>
-              <dl className="account-detail-grid two-up" style={{ margin: '8px 0 0' }}>
-                <div>
-                  <dt className="muted">Sales Agent</dt>
-                  <dd style={{ margin: 0 }}>{staffConfirm.saName}</dd>
-                </div>
-                <div>
-                  <dt className="muted">Collector</dt>
-                  <dd style={{ margin: 0 }}>{staffConfirm.collectorName}</dd>
-                </div>
-              </dl>
-              <div className="modal-actions" style={{ marginTop: 12 }}>
+
+          {coverageIntent === 'temporary' ? (
+            <div className="panel" style={{ padding: 12, border: '1px solid var(--border-color, #ddd)' }}>
+              <strong>Temporary whole-book cover</strong>
+              <p className="muted" style={{ marginTop: 8, marginBottom: 8 }}>
+                Primary Collector for this customer stays
+                {' '}
+                <strong>{customer.account_manager_name || 'Unassigned'}</strong>
+                . Temporary cover is managed per collector book on Collector Dispatch:
+                the collector requests from My Availability, you confirm, assign a covering
+                collector for the date range, then publish that covering collector&apos;s route.
+              </p>
+              <ul className="muted" style={{ margin: '0 0 12px', paddingLeft: 18 }}>
+                <li>Ownership: unchanged (no Primary Collector write on this screen)</li>
+                <li>SAW: covering collector sees the unavailable Primary&apos;s eligible book for covered dates</li>
+                <li>Today&apos;s route: only after BM publishes field visits</li>
+              </ul>
+              <div className="modal-actions" style={{ justifyContent: 'flex-start' }}>
                 <button
-                  className="button ghost"
+                  className="button"
                   type="button"
-                  disabled={staffBusy}
-                  onClick={() => setStaffConfirm(null)}
+                  onClick={() => navigate(`${opsBase}/field-operations/collectors`)}
                 >
-                  Cancel
+                  Open Collector Dispatch
                 </button>
-                <button className="button" type="button" disabled={staffBusy} onClick={saveStaffing}>
-                  {staffBusy ? 'Saving…' : 'Confirm Assignment'}
+                <button
+                  className="button secondary"
+                  type="button"
+                  onClick={() => setCoverageIntent('long_term')}
+                >
+                  Switch to Long-term
                 </button>
               </div>
             </div>
           ) : (
-            <div className="modal-actions" style={{ marginTop: 12, justifyContent: 'flex-start' }}>
-              <button className="button" type="button" onClick={openStaffConfirm}>
-                Review &amp; Save Staffing
-              </button>
-            </div>
+            <>
+              <div className="account-detail-grid two-up">
+                <div className="form-group">
+                  <label htmlFor="bm-assign-sa">Sales Agent</label>
+                  <select
+                    id="bm-assign-sa"
+                    className="filter-select"
+                    value={staffDraft.assigned_sales_agent_id}
+                    disabled={staffBusy || Boolean(staffConfirm)}
+                    onChange={(e) => setStaffDraft((prev) => ({
+                      ...prev,
+                      assigned_sales_agent_id: e.target.value,
+                    }))}
+                  >
+                    <option value="">Unassigned</option>
+                    {salesAgents.map((u) => (
+                      <option key={u.id} value={u.id}>{staffDisplayName(u)}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="form-group">
+                  <label htmlFor="bm-assign-collector">Primary Collector (permanent)</label>
+                  <select
+                    id="bm-assign-collector"
+                    className="filter-select"
+                    value={staffDraft.account_manager_id}
+                    disabled={staffBusy || Boolean(staffConfirm)}
+                    onChange={(e) => setStaffDraft((prev) => ({
+                      ...prev,
+                      account_manager_id: e.target.value,
+                    }))}
+                  >
+                    <option value="">Unassigned</option>
+                    {collectors.map((u) => (
+                      <option key={u.id} value={u.id}>{staffDisplayName(u)}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              {staffConfirm ? (
+                <div className="panel" style={{ padding: 12, marginTop: 12, border: '1px solid var(--border-color, #ddd)' }}>
+                  <strong>Coverage impact preview</strong>
+                  <p className="muted" style={{ margin: '6px 0 0' }}>
+                    Coverage type:
+                    {' '}
+                    <strong>{staffConfirm.collectorChanged ? 'Long-term reassignment' : 'Staffing update'}</strong>
+                    {staffConfirm.collectorChanged
+                      ? ' — this customer moves to a new permanent collection book.'
+                      : ' — Sales Agent only; Primary Collector unchanged.'}
+                  </p>
+                  <dl className="account-detail-grid two-up" style={{ margin: '8px 0 0' }}>
+                    <div>
+                      <dt className="muted">Sales Agent</dt>
+                      <dd style={{ margin: 0 }}>{staffConfirm.saName}</dd>
+                    </div>
+                    <div>
+                      <dt className="muted">Primary Collector</dt>
+                      <dd style={{ margin: 0 }}>
+                        {staffConfirm.collectorChanged
+                          ? `${staffConfirm.previousCollectorName} → ${staffConfirm.collectorName}`
+                          : staffConfirm.collectorName}
+                      </dd>
+                    </div>
+                  </dl>
+                  {staffConfirm.collectorChanged ? (
+                    <ul className="muted" style={{ margin: '10px 0 0', paddingLeft: 18 }}>
+                      <li>Ownership: this customer&apos;s Primary Collector is updated</li>
+                      <li>SAW: leaves the previous collector&apos;s book and enters the new collector&apos;s book</li>
+                      <li>Published routes: unchanged until BM republishes in Collector Dispatch</li>
+                      <li>Collections: still require a published visit for the working collector</li>
+                    </ul>
+                  ) : null}
+                  <div className="modal-actions" style={{ marginTop: 12 }}>
+                    <button
+                      className="button ghost"
+                      type="button"
+                      disabled={staffBusy}
+                      onClick={() => setStaffConfirm(null)}
+                    >
+                      Cancel
+                    </button>
+                    <button className="button" type="button" disabled={staffBusy} onClick={saveStaffing}>
+                      {staffBusy ? 'Saving…' : 'Confirm Assignment'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="modal-actions" style={{ marginTop: 12, justifyContent: 'flex-start' }}>
+                  <button className="button" type="button" onClick={openStaffConfirm}>
+                    Review &amp; Save Staffing
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </section>
       ) : null}

@@ -121,6 +121,8 @@ const MIGRATIONS = [
   { file: '093_customer_payment_due_day.sql', label: '093_customer_payment_due_day.sql' },
   { file: '094_requested_payment_due_day.sql', label: '094_requested_payment_due_day.sql' },
   { file: '095_far_followup_edit_used.sql', label: '095_far_followup_edit_used.sql' },
+  { file: '096_collector_unavailability_coverage.sql', label: '096_collector_unavailability_coverage.sql' },
+  { file: '097_collector_unavailability_reject.sql', label: '097_collector_unavailability_reject.sql' },
 ];
 
 async function ensureMigrationsTable() {

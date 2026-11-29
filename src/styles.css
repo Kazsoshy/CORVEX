@@ -364,7 +364,7 @@ select {
 .brand-subtitle,
 .sidebar-note,
 .muted {
-  color: var(--navy-72);
+  color: var(--text-secondary);
 }
 
 .brand-subtitle {

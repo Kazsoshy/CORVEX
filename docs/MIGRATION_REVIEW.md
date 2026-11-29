@@ -2,32 +2,31 @@
 
 Complete this checklist **before** proposing or committing a new SQL migration or schema change.
 
-## Current change: `095_far_followup_edit_used.sql`
+## Current change: `097_collector_unavailability_reject.sql`
 
 ### 1. Search first
 
-- [x] Searched `edit_reopened_until` / FAR review columns — reopen window exists; no one-shot consume flag yet
-- [x] Extending `field_activity_reports` (same FAR review/edit pattern)
+- [x] Extends existing `collector_unavailability` (096) — no parallel leave/coverage table
+- [x] `Rejected` status distinct from collector self-`Cancelled`; `review_notes` separate from request `reason`
 - [x] Not a parallel identity/balance/payment ledger structure
 
 ### 2. Justify
 
-- [x] After Needs Follow-up or BM reopen, SA may edit once; then hard-lock until BM reopens again (plan 1A/2A)
-- [x] Documented in migration header
-- [x] Unique `095_` prefix
+- [x] BM must reject collector self-requests with a visible reason
+- [x] Unique `097_` prefix
 - [x] Added to `backend/run_migrations.js`
-- [x] Mirrored in `backend/lib/ensureSchema.js`
+- [x] Mirrored in `backend/lib/ensureSchema.js` (`review_notes` column)
 
 ### 3. Safety
 
-- [x] Non-destructive `ADD COLUMN IF NOT EXISTS` + NOT NULL DEFAULT FALSE
-- [x] Backward-compatible (existing rows remain editable under coverage-day until follow-up cycle)
-- [x] No destructive SQL
+- [x] Additive column + status CHECK expansion only
+- [x] Backward-compatible (existing Requested/Confirmed/Cancelled rows unchanged)
+- [x] No destructive SQL (`DROP TABLE` / `TRUNCATE` / mass `DELETE`)
 
 ### 4. Verify
 
 - [x] `npm run check:migrations` (run with implement)
-- [ ] Local migrate smoke
+- [x] Local migrate smoke (`097_collector_unavailability_reject.sql`)
 - [x] No production execution without separate approval
 
 **Agents:** if any box is unchecked, stop and ask the user rather than inventing a parallel schema.

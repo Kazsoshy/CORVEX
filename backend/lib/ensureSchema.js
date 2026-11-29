@@ -887,6 +887,83 @@ export async function ensureSchema(client) {
     console.error('[ensureSchema] operational_alerts indexes:', err.message);
   }
 
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS collector_unavailability (
+      unavailability_id   SERIAL PRIMARY KEY,
+      branch_id           INTEGER NOT NULL REFERENCES branches(id),
+      collector_id        INTEGER NOT NULL REFERENCES users(id),
+      start_date          DATE NOT NULL,
+      end_date            DATE NOT NULL,
+      status              VARCHAR(20) NOT NULL DEFAULT 'Requested',
+      source              VARCHAR(20) NOT NULL DEFAULT 'self',
+      reason              VARCHAR(500),
+      review_notes        VARCHAR(500),
+      created_by          INTEGER REFERENCES users(id),
+      reviewed_by         INTEGER REFERENCES users(id),
+      reviewed_at         TIMESTAMP,
+      created_at          TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at          TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    ALTER TABLE collector_unavailability
+      ADD COLUMN IF NOT EXISTS review_notes VARCHAR(500);
+    CREATE INDEX IF NOT EXISTS idx_collector_unavailability_collector_dates
+      ON collector_unavailability (collector_id, start_date, end_date);
+    CREATE INDEX IF NOT EXISTS idx_collector_unavailability_branch_status
+      ON collector_unavailability (branch_id, status);
+
+    CREATE TABLE IF NOT EXISTS collector_book_coverage (
+      coverage_id             SERIAL PRIMARY KEY,
+      branch_id               INTEGER NOT NULL REFERENCES branches(id),
+      primary_collector_id    INTEGER NOT NULL REFERENCES users(id),
+      covering_collector_id   INTEGER NOT NULL REFERENCES users(id),
+      start_date              DATE NOT NULL,
+      end_date                DATE NOT NULL,
+      status                  VARCHAR(20) NOT NULL DEFAULT 'Active',
+      notes                   VARCHAR(500),
+      unavailability_id       INTEGER REFERENCES collector_unavailability(unavailability_id) ON DELETE SET NULL,
+      created_by              INTEGER REFERENCES users(id),
+      created_at              TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at              TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_collector_book_coverage_primary_dates
+      ON collector_book_coverage (primary_collector_id, start_date, end_date);
+    CREATE INDEX IF NOT EXISTS idx_collector_book_coverage_covering_dates
+      ON collector_book_coverage (covering_collector_id, start_date, end_date);
+    CREATE INDEX IF NOT EXISTS idx_collector_book_coverage_branch_status
+      ON collector_book_coverage (branch_id, status);
+  `);
+
+  try {
+    await client.query(`
+      DO $$
+      DECLARE
+        cname text;
+      BEGIN
+        SELECT con.conname INTO cname
+        FROM pg_constraint con
+        JOIN pg_class rel ON rel.oid = con.conrelid
+        JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+        WHERE nsp.nspname = 'public'
+          AND rel.relname = 'collector_unavailability'
+          AND con.contype = 'c'
+          AND pg_get_constraintdef(con.oid) ILIKE '%status%'
+          AND pg_get_constraintdef(con.oid) NOT ILIKE '%Rejected%';
+        IF cname IS NOT NULL THEN
+          EXECUTE format('ALTER TABLE collector_unavailability DROP CONSTRAINT %I', cname);
+        END IF;
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_constraint WHERE conname = 'collector_unavailability_status_check'
+        ) THEN
+          ALTER TABLE collector_unavailability
+            ADD CONSTRAINT collector_unavailability_status_check
+            CHECK (status IN ('Requested', 'Confirmed', 'Cancelled', 'Rejected'));
+        END IF;
+      END $$;
+    `);
+  } catch (err) {
+    console.error('[ensureSchema] collector_unavailability status check:', err.message);
+  }
+
   try {
     await client.query(`
       -- Populate supplier_id from restocks if products are missing supplier_id

@@ -1485,7 +1485,7 @@ router.post('/', async (req, res) => {
   }
   if (!cashRegistration && customerType === 'Individual') {
     if (civilStatus && !CIVIL_STATUSES.has(civilStatus)) {
-      return res.status(400).json({ success: false, message: 'A valid civil status is required.' });
+    return res.status(400).json({ success: false, message: 'A valid civil status is required.' });
     }
   }
   if (!addressParts.address_province || !addressParts.address_city || !addressParts.address_barangay) {
@@ -1519,7 +1519,7 @@ router.post('/', async (req, res) => {
 
   if (!cashRegistration) {
     const customerFullName = [resolvedFirstName, middle_name, resolvedLastName].filter(Boolean).join(' ');
-    const contactFullName = [contact_person_fname, contact_person_mname, contact_person_lname].filter(Boolean).join(' ');
+  const contactFullName = [contact_person_fname, contact_person_mname, contact_person_lname].filter(Boolean).join(' ');
     const alternateContactProvided = Boolean(
       contact_person_fname || contact_person_mname || contact_person_lname
         || contact_person_phone || contact_person_relationship
@@ -1533,10 +1533,10 @@ router.post('/', async (req, res) => {
     }
     if (alternateContactProvided && customerType === 'Individual'
       && (namesMatchCustomer(customerFullName, contactFullName) || phonesMatch(contact_phone, contact_person_phone))) {
-      return res.status(400).json({
-        success: false,
-        message: 'Primary contact must be someone else to call when the customer is unreachable.',
-      });
+    return res.status(400).json({
+      success: false,
+      message: 'Primary contact must be someone else to call when the customer is unreachable.',
+    });
     }
   }
 
@@ -1549,11 +1549,11 @@ router.post('/', async (req, res) => {
       || String(requestCreditRaw || '').toLowerCase() === 'true'
       || String(req.body?.apply_for_credit || '').toLowerCase() === 'true');
   if (customerType === 'Individual' && wantsCredit) {
-    if (!idType || !GOVERNMENT_ID_TYPES.has(idType)) {
-      return res.status(400).json({ success: false, message: 'A valid government ID type is required.' });
-    }
-    if (!idNumber) {
-      return res.status(400).json({ success: false, message: 'Government ID number is required.' });
+  if (!idType || !GOVERNMENT_ID_TYPES.has(idType)) {
+    return res.status(400).json({ success: false, message: 'A valid government ID type is required.' });
+  }
+  if (!idNumber) {
+    return res.status(400).json({ success: false, message: 'Government ID number is required.' });
     }
   }
 
