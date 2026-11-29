@@ -117,6 +117,10 @@ const MIGRATIONS = [
   { file: '089_customer_status_rejected.sql', label: '089_customer_status_rejected.sql' },
   { file: '090_branch_gcash_spot_cash.sql', label: '090_branch_gcash_spot_cash.sql' },
   { file: '091_collection_payment_proof_image.sql', label: '091_collection_payment_proof_image.sql' },
+  { file: '092_spot_cash_pickup_visit.sql', label: '092_spot_cash_pickup_visit.sql' },
+  { file: '093_customer_payment_due_day.sql', label: '093_customer_payment_due_day.sql' },
+  { file: '094_requested_payment_due_day.sql', label: '094_requested_payment_due_day.sql' },
+  { file: '095_far_followup_edit_used.sql', label: '095_far_followup_edit_used.sql' },
 ];
 
 async function ensureMigrationsTable() {

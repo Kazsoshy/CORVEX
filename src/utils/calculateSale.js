@@ -26,6 +26,46 @@ export function addCalendarMonths(isoDate, months) {
   return `${y}-${m}-${d}`;
 }
 
+/** Normalize BM payment due day (1–28). */
+export function normalizePaymentDueDay(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const day = Math.trunc(Number(value));
+  if (!Number.isFinite(day) || day < 1 || day > 28) return null;
+  return day;
+}
+
+/**
+ * Next calendar date on/after invoiceDate for BM payment_due_day (1–28).
+ * Mirrors backend/lib/paymentDueDay.js.
+ */
+export function nextPaymentDueDate(invoiceDate, paymentDueDay) {
+  if (!invoiceDate || !/^\d{4}-\d{2}-\d{2}$/.test(invoiceDate)) return '';
+  const day = normalizePaymentDueDay(paymentDueDay);
+  if (day == null) return '';
+
+  const [y, m] = invoiceDate.split('-').map(Number);
+  const lastThis = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const clampedThis = Math.min(day, lastThis);
+  const thisMonth = `${y}-${String(m).padStart(2, '0')}-${String(clampedThis).padStart(2, '0')}`;
+  if (thisMonth >= invoiceDate) return thisMonth;
+
+  const nextM = m === 12 ? 1 : m + 1;
+  const nextY = m === 12 ? y + 1 : y;
+  const lastNext = new Date(Date.UTC(nextY, nextM, 0)).getUTCDate();
+  const clampedNext = Math.min(day, lastNext);
+  return `${nextY}-${String(nextM).padStart(2, '0')}-${String(clampedNext).padStart(2, '0')}`;
+}
+
+export function ordinalDueDayLabel(day) {
+  const n = normalizePaymentDueDay(day);
+  if (n == null) return '';
+  const mod100 = n % 100;
+  const suffix = mod100 >= 11 && mod100 <= 13
+    ? 'th'
+    : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th');
+  return `${n}${suffix}`;
+}
+
 /** Last installment absorbs remainder cents (same rule as server policy). */
 export function computeInstallmentPreview(totalAmount, downPayment, termMonths) {
   const total = money(totalAmount);

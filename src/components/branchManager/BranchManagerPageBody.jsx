@@ -38,7 +38,10 @@ import { TerritoriesPage } from '../territories/TerritoriesPage';
 import { OmPoliciesPage } from '../operatingManager/OmPoliciesPage';
 import { InvoiceDetailsPage } from '../sales/InvoiceDetailsPage';
 import { BranchLeafletPage } from './BranchLeafletPage';
-import { FieldActivityReportsPage, FieldActivityReportDetailPage } from './FieldActivityReportsPages.jsx';
+import {
+  FieldActivityReportsPage,
+  FieldActivityReportDetailPage,
+} from './FieldActivityReportsPages.index.js';
 import {
   CollectorsDispatchRoster,
   CollectorDispatchDetailPage,
@@ -355,7 +358,7 @@ function ReportsHubPage({
       : pageType === 'reportDelinquency' ? 'delinquency'
         : pageType === 'reportInvoices' ? 'invoices'
           : pageType === 'reportCollection' ? 'collection'
-            : 'collection';
+        : 'collection';
   const [tab, setTab] = useState(initialTab);
   useEffect(() => {
     setTab(initialTab);
@@ -407,7 +410,7 @@ function ReportsHubPage({
   }];
 
   const reloadCore = async () => {
-    setLoading(true);
+      setLoading(true);
     setLoadErrors({});
     const [
       staffResult,
@@ -429,20 +432,20 @@ function ReportsHubPage({
     const nextErrors = {};
     if (staffResult.success) setStaff(staffResult.data || { collectors: [], salesAgents: [] });
     else nextErrors.staff = true;
-    if (collectionResult.success) setCollectionData(collectionResult.data);
+      if (collectionResult.success) setCollectionData(collectionResult.data);
     else { setCollectionData(null); nextErrors.collection = true; }
-    if (salesResult.success) setSalesData(salesResult.data);
+      if (salesResult.success) setSalesData(salesResult.data);
     else { setSalesData(null); nextErrors.sales = true; }
-    if (inventoryResult.success) setInventoryData(inventoryResult.data);
+      if (inventoryResult.success) setInventoryData(inventoryResult.data);
     else { setInventoryData(null); nextErrors.inventory = true; }
-    if (delinquencyResult.success) setDelinquencyData(delinquencyResult.data);
+      if (delinquencyResult.success) setDelinquencyData(delinquencyResult.data);
     else { setDelinquencyData(null); nextErrors.delinquency = true; }
-    if (complianceResult.success) setComplianceData(complianceResult.data);
+      if (complianceResult.success) setComplianceData(complianceResult.data);
     else { setComplianceData(null); nextErrors.compliance = true; }
-    if (kpiResult.success) setKpi(kpiResult.data);
+      if (kpiResult.success) setKpi(kpiResult.data);
     else { setKpi(null); nextErrors.kpi = true; }
     setLoadErrors(nextErrors);
-    setLoading(false);
+      setLoading(false);
   };
 
   const reloadInvoices = async (page = invoicePage) => {
@@ -578,7 +581,7 @@ function ReportsHubPage({
               {branchName === 'All Branches' ? 'Organization-wide view' : (branchName || 'Branch')}
               {rangeHint ? ` · ${periodHint}: ${rangeHint}` : ` · ${periodHint}`}
             </p>
-          </div>
+      </div>
           <div className="flex flex-wrap gap-2">
             <button className="button ghost" type="button" onClick={() => { reloadCore(); if (tab === 'invoices') reloadInvoices(invoicePage); }}>
               Retry / Refresh
@@ -1246,7 +1249,7 @@ function StaffPerformancePage({
               {showBranchCol ? ' · Organization-wide view (branch shown per staff)' : ''}
             </p>
           </div>
-          <div className="segmented-control">
+            <div className="segmented-control">
             {[
               { key: 'week', label: 'This Week' },
               { key: 'month', label: 'This Month' },
@@ -1261,8 +1264,8 @@ function StaffPerformancePage({
                 {p.label}
               </button>
             ))}
+            </div>
           </div>
-        </div>
       </section>
 
       <div className="segmented-control" style={{ marginBottom: 12 }}>
@@ -1280,7 +1283,7 @@ function StaffPerformancePage({
         >
           Sales Agents ({salesAgents.length})
         </button>
-      </div>
+            </div>
 
       {error && !payload ? (
         <EmptyState title="Could not load performance" description={error} />
@@ -1298,20 +1301,20 @@ function StaffPerformancePage({
             <EmptyState title="No collectors" description="Active collectors for this scope will appear here." />
           ) : (
             <>
-              <div className="corvex-table-wrapper">
-                <table className="corvex-table">
-                  <thead>
-                    <tr>
-                      <th>Rank</th>
+            <div className="corvex-table-wrapper">
+              <table className="corvex-table">
+                <thead>
+                  <tr>
+                    <th>Rank</th>
                       <th>Collector</th>
                       {showBranchCol ? <th>Branch</th> : null}
                       <th>Visit Completion</th>
                       <th>Collected</th>
                       <th>Missed Visits</th>
                       <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
+                  </tr>
+                </thead>
+                <tbody>
                     {paginationCollectors.paginatedData.map((c) => (
                       <tr
                         key={c.id}
@@ -1331,41 +1334,41 @@ function StaffPerformancePage({
                         </td>
                       </tr>
                     ))}
-                  </tbody>
-                </table>
-              </div>
+                </tbody>
+              </table>
+            </div>
               <Pagination {...paginationCollectors} />
             </>
           )}
-        </section>
+      </section>
       ) : null}
 
       {tab === 'sales' ? (
-        <section className="panel content-panel relative overflow-hidden">
-          <div className="list-section-header">
+      <section className="panel content-panel relative overflow-hidden">
+        <div className="list-section-header">
             <h3 style={{ margin: 0 }}>Sales Agent rankings</h3>
             <p className="list-section-subtitle">
               Ranked by confirmed invoice revenue, then visit completion, then new customers created in the period.
             </p>
-          </div>
+        </div>
           {!salesAgents.length ? (
             <EmptyState title="No sales agents" description="Active sales agents for this scope will appear here." />
           ) : (
             <>
               <div className="corvex-table-wrapper">
-                <table className="corvex-table">
-                  <thead>
-                    <tr>
+            <table className="corvex-table">
+              <thead>
+                <tr>
                       <th>Rank</th>
                       <th>Sales Agent</th>
                       {showBranchCol ? <th>Branch</th> : null}
                       <th>Visit Completion</th>
                       <th>Confirmed Revenue</th>
                       <th>New Customers</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
                     {paginationSales.paginatedData.map((a) => (
                       <tr
                         key={a.id}
@@ -1381,19 +1384,19 @@ function StaffPerformancePage({
                         <td className="table-actions" onClick={(e) => e.stopPropagation()}>
                           <button className="button ghost" type="button" onClick={() => openSalesAgent(a.id)}>
                             Open details
-                          </button>
-                        </td>
+                      </button>
+                    </td>
                       </tr>
                     ))}
-                  </tbody>
-                </table>
-              </div>
+              </tbody>
+            </table>
+        </div>
               <Pagination {...paginationSales} />
             </>
-          )}
-        </section>
+        )}
+      </section>
       ) : null}
-    </div>
+          </div>
   );
 }
 
@@ -1572,7 +1575,7 @@ function AlertsPage({
                 {f === 'Route Operations' ? 'Route' : f}
               </button>
             ))}
-          </div>
+        </div>
           <div className="segmented-control">
             {['All', 'Critical', 'Warning', 'Informational'].map((s) => (
               <button
@@ -1631,15 +1634,15 @@ function AlertsPage({
                           </div>
                         ) : null}
                       </td>
-                      <td>{a.category || a.type || '—'}</td>
-                      <td><Severity severity={a.severity} /></td>
-                      <td>{formatDisplayDateTime(a.time || a.date)}</td>
+                    <td>{a.category || a.type || '—'}</td>
+                    <td><Severity severity={a.severity} /></td>
+                    <td>{formatDisplayDateTime(a.time || a.date)}</td>
                       <td>{a.resolved ? '—' : a.ageLabel}</td>
                       <td>{a.assignedToName || 'Unassigned'}</td>
                       <td>
                         <StatusBadge status={a.resolved ? 'Resolved' : (a.escalated ? 'Escalated' : (a.status || 'Open'))} />
                       </td>
-                      <td className="table-actions">
+                    <td className="table-actions">
                         {deep ? (
                           <button
                             className="icon-action-button"
@@ -1677,8 +1680,8 @@ function AlertsPage({
                               <NavIcon name="alert" />
                             </button>
                           ) : null}
-                        </> : <span className="muted">—</span>}
-                      </td>
+                      </> : <span className="muted">—</span>}
+                    </td>
                     </tr>
                   );
                 })}
@@ -1891,7 +1894,7 @@ function AuditLogPage({
   const [viewingLog, setViewingLog] = useState(null);
 
   const load = async () => {
-    setLoading(true);
+      setLoading(true);
     setError('');
     const result = await getBranchAuditLogs({
       limit: 300,
@@ -1905,8 +1908,8 @@ function AuditLogPage({
     else {
       setLogs([]);
       setError(result.message || 'Failed to load branch activity.');
-    }
-    setLoading(false);
+      }
+      setLoading(false);
   };
 
   useEffect(() => {
@@ -1979,7 +1982,7 @@ function AuditLogPage({
             <button className="button ghost" type="button" onClick={load}>Retry / Refresh</button>
             <button className="button secondary" type="button" onClick={() => exportActivity('pdf')}>Export PDF</button>
             <button className="button secondary" type="button" onClick={() => exportActivity('excel')}>Export Excel</button>
-          </div>
+        </div>
         </div>
       </section>
 
@@ -2004,12 +2007,12 @@ function AuditLogPage({
               </button>
             ))}
           </div>
-          <input
+            <input
             className="input"
             style={{ minWidth: 160, flex: '1 1 160px' }}
             placeholder="Search activity, user, reference…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter') load(); }}
           />
           <input
@@ -2023,7 +2026,7 @@ function AuditLogPage({
           <input className="input" type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} title="From date" />
           <input className="input" type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} title="To date" />
           <button className="button ghost" type="button" onClick={resetFilters}>Reset</button>
-        </div>
+          </div>
 
         {error && !filtered.length ? (
           <EmptyState title="Branch activity unavailable" description={error} />
@@ -2059,7 +2062,7 @@ function AuditLogPage({
                           {String(l.description || l.status_details || '—').slice(0, 140)}
                         </span>
                       </td>
-                      <td className="table-actions">
+                    <td className="table-actions">
                         <button
                           className="icon-action-button"
                           type="button"
@@ -2079,7 +2082,7 @@ function AuditLogPage({
                             Open
                           </button>
                         ) : null}
-                      </td>
+                    </td>
                     </tr>
                   );
                 })}
@@ -2115,7 +2118,7 @@ function AuditLogPage({
             </div>
             <div style={{ marginTop: 16 }}>
               <DetailRowsTable rows={branchActivityDetailRows(viewingLog)} />
-            </div>
+                </div>
             {referenceDeepLink(viewingLog, opsBase) ? (
               <div className="flex justify-end" style={{ marginTop: 12 }}>
                 <button
@@ -2129,10 +2132,10 @@ function AuditLogPage({
                 >
                   Open related record
                 </button>
-              </div>
+                </div>
             ) : null}
-          </div>
-        </div>
+                </div>
+            </div>
       ) : null}
     </div>;
 }

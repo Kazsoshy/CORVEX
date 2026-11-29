@@ -20,10 +20,14 @@ export function PaymentSection({
   paymentMethods,
   invoicesDate,
   firstDueDate,
+  paymentDueDay = null,
+  paymentDueDayLabel = '',
   pricing,
   errors = {},
   creditLimitExceeded,
   overBy,
+  installmentAllowed = true,
+  installmentBlockedReason = null,
   branchPaymentSettings,
   branchPaymentLoading,
   gcashReference,
@@ -36,6 +40,9 @@ export function PaymentSection({
   onOpenSchedule,
   onOpenSettlement,
   onRequestCreditReview,
+  installmentHelpLabel = 'Apply for Credit',
+  locked = false,
+  lockReason = '',
 }) {
   const isGCash = payType === 'full' && methodIsGCash(paymentMethods, paymentMethodId);
   const isCashPickup = payType === 'full' && methodIsCash(paymentMethods, paymentMethodId);
@@ -46,7 +53,9 @@ export function PaymentSection({
         <div>
           <h3 id="log-sale-step-payment">Payment</h3>
           <p className="muted" style={{ margin: 0 }}>
-            {payType === 'full' ? 'Spot Cash settles today — Cash pickup or GCash.' : 'Installment terms and first due date.'}
+            {payType === 'full'
+              ? 'Spot Cash settles today — Cash pickup or GCash.'
+              : 'Installment terms with BM-locked monthly due day.'}
           </p>
         </div>
       </div>
@@ -57,6 +66,7 @@ export function PaymentSection({
           <button
             type="button"
             className={payType === 'full' ? 'segment active' : 'segment'}
+            disabled={locked}
             onClick={() => onPayTypeChange('full')}
           >
             Spot Cash
@@ -64,32 +74,69 @@ export function PaymentSection({
           <button
             type="button"
             className={payType === 'installment' ? 'segment active' : 'segment'}
+            title={installmentAllowed
+              ? 'Installment (Monthly)'
+              : (installmentBlockedReason || 'This customer is Spot Cash only until a credit limit is approved.')}
+            aria-disabled={!installmentAllowed}
+            disabled={locked}
             onClick={() => onPayTypeChange('installment')}
           >
             Installment (Monthly)
           </button>
         </div>
+        {!installmentAllowed ? (
+          <div style={{ marginTop: 8 }}>
+            <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }}>
+              {installmentBlockedReason
+                || 'Eligibility is Spot Cash only. Installment unlocks after Branch Manager approves a credit limit.'}
+            </p>
+            {onRequestCreditReview ? (
+              <button
+                className="button secondary"
+                type="button"
+                style={{ marginTop: 8 }}
+                onClick={onRequestCreditReview}
+              >
+                {installmentHelpLabel}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
         {errors.payType ? <p className="form-error">{errors.payType}</p> : null}
+        {locked && lockReason ? (
+          <p className="muted" style={{ marginTop: 8 }}>{lockReason}</p>
+        ) : null}
       </div>
 
       <div className="log-sale-payment-fields">
-        <div className="form-group">
-          <label htmlFor="log-sale-payment">Payment method *</label>
-          <select
-            id="log-sale-payment"
-            className="filter-select"
-            value={paymentMethodId}
-            onChange={(e) => onPaymentMethodChange(e.target.value)}
-          >
-            <option value="">Select payment method</option>
-            {paymentMethods.map((method) => (
-              <option key={method.payment_method_id} value={method.payment_method_id}>
-                {method.method_name}
-              </option>
-            ))}
-          </select>
-          {errors.paymentMethodId ? <p className="form-error">{errors.paymentMethodId}</p> : null}
-        </div>
+        {payType === 'full' ? (
+          <div className="form-group">
+            <label htmlFor="log-sale-payment">Payment method *</label>
+            <select
+              id="log-sale-payment"
+              className="filter-select"
+              value={paymentMethodId}
+              disabled={locked}
+              onChange={(e) => onPaymentMethodChange(e.target.value)}
+            >
+              <option value="">Select payment method</option>
+              {paymentMethods.map((method) => (
+                <option key={method.payment_method_id} value={method.payment_method_id}>
+                  {method.method_name}
+                </option>
+              ))}
+            </select>
+            <p className="muted" style={{ fontSize: '0.78rem', marginTop: 4 }}>
+              Cash = same-day collector pickup. GCash = settle now with reference and proof.
+            </p>
+            {errors.paymentMethodId ? <p className="form-error">{errors.paymentMethodId}</p> : null}
+          </div>
+        ) : (
+          <div className="form-group">
+            <span className="muted">Payment method</span>
+            <strong style={{ display: 'block', marginTop: 6 }}>Chosen at collection</strong> 
+          </div>
+        )}
 
         <div className="form-group">
           <span className="muted">Invoice date</span>
@@ -98,15 +145,10 @@ export function PaymentSection({
 
         {payType === 'installment' ? (
           <div className="form-group">
-            <label htmlFor="log-sale-first-due">First due date *</label>
-            <input
-              id="log-sale-first-due"
-              className="filter-input"
-              type="date"
-              min={invoicesDate}
-              value={firstDueDate}
-              onChange={(e) => onFirstDueDateChange(e.target.value)}
-            />
+            <span className="muted">First due date</span>
+            <strong style={{ display: 'block', marginTop: 6 }}>
+              {firstDueDate ? formatDisplayDate(firstDueDate) : '—'}
+            </strong>
             {errors.firstDueDate ? <p className="form-error">{errors.firstDueDate}</p> : null}
             {errors.termMonths ? <p className="form-error">{errors.termMonths}</p> : null}
           </div>
@@ -123,6 +165,7 @@ export function PaymentSection({
               amountDue={pricing?.finalObligation}
               reference={gcashReference}
               paymentProof={gcashPaymentProof}
+              disabled={locked}
               error={errors.gcashReference}
               proofError={errors.gcashPaymentProof}
               onReferenceChange={onGcashReferenceChange}
@@ -133,8 +176,8 @@ export function PaymentSection({
             <div className="log-sale-cash-pickup-note">
               <strong>Same-day collector pickup</strong>
               <p className="muted" style={{ margin: '4px 0 0' }}>
-                After submit, Branch Manager assigns a collector to collect the full cash price today.
-                The invoice stays under Branch Head review as a sale document.
+                After submit, Branch Manager must acknowledge the invoice first, then assign a collector
+                on Collector Dispatch to collect the full cash price today.
               </p>
             </div>
           ) : null}

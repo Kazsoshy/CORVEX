@@ -183,21 +183,36 @@ export async function recordSpotCashGcashPayment(client, user, {
   };
 }
 
-/** Mark awaiting Spot Cash Cash invoices as collected after a successful collection. */
-export async function markSpotCashCollectedForCustomer(client, customerId, paymentDate = null) {
+/**
+ * Mark Spot Cash Cash invoices collected only for explicit pickup visits completed
+ * in this payment — never blanket-update every awaiting invoice for the customer.
+ */
+export async function markSpotCashCollectedForVisits(client, visitIds, paymentDate = null) {
+  const ids = [...new Set((visitIds || []).map(Number).filter((n) => Number.isFinite(n) && n > 0))];
+  if (!ids.length) return 0;
   const date = paymentDate || manilaNow().date;
-  await client.query(
+  const result = await client.query(
     `UPDATE sales_invoices
      SET spot_cash_settlement = 'collected',
          notes = CASE
-           WHEN notes IS NULL OR BTRIM(notes) = '' THEN $3
-           ELSE notes || E'\\n' || $3
+           WHEN notes IS NULL OR BTRIM(notes) = '' THEN $2
+           ELSE notes || E'\\n' || $2
          END,
          updated_at = CURRENT_TIMESTAMP
-     WHERE customer_id = $1
+     WHERE spot_cash_pickup_visit_id = ANY($1::int[])
        AND spot_cash_settlement = 'awaiting_pickup'
-       AND status IN ('Pending Review', 'Confirmed')
-       AND COALESCE(due_date, invoices_date) <= $2::date`,
-    [customerId, date, `Spot Cash Cash collected on ${date}.`]
+       AND status = 'Confirmed'
+     RETURNING sales_invoices_id`,
+    [ids, `Spot Cash Cash collected on ${date}.`]
   );
+  return result.rowCount || 0;
+}
+
+/** @deprecated Prefer markSpotCashCollectedForVisits — kept for call-site compatibility. */
+export async function markSpotCashCollectedForCustomer(client, customerId, paymentDate = null, visitIds = null) {
+  if (Array.isArray(visitIds)) {
+    return markSpotCashCollectedForVisits(client, visitIds, paymentDate);
+  }
+  // Without visit ids, do not mark any Spot Cash invoices (avoids collapsing multiple sales).
+  return 0;
 }

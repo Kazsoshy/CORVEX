@@ -22,7 +22,7 @@ const WARNING_TERMS = [
   'submitted', 'awaiting', 'scheduled', 'rescheduled', 'partial', 'unread',
   'due', 'open', 'needs alignment', 'misaligned', 'investigating', 'archived', 'assigned',
   'incomplete', 'not started', 'needs attention', 'needs bm', 'needs decision', 'needs more info',
-  'revision requested',
+  'needs follow-up', 'follow-up', 'revision requested',
 ];
 
 const SUCCESS_TERMS = [
@@ -30,6 +30,7 @@ const SUCCESS_TERMS = [
   'sufficient', 'paid', 'delivered', 'resolved', 'synced', 'read', 'online',
   'posted', 'confirmed', 'accepted', 'clear', 'verified', 'current', 'healthy',
   'received', 'aligned', 'created', 'restored', 'unlocked', 'allowed', 'done',
+  'reviewed', 'acknowledged',
 ];
 
 const INFO_TERMS = ['shipped', 'informational', 'info', 'updated', 'exported', 'imported', 'password'];

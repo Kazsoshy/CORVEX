@@ -110,6 +110,14 @@ export function inferNotificationEntity(row) {
   if (cat.includes('receipt') || cat.includes('collection') || cat.includes('payment')) return 'collection';
   if (cat.includes('purchase')) return 'purchase_request';
   if (cat.includes('schedule') || cat.includes('route') || cat.includes('assignment')) return 'schedule';
+  if (
+    cat.includes('field report')
+    || title.includes('field report')
+    || title.includes('field activity report')
+    || /\bFAR\s*#?\d+\b/i.test(message)
+  ) {
+    return 'field_report';
+  }
   if (cat.includes('stock') || cat.includes('inventory') || title.includes('inventory') || title.includes('low-stock') || title.includes('reorder')) {
     return 'stock';
   }
@@ -162,6 +170,10 @@ export function extractNotificationRecordId(row, entity = null) {
   if (kind === 'collection' || kind === 'receipt') {
     const receipt = message.match(/\breceipt\s+([A-Z0-9][A-Z0-9\-_/]*)/i);
     if (receipt) return receipt[1];
+  }
+  if (kind === 'field_report') {
+    const labeled = message.match(/\b(?:FAR|Field Activity Report|report)\s*#(\d+)\b/i);
+    if (labeled) return labeled[1];
   }
   return null;
 }
@@ -323,6 +335,26 @@ export function resolveNotificationNavigation(row, {
       else if (isOm) path = '/operating-manager/operations/field-operations';
       break;
 
+    case 'field_report':
+      if (isSales) {
+        path = id && isNumericId(id)
+          ? withQuery(`/sales/field-reports/${id}`, { highlight: id })
+          : '/sales/field-reports';
+      } else if (isCollector) {
+        path = id && isNumericId(id)
+          ? withQuery(`/collector/field-reports/${id}`, { highlight: id })
+          : '/collector/field-reports';
+      } else if (isBm) {
+        path = id && isNumericId(id)
+          ? withQuery(`${opsBase}/field-activity-reports/${id}`, { highlight: id })
+          : `${opsBase}/field-activity-reports`;
+      } else if (isOm) {
+        path = id && isNumericId(id)
+          ? withQuery(`/operating-manager/operations/field-activity-reports/${id}`, { highlight: id })
+          : '/operating-manager/operations/field-activity-reports';
+      }
+      break;
+
     case 'purchase_request':
       if (isCustomer) path = '/customer/purchase-requests';
       else if (isSales) path = '/sales/purchase-requests';
@@ -354,6 +386,11 @@ export function resolveNotificationNavigation(row, {
       if (isCollector) path = '/collector/route';
       else if (isSales) path = '/sales/schedule';
       else if (isBm) path = `${opsBase}/field-operations`;
+    } else if (cat.includes('field report') || cat.includes('field activity')) {
+      if (isSales) path = '/sales/field-reports';
+      else if (isCollector) path = '/collector/field-reports';
+      else if (isOm) path = '/operating-manager/operations/field-activity-reports';
+      else if (isBm) path = `${opsBase}/field-activity-reports`;
     } else if (cat.includes('security') && isAdmin) {
       path = '/super-admin/security';
     } else if (cat.includes('user') && isAdmin) {

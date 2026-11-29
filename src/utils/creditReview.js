@@ -1,3 +1,5 @@
+import { ordinalDueDayLabel } from './calculateSale.js';
+
 export const CREDIT_REVIEW_REASONS = [
   'First installment',
   'Need higher limit',
@@ -5,12 +7,27 @@ export const CREDIT_REVIEW_REASONS = [
   'Other',
 ];
 
+/** @deprecated Prefer SALES_CI_OPEN_FILTERS / SALES_CI_HISTORY_FILTERS */
 export const CREDIT_REVIEW_FILTERS = [
   'All',
   'Needs BM',
   'Needs More Info',
   'Approved',
   'Rejected',
+];
+
+/** Sales Credit Reviews — Open tab filters. */
+export const SALES_CI_OPEN_FILTERS = [
+  { value: 'Open', label: 'All open' },
+  { value: 'Needs BM', label: 'Needs BM' },
+  { value: 'Needs More Info', label: 'Needs More Info' },
+];
+
+/** Sales Credit Reviews — History tab filters. */
+export const SALES_CI_HISTORY_FILTERS = [
+  { value: 'Completed', label: 'All completed' },
+  { value: 'Approved', label: 'Approved' },
+  { value: 'Rejected', label: 'Rejected' },
 ];
 
 /** BM CI desk — Applications tab filters (open work). */
@@ -105,6 +122,12 @@ export function missingInfoLabel(kind) {
   }
 }
 
+/** Display BM/Sales payment due day as "Every 12th of the month". */
+export function formatEveryNthOfMonth(day, emptyKind = 'not_provided') {
+  const label = ordinalDueDayLabel(day);
+  return label ? `Every ${label} of the month` : missingInfoLabel(emptyKind);
+}
+
 /**
  * Prefer live credit_info.credit_limit (including genuine 0) when present;
  * otherwise snapshot limit; otherwise null (Not on file — not ₱0.00).
@@ -185,6 +208,21 @@ export function mapCreditReviewRow(row) {
   const snapshotCreditLimit = snapshotLimit != null && snapshotLimit !== '' && !Number.isNaN(Number(snapshotLimit))
     ? Number(snapshotLimit)
     : null;
+  const approvedDueRaw = row.approved_payment_due_day ?? row.approvedPaymentDueDay ?? null;
+  const requestedDueRaw = row.requested_payment_due_day ?? row.requestedPaymentDueDay ?? null;
+  const liveDueRaw = row.live_payment_due_day
+    ?? row.livePaymentDueDay
+    ?? row.live?.financial?.payment_due_day
+    ?? null;
+  const approvedPaymentDueDay = approvedDueRaw != null && approvedDueRaw !== '' && !Number.isNaN(Number(approvedDueRaw))
+    ? Number(approvedDueRaw)
+    : null;
+  const requestedPaymentDueDay = requestedDueRaw != null && requestedDueRaw !== '' && !Number.isNaN(Number(requestedDueRaw))
+    ? Number(requestedDueRaw)
+    : null;
+  const livePaymentDueDay = liveDueRaw != null && liveDueRaw !== '' && !Number.isNaN(Number(liveDueRaw))
+    ? Number(liveDueRaw)
+    : null;
 
   return {
     id: String(row.ci_id ?? row.ciId ?? row.id),
@@ -204,6 +242,9 @@ export function mapCreditReviewRow(row) {
     requestRemarks: row.request_remarks || row.form_remarks || row.formRemarks || row.requestRemarks || null,
     requestedLimit: requested != null ? Number(requested) : null,
     approvedLimit: approved != null ? Number(approved) : null,
+    approvedPaymentDueDay,
+    requestedPaymentDueDay,
+    livePaymentDueDay,
     liveCreditLimit,
     snapshotCreditLimit,
     currentLimit: resolveCurrentCreditLimit({

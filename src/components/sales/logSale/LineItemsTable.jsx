@@ -11,6 +11,8 @@ export function LineItemsTable({
   onQuantityChange,
   onRequestRemove,
   invoiceTotal,
+  addDisabled = false,
+  addDisabledReason = '',
 }) {
   const hasLines = lineItems.some((l) => l.productId);
 
@@ -22,10 +24,19 @@ export function LineItemsTable({
           <h3 id="log-sale-step-items">Products</h3>
           <p className="muted" style={{ margin: 0 }}>Add line items before choosing payment.</p>
         </div>
-        <button className="button secondary" type="button" onClick={onAddClick}>
+        <button
+          className="button secondary"
+          type="button"
+          disabled={addDisabled}
+          title={addDisabled ? addDisabledReason : undefined}
+          onClick={onAddClick}
+        >
           Add Product
         </button>
       </div>
+      {addDisabled && addDisabledReason ? (
+        <p className="muted" style={{ marginTop: 6, marginBottom: 0 }}>{addDisabledReason}</p>
+      ) : null}
 
       {error ? <p className="form-error">{error}</p> : null}
 

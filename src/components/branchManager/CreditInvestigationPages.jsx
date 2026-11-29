@@ -5,12 +5,14 @@ import {
   fetchCreditInvestigationById,
   patchCreditInvestigation,
 } from '../../api/approvalsService.js';
+import { fetchCustomerById, fetchSalesCreditInvestigationById } from '../../api/salesService.js';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { Pagination } from '../shared/Pagination';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
 import { InfoHint } from '../shared/InfoHint';
 import { ConfirmModal } from '../shared/ConfirmModal';
+import { CreditReviewRequestModal } from '../shared/CreditReviewRequestModal';
 import { StatusBadge } from '../StatusBadge';
 import { useServerPagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePagination';
 import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters.js';
@@ -19,6 +21,7 @@ import {
   BM_CI_APPLICATION_FILTERS,
   BM_CI_HISTORY_FILTERS,
   formatCreditAmount,
+  formatEveryNthOfMonth,
   isFirstInstallmentApplication,
   mapCreditReviewRow,
   missingInfoLabel,
@@ -222,35 +225,35 @@ export function CreditInvestigationQueuePage({ navigate, opsBase, showToast }) {
         </div>
       </section>
 
-      <section className="panel content-panel">
-        <div className="list-section-controls" style={{ flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+          <section className="panel content-panel">
+            <div className="list-section-controls" style={{ flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
           <div className="ci-search-field">
             <span className="ci-search-field__icon" aria-hidden="true">⌕</span>
-            <input
-              className="filter-input search"
-              type="search"
-              placeholder="Search customer, code, or CI ID"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              <input
+                className="filter-input search"
+                type="search"
+                placeholder="Search customer, code, or CI ID"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
               aria-label="Search credit investigations"
-            />
+              />
           </div>
-          <select className="filter-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <select className="filter-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
             {statusOptions.map((f) => (
               <option key={f.value} value={f.value}>{f.label}</option>
-            ))}
-          </select>
-          <select className="filter-select" value={riskFilter} onChange={(e) => setRiskFilter(e.target.value)}>
-            {['All', 'High', 'Medium', 'Low'].map((s) => (
+                ))}
+              </select>
+              <select className="filter-select" value={riskFilter} onChange={(e) => setRiskFilter(e.target.value)}>
+                {['All', 'High', 'Medium', 'Low'].map((s) => (
               <option key={s} value={s}>{s === 'All' ? 'All Risk Levels' : `${s} Risk`}</option>
-            ))}
-          </select>
-          <select className="filter-select" value={sort} onChange={(e) => setSort(e.target.value)}>
+                ))}
+              </select>
+              <select className="filter-select" value={sort} onChange={(e) => setSort(e.target.value)}>
             <option value="oldest">Oldest First</option>
-            <option value="newest">Newest Submitted</option>
-            <option value="risk">Highest Risk First</option>
-            <option value="updated">Recently Updated</option>
-          </select>
+                <option value="newest">Newest Submitted</option>
+                <option value="risk">Highest Risk First</option>
+                <option value="updated">Recently Updated</option>
+              </select>
           {customerIdFilter ? (
             <button
               className="button ghost"
@@ -263,21 +266,23 @@ export function CreditInvestigationQueuePage({ navigate, opsBase, showToast }) {
               Clear customer filter
             </button>
           ) : null}
-        </div>
+            </div>
 
-        {loading && !items.length ? (
+            {loading && !items.length ? (
           <LoadingState message={isHistory ? 'Loading investigation history…' : 'Loading applications…'} />
-        ) : items.length ? (
-          <>
-            <div className="corvex-table-wrapper">
+            ) : items.length ? (
+              <>
+                <div className="corvex-table-wrapper">
               <table className="corvex-table ci-queue-table">
-                <thead>
+                    <thead>
                   {isHistory ? (
-                    <tr>
+                      <tr>
                       <th>Customer / CI</th>
-                      <th>Reason</th>
-                      <th>Requested</th>
+                        <th>Reason</th>
+                      <th>Preferred due day</th>
+                        <th>Requested</th>
                       <th>Approved Limit</th>
+                      <th>Approved due day</th>
                       <th>Final Decision</th>
                       <th>Remarks</th>
                       <th>BM</th>
@@ -288,37 +293,40 @@ export function CreditInvestigationQueuePage({ navigate, opsBase, showToast }) {
                     <tr>
                       <th>Customer / CI</th>
                       <th>Reason</th>
+                      <th>Preferred due day</th>
                       <th>Requested</th>
                       <th>Current Limit</th>
-                      <th>Outstanding</th>
+                        <th>Outstanding</th>
                       <th>Risk</th>
-                      <th>Submitted</th>
+                        <th>Submitted</th>
                       <th>Status</th>
                       <th>Review</th>
-                    </tr>
+                      </tr>
                   )}
-                </thead>
-                <tbody>
-                  {items.map((row) => {
+                    </thead>
+                    <tbody>
+                      {items.map((row) => {
                     const aging = agingDaysManila(row.submissionDate);
-                    return (
-                      <tr
-                        key={row.ciId}
+                        return (
+                          <tr
+                            key={row.ciId}
                         className="clickable-row ci-queue-row"
-                        onClick={() => navigate(`${opsBase}/ci-approvals/${row.ciId}`)}
-                      >
-                        <td>
-                          <strong>{row.customerName}</strong>
+                            onClick={() => navigate(`${opsBase}/ci-approvals/${row.ciId}`)}
+                          >
+                            <td>
+                              <strong>{row.customerName}</strong>
                           <div className="muted ci-id-cell" style={{ fontSize: '0.78rem' }}>
                             CI #{row.ciId}
                             {row.customerCode ? ` · ${row.customerCode}` : ''}
                           </div>
-                        </td>
+                            </td>
                         <td>{row.reason || missingInfoLabel('not_provided')}</td>
+                        <td>{formatEveryNthOfMonth(row.requestedPaymentDueDay)}</td>
                         <td>{formatCreditAmount(row.requestedLimit, { emptyLabel: missingInfoLabel('not_provided') })}</td>
                         {isHistory ? (
                           <>
                             <td>{formatCreditAmount(row.approvedLimit)}</td>
+                            <td>{formatEveryNthOfMonth(row.approvedPaymentDueDay, 'not_on_file')}</td>
                             <td><StatusBadge status={row.displayStatus} /></td>
                             <td style={{ maxWidth: 220 }}>
                               {truncateText(row.decisionRemarks || row.rejectionReason, 72)}
@@ -367,25 +375,25 @@ export function CreditInvestigationQueuePage({ navigate, opsBase, showToast }) {
                             </td>
                           </>
                         )}
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            <Pagination {...pagination} />
-          </>
-        ) : (
-          <EmptyState
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <Pagination {...pagination} />
+              </>
+            ) : (
+              <EmptyState
             title={isHistory ? 'No completed investigations' : 'No applications in this filter'}
             description={
               isHistory
                 ? 'Approved and rejected credit investigations will appear here.'
                 : 'Formal credit applications from Sales appear here after submission.'
             }
-          />
-        )}
-      </section>
+              />
+            )}
+          </section>
     </div>
   );
 }
@@ -422,6 +430,8 @@ function DecisionPanel({
   allowRevision,
   approvedLimit,
   setApprovedLimit,
+  paymentDueDay,
+  setPaymentDueDay,
   remarks,
   setRemarks,
   deciding,
@@ -472,6 +482,10 @@ function DecisionPanel({
           rows={[
             { label: 'Status', value: <StatusBadge status={review.status} /> },
             { label: 'Approved Limit', value: formatCreditAmount(review.approvedLimit) },
+            {
+              label: 'Payment Due Day',
+              value: formatEveryNthOfMonth(review.approvedPaymentDueDay, 'not_on_file'),
+            },
             { label: 'Decided By', value: textOrMissing(review.approvedBy, 'not_on_file') },
             { label: 'Decided At', value: review.decidedAt ? formatDisplayDateTime(review.decidedAt) : missingInfoLabel('not_on_file') },
             { label: 'Remarks', value: textOrMissing(review.decisionRemarks || review.rejectionReason, 'not_provided') },
@@ -489,8 +503,8 @@ function DecisionPanel({
         <h3>Decision</h3>
         <p className="muted" style={{ margin: '4px 0 0' }}>
           {allowRevision
-            ? 'Enter the authorized limit yourself. Suggested and requested amounts are guidance only.'
-            : 'Limit increase — approve or reject. Request Revision is only available on first-installment applications.'}
+            ? 'Enter the authorized limit and monthly payment due day. Suggested and requested amounts are guidance only.'
+            : 'Limit increase — set limit and payment due day, then approve or reject. Request Revision is only for first-installment applications.'}
         </p>
       </div>
       <div className="form-group">
@@ -512,6 +526,41 @@ function DecisionPanel({
         </p>
       </div>
       <div className="form-group">
+        <label htmlFor="ci-payment-due-day">Payment due day (1–28)</label>
+        <select
+          id="ci-payment-due-day"
+          className="filter-select"
+          value={paymentDueDay || ''}
+          onChange={(e) => setPaymentDueDay(e.target.value)}
+          onFocus={() => setDecisionHint?.('Approved')}
+        >
+          <option value="">Select day of month</option>
+          {Array.from({ length: 28 }, (_, i) => i + 1).map((day) => (
+            <option key={day} value={day}>
+              {day}
+              {Number(review.requestedPaymentDueDay) === day ? ' (customer preferred)' : ''}
+              {Number(review.livePaymentDueDay) === day && Number(review.requestedPaymentDueDay) !== day
+                ? ' (on file)'
+                : ''}
+            </option>
+              ))}
+            </select>
+        <p className="muted" style={{ fontSize: '0.78rem', marginTop: 4 }}>
+          Customer preferred:{' '}
+          {review.requestedPaymentDueDay != null
+            ? formatEveryNthOfMonth(review.requestedPaymentDueDay).toLowerCase()
+            : 'not provided — Sales sets this on apply'}
+          {' · '}
+          On file:{' '}
+          {review.livePaymentDueDay != null
+            ? formatEveryNthOfMonth(review.livePaymentDueDay).toLowerCase()
+            : 'none'}
+        </p>
+        <p className="muted" style={{ fontSize: '0.78rem', marginTop: 2 }}>
+          Installment schedules lock to this day each month (one collection day per customer).
+        </p>
+          </div>
+      <div className="form-group">
         <label htmlFor="ci-remarks">{remarksCopy.label}</label>
         <textarea
           id="ci-remarks"
@@ -528,14 +577,14 @@ function DecisionPanel({
         />
       </div>
       <div className="ci-decision-actions" style={{ marginTop: 12 }}>
-        <button
+                            <button
           className="button ci-decision-btn"
-          type="button"
+                              type="button"
           disabled={deciding}
           onClick={() => { setDecisionHint?.('Approved'); decide('Approved'); }}
-        >
+                            >
           Approve Application
-        </button>
+                            </button>
         {allowRevision ? (
           <button
             className="button secondary ci-decision-btn"
@@ -544,8 +593,8 @@ function DecisionPanel({
             onClick={() => { setDecisionHint?.('Revision Requested'); decide('Revision Requested'); }}
           >
             Request Revision
-          </button>
-        ) : null}
+                                  </button>
+                                ) : null}
         <button
           className="button ghost ci-decision-btn"
           type="button"
@@ -553,9 +602,9 @@ function DecisionPanel({
           onClick={() => { setDecisionHint?.('Rejected'); decide('Rejected'); }}
         >
           Reject Application
-        </button>
-      </div>
-    </section>
+                                </button>
+                          </div>
+        </section>
   );
 }
 
@@ -573,18 +622,41 @@ export function CreditInvestigationDetailPage({
   navigate,
   opsBase,
   showToast,
+  variant = 'bm',
+  listPath = null,
+  fetchById = null,
+  customerPath = null,
+  paymentHistoryPath = null,
+  autoOpenRevise = false,
 }) {
+  const isSalesView = variant === 'sales';
+  const resolvedListPath = listPath
+    || (isSalesView ? '/sales/credit-investigations' : `${opsBase}/ci-approvals`);
+  const resolveCustomerPath = customerPath
+    || ((id) => (isSalesView
+      ? `/sales/customer-detail/${id}?from=customers`
+      : `${opsBase}/customers/${id}`));
+  const resolvePaymentHistoryPath = paymentHistoryPath
+    || ((id) => `${opsBase}/credit-history?customerId=${id}`);
+  const loadInvestigation = fetchById
+    || (isSalesView ? fetchSalesCreditInvestigationById : fetchCreditInvestigationById);
+
   const [review, setReview] = useState(null);
   const [loading, setLoading] = useState(true);
   const [deciding, setDeciding] = useState(false);
   const [approvedLimit, setApprovedLimit] = useState('');
+  const [paymentDueDay, setPaymentDueDay] = useState('');
   const [remarks, setRemarks] = useState('');
   const [decisionHint, setDecisionHint] = useState(null);
   const [activeTab, setActiveTab] = useState('overview');
   const [pendingDecision, setPendingDecision] = useState(null);
+  const [requestOpen, setRequestOpen] = useState(false);
+  const [modalCustomer, setModalCustomer] = useState(null);
+  const [openingRequest, setOpeningRequest] = useState(false);
+  const [reviseAutoOpened, setReviseAutoOpened] = useState(false);
 
   async function reload() {
-    const res = await fetchCreditInvestigationById(ciId);
+    const res = await loadInvestigation(ciId);
     if (res.success && res.data) {
       const mapped = mapCreditReviewRow(res.data);
       setReview({
@@ -595,10 +667,18 @@ export function CreditInvestigationDetailPage({
         contactPhone: res.data.contact_phone || null,
         liveOutstanding: res.data.outstanding_balance,
         liveLimit: res.data.live_credit_limit != null ? Number(res.data.live_credit_limit) : null,
-        revisionHistory: res.data.revision_history || [],
+        revisionHistory: res.data.revision_history || res.data.revisionHistory || [],
+        live: res.data.live || mapped.live || null,
       });
       // Do not copy requested/suggested into the authorized limit — BM must enter it.
       setApprovedLimit('');
+      // Prefill due day from customer/SA suggestion first, else live day on file.
+      const duePrefill = mapped.requestedPaymentDueDay
+        ?? mapped.livePaymentDueDay
+        ?? mapped.approvedPaymentDueDay
+        ?? res.data.live?.financial?.payment_due_day
+        ?? '';
+      setPaymentDueDay(duePrefill !== '' && duePrefill != null ? String(duePrefill) : '');
     } else {
       setReview(null);
       showToast?.(res.message || 'Credit investigation not found.', 'error');
@@ -621,6 +701,11 @@ export function CreditInvestigationDetailPage({
       showToast?.('Enter the authorized credit limit before approving.', 'error');
       return;
     }
+    const dueDayNum = Number(paymentDueDay);
+    if (status === 'Approved' && (!(dueDayNum >= 1 && dueDayNum <= 28))) {
+      showToast?.('Select a payment due day (1–28) before approving.', 'error');
+      return;
+    }
     if ((status === 'Rejected' || status === 'Revision Requested') && !remarks.trim()) {
       showToast?.(
         status === 'Rejected'
@@ -641,6 +726,7 @@ export function CreditInvestigationDetailPage({
     const res = await patchCreditInvestigation(ciId, {
       status,
       approved_credit_limit: status === 'Approved' ? Number(approvedLimit) : undefined,
+      approved_payment_due_day: status === 'Approved' ? Number(paymentDueDay) : undefined,
       rejection_reason: status === 'Rejected' ? remarks.trim() : undefined,
       decision_remarks: remarks.trim() || undefined,
     });
@@ -658,7 +744,7 @@ export function CreditInvestigationDetailPage({
     if (status === 'Approved') {
       return {
         title: 'Approve credit investigation?',
-        description: 'This will authorize the credit limit below and close the investigation as Approved.',
+        description: 'This will authorize the credit limit and monthly payment due day below, then close the investigation as Approved.',
         confirmLabel: 'Approve Application',
         confirmTone: 'primary',
       };
@@ -679,24 +765,49 @@ export function CreditInvestigationDetailPage({
     };
   }
 
+  async function openRequestModal(current = review) {
+    if (!current?.customerId) return;
+    setOpeningRequest(true);
+    const customerRes = await fetchCustomerById(current.customerId);
+    setOpeningRequest(false);
+    if (!customerRes.success || !customerRes.data) {
+      showToast?.(customerRes.message || 'Could not load customer for revision.', 'error');
+      return;
+    }
+    setModalCustomer(customerRes.data);
+    setRequestOpen(true);
+  }
+
+  useEffect(() => {
+    if (!isSalesView || !autoOpenRevise || reviseAutoOpened || !review) return;
+    if (review.status !== 'Revision Requested') return;
+    setReviseAutoOpened(true);
+    openRequestModal(review);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isSalesView, autoOpenRevise, reviseAutoOpened, review?.status, review?.customerId]);
+
   if (loading) return <LoadingState variant="detail" message="Loading credit investigation…" />;
   if (!review) {
     return (
       <EmptyState
         title="Credit investigation not found"
-        description="It may belong to another branch or no longer exist."
-        actionLabel="Back to Queue"
-        onAction={() => navigate(`${opsBase}/ci-approvals`)}
+        description={isSalesView
+          ? 'This credit review is not on your account.'
+          : 'It may belong to another branch or no longer exist.'}
+        actionLabel={isSalesView ? 'Back to Credit Reviews' : 'Back to Queue'}
+        onAction={() => navigate(resolvedListPath)}
       />
     );
   }
 
   const snap = review.snapshot || {};
   const snapFin = snap.financial || {};
-  const live = review.raw?.live || null;
+  const live = review.raw?.live || review.live || null;
   const liveFin = live?.financial || {};
   const awaitingSalesRevision = review.status === 'Revision Requested';
-  const canDecide = review.status === 'Pending';
+  const canDecide = !isSalesView && review.status === 'Pending';
+  const canRerequest = isSalesView && (review.status === 'Rejected' || review.status === 'Revision Requested');
+  const isRevision = review.status === 'Revision Requested';
   const openInvoices = liveFin.open_invoices || snapFin.open_invoices || [];
   const previousDecisions = live?.previous_decisions || snap.previous_decisions || [];
   const revisionHistory = review.revisionHistory || [];
@@ -762,6 +873,8 @@ export function CreditInvestigationDetailPage({
     allowRevision,
     approvedLimit,
     setApprovedLimit,
+    paymentDueDay,
+    setPaymentDueDay,
     remarks,
     setRemarks,
     deciding: deciding || Boolean(pendingDecision),
@@ -776,7 +889,10 @@ export function CreditInvestigationDetailPage({
     { label: 'CI', value: `#${review.ciId}${review.customerCode ? ` · ${review.customerCode}` : ''}` },
     { label: 'Decision', value: pendingDecision === 'Revision Requested' ? 'Request Revision' : pendingDecision },
     ...(pendingDecision === 'Approved'
-      ? [{ label: 'Approved Limit', value: formatCreditAmount(Number(approvedLimit)) }]
+      ? [
+        { label: 'Approved Limit', value: formatCreditAmount(Number(approvedLimit)) },
+        { label: 'Payment Due Day', value: formatEveryNthOfMonth(paymentDueDay) },
+      ]
       : []),
     ...(remarks.trim()
       ? [{
@@ -791,6 +907,9 @@ export function CreditInvestigationDetailPage({
       : []),
   ] : [];
 
+  const firstCredit = !(Number(displayCurrentLimit) > 0)
+    && !(Number(modalCustomer?.creditInfo?.credit_limit || modalCustomer?.credit_limit) > 0);
+
   return (
     <div className="page ci-case-page">
       <section className="panel content-panel">
@@ -800,9 +919,9 @@ export function CreditInvestigationDetailPage({
               className="button ghost"
               type="button"
               style={{ paddingLeft: 0, marginBottom: 4 }}
-              onClick={() => navigate(`${opsBase}/ci-approvals`)}
+              onClick={() => navigate(resolvedListPath)}
             >
-              ← Back to queue
+              {isSalesView ? '← Back to Credit Reviews' : '← Back to queue'}
             </button>
             <h3 className="ci-case-title" style={{ margin: 0 }}>{review.customerName}</h3>
             <p className="ci-case-ref" style={{ marginTop: 6, marginBottom: 0 }}>
@@ -828,6 +947,10 @@ export function CreditInvestigationDetailPage({
           <div className="ci-summary-item">
             <span className="muted">Requested</span>
             <strong>{formatCreditAmount(review.requestedLimit, { emptyLabel: missingInfoLabel('not_provided') })}</strong>
+          </div>
+          <div className="ci-summary-item">
+            <span className="muted">Preferred due day</span>
+            <strong>{formatEveryNthOfMonth(review.requestedPaymentDueDay)}</strong>
           </div>
           <div className="ci-summary-item">
             <span className="muted">Suggested</span>
@@ -865,24 +988,42 @@ export function CreditInvestigationDetailPage({
         </div>
 
         <div className="flex flex-wrap gap-2" style={{ marginTop: 12 }}>
+          {review.customerId ? (
+            <>
           <button
             className="button secondary"
             type="button"
-            onClick={() => navigate(`${opsBase}/customers/${review.customerId}`)}
+                onClick={() => navigate(resolveCustomerPath(review.customerId))}
           >
-            Open Customer
+                {isSalesView ? 'Customer Details' : 'Open Customer'}
           </button>
+              {!isSalesView ? (
           <button
             className="button secondary"
             type="button"
-            onClick={() => navigate(`${opsBase}/credit-history?customerId=${review.customerId}`)}
+                  onClick={() => navigate(resolvePaymentHistoryPath(review.customerId))}
           >
-            Payment History
+                  Payment History
           </button>
+              ) : null}
+              {canRerequest ? (
+                <button
+                  className="button"
+                  type="button"
+                  disabled={openingRequest}
+                  onClick={openRequestModal}
+                >
+                  {openingRequest
+                    ? 'Loading…'
+                    : (isRevision ? 'Revise and Resubmit' : 'Reapply for Credit')}
+                </button>
+              ) : null}
+            </>
+          ) : null}
         </div>
       </section>
 
-      <div className="ci-case-layout">
+      <div className={`ci-case-layout${isSalesView ? ' ci-case-layout--readonly' : ''}`}>
         <div className="ci-case-main">
           <div className="segmented-control" style={{ marginBottom: 12, flexWrap: 'wrap' }}>
             {DETAIL_TABS.map((tab) => (
@@ -898,14 +1039,18 @@ export function CreditInvestigationDetailPage({
           </div>
 
           {activeTab === 'overview' ? (
-            <section className="panel content-panel">
-              <DetailRowsTable
+      <section className="panel content-panel">
+        <DetailRowsTable
                 dense
-                rows={[
+          rows={[
                   { label: 'Customer', value: review.customerName },
                   { label: 'Customer Code', value: textOrMissing(review.customerCode, 'not_on_file') },
                   { label: 'Contact', value: textOrMissing(review.contactPhone, 'not_on_file') },
                   { label: 'Application Reason', value: textOrMissing(review.reason, 'not_provided') },
+                  {
+                    label: 'Preferred Due Day',
+                    value: formatEveryNthOfMonth(review.requestedPaymentDueDay),
+                  },
                   { label: 'Sales Remarks', value: textOrMissing(review.requestRemarks, 'not_provided') },
                   { label: 'Assigned Sales Agent', value: textOrMissing(review.assignedSalesAgent, 'not_on_file') },
                   ...(review.accountManager
@@ -913,21 +1058,21 @@ export function CreditInvestigationDetailPage({
                     : []),
                   { label: 'Submitted By', value: textOrMissing(review.submittedBy, 'not_on_file') },
                   { label: 'Investigation Status', value: <StatusBadge status={review.displayStatus} /> },
-                ]}
-              />
-            </section>
+          ]}
+        />
+      </section>
           ) : null}
 
           {activeTab === 'financials' ? (
             <>
-              <section className="panel content-panel">
+      <section className="panel content-panel">
                 <div className="panel-section-header">
                   <h3>Credit Position</h3>
                   <p className="muted">Live account figures since the application was submitted.</p>
                 </div>
-                <DetailRowsTable
+        <DetailRowsTable
                   dense
-                  rows={[
+          rows={[
                     { label: 'Current Outstanding', value: formatCreditAmount(liveFin.outstanding_balance ?? review.liveOutstanding, { emptyLabel: missingInfoLabel('no_records') }) },
                     { label: 'Current Credit Limit', value: formatCreditAmount(displayCurrentLimit) },
                     { label: 'Remaining Credit', value: formatCreditAmount(liveFin.remaining_credit) },
@@ -935,9 +1080,9 @@ export function CreditInvestigationDetailPage({
                     { label: 'Current Overdue Amount', value: formatCreditAmount(liveFin.overdue_amount, { emptyLabel: missingInfoLabel('no_records') }) },
                   ]}
                 />
-              </section>
+      </section>
 
-              <section className="panel content-panel">
+      <section className="panel content-panel">
                 <div className="panel-section-header">
                   <h3>Submitted Snapshot</h3>
                   <p className="muted">
@@ -945,20 +1090,31 @@ export function CreditInvestigationDetailPage({
                     {snap.captured_at ? ` · ${formatDisplayDateTime(snap.captured_at)}` : ''}
                   </p>
                 </div>
-                <DetailRowsTable
+        <DetailRowsTable
                   dense
-                  rows={[
+          rows={[
                     { label: 'Outstanding Balance', value: formatCreditAmount(snapFin.outstanding_balance, { emptyLabel: missingInfoLabel('no_records') }) },
                     { label: 'Existing Credit Limit', value: formatCreditAmount(snapFin.credit_limit) },
+                    {
+                      label: 'Payment Due Day On File',
+                      value: formatEveryNthOfMonth(
+                        liveFin.payment_due_day ?? review.livePaymentDueDay,
+                        'not_on_file',
+                      ),
+                    },
                     { label: 'Requested Credit Limit', value: formatCreditAmount(review.requestedLimit, { emptyLabel: missingInfoLabel('not_provided') }) },
+                    {
+                      label: 'Customer Preferred Due Day',
+                      value: formatEveryNthOfMonth(review.requestedPaymentDueDay),
+                    },
                     { label: 'Utilization', value: snapFin.utilization_pct != null ? `${snapFin.utilization_pct}%` : missingInfoLabel('not_on_file') },
                     { label: 'Overdue Invoices', value: snapFin.overdue_count != null ? String(snapFin.overdue_count) : missingInfoLabel('no_records') },
                     { label: 'Overdue Amount', value: formatCreditAmount(snapFin.overdue_amount, { emptyLabel: missingInfoLabel('no_records') }) },
                   ]}
                 />
-              </section>
+      </section>
 
-              <section className="panel content-panel">
+      <section className="panel content-panel">
                 <div className="panel-section-header"><h3>Payment Performance</h3></div>
                 {payments.length ? (
                   <div className="corvex-table-wrapper">
@@ -990,9 +1146,9 @@ export function CreditInvestigationDetailPage({
 
               <section className="panel content-panel">
                 <div className="panel-section-header"><h3>Sales / Recent Activity</h3></div>
-                <DetailRowsTable
+        <DetailRowsTable
                   dense
-                  rows={[
+          rows={[
                     { label: 'Most Recent Payment', value: (liveFin.last_collection_date || snapFin.last_collection_date)
                       ? formatDisplayDate(liveFin.last_collection_date || snapFin.last_collection_date)
                       : missingInfoLabel('no_records') },
@@ -1002,31 +1158,31 @@ export function CreditInvestigationDetailPage({
                     { label: 'Open Invoices', value: String(openInvoices.length) },
                   ]}
                 />
-                {openInvoices.length ? (
+        {openInvoices.length ? (
                   <div className="corvex-table-wrapper" style={{ marginTop: 12 }}>
-                    <table className="corvex-table">
-                      <thead>
-                        <tr>
-                          <th>Invoice</th>
+            <table className="corvex-table">
+              <thead>
+                <tr>
+                  <th>Invoice</th>
                           <th>Due</th>
-                          <th>Remaining</th>
-                          <th>Days Overdue</th>
-                          <th>Status</th>
-                        </tr>
-                      </thead>
-                      <tbody>
+                  <th>Remaining</th>
+                  <th>Days Overdue</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
                         {openInvoices.slice(0, 15).map((inv) => (
-                          <tr key={inv.invoice_number || inv.sales_invoices_id || `${inv.due_date}-${inv.total_amount}`}>
-                            <td>{inv.invoice_number || '—'}</td>
-                            <td>{inv.due_date ? formatDisplayDate(inv.due_date) : '—'}</td>
-                            <td>{formatCurrency(inv.remaining_balance != null ? inv.remaining_balance : inv.total_amount || 0)}</td>
+                  <tr key={inv.invoice_number || inv.sales_invoices_id || `${inv.due_date}-${inv.total_amount}`}>
+                    <td>{inv.invoice_number || '—'}</td>
+                    <td>{inv.due_date ? formatDisplayDate(inv.due_date) : '—'}</td>
+                    <td>{formatCurrency(inv.remaining_balance != null ? inv.remaining_balance : inv.total_amount || 0)}</td>
                             <td>{inv.due_date ? agingDaysManila(inv.due_date) : '—'}</td>
-                            <td><StatusBadge status={inv.status || '—'} /></td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                    <td><StatusBadge status={inv.status || '—'} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
                 ) : null}
               </section>
             </>
@@ -1124,8 +1280,8 @@ export function CreditInvestigationDetailPage({
                 </>
               ) : (
                 <p className="muted" style={{ marginTop: 8 }}>No risk findings recorded.</p>
-              )}
-            </section>
+        )}
+      </section>
           ) : null}
 
           {activeTab === 'customer' ? (
@@ -1240,85 +1396,118 @@ export function CreditInvestigationDetailPage({
 
           {activeTab === 'history' ? (
             <>
-              <section className="panel content-panel">
-                <div className="panel-section-header"><h3>Previous Credit Decisions</h3></div>
-                {previousDecisions.length ? (
-                  <div className="corvex-table-wrapper">
-                    <table className="corvex-table">
-                      <thead>
-                        <tr>
-                          <th>CI</th>
-                          <th>Decision</th>
-                          <th>Limit</th>
-                          <th>By</th>
-                          <th>Date</th>
-                          <th>Notes</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {previousDecisions.map((d) => (
-                          <tr key={d.ci_id}>
-                            <td>#{d.ci_id}</td>
-                            <td><StatusBadge status={d.status} /></td>
+      <section className="panel content-panel">
+        <div className="panel-section-header"><h3>Previous Credit Decisions</h3></div>
+        {previousDecisions.length ? (
+          <div className="corvex-table-wrapper">
+            <table className="corvex-table">
+              <thead>
+                <tr>
+                  <th>CI</th>
+                  <th>Decision</th>
+                  <th>Limit</th>
+                  <th>By</th>
+                  <th>Date</th>
+                  <th>Notes</th>
+                </tr>
+              </thead>
+              <tbody>
+                {previousDecisions.map((d) => (
+                  <tr key={d.ci_id}>
+                    <td>#{d.ci_id}</td>
+                    <td><StatusBadge status={d.status} /></td>
                             <td>{formatCreditAmount(d.approved_credit_limit ?? d.requested_credit_limit)}</td>
                             <td>{d.decided_by || d.decided_by_name || '—'}</td>
-                            <td>{d.decided_at ? formatDisplayDateTime(d.decided_at) : '—'}</td>
-                            <td>{d.decision_remarks || d.rejection_reason || '—'}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
+                    <td>{d.decided_at ? formatDisplayDateTime(d.decided_at) : '—'}</td>
+                    <td>{d.decision_remarks || d.rejection_reason || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
                   <p className="muted">{missingInfoLabel('no_records')}</p>
-                )}
+        )}
               </section>
 
               <section className="panel content-panel">
                 <div className="panel-section-header"><h3>Investigation Activity</h3></div>
-                {revisionHistory.length ? (
-                  <ul>
-                    {revisionHistory.slice().reverse().map((event, index) => (
-                      <li key={`${event.at}-${index}`}>
+        {revisionHistory.length ? (
+            <ul>
+              {revisionHistory.slice().reverse().map((event, index) => (
+                <li key={`${event.at}-${index}`}>
                         {event.event} · {event.previous_status || '—'} → {event.new_status || 'Pending'}
                         {' · '}
                         {event.at ? formatDisplayDateTime(event.at) : '—'}
-                        {event.remarks ? ` · ${event.remarks}` : ''}
-                      </li>
-                    ))}
-                  </ul>
+                  {event.remarks ? ` · ${event.remarks}` : ''}
+                </li>
+              ))}
+            </ul>
                 ) : (
                   <p className="muted">No revision trail on this investigation yet.</p>
                 )}
               </section>
-            </>
+          </>
+        ) : null}
+
+          {!isSalesView ? (
+            <div className="ci-decision-mobile">
+              <DecisionPanel {...decisionProps} />
+            </div>
           ) : null}
 
-          <div className="ci-decision-mobile">
-            <DecisionPanel {...decisionProps} />
+            </div>
+
+        {!isSalesView ? (
+          <aside className="ci-case-aside">
+            <DecisionPanel {...decisionProps} stickyClass="ci-decision-sticky" />
+          </aside>
+        ) : null}
           </div>
-        </div>
 
-        <aside className="ci-case-aside">
-          <DecisionPanel {...decisionProps} stickyClass="ci-decision-sticky" />
-        </aside>
-      </div>
-
-      <ConfirmModal
-        open={Boolean(pendingDecision)}
-        title={modalCopy?.title || 'Confirm decision'}
-        description={modalCopy?.description}
-        details={modalDetails}
-        confirmLabel={modalCopy?.confirmLabel || 'Confirm'}
-        confirmTone={modalCopy?.confirmTone || 'primary'}
-        cancelLabel="Cancel"
-        busy={deciding}
-        busyLabel="Submitting…"
-        onCancel={() => {
-          if (!deciding) setPendingDecision(null);
-        }}
-        onConfirm={confirmPendingDecision}
-      />
+      {!isSalesView ? (
+        <ConfirmModal
+          open={Boolean(pendingDecision)}
+          title={modalCopy?.title || 'Confirm decision'}
+          description={modalCopy?.description}
+          details={modalDetails}
+          confirmLabel={modalCopy?.confirmLabel || 'Confirm'}
+          confirmTone={modalCopy?.confirmTone || 'primary'}
+          cancelLabel="Cancel"
+          busy={deciding}
+          busyLabel="Submitting…"
+          onCancel={() => {
+            if (!deciding) setPendingDecision(null);
+          }}
+          onConfirm={confirmPendingDecision}
+        />
+      ) : (
+        <CreditReviewRequestModal
+          open={requestOpen}
+          customer={modalCustomer}
+          isFirstCredit={firstCredit}
+          onClose={() => {
+            setRequestOpen(false);
+            setModalCustomer(null);
+          }}
+          showToast={showToast}
+          defaultReason={review.reason || ''}
+          defaultRequestedLimit={review.requestedLimit != null ? review.requestedLimit : ''}
+          defaultRequestedPaymentDueDay={review.requestedPaymentDueDay != null ? review.requestedPaymentDueDay : ''}
+          defaultRemarks={review.requestRemarks || ''}
+          resubmitCiId={isRevision ? review.ciId : null}
+          onSubmitted={async (newId) => {
+            setRequestOpen(false);
+            setModalCustomer(null);
+            if (newId) {
+              navigate(`/sales/credit-investigations/${newId}`);
+              await reload();
+            } else {
+              navigate(resolvedListPath);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -212,8 +212,11 @@ export async function ensureSchema(client) {
     ALTER TABLE credit_investigations ADD COLUMN IF NOT EXISTS risk_level VARCHAR(20);
     ALTER TABLE credit_investigations ADD COLUMN IF NOT EXISTS risk_reasons_json JSONB NOT NULL DEFAULT '[]'::jsonb;
     ALTER TABLE credit_investigations ADD COLUMN IF NOT EXISTS approved_credit_limit DECIMAL(12, 2);
+    ALTER TABLE credit_investigations ADD COLUMN IF NOT EXISTS approved_payment_due_day SMALLINT;
+    ALTER TABLE credit_investigations ADD COLUMN IF NOT EXISTS requested_payment_due_day SMALLINT;
     ALTER TABLE credit_investigations ADD COLUMN IF NOT EXISTS decision_remarks TEXT;
     ALTER TABLE credit_investigations ADD COLUMN IF NOT EXISTS decided_at TIMESTAMP;
+    ALTER TABLE customer_credit_info ADD COLUMN IF NOT EXISTS payment_due_day SMALLINT;
     ALTER TABLE customers ALTER COLUMN longitude DROP NOT NULL;
 
     ALTER TABLE purchase_requests ADD COLUMN IF NOT EXISTS sales_invoices_id INTEGER;
@@ -230,6 +233,8 @@ export async function ensureSchema(client) {
     ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS monthly_amount DECIMAL(12, 2);
     ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS first_due_date DATE;
     ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS spot_cash_settlement VARCHAR(30);
+    ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS spot_cash_pickup_visit_id INTEGER;
+    ALTER TABLE field_visits ADD COLUMN IF NOT EXISTS sales_invoice_id INTEGER;
   `);
 
   await client.query(`
@@ -702,6 +707,7 @@ export async function ensureSchema(client) {
     ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS is_superseded BOOLEAN NOT NULL DEFAULT FALSE;
     ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS superseded_by INTEGER;
     ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS edit_reopened_until TIMESTAMPTZ;
+    ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS followup_edit_used BOOLEAN NOT NULL DEFAULT FALSE;
 
     ALTER TABLE field_visits ADD COLUMN IF NOT EXISTS visit_outcome VARCHAR(40);
     ALTER TABLE field_visits ADD COLUMN IF NOT EXISTS visit_remarks TEXT;
@@ -711,13 +717,19 @@ export async function ensureSchema(client) {
     ALTER TABLE collection_payment ADD COLUMN IF NOT EXISTS payment_proof_image TEXT;
   `);
 
-  // One active Collection visit per customer per day (any collector).
-  // Status CHECK only allows Pending|Completed, so this covers all live assignments.
+  // General Collection: one visit per customer per day (sales_invoice_id IS NULL).
+  // Spot Cash Cash pickups may use invoice-specific Collection rows the same day.
   try {
+    await client.query(`DROP INDEX IF EXISTS uq_field_visits_collection_customer_day`);
     await client.query(`
       CREATE UNIQUE INDEX IF NOT EXISTS uq_field_visits_collection_customer_day
       ON field_visits (customer_id, scheduled_date)
-      WHERE visit_type = 'Collection'
+      WHERE visit_type = 'Collection' AND sales_invoice_id IS NULL
+    `);
+    await client.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_field_visits_collection_spot_cash_invoice
+      ON field_visits (sales_invoice_id)
+      WHERE visit_type = 'Collection' AND sales_invoice_id IS NOT NULL
     `);
   } catch (err) {
     console.error('[ensureSchema] field_visits unique day index:', err.message);

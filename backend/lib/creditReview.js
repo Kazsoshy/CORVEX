@@ -4,6 +4,7 @@
  */
 
 import { suggestFirstCreditLimit } from './creditPolicies.js';
+import { normalizePaymentDueDay } from './paymentDueDay.js';
 
 export const CREDIT_REVIEW_REASONS = [
   'First installment',
@@ -50,7 +51,7 @@ export async function buildCustomerCreditEvidence(client, customerId) {
             c.territory_id, t.territory_name,
             COALESCE(ca.outstanding_balance, 0) AS outstanding_balance,
             ca.last_collection_date, ca.last_sales_visit,
-            cci.credit_limit, cci.monthly_income, cci.employment_status, cci.credit_score,
+            cci.credit_limit, cci.payment_due_day, cci.monthly_income, cci.employment_status, cci.credit_score,
             cci.approved_by, cci.approved_date,
             apv.full_name AS credit_approved_by_name
      FROM customers c
@@ -70,6 +71,7 @@ export async function buildCustomerCreditEvidence(client, customerId) {
   const customer = customerRes.rows[0];
   const outstanding = money(customer.outstanding_balance);
   const creditLimit = customer.credit_limit == null ? null : money(customer.credit_limit);
+  const paymentDueDay = normalizePaymentDueDay(customer.payment_due_day);
   const hasLimit = creditLimit != null && creditLimit > 0;
   const remaining = hasLimit ? Math.max(0, creditLimit - outstanding) : null;
   const utilization = hasLimit ? Math.round((outstanding / creditLimit) * 1000) / 10 : null;
@@ -125,11 +127,20 @@ export async function buildCustomerCreditEvidence(client, customerId) {
     [customerId]
   );
 
+  // Open = still unpaid. Status alone is not enough: Spot Cash Cash pickups stay
+  // Confirmed/Pending Review after settlement with remaining_balance 0.
   const openInvoices = invoicesRes.rows.filter((row) => {
     const status = String(row.status || '');
-    return !['Paid', 'Completed', 'Cancelled', 'Draft'].includes(status);
+    if (['Paid', 'Completed', 'Cancelled', 'Draft'].includes(status)) return false;
+    const remaining = money(
+      row.remaining_balance != null
+        ? row.remaining_balance
+        : (Number(row.total_amount || 0) - Number(row.amount_paid || 0))
+    );
+    return remaining > 0.009;
   });
 
+  // Align with OVERDUE_CUSTOMER_SQL: unpaid + past due date (not merely past-due status).
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const overdueInvoices = openInvoices.filter((row) => {
@@ -231,6 +242,7 @@ export async function buildCustomerCreditEvidence(client, customerId) {
     financial: {
       outstanding_balance: outstanding,
       credit_limit: hasLimit ? creditLimit : null,
+      payment_due_day: paymentDueDay,
       remaining_credit: remaining,
       utilization_pct: utilization,
       monthly_income: customer.monthly_income != null
@@ -280,7 +292,12 @@ export async function buildCustomerCreditEvidence(client, customerId) {
         due_date: row.due_date,
       })),
       overdue_count: overdueInvoices.length,
-      overdue_amount: money(overdueInvoices.reduce((sum, row) => sum + Number(row.total_amount || 0), 0)),
+      overdue_amount: money(overdueInvoices.reduce((sum, row) => {
+        const remaining = row.remaining_balance != null
+          ? Number(row.remaining_balance)
+          : (Number(row.total_amount || 0) - Number(row.amount_paid || 0));
+        return sum + Math.max(0, remaining);
+      }, 0)),
     },
     previous_decisions: previousDecisionsRes.rows.map((row) => ({
       ci_id: row.ci_id,
@@ -674,6 +691,7 @@ export async function createCreditReview(client, {
   submittedBy,
   requestReason,
   requestedCreditLimit,
+  requestedPaymentDueDay,
   requestRemarks,
   creditProfile = null,
 }) {
@@ -754,27 +772,36 @@ export async function createCreditReview(client, {
     }
   }
 
+  const suggestedDueDay = normalizePaymentDueDay(requestedPaymentDueDay);
+  if (suggestedDueDay == null) {
+    const err = new Error('Preferred payment due day (1–28) is required so Branch Manager knows the customer\'s collection day.');
+    err.status = 400;
+    throw err;
+  }
+
   const result = await client.query(
     `INSERT INTO credit_investigations (
        customer_id, branch_id, submitted_by, status,
-       purpose, request_reason, requested_credit_limit, request_remarks, form_remarks,
+       purpose, request_reason, requested_credit_limit, requested_payment_due_day,
+       request_remarks, form_remarks,
        monthly_income, financial_snapshot_json,
        risk_level, risk_score, risk_reasons_json, leaflet_classification,
        delinquency_status, delinquency_flags_json, payment_history_json
      ) VALUES (
        $1, $2, $3, 'Pending',
-       $4, $4, $5, $6, $6,
-       $7, $8::jsonb,
-       $9, $10, $11::jsonb, $9,
-       $12, $13::jsonb, $14::jsonb
+       $4, $4, $5, $6, $7, $7,
+       $8, $9::jsonb,
+       $10, $11, $12::jsonb, $10,
+       $13, $14::jsonb, $15::jsonb
      )
-     RETURNING ci_id, status, created_at, risk_level, requested_credit_limit`,
+     RETURNING ci_id, status, created_at, risk_level, requested_credit_limit, requested_payment_due_day`,
     [
       customerId,
       branchId,
       submittedBy,
       reason,
       requested,
+      suggestedDueDay,
       cleanText(requestRemarks),
       evidence.financial.monthly_income || 0,
       JSON.stringify(snapshot),
@@ -803,6 +830,7 @@ export async function resubmitCreditReview(client, {
   submittedBy,
   requestReason,
   requestedCreditLimit,
+  requestedPaymentDueDay,
   requestRemarks,
   creditProfile = null,
 }) {
@@ -826,11 +854,11 @@ export async function resubmitCreditReview(client, {
     err.status = 403;
     throw err;
   }
-  if (review.status !== 'Revision Requested') {
+  const isPendingUpdate = review.status === 'Pending';
+  const isRevisionResubmit = review.status === 'Revision Requested';
+  if (!isPendingUpdate && !isRevisionResubmit) {
     const err = new Error(
-      review.status === 'Pending'
-        ? 'This credit review is already pending Branch Manager decision.'
-        : `This credit review cannot be resubmitted while status is ${review.status}.`
+      `This credit review cannot be updated while status is ${review.status}.`
     );
     err.status = 409;
     err.existingId = review.ci_id;
@@ -870,28 +898,43 @@ export async function resubmitCreditReview(client, {
     requested = money(review.requested_credit_limit);
   }
 
+  let suggestedDueDay = normalizePaymentDueDay(requestedPaymentDueDay);
+  if (suggestedDueDay == null) {
+    suggestedDueDay = normalizePaymentDueDay(review.requested_payment_due_day);
+  }
+  if (suggestedDueDay == null) {
+    const err = new Error('Preferred payment due day (1–28) is required so Branch Manager knows the customer\'s collection day.');
+    err.status = 400;
+    throw err;
+  }
+
   const previousHistory = parseJson(review.revision_history_json, []);
   const history = Array.isArray(previousHistory) ? [...previousHistory] : [];
   history.push({
-    event: 'sales_resubmit',
+    event: isPendingUpdate ? 'sales_update_pending' : 'sales_resubmit',
     at: new Date().toISOString(),
     by: submittedBy,
     previous_status: review.status,
     previous_snapshot: parseJson(review.financial_snapshot_json, {}),
     previous_decision_remarks: review.decision_remarks || null,
     previous_rejection_reason: review.rejection_reason || null,
+    previous_requested_payment_due_day: normalizePaymentDueDay(review.requested_payment_due_day),
+    requested_payment_due_day: suggestedDueDay,
   });
 
+  // Pending: Sales can still set/fix preferred due day + request details before BM decides.
+  // Revision Requested: clear BM decision fields and return to Pending.
   const result = await client.query(
     `UPDATE credit_investigations SET
        status = 'Pending',
        purpose = $1,
        request_reason = $1,
        requested_credit_limit = $2,
+       requested_payment_due_day = $15,
        request_remarks = $3,
        form_remarks = $3,
-       decision_remarks = NULL,
-       rejection_reason = NULL,
+       decision_remarks = CASE WHEN $16::boolean THEN NULL ELSE decision_remarks END,
+       rejection_reason = CASE WHEN $16::boolean THEN NULL ELSE rejection_reason END,
        monthly_income = $4,
        financial_snapshot_json = $5::jsonb,
        risk_level = $6,
@@ -902,14 +945,15 @@ export async function resubmitCreditReview(client, {
        delinquency_flags_json = $10::jsonb,
        payment_history_json = $11::jsonb,
        revision_history_json = $12::jsonb,
-       approved_by = NULL,
-       approved_credit_limit = NULL,
-       decided_at = NULL,
+       approved_by = CASE WHEN $16::boolean THEN NULL ELSE approved_by END,
+       approved_credit_limit = CASE WHEN $16::boolean THEN NULL ELSE approved_credit_limit END,
+       approved_payment_due_day = CASE WHEN $16::boolean THEN NULL ELSE approved_payment_due_day END,
+       decided_at = CASE WHEN $16::boolean THEN NULL ELSE decided_at END,
        updated_at = CURRENT_TIMESTAMP,
        resubmitted_at = CURRENT_TIMESTAMP,
        resubmitted_by = $13
      WHERE ci_id = $14
-     RETURNING ci_id, status, created_at, updated_at, risk_level, requested_credit_limit, customer_id`,
+     RETURNING ci_id, status, created_at, updated_at, risk_level, requested_credit_limit, requested_payment_due_day, customer_id`,
     [
       reason,
       requested,
@@ -925,6 +969,8 @@ export async function resubmitCreditReview(client, {
       JSON.stringify(history),
       submittedBy,
       review.ci_id,
+      suggestedDueDay,
+      isRevisionResubmit,
     ]
   );
 
@@ -933,7 +979,78 @@ export async function resubmitCreditReview(client, {
     evidence,
     snapshot,
     resubmitted: true,
+    pendingUpdate: isPendingUpdate,
   };
+}
+
+/**
+ * Set/update customer preferred payment due day on a still-open CI.
+ * Used when Sales omitted it at submit or BM captures it before decide.
+ */
+export async function updateRequestedPaymentDueDay(client, {
+  ciId,
+  paymentDueDay,
+  actorId = null,
+  branchId = null,
+  requireSubmitterId = null,
+}) {
+  const day = normalizePaymentDueDay(paymentDueDay);
+  if (day == null) {
+    const err = new Error('Preferred payment due day must be between 1 and 28.');
+    err.status = 400;
+    throw err;
+  }
+
+  const params = [ciId];
+  let scopeSql = 'TRUE';
+  if (branchId != null && Number.isFinite(Number(branchId))) {
+    params.push(Number(branchId));
+    scopeSql = `ci.branch_id = $${params.length}`;
+  }
+  if (requireSubmitterId != null && Number.isFinite(Number(requireSubmitterId))) {
+    params.push(Number(requireSubmitterId));
+    scopeSql += ` AND ci.submitted_by = $${params.length}`;
+  }
+
+  const existing = await client.query(
+    `SELECT ci.ci_id, ci.status, ci.requested_payment_due_day, ci.revision_history_json
+     FROM credit_investigations ci
+     WHERE ci.ci_id = $1 AND ${scopeSql}
+     FOR UPDATE`,
+    params
+  );
+  if (!existing.rows.length) {
+    const err = new Error('Credit review not found.');
+    err.status = 404;
+    throw err;
+  }
+  const review = existing.rows[0];
+  if (review.status !== 'Pending' && review.status !== 'Revision Requested') {
+    const err = new Error(`Preferred due day can only be set while the review is open (currently ${review.status}).`);
+    err.status = 409;
+    throw err;
+  }
+
+  const history = parseJson(review.revision_history_json, []);
+  const nextHistory = Array.isArray(history) ? [...history] : [];
+  nextHistory.push({
+    event: 'preferred_due_day_set',
+    at: new Date().toISOString(),
+    by: actorId,
+    previous: normalizePaymentDueDay(review.requested_payment_due_day),
+    requested_payment_due_day: day,
+  });
+
+  const updated = await client.query(
+    `UPDATE credit_investigations
+     SET requested_payment_due_day = $2,
+         revision_history_json = $3::jsonb,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE ci_id = $1
+     RETURNING *`,
+    [ciId, day, JSON.stringify(nextHistory)]
+  );
+  return { row: updated.rows[0], requestedPaymentDueDay: day };
 }
 
 /**
@@ -947,6 +1064,7 @@ export async function applyCreditReviewDecision(client, {
   reviewerId,
   status,
   approvedCreditLimit,
+  approvedPaymentDueDay,
   rejectionReason,
   decisionRemarks,
 }) {
@@ -1026,6 +1144,7 @@ export async function applyCreditReviewDecision(client, {
   }
 
   let approvedLimit = null;
+  let approvedDueDay = null;
   if (status === 'Approved') {
     const snapshot = parseJson(review.financial_snapshot_json, {});
     const suggested = snapshot?.suggestion?.suggested_limit;
@@ -1047,6 +1166,13 @@ export async function applyCreditReviewDecision(client, {
       err.status = 400;
       throw err;
     }
+
+    approvedDueDay = normalizePaymentDueDay(approvedPaymentDueDay);
+    if (approvedDueDay == null) {
+      const err = new Error('Payment due day (1–28) is required when approving a credit review.');
+      err.status = 400;
+      throw err;
+    }
   }
 
   const previousHistory = parseJson(review.revision_history_json, []);
@@ -1059,6 +1185,7 @@ export async function applyCreditReviewDecision(client, {
     new_status: status,
     remarks: remarks || rejectText || null,
     approved_credit_limit: status === 'Approved' ? approvedLimit : null,
+    approved_payment_due_day: status === 'Approved' ? approvedDueDay : null,
   });
 
   const updated = await client.query(
@@ -1068,21 +1195,27 @@ export async function applyCreditReviewDecision(client, {
          rejection_reason = CASE WHEN $1::text = 'Rejected' THEN COALESCE($3::text, rejection_reason) ELSE rejection_reason END,
          decision_remarks = COALESCE($4::text, decision_remarks),
          approved_credit_limit = CASE WHEN $1::text = 'Approved' THEN $5::numeric ELSE approved_credit_limit END,
+         approved_payment_due_day = CASE WHEN $1::text = 'Approved' THEN $8::smallint ELSE approved_payment_due_day END,
+         requested_payment_due_day = CASE
+           WHEN $1::text = 'Approved' AND requested_payment_due_day IS NULL THEN $8::smallint
+           ELSE requested_payment_due_day
+         END,
          decided_at = CURRENT_TIMESTAMP,
          revision_history_json = $7::jsonb,
          updated_at = CURRENT_TIMESTAMP
      WHERE ci_id = $6
      RETURNING *`,
-    [status, reviewerId, rejectText, remarks, approvedLimit, ciId, JSON.stringify(history)]
+    [status, reviewerId, rejectText, remarks, approvedLimit, ciId, JSON.stringify(history), approvedDueDay]
   );
 
   if (status === 'Approved') {
     await client.query(
       `INSERT INTO customer_credit_info (
-         customer_id, credit_limit, monthly_income, approved_by, approved_date, created_at, updated_at
-       ) VALUES ($1, $2, $3, $4, CURRENT_DATE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+         customer_id, credit_limit, payment_due_day, monthly_income, approved_by, approved_date, created_at, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, CURRENT_DATE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
        ON CONFLICT (customer_id) DO UPDATE SET
          credit_limit = EXCLUDED.credit_limit,
+         payment_due_day = EXCLUDED.payment_due_day,
          monthly_income = COALESCE(customer_credit_info.monthly_income, EXCLUDED.monthly_income),
          approved_by = EXCLUDED.approved_by,
          approved_date = EXCLUDED.approved_date,
@@ -1090,6 +1223,7 @@ export async function applyCreditReviewDecision(client, {
       [
         review.customer_id,
         approvedLimit,
+        approvedDueDay,
         review.monthly_income || 0,
         reviewerId,
       ]
@@ -1101,6 +1235,7 @@ export async function applyCreditReviewDecision(client, {
     customerName: review.customer_name,
     submittedBy: review.submitted_by,
     approvedLimit,
+    approvedPaymentDueDay: approvedDueDay,
     branchId: review.branch_id ?? updated.rows[0]?.branch_id ?? null,
   };
 }
@@ -1127,12 +1262,14 @@ export function mapCreditReviewApiRow(row, { liveEvidence = null } = {}) {
     request_reason: row.request_reason || row.purpose || null,
     purpose: row.purpose,
     requested_credit_limit: row.requested_credit_limit != null ? money(row.requested_credit_limit) : null,
+    requested_payment_due_day: normalizePaymentDueDay(row.requested_payment_due_day),
     request_remarks: row.request_remarks || row.form_remarks || null,
     form_remarks: row.form_remarks,
     risk_level: row.risk_level || row.leaflet_classification || null,
     risk_score: row.risk_score ?? null,
     risk_reasons: Array.isArray(riskReasons) ? riskReasons : (Array.isArray(flags) ? flags : []),
     approved_credit_limit: row.approved_credit_limit != null ? money(row.approved_credit_limit) : null,
+    approved_payment_due_day: normalizePaymentDueDay(row.approved_payment_due_day),
     decision_remarks: row.decision_remarks || null,
     rejection_reason: row.rejection_reason || null,
     decided_at: row.decided_at || null,
@@ -1150,6 +1287,7 @@ export function mapCreditReviewApiRow(row, { liveEvidence = null } = {}) {
     account_manager_name: row.account_manager_name || null,
     outstanding_balance: row.outstanding_balance != null ? money(row.outstanding_balance) : null,
     live_credit_limit: row.live_credit_limit != null ? money(row.live_credit_limit) : null,
+    live_payment_due_day: normalizePaymentDueDay(row.live_payment_due_day),
     revision_history: Array.isArray(revisionHistory) ? revisionHistory : [],
     snapshot,
     live: liveEvidence || null,

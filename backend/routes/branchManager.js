@@ -4,12 +4,19 @@ import {
   computeCollectorSawPriority,
   previewCollectionRoute,
   assignCollectionVisits,
+  assignSpotCashPickupVisit,
   getCollectionAssignmentsForDate,
   mapSawPriorityRow,
+  suggestCollectorsForSpotCashPickups,
 } from '../lib/sawCollectionData.js';
 import { manilaDateString } from '../lib/sawCollection.js';
 import { buildCollectorSawRoad } from '../lib/sawRoad.js';
-import { notifyScheduleAssigned, notifyAreaScheduleAssigned } from '../lib/operationalNotifications.js';
+import {
+  notifyAreaScheduleAssigned,
+  notifyFarReopenedToSalesAgent,
+  notifyFarReviewDecisionToSalesAgent,
+  notifyScheduleAssigned,
+} from '../lib/operationalNotifications.js';
 import { loadBranchDashboardAnalytics } from '../lib/branchManagerDashboardAnalytics.js';
 import {
   AREA_ASSIGNMENT_FROM,
@@ -32,6 +39,7 @@ import {
   FAR_SELECT_COLUMNS,
   FAR_WORK_DATE_SQL,
   FAR_REVIEW_STATUSES,
+  isFarEditableNow,
   mapFarRow,
 } from '../lib/fieldActivityReports.js';
 import { loadStaffPerformance } from '../lib/staffPerformance.js';
@@ -1333,6 +1341,11 @@ router.get('/spot-cash-pickups', requireAuth, async (req, res) => {
               COALESCE(NULLIF(TRIM(CONCAT_WS(' ', c.first_name, c.last_name)), ''), 'Customer') AS customer_name,
               c.contact_phone,
               c.customer_code,
+              c.account_manager_id,
+              c.latitude::float AS cust_lat,
+              c.longitude::float AS cust_lon,
+              b.latitude::float AS branch_lat,
+              b.longitude::float AS branch_lon,
               sa.full_name AS sales_agent_name,
               fv.visit_id,
               fv.user_id AS assigned_collector_id,
@@ -1340,29 +1353,40 @@ router.get('/spot-cash-pickups', requireAuth, async (req, res) => {
               COALESCE(NULLIF(TRIM(CONCAT_WS(' ', col.first_name, col.last_name)), ''), col.full_name) AS assigned_collector_name
        FROM sales_invoices si
        JOIN customers c ON c.customer_id = si.customer_id
+       JOIN branches b ON b.id = si.branch_id
        LEFT JOIN users sa ON sa.id = si.sales_agent_id
-       LEFT JOIN LATERAL (
-         SELECT visit_id, user_id, status
-         FROM field_visits
-         WHERE customer_id = si.customer_id
-           AND visit_type = 'Collection'
-           AND scheduled_date = $2::date
-           AND status IN ('Pending', 'Completed')
-         ORDER BY visit_id DESC
-         LIMIT 1
-       ) fv ON TRUE
+       LEFT JOIN field_visits fv
+         ON fv.visit_id = si.spot_cash_pickup_visit_id
+        AND fv.visit_type = 'Collection'
+        AND fv.status IN ('Pending', 'Completed')
        LEFT JOIN users col ON col.id = fv.user_id
        WHERE si.branch_id = $1
          AND si.pay_type = 'full'
          AND si.spot_cash_settlement = 'awaiting_pickup'
-         AND si.status IN ('Pending Review', 'Confirmed')
+         AND si.status = 'Confirmed'
        ORDER BY si.invoices_date DESC, si.sales_invoices_id DESC`,
-      [branchId, today]
+      [branchId]
     );
+
+    const suggestions = await suggestCollectorsForSpotCashPickups(pool, {
+      branchId,
+      scheduledDate: today,
+      pickups: result.rows,
+    });
+
+    const data = result.rows.map((row) => {
+      const hint = suggestions.get(Number(row.customer_id)) || null;
+      return {
+        ...row,
+        suggested_collector: hint?.suggested || null,
+        suggested_collectors: hint?.alternatives || [],
+      };
+    });
+
     return res.status(200).json({
       success: true,
-      data: result.rows,
-      meta: { today, branchId, count: result.rows.length },
+      data,
+      meta: { today, branchId, count: data.length },
     });
   } catch (err) {
     console.error('[Branch Manager] GET /spot-cash-pickups error:', err.message);
@@ -1410,44 +1434,47 @@ router.post('/spot-cash-pickups/:invoiceId/assign', requireAuth, async (req, res
         message: 'Only Spot Cash invoices awaiting pickup can be assigned.',
       });
     }
+    if (String(inv.status || '') !== 'Confirmed') {
+      return res.status(400).json({
+        success: false,
+        message: 'Acknowledge the sales invoice in Approval Center before assigning a same-day pickup.',
+      });
+    }
 
     const allowed = await assertStaffInBranch(pool, user, collectorId, 'collector');
     if (!allowed) {
       return res.status(404).json({ success: false, message: 'Collector not found in your branch.' });
     }
 
-    const result = await assignCollectionVisits(pool, {
+    const result = await assignSpotCashPickupVisit(pool, {
       collectorId,
       branchId: inv.branch_id,
-      customerIds: [inv.customer_id],
+      customerId: inv.customer_id,
+      invoiceId,
       scheduledDate,
     });
 
-    if (!result.created.length) {
-      const skip = result.skipped?.[0];
-      const reason = skip?.reason || 'assignment_conflict';
-      if (reason === 'already_scheduled' && Number(skip?.assigned_collector_id) === collectorId) {
-        return res.status(200).json({
-          success: true,
-          message: `Already assigned to this collector for ${scheduledDate}.`,
-          data: { ...result, invoice_number: inv.invoice_number },
-        });
-      }
+    if (!result.ok) {
+      const reason = result.reason || 'assignment_conflict';
       return res.status(409).json({
         success: false,
         message: reason === 'assigned_to_other_collector'
-          ? `Already assigned to ${skip?.assigned_collector_name || 'another collector'} for today.`
-          : 'Could not create a same-day pickup visit (duplicate assignment).',
+          ? `Already assigned to ${result.assigned_collector_name || 'another collector'} for today.`
+          : reason === 'not_in_branch'
+            ? 'Customer is outside this branch.'
+            : 'Could not create a same-day pickup visit (duplicate assignment).',
         data: result,
       });
     }
 
-    await notifyScheduleAssigned(pool, {
-      userId: collectorId,
-      scheduledDate: result.scheduledDate,
-      visitType: 'Collection',
-      customerNames: [inv.customer_name],
-    });
+    if (result.created) {
+      await notifyScheduleAssigned(pool, {
+        userId: collectorId,
+        scheduledDate: result.scheduledDate,
+        visitType: 'Collection',
+        customerNames: [inv.customer_name],
+      });
+    }
 
     await writeAuditFromReq(pool, req, {
       module: 'Collections and Payments',
@@ -1459,10 +1486,16 @@ router.post('/spot-cash-pickups/:invoiceId/assign', requireAuth, async (req, res
       branchId: inv.branch_id,
     });
 
-    return res.status(201).json({
+    return res.status(result.created ? 201 : 200).json({
       success: true,
-      message: `Assigned same-day Spot Cash pickup for ${inv.invoice_number}.`,
-      data: { ...result, invoice_number: inv.invoice_number, customer_id: inv.customer_id },
+      message: result.created
+        ? `Assigned same-day Spot Cash pickup for ${inv.invoice_number}.`
+        : `Pickup for ${inv.invoice_number} is already assigned to this collector.`,
+      data: {
+        ...result,
+        invoice_number: inv.invoice_number,
+        customer_id: inv.customer_id,
+      },
     });
   } catch (err) {
     console.error('[Branch Manager] POST /spot-cash-pickups/:invoiceId/assign error:', err.message);
@@ -2346,7 +2379,7 @@ router.patch('/field-activity-reports/:id/review', requireAuth, async (req, res)
       : 'WHERE far.report_id = $1';
 
     const existing = await pool.query(
-      `SELECT far.report_id, far.assignment_id, far.is_superseded, far.visit_id
+      `SELECT far.report_id, far.assignment_id, far.is_superseded, far.visit_id, far.user_id, far.review_status
        ${FAR_FROM_SQL}
        ${whereSql}`,
       params
@@ -2354,8 +2387,27 @@ router.patch('/field-activity-reports/:id/review', requireAuth, async (req, res)
     if (!existing.rows.length) {
       return res.status(404).json({ success: false, message: 'Field activity report not found.' });
     }
+    const currentStatus = String(existing.rows[0].review_status || 'Submitted');
     if (existing.rows[0].is_superseded) {
       return res.status(400).json({ success: false, message: 'Superseded reports cannot be reviewed.' });
+    }
+    if (currentStatus === 'Reviewed') {
+      return res.status(409).json({
+        success: false,
+        message: 'This report is already acknowledged (Reviewed) and is locked from further review updates.',
+      });
+    }
+    if (reviewStatus === 'Reviewed' && currentStatus !== 'Submitted') {
+      return res.status(409).json({
+        success: false,
+        message: 'Acknowledge is only available after the sales agent resubmits (status Submitted).',
+      });
+    }
+    if (reviewStatus === 'Needs Follow-up' && !['Submitted', 'Needs Follow-up'].includes(currentStatus)) {
+      return res.status(409).json({
+        success: false,
+        message: 'Needs Follow-up can only be set from Submitted or Needs Follow-up.',
+      });
     }
 
     const updated = await pool.query(
@@ -2364,6 +2416,7 @@ router.patch('/field-activity-reports/:id/review', requireAuth, async (req, res)
            review_notes = $2,
            reviewed_at = CURRENT_TIMESTAMP,
            reviewed_by = $3,
+           followup_edit_used = CASE WHEN $1 = 'Needs Follow-up' THEN FALSE ELSE followup_edit_used END,
            updated_at = CURRENT_TIMESTAMP
        WHERE report_id = $4
        RETURNING report_id`,
@@ -2377,6 +2430,12 @@ router.patch('/field-activity-reports/:id/review', requireAuth, async (req, res)
       description: `Marked FAR #${reportId} as ${reviewStatus}.`,
       status: AUDIT_STATUS.UPDATED,
       affectedRecord: `field_report:${reportId}`,
+    });
+    await notifyFarReviewDecisionToSalesAgent(pool, {
+      salesAgentId: existing.rows[0].user_id,
+      reportId,
+      reviewStatus,
+      reviewNotes,
     });
 
     const detail = await pool.query(
@@ -2414,8 +2473,19 @@ router.post('/field-activity-reports/:id/reopen-edit', requireAuth, async (req, 
       ? 'WHERE u.branch_id = $1 AND far.report_id = $2'
       : 'WHERE far.report_id = $1';
 
+    const reopenNotes = String(req.body?.review_notes || req.body?.notes || '').trim();
+    if (!reopenNotes) {
+      return res.status(400).json({
+        success: false,
+        message: 'A note describing what to change is required to reopen editing.',
+      });
+    }
+
     const existing = await pool.query(
-      `SELECT far.report_id, far.assignment_id, far.is_superseded, far.visit_id
+      `SELECT far.report_id, far.assignment_id, far.is_superseded, far.visit_id, far.user_id,
+              far.review_status, far.edit_reopened_until, far.followup_edit_used,
+              saa.work_date::text AS assignment_work_date,
+              saa.end_date::text AS assignment_end_date
        ${FAR_FROM_SQL}
        ${whereSql}`,
       params
@@ -2423,23 +2493,47 @@ router.post('/field-activity-reports/:id/reopen-edit', requireAuth, async (req, 
     if (!existing.rows.length) {
       return res.status(404).json({ success: false, message: 'Field activity report not found.' });
     }
-    if (!existing.rows[0].assignment_id) {
+    const row = existing.rows[0];
+    if (!row.assignment_id) {
       return res.status(400).json({
         success: false,
         message: 'Only Sales Agent assignment reports can be reopened for editing.',
       });
     }
-    if (existing.rows[0].is_superseded) {
+    if (row.is_superseded) {
       return res.status(400).json({ success: false, message: 'Superseded reports cannot be reopened.' });
+    }
+    if (String(row.review_status || '') === 'Reviewed') {
+      return res.status(409).json({
+        success: false,
+        message: 'Acknowledged reports cannot be reopened for editing.',
+      });
+    }
+    if (isFarEditableNow({
+      workDate: row.assignment_work_date,
+      endDate: row.assignment_end_date,
+      editReopenedUntil: row.edit_reopened_until,
+      reviewStatus: row.review_status,
+      followupEditUsed: Boolean(row.followup_edit_used),
+    })) {
+      return res.status(409).json({
+        success: false,
+        message: 'Editing is still open for the sales agent. Reopen is only available after that window closes or the one-time follow-up edit is used.',
+      });
     }
 
     const until = new Date(Date.now() + hours * 60 * 60 * 1000);
     await pool.query(
       `UPDATE field_activity_reports
        SET edit_reopened_until = $1,
+           followup_edit_used = FALSE,
+           review_status = 'Needs Follow-up',
+           review_notes = $2,
+           reviewed_at = CURRENT_TIMESTAMP,
+           reviewed_by = $3,
            updated_at = CURRENT_TIMESTAMP
-       WHERE report_id = $2`,
-      [until.toISOString(), reportId]
+       WHERE report_id = $4`,
+      [until.toISOString(), reopenNotes, user.id, reportId]
     );
 
     await writeAuditFromReq(pool, req, {
@@ -2449,6 +2543,17 @@ router.post('/field-activity-reports/:id/reopen-edit', requireAuth, async (req, 
       description: `Reopened FAR #${reportId} for editing until ${until.toISOString()}.`,
       status: AUDIT_STATUS.UPDATED,
       affectedRecord: `field_report:${reportId}`,
+    });
+    await notifyFarReopenedToSalesAgent(pool, {
+      salesAgentId: row.user_id,
+      reportId,
+      reopenUntilIso: until.toISOString(),
+    });
+    await notifyFarReviewDecisionToSalesAgent(pool, {
+      salesAgentId: row.user_id,
+      reportId,
+      reviewStatus: 'Needs Follow-up',
+      reviewNotes: reopenNotes,
     });
 
     const detail = await pool.query(
@@ -2460,7 +2565,7 @@ router.post('/field-activity-reports/:id/reopen-edit', requireAuth, async (req, 
 
     return res.status(200).json({
       success: true,
-      message: `Editing reopened for ${hours} hour(s). Assignment status is unchanged.`,
+      message: `Editing reopened for ${hours} hour(s). Sales agent can edit once, then await acknowledgement.`,
       data: mapFarRow(detail.rows[0], { includePhoto: true }),
     });
   } catch (err) {

@@ -1875,6 +1875,9 @@ router.post('/', async (req, res) => {
         submittedBy: req.currentUser.id,
         requestReason: reason,
         requestedCreditLimit: requestedCreditLimitRaw,
+        requestedPaymentDueDay: req.body.requested_payment_due_day
+          ?? req.body.preferred_payment_due_day
+          ?? req.body.payment_due_day,
         requestRemarks: String(creditRequestRemarksRaw || '').trim()
           || 'Submitted with customer registration.',
       });
@@ -1964,14 +1967,14 @@ router.post('/', async (req, res) => {
         note: territoryOverrideNote,
       });
     } else {
-      if (portalMeta) {
-        const inbox = portalMeta.portalEmail;
-        createMessage = emailResult?.sent
-          ? `Customer created. Activation email sent to ${inbox} — the customer can open it in Gmail (or their inbox) to activate their account.`
-          : `Customer created, but the activation email could not be delivered to ${inbox}. Share the activation link manually or use Resend Invitation.`;
-        if (emailResult?.error) {
-          createMessage += ` (${emailResult.error})`;
-        }
+    if (portalMeta) {
+      const inbox = portalMeta.portalEmail;
+      createMessage = emailResult?.sent
+        ? `Customer created. Activation email sent to ${inbox} — the customer can open it in Gmail (or their inbox) to activate their account.`
+        : `Customer created, but the activation email could not be delivered to ${inbox}. Share the activation link manually or use Resend Invitation.`;
+      if (emailResult?.error) {
+        createMessage += ` (${emailResult.error})`;
+      }
       }
       await notifyCustomerCreated(req.app.locals.pool, {
         branchId: resolvedBranchId,

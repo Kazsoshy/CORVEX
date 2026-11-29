@@ -10,14 +10,47 @@ function money(v) {
   return Math.round(Number(v || 0) * 100) / 100;
 }
 
-function earlySettlementOptions(termMonths) {
+/** Same rates as backend salesPricingPolicy — amounts computed from invoice obligation. */
+function earlySettlementOptions(termMonths, obligation) {
   const matrix = {
-    4: [{ ratePercent: 20, timing: 'Within 1 month' }, { ratePercent: 15, timing: 'Within 2 months' }, { ratePercent: 10, timing: 'Within 3 months' }, { ratePercent: 5, timing: 'Original maturity date' }],
-    5: [{ ratePercent: 25, timing: 'Within 1 month' }, { ratePercent: 20, timing: 'Within 2 months' }, { ratePercent: 15, timing: 'Within 3 months' }, { ratePercent: 10, timing: 'Within 4 months' }, { ratePercent: 5, timing: 'Original maturity date' }],
-    6: [{ ratePercent: 25, timing: 'Within 1 month' }, { ratePercent: 20, timing: 'Within 2 months' }, { ratePercent: 15, timing: 'Within 3 months' }, { ratePercent: 10, timing: '4th or 5th month' }, { ratePercent: 5, timing: 'Original maturity date' }],
-    7: [{ ratePercent: 25, timing: 'Within 1 month' }, { ratePercent: 20, timing: 'Within 2 months' }, { ratePercent: 15, timing: '3rd or 4th month' }, { ratePercent: 10, timing: '5th or 6th month' }, { ratePercent: 5, timing: 'Original maturity date' }],
+    4: [
+      { rate: 0.20, timing: 'Within 1 month' },
+      { rate: 0.15, timing: 'Within 2 months' },
+      { rate: 0.10, timing: 'Within 3 months' },
+      { rate: 0.05, timing: 'Original maturity date' },
+    ],
+    5: [
+      { rate: 0.25, timing: 'Within 1 month' },
+      { rate: 0.20, timing: 'Within 2 months' },
+      { rate: 0.15, timing: 'Within 3 months' },
+      { rate: 0.10, timing: 'Within 4 months' },
+      { rate: 0.05, timing: 'Original maturity date' },
+    ],
+    6: [
+      { rate: 0.25, timing: 'Within 1 month' },
+      { rate: 0.20, timing: 'Within 2 months' },
+      { rate: 0.15, timing: 'Within 3 months' },
+      { rate: 0.10, timing: '4th or 5th month' },
+      { rate: 0.05, timing: 'Original maturity date' },
+    ],
+    7: [
+      { rate: 0.25, timing: 'Within 1 month' },
+      { rate: 0.20, timing: 'Within 2 months' },
+      { rate: 0.15, timing: '3rd or 4th month' },
+      { rate: 0.10, timing: '5th or 6th month' },
+      { rate: 0.05, timing: 'Original maturity date' },
+    ],
   };
-  return matrix[Number(termMonths)] || [];
+  const totalCents = Math.round(money(obligation) * 100);
+  return (matrix[Number(termMonths)] || []).map((option) => {
+    const discountCents = Math.round(totalCents * option.rate);
+    return {
+      timing: option.timing,
+      ratePercent: option.rate * 100,
+      discountAmount: discountCents / 100,
+      discountedObligation: (totalCents - discountCents) / 100,
+    };
+  });
 }
 
 function arrangementLabel(inv) {
@@ -84,10 +117,13 @@ export function InvoiceReviewDrawer({
     || inv?.payment_arrangement === 'spot_cash';
   const items = Array.isArray(inv?.items) ? inv.items : [];
   const schedule = Array.isArray(inv?.installment_schedule) ? inv.installment_schedule : [];
-  const settlement = useMemo(
-    () => (inv?.term_months ? earlySettlementOptions(inv.term_months) : []),
-    [inv?.term_months]
-  );
+  const settlement = useMemo(() => {
+    if (Array.isArray(inv?.settlement_options) && inv.settlement_options.length) {
+      return inv.settlement_options;
+    }
+    const obligation = money(inv?.final_obligation ?? inv?.total_amount);
+    return inv?.term_months ? earlySettlementOptions(inv.term_months, obligation) : [];
+  }, [inv?.settlement_options, inv?.term_months, inv?.final_obligation, inv?.total_amount]);
 
   const original = money(inv?.original_total_amount ?? inv?.total_amount);
   const finalAmt = money(inv?.final_obligation ?? inv?.total_amount);
@@ -97,14 +133,23 @@ export function InvoiceReviewDrawer({
   const hasProof = Boolean(inv?.payment_proof_image || inv?.has_payment_proof);
   const creditLimit = money(inv?.credit_limit);
   const outstanding = money(inv?.outstanding_balance);
-  const remainingAfter = Math.max(0, creditLimit - outstanding - (isSpot ? 0 : finalAmt));
+  // Installment sales charge outstanding at create time. Do not add finalAmt again
+  // on top of a balance that already includes this invoice.
+  const thisSaleUnpaid = !isSpot ? Math.max(0, money(finalAmt - paid)) : 0;
+  const outstandingBeforeThisSale = !isSpot
+    ? Math.max(0, money(outstanding - Math.min(outstanding, thisSaleUnpaid)))
+    : outstanding;
+  const projectedOutstanding = !isSpot
+    ? money(outstandingBeforeThisSale + thisSaleUnpaid)
+    : outstanding;
+  const remainingAfter = Math.max(0, money(creditLimit - projectedOutstanding));
 
   const warnings = [];
   if (proofRequired && !hasProof) warnings.push('No payment proof on this GCash/bank Spot Cash sale.');
   if (isSpot && paid > 0 && Math.abs(paid - finalAmt) > 0.009) {
     warnings.push(`Amount paid (${formatCurrency(paid)}) does not match final cash price (${formatCurrency(finalAmt)}).`);
   }
-  if (!isSpot && creditLimit > 0 && outstanding + finalAmt > creditLimit) {
+  if (!isSpot && creditLimit > 0 && projectedOutstanding > creditLimit + 0.009) {
     warnings.push('This installment sale appears to exceed the customer credit limit.');
   }
 
@@ -271,11 +316,16 @@ export function InvoiceReviewDrawer({
                   ) : null}
                   {settlementOpen ? (
                     <div className="corvex-table-wrapper" style={{ marginTop: 10 }}>
+                      <p className="muted" style={{ fontSize: '0.85rem', margin: '0 0 8px' }}>
+                        Potential future savings only. Same amounts Sales sees on Log Sale.
+                      </p>
                       <table className="corvex-table">
                         <thead>
                           <tr>
                             <th>Timing</th>
                             <th>Discount</th>
+                            <th className="is-money">Savings</th>
+                            <th className="is-money">Total after</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -283,10 +333,16 @@ export function InvoiceReviewDrawer({
                             <tr key={`${row.timing}-${row.ratePercent}`}>
                               <td>{row.timing}</td>
                               <td>{row.ratePercent}%</td>
+                              <td className="is-money tabular-nums">
+                                {formatCurrency(row.discountAmount ?? row.discount_amount)}
+                              </td>
+                              <td className="is-money tabular-nums">
+                                {formatCurrency(row.discountedObligation ?? row.discounted_obligation)}
+                              </td>
                             </tr>
                           ))}
                           {!settlement.length ? (
-                            <tr><td colSpan={2} className="muted">No settlement options.</td></tr>
+                            <tr><td colSpan={4} className="muted">No settlement options.</td></tr>
                           ) : null}
                         </tbody>
                       </table>

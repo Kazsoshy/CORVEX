@@ -81,12 +81,16 @@ export function isFarEditableNow({
   workDate,
   endDate = null,
   editReopenedUntil = null,
+  reviewStatus = null,
+  followupEditUsed = false,
   now = new Date(),
 } = {}) {
+  if (String(reviewStatus || '') === 'Reviewed') return false;
   if (editReopenedUntil) {
     const reopen = new Date(editReopenedUntil);
     if (Number.isFinite(reopen.getTime()) && reopen.getTime() > now.getTime()) return true;
   }
+  if (followupEditUsed) return false;
   const until = farEditableUntilDate(workDate, endDate);
   if (!until) return false;
   return now.getTime() <= until.getTime();
@@ -154,15 +158,16 @@ export const FAR_SELECT_COLUMNS = `
   far.is_superseded,
   far.superseded_by,
   far.edit_reopened_until,
+  far.followup_edit_used,
   far.revision_history_json,
   (far.photo IS NOT NULL AND far.photo <> '') AS has_photo,
-  ${FAR_WORK_DATE_SQL} AS work_date,
-  fv.scheduled_date AS visit_scheduled_date,
+  ${FAR_WORK_DATE_SQL}::text AS work_date,
+  fv.scheduled_date::text AS visit_scheduled_date,
   fv.visit_type,
   fv.status AS visit_status,
   saa.area_name,
-  saa.work_date AS assignment_work_date,
-  saa.end_date AS assignment_end_date,
+  saa.work_date::text AS assignment_work_date,
+  saa.end_date::text AS assignment_end_date,
   saa.status AS assignment_status,
   COALESCE(
     NULLIF(CONCAT_WS(' ', linked_c.first_name, linked_c.last_name), ''),
@@ -219,6 +224,7 @@ export function mapFarRow(row, { includePhoto = false } = {}) {
     is_superseded: Boolean(row.is_superseded),
     superseded_by: row.superseded_by ?? null,
     edit_reopened_until: row.edit_reopened_until || null,
+    followup_edit_used: Boolean(row.followup_edit_used),
     revision_history: Array.isArray(row.revision_history_json)
       ? row.revision_history_json
       : (typeof row.revision_history_json === 'string'
@@ -228,6 +234,8 @@ export function mapFarRow(row, { includePhoto = false } = {}) {
       workDate: row.assignment_work_date || row.work_date,
       endDate: row.assignment_end_date,
       editReopenedUntil: row.edit_reopened_until,
+      reviewStatus: row.review_status,
+      followupEditUsed: Boolean(row.followup_edit_used),
     }),
     is_legacy_activity: !isSalesAssignmentOutcome(row.activity_type)
       && SALES_LEGACY_ACTIVITY_TYPES.includes(String(row.activity_type || '').trim()),

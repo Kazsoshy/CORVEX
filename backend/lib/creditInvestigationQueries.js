@@ -8,6 +8,7 @@ export const CREDIT_INVESTIGATION_SELECT = `
   ci.purpose,
   ci.request_reason,
   ci.requested_credit_limit,
+  ci.requested_payment_due_day,
   ci.request_remarks,
   ci.monthly_income,
   ci.business_type,
@@ -21,6 +22,7 @@ export const CREDIT_INVESTIGATION_SELECT = `
   ci.rejection_reason,
   ci.decision_remarks,
   ci.approved_credit_limit,
+  ci.approved_payment_due_day,
   ci.decided_at,
   ci.financial_snapshot_json,
   ci.payment_history_json,
@@ -40,7 +42,8 @@ export const CREDIT_INVESTIGATION_SELECT = `
   COALESCE(NULLIF(TRIM(sa.full_name), ''), TRIM(CONCAT_WS(' ', sa.first_name, sa.last_name))) AS assigned_sales_agent_name,
   COALESCE(NULLIF(TRIM(am.full_name), ''), TRIM(CONCAT_WS(' ', am.first_name, am.last_name))) AS account_manager_name,
   COALESCE(ca.outstanding_balance, 0)::float AS outstanding_balance,
-  cci.credit_limit::float AS live_credit_limit
+  cci.credit_limit::float AS live_credit_limit,
+  cci.payment_due_day AS live_payment_due_day
 `;
 
 export const CREDIT_INVESTIGATION_FROM = `

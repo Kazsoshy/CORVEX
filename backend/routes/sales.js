@@ -19,6 +19,7 @@ import {
   createCreditReview,
   resubmitCreditReview,
   mapCreditReviewApiRow,
+  updateRequestedPaymentDueDay,
 } from '../lib/creditReview.js';
 import {
   convertRecommendationToCi,
@@ -27,7 +28,9 @@ import {
 } from '../lib/creditRecommendations.js';
 import { applySalesInvoice } from '../lib/salesInvoiceWrite.js';
 import { calculateSalesPricing } from '../lib/salesPricingPolicy.js';
+import { nextPaymentDueDate, normalizePaymentDueDay } from '../lib/paymentDueDay.js';
 import {
+  notifyFarSubmittedToBranchManagers,
   notifyInvoicePendingReview,
   notifyOverdueAccounts,
   notifyScheduleAssigned,
@@ -119,8 +122,18 @@ async function getInvoice(invoiceIdentifier, user) {
        si.pricing_policy_version,
        si.purchase_bracket,
        si.original_maturity_date::text AS original_maturity_date,
-       si.spot_cash_settlement,
+      si.spot_cash_settlement,
        pm.method_name AS payment_method,
+      pay.reference_number AS gcash_reference,
+      pay.receipt_number AS payment_receipt_number,
+      pay.amount::float AS payment_amount,
+      pay.payment_proof_image,
+      CASE
+        WHEN pay.payment_proof_image IS NOT NULL AND BTRIM(pay.payment_proof_image) <> '' THEN TRUE
+        ELSE FALSE
+      END AS has_payment_proof,
+      pay.payment_date::text AS payment_date,
+      pay.payment_time::text AS payment_time,
        si.created_at,
        si.updated_at
      FROM sales_invoices si
@@ -128,6 +141,16 @@ async function getInvoice(invoiceIdentifier, user) {
      LEFT JOIN users agent ON agent.id = si.sales_agent_id
      LEFT JOIN branches b ON b.id = si.branch_id
      LEFT JOIN payment_methods pm ON pm.payment_method_id = si.payment_method_id
+     LEFT JOIN LATERAL (
+       SELECT cp.reference_number, cp.receipt_number, cp.amount, cp.payment_proof_image,
+              cp.payment_date, cp.payment_time
+       FROM credit_history ch
+       JOIN collection_payment cp ON cp.collectionpayment_id = ch.collection_id
+       WHERE ch.sales_id = si.sales_invoices_id
+         AND cp.status <> 'Cancelled'
+       ORDER BY ch.credit_id DESC
+       LIMIT 1
+     ) pay ON TRUE
      WHERE ${conditions.join(' AND ')}`,
     params
   );
@@ -471,6 +494,7 @@ router.post('/credit-investigations', salesStaffOnly, async (req, res) => {
     const customerId = Number(req.body.customer_id);
     const requestReason = req.body.request_reason || req.body.purpose;
     const requestedCreditLimit = req.body.requested_credit_limit;
+    const requestedPaymentDueDay = req.body.requested_payment_due_day;
     const requestRemarks = req.body.request_remarks || req.body.form_remarks;
     const resubmitCiId = req.body.resubmit_ci_id != null && req.body.resubmit_ci_id !== ''
       ? Number(req.body.resubmit_ci_id)
@@ -540,15 +564,17 @@ router.post('/credit-investigations', salesStaffOnly, async (req, res) => {
         submittedBy: user.id,
         requestReason: effectiveReason || requestReason,
         requestedCreditLimit,
+        requestedPaymentDueDay,
         requestRemarks,
         creditProfile: !hasApprovedCredit ? creditProfile : null,
       })
       : await createCreditReview(client, {
         customerId,
-        branchId: access.row.branch_id,
+      branchId: access.row.branch_id,
         submittedBy: user.id,
         requestReason: effectiveReason,
         requestedCreditLimit,
+        requestedPaymentDueDay,
         requestRemarks,
         creditProfile: !hasApprovedCredit ? creditProfile : null,
       });
@@ -578,28 +604,41 @@ router.post('/credit-investigations', salesStaffOnly, async (req, res) => {
       submitterName,
     });
 
+    const dueDayMsg = created.row.requested_payment_due_day != null
+      ? ` Preferred due day: every ${created.row.requested_payment_due_day}.`
+      : '';
+    const activityLabel = created.pendingUpdate
+      ? 'Update Credit Investigation'
+      : (created.resubmitted ? 'Resubmit Credit Investigation' : 'Submit Credit Investigation');
+    const responseMessage = created.pendingUpdate
+      ? `Credit review updated for Branch Manager decision.${dueDayMsg}`
+      : (created.resubmitted
+        ? `Revised credit review resubmitted for Branch Manager decision.${dueDayMsg}`
+        : `Credit review submitted for Branch Manager decision.${dueDayMsg}`);
+
     await writeAuditFromReq(req.app.locals.pool, req, {
       module: 'Sales',
-      activity: created.resubmitted ? 'Resubmit Credit Investigation' : 'Submit Credit Investigation',
-      action: created.resubmitted ? 'Resubmit Credit Investigation' : 'Submit Credit Investigation',
-      description: created.resubmitted
-        ? `Resubmitted credit investigation #${created.row.ci_id} for ${customerName} after revision request.`
-        : `Submitted credit investigation for ${customerName}.`,
-      status: created.resubmitted ? AUDIT_STATUS.UPDATED : AUDIT_STATUS.CREATED,
+      activity: activityLabel,
+      action: activityLabel,
+      description: created.pendingUpdate
+        ? `Updated credit investigation #${created.row.ci_id} for ${customerName} (preferred due day ${created.row.requested_payment_due_day}).`
+        : (created.resubmitted
+          ? `Resubmitted credit investigation #${created.row.ci_id} for ${customerName} after revision request.`
+          : `Submitted credit investigation for ${customerName}.`),
+      status: (created.resubmitted || created.pendingUpdate) ? AUDIT_STATUS.UPDATED : AUDIT_STATUS.CREATED,
       affectedRecord: `credit_investigation:${created.row.ci_id}`,
     });
 
-    return res.status(created.resubmitted ? 200 : 201).json({
+    return res.status(created.resubmitted || created.pendingUpdate ? 200 : 201).json({
       success: true,
-      message: created.resubmitted
-        ? 'Revised credit review resubmitted for Branch Manager decision.'
-        : 'Credit review submitted for Branch Manager decision.',
+      message: responseMessage,
       data: {
         ...created.row,
         customer_id: customerId,
         customer_name: customerName,
         risk_level: created.row.risk_level,
         resubmitted: Boolean(created.resubmitted),
+        pending_update: Boolean(created.pendingUpdate),
       },
     });
   } catch (err) {
@@ -629,12 +668,16 @@ router.get('/credit-investigations', salesStaffOnly, async (req, res) => {
     const params = [user.id];
     let statusSql = '';
     if (status && status !== 'All') {
-      if (status === 'Needs BM' || status === 'Pending' || status === 'needs_bm') {
+      if (status === 'Open' || status === 'open') {
+        statusSql = ` AND ci.status IN ('Pending', 'Revision Requested')`;
+      } else if (status === 'Completed' || status === 'completed' || status === 'History') {
+        statusSql = ` AND ci.status IN ('Approved', 'Rejected')`;
+      } else if (status === 'Needs BM' || status === 'Pending' || status === 'needs_bm') {
         statusSql = ` AND ci.status = 'Pending'`;
       } else if (status === 'Needs More Info' || status === 'Revision Requested') {
         statusSql = ` AND ci.status = 'Revision Requested'`;
       } else {
-        statusSql = ' AND ci.status = $2';
+      statusSql = ' AND ci.status = $2';
         params.push(status);
       }
     }
@@ -694,6 +737,54 @@ router.get('/credit-investigations/:id', salesStaffOnly, async (req, res) => {
   }
 });
 
+router.patch('/credit-investigations/:id/preferred-due-day', salesStaffOnly, async (req, res) => {
+  const client = await req.app.locals.pool.connect();
+  try {
+    const user = req.currentUser;
+    const ciId = Number(req.params.id);
+    if (!Number.isFinite(ciId)) {
+      return res.status(400).json({ success: false, message: 'Invalid credit review id.' });
+    }
+    const paymentDueDay = req.body.requested_payment_due_day
+      ?? req.body.preferred_payment_due_day
+      ?? req.body.payment_due_day;
+
+    await client.query('BEGIN');
+    const updated = await updateRequestedPaymentDueDay(client, {
+      ciId,
+      paymentDueDay,
+      actorId: user.id,
+      requireSubmitterId: user.id,
+    });
+    await client.query('COMMIT');
+
+    await writeAuditFromReq(req.app.locals.pool, req, {
+      module: 'Sales',
+      activity: 'Set Preferred Due Day',
+      action: 'Set Preferred Due Day',
+      description: `Set customer preferred payment due day to ${updated.requestedPaymentDueDay} on credit investigation #${ciId}.`,
+      status: AUDIT_STATUS.UPDATED,
+      affectedRecord: `credit_investigation:${ciId}`,
+      branchId: updated.row?.branch_id ?? null,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: `Preferred payment due day set to every ${updated.requestedPaymentDueDay}.`,
+      data: mapCreditReviewApiRow(updated.row),
+    });
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch { /* ignore */ }
+    if (err.status) {
+      return res.status(err.status).json({ success: false, message: err.message });
+    }
+    console.error('[Sales] PATCH /credit-investigations/:id/preferred-due-day error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to set preferred due day.' });
+  } finally {
+    client.release();
+  }
+});
+
 router.get('/customers/:id/credit-review-context', salesStaffOnly, async (req, res) => {
   try {
     const pool = req.app.locals.pool;
@@ -736,14 +827,37 @@ router.post('/pricing/calculate', salesStaffOnly, async (req, res) => {
       return res.status(400).json({ success: false, message: 'One or more products are unavailable.' });
     }
     const total = items.reduce((sum, item) => sum + (prices.get(Number(item.product_id)) * Number(item.quantity || 0)), 0);
+    const arrangement = req.body.payment_arrangement || req.body.pay_type;
+    const isInstallment = arrangement === 'installment' || arrangement === 'monthly';
+    let firstDueDate = req.body.first_due_date;
+    let paymentDueDay = null;
+    if (isInstallment && customerId) {
+      const dueRes = await req.app.locals.pool.query(
+        `SELECT payment_due_day FROM customer_credit_info WHERE customer_id = $1`,
+        [customerId]
+      );
+      paymentDueDay = normalizePaymentDueDay(dueRes.rows[0]?.payment_due_day);
+      if (paymentDueDay != null) {
+        const invoiceDate = req.body.invoices_date
+          || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date());
+        firstDueDate = nextPaymentDueDate(invoiceDate, paymentDueDay);
+      }
+    }
     const calculation = calculateSalesPricing({
       total,
-      arrangement: req.body.payment_arrangement || req.body.pay_type,
+      arrangement,
       invoiceDate: req.body.invoices_date,
-      firstDueDate: req.body.first_due_date,
+      firstDueDate,
     });
     if (calculation.error) return res.status(400).json({ success: false, message: calculation.error, data: calculation });
-    return res.status(200).json({ success: true, data: calculation });
+    return res.status(200).json({
+      success: true,
+      data: {
+        ...calculation,
+        payment_due_day: paymentDueDay,
+        locked_first_due_date: isInstallment ? firstDueDate || null : null,
+      },
+    });
   } catch (err) {
     console.error('[Sales] POST /pricing/calculate error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to calculate sale pricing.' });
@@ -820,6 +934,7 @@ router.post('/credit-recommendations/:id/convert', salesStaffOnly, async (req, r
       submittedBy: user.id,
       requestReason: req.body.request_reason || null,
       requestedCreditLimit: req.body.requested_credit_limit,
+      requestedPaymentDueDay: req.body.requested_payment_due_day,
       requestRemarks: req.body.request_remarks || null,
       creditProfile,
     });
@@ -1844,15 +1959,15 @@ router.patch('/purchase-requests/:id', async (req, res) => {
 });
 
 const SALES_FAR_SELECT = `
-  far.report_id,
-  far.visit_id,
+         far.report_id,
+         far.visit_id,
   far.assignment_id,
   far.customer_id,
-  far.activity_type,
-  far.remarks,
-  far.sync_status,
-  far.photo,
-  far.created_at,
+         far.activity_type,
+         far.remarks,
+         far.sync_status,
+         far.photo,
+         far.created_at,
   far.updated_at,
   far.updated_by,
   far.review_status,
@@ -1863,15 +1978,16 @@ const SALES_FAR_SELECT = `
   far.is_superseded,
   far.superseded_by,
   far.edit_reopened_until,
+  far.followup_edit_used,
   far.revision_history_json,
   saa.area_name,
   saa.work_date::text AS work_date,
   saa.end_date::text AS end_date,
   saa.status AS assignment_status,
   saa.territory_id,
-  fv.scheduled_date,
-  fv.visit_type,
-  fv.status AS visit_status,
+         fv.scheduled_date,
+         fv.visit_type,
+         fv.status AS visit_status,
   COALESCE(
     NULLIF(CONCAT_WS(' ', linked.first_name, linked.last_name), ''),
     NULLIF(CONCAT_WS(' ', visit_c.first_name, visit_c.last_name), ''),
@@ -1880,7 +1996,7 @@ const SALES_FAR_SELECT = `
 `;
 
 const SALES_FAR_FROM = `
-  FROM field_activity_reports far
+       FROM field_activity_reports far
   LEFT JOIN sales_area_assignments saa ON saa.assignment_id = far.assignment_id
   LEFT JOIN field_visits fv ON fv.visit_id = far.visit_id
   LEFT JOIN customers visit_c ON visit_c.customer_id = fv.customer_id
@@ -1892,16 +2008,156 @@ function decorateSalesFarRow(row) {
   return {
     ...row,
     overall_outcome: row.activity_type,
+    followup_edit_used: Boolean(row.followup_edit_used),
     editable: isFarEditableNow({
       workDate: row.work_date,
       endDate: row.end_date,
       editReopenedUntil: row.edit_reopened_until,
+      reviewStatus: row.review_status,
+      followupEditUsed: Boolean(row.followup_edit_used),
     }),
     revision_history: Array.isArray(row.revision_history_json)
       ? row.revision_history_json
       : (typeof row.revision_history_json === 'string'
         ? (() => { try { return JSON.parse(row.revision_history_json); } catch { return []; } })()
         : []),
+  };
+}
+
+async function buildFarActivitySummary(pool, {
+  userId,
+  assignmentId,
+  workDate,
+  endDate,
+}) {
+  const safeAssignmentId = positiveInteger(assignmentId);
+  if (!safeAssignmentId || !userId || !workDate) return null;
+
+  const rangeEnd = endDate || workDate;
+  const assignmentResult = await pool.query(
+    `SELECT ${AREA_ASSIGNMENT_SELECT}
+     ${AREA_ASSIGNMENT_FROM}
+     WHERE saa.assignment_id = $1 AND saa.sales_agent_id = $2`,
+    [safeAssignmentId, userId]
+  );
+  const assignment = assignmentResult.rows[0];
+  if (!assignment) return null;
+
+  const coveredCustomers = await discoverAreaCustomers(pool, assignment, userId);
+  const customerIds = coveredCustomers
+    .map((row) => Number(row.customer_id))
+    .filter((id) => Number.isInteger(id) && id > 0);
+  const hasCoverage = customerIds.length > 0;
+
+  const salesQuery = hasCoverage
+    ? pool.query(
+      `SELECT
+         si.customer_id,
+         si.total_amount,
+         COALESCE(NULLIF(CONCAT_WS(' ', c.first_name, c.middle_name, c.last_name), ''), 'Customer') AS customer_name
+       FROM sales_invoices si
+       LEFT JOIN customers c ON c.customer_id = si.customer_id
+       WHERE si.sales_agent_id = $1
+         AND si.invoices_date >= $2::date
+         AND si.invoices_date <= $3::date
+         AND si.status IN ('Pending Review', 'Confirmed', 'Cancelled')
+         AND si.customer_id = ANY($4::int[])`,
+      [userId, workDate, rangeEnd, customerIds]
+    )
+    : pool.query(
+      `SELECT
+         si.customer_id,
+         si.total_amount,
+         COALESCE(NULLIF(CONCAT_WS(' ', c.first_name, c.middle_name, c.last_name), ''), 'Customer') AS customer_name
+       FROM sales_invoices si
+       LEFT JOIN customers c ON c.customer_id = si.customer_id
+       WHERE si.sales_agent_id = $1
+         AND si.invoices_date >= $2::date
+         AND si.invoices_date <= $3::date
+         AND si.status IN ('Pending Review', 'Confirmed', 'Cancelled')`,
+      [userId, workDate, rangeEnd]
+    );
+
+  const visitsQuery = hasCoverage
+    ? pool.query(
+      `SELECT
+         fv.customer_id,
+         COALESCE(NULLIF(CONCAT_WS(' ', c.first_name, c.middle_name, c.last_name), ''), 'Customer') AS customer_name
+       FROM field_visits fv
+       LEFT JOIN customers c ON c.customer_id = fv.customer_id
+       WHERE fv.user_id = $1
+         AND fv.scheduled_date >= $2::date
+         AND fv.scheduled_date <= $3::date
+         AND fv.customer_id = ANY($4::int[])`,
+      [userId, workDate, rangeEnd, customerIds]
+    )
+    : pool.query(
+      `SELECT
+         fv.customer_id,
+         COALESCE(NULLIF(CONCAT_WS(' ', c.first_name, c.middle_name, c.last_name), ''), 'Customer') AS customer_name
+       FROM field_visits fv
+       LEFT JOIN customers c ON c.customer_id = fv.customer_id
+       WHERE fv.user_id = $1
+         AND fv.scheduled_date >= $2::date
+         AND fv.scheduled_date <= $3::date`,
+      [userId, workDate, rangeEnd]
+    );
+
+  const newAccountsQuery = hasCoverage
+    ? pool.query(
+      `SELECT
+         c.customer_id,
+         COALESCE(NULLIF(CONCAT_WS(' ', c.first_name, c.middle_name, c.last_name), ''), 'Customer') AS customer_name
+       FROM customers c
+       WHERE c.assigned_sales_agent_id = $1
+         AND (c.created_at AT TIME ZONE 'Asia/Manila')::date >= $2::date
+         AND (c.created_at AT TIME ZONE 'Asia/Manila')::date <= $3::date
+         AND c.customer_id = ANY($4::int[])`,
+      [userId, workDate, rangeEnd, customerIds]
+    )
+    : pool.query(
+      `SELECT
+         c.customer_id,
+         COALESCE(NULLIF(CONCAT_WS(' ', c.first_name, c.middle_name, c.last_name), ''), 'Customer') AS customer_name
+       FROM customers c
+       WHERE c.assigned_sales_agent_id = $1
+         AND (c.created_at AT TIME ZONE 'Asia/Manila')::date >= $2::date
+         AND (c.created_at AT TIME ZONE 'Asia/Manila')::date <= $3::date`,
+      [userId, workDate, rangeEnd]
+    );
+
+  const [salesResult, visitsResult, newAccountsResult] = await Promise.all([
+    salesQuery,
+    visitsQuery,
+    newAccountsQuery,
+  ]);
+
+  const visitedMap = new Map();
+  for (const row of [...visitsResult.rows, ...salesResult.rows]) {
+    const id = Number(row.customer_id);
+    if (!Number.isInteger(id) || id <= 0 || visitedMap.has(id)) continue;
+    visitedMap.set(id, row.customer_name || 'Customer');
+  }
+  const newAccountsMap = new Map();
+  for (const row of newAccountsResult.rows) {
+    const id = Number(row.customer_id);
+    if (!Number.isInteger(id) || id <= 0 || newAccountsMap.has(id)) continue;
+    newAccountsMap.set(id, row.customer_name || 'Customer');
+  }
+
+  const totalSalesAmount = salesResult.rows.reduce((sum, row) => sum + Number(row.total_amount || 0), 0);
+  return {
+    sales_logged: salesResult.rows.length,
+    total_sales_amount: Number(totalSalesAmount.toFixed(2)),
+    customers_visited_count: visitedMap.size,
+    customers_visited_names: [...visitedMap.values()].slice(0, 25),
+    new_accounts_created: newAccountsMap.size,
+    new_accounts_names: [...newAccountsMap.values()].slice(0, 25),
+    assignment_progress: {
+      covered: visitedMap.size,
+      total: hasCoverage ? customerIds.length : 0,
+    },
+    far_submitted: true,
   };
 }
 
@@ -1922,9 +2178,20 @@ router.get('/field-reports', async (req, res) => {
       [userId, includeSuperseded]
     );
 
+    const rows = result.rows.map(decorateSalesFarRow);
+    const data = await Promise.all(rows.map(async (row) => ({
+      ...row,
+      activity_summary: await buildFarActivitySummary(pool, {
+        userId,
+        assignmentId: row.assignment_id,
+        workDate: row.work_date,
+        endDate: row.end_date,
+      }),
+    })));
+
     return res.status(200).json({
       success: true,
-      data: result.rows.map(decorateSalesFarRow),
+      data,
       count: result.rows.length,
       outcomes: SALES_ASSIGNMENT_OUTCOMES,
     });
@@ -1953,18 +2220,12 @@ router.get('/field-reports/:id', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Field activity report not found.' });
     }
     const row = decorateSalesFarRow(result.rows[0]);
-    let activity_summary = null;
-    if (row.assignment_id) {
-      const stats = await fetchAssignmentOutcomeStats(pool, userId, row.work_date, {
-        endDate: row.end_date,
-        assignmentId: row.assignment_id,
-      });
-      activity_summary = {
-        sales_logged: stats.sales_logged,
-        new_customers: stats.new_customers,
-        far_submitted: true,
-      };
-    }
+    const activity_summary = await buildFarActivitySummary(pool, {
+      userId,
+      assignmentId: row.assignment_id,
+      workDate: row.work_date,
+      endDate: row.end_date,
+    });
     return res.status(200).json({ success: true, data: { ...row, activity_summary } });
   } catch (error) {
     console.error('[Sales] GET /field-reports/:id error:', error);
@@ -2023,7 +2284,7 @@ router.post('/field-reports', async (req, res) => {
     const assignmentCheck = await client.query(
       `SELECT assignment_id, status, work_date::text AS work_date,
               COALESCE(end_date, work_date)::text AS end_date,
-              area_name, closeout_report_id
+              area_name, closeout_report_id, branch_id
        FROM sales_area_assignments
        WHERE assignment_id = $1 AND sales_agent_id = $2
        FOR UPDATE`,
@@ -2091,17 +2352,35 @@ router.post('/field-reports', async (req, res) => {
       status: AUDIT_STATUS.CREATED,
       affectedRecord: `field_report:${result.rows[0].report_id}`,
     });
+    await notifyFarSubmittedToBranchManagers(pool, {
+      branchId: assignment.branch_id,
+      reportId: result.rows[0].report_id,
+      areaName: assignment.area_name,
+      workDate: assignment.work_date,
+      salesAgentName: req.currentUser?.full_name
+        || req.currentUser?.name
+        || req.currentUser?.email
+        || `Sales Agent #${userId}`,
+    });
 
     return res.status(201).json({
       success: true,
       message: 'Field activity report submitted. You can mark the assignment Done and your Branch Manager can review the report.',
-      data: decorateSalesFarRow({
+      data: {
+        ...decorateSalesFarRow({
         ...result.rows[0],
         area_name: assignment.area_name,
         work_date: assignment.work_date,
         end_date: assignment.end_date,
         assignment_status: assignment.status,
       }),
+        activity_summary: await buildFarActivitySummary(pool, {
+          userId,
+          assignmentId,
+          workDate: assignment.work_date,
+          endDate: assignment.end_date,
+        }),
+      },
     });
   } catch (error) {
     try { await client.query('ROLLBACK'); } catch { /* ignore */ }
@@ -2166,10 +2445,19 @@ router.put('/field-reports/:id', async (req, res) => {
       await client.query('ROLLBACK');
       return res.status(400).json({ success: false, message: 'Only assignment Field Activity Reports can be edited here.' });
     }
+    if (String(row.review_status || '') === 'Reviewed') {
+      await client.query('ROLLBACK');
+      return res.status(409).json({
+        success: false,
+        message: 'This report was acknowledged by the Branch Manager and can no longer be edited.',
+      });
+    }
     if (!isFarEditableNow({
       workDate: row.work_date,
       endDate: row.end_date,
       editReopenedUntil: row.edit_reopened_until,
+      reviewStatus: row.review_status,
+      followupEditUsed: Boolean(row.followup_edit_used),
     })) {
       await client.query('ROLLBACK');
       return res.status(400).json({
@@ -2198,7 +2486,12 @@ router.put('/field-reports/:id', async (req, res) => {
       : [];
     const nextHistory = [...history, buildFarRevisionSnapshot(row, userId)].slice(-50);
 
-    const wasReviewed = ['Reviewed', 'Needs Follow-up'].includes(String(row.review_status || ''));
+    const priorStatus = String(row.review_status || 'Submitted');
+    const reopenActive = Boolean(row.edit_reopened_until)
+      && Number.isFinite(new Date(row.edit_reopened_until).getTime())
+      && new Date(row.edit_reopened_until).getTime() > Date.now();
+    const consumeFollowupEdit = priorStatus === 'Needs Follow-up' || reopenActive;
+    const wasReviewed = ['Reviewed', 'Needs Follow-up'].includes(priorStatus);
     const nextReviewNotes = wasReviewed
       ? [row.review_notes, 'Re-submitted after edit; awaiting Branch Manager review again.'].filter(Boolean).join('\n')
       : row.review_notes;
@@ -2214,11 +2507,14 @@ router.put('/field-reports/:id', async (req, res) => {
            reviewed_at = NULL,
            reviewed_by = NULL,
            review_notes = $6,
+           followup_edit_used = CASE WHEN $7 THEN TRUE ELSE followup_edit_used END,
+           edit_reopened_until = CASE WHEN $7 THEN NULL ELSE edit_reopened_until END,
            updated_at = CURRENT_TIMESTAMP,
-           updated_by = $7
-       WHERE report_id = $8
+           updated_by = $8
+       WHERE report_id = $9
        RETURNING report_id, assignment_id, activity_type, remarks, photo, photo_exception_reason,
-                 sync_status, review_status, created_at, updated_at, revision_history_json, edit_reopened_until`,
+                 sync_status, review_status, created_at, updated_at, revision_history_json,
+                 edit_reopened_until, followup_edit_used`,
       [
         activity,
         remarksText,
@@ -2226,6 +2522,7 @@ router.put('/field-reports/:id', async (req, res) => {
         evidence.photoExceptionReason,
         JSON.stringify(nextHistory),
         nextReviewNotes,
+        consumeFollowupEdit,
         userId,
         reportId,
       ]
@@ -2245,13 +2542,21 @@ router.put('/field-reports/:id', async (req, res) => {
     return res.status(200).json({
       success: true,
       message: 'Field activity report updated.',
-      data: decorateSalesFarRow({
+      data: {
+        ...decorateSalesFarRow({
         ...updated.rows[0],
         area_name: row.area_name,
         work_date: row.work_date,
         end_date: row.end_date,
         assignment_status: row.assignment_status,
       }),
+        activity_summary: await buildFarActivitySummary(pool, {
+          userId,
+          assignmentId: row.assignment_id,
+          workDate: row.work_date,
+          endDate: row.end_date,
+        }),
+      },
     });
   } catch (error) {
     try { await client.query('ROLLBACK'); } catch { /* ignore */ }

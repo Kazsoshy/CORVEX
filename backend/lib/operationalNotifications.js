@@ -429,6 +429,75 @@ export const notifyInvoiceReviewDecision = guard('invoice decision', async (pool
   });
 });
 
+export const notifyFarSubmittedToBranchManagers = guard('far submitted', async (pool, {
+  branchId,
+  reportId,
+  areaName,
+  workDate,
+  salesAgentName,
+}) => {
+  if (branchId == null || !reportId) return;
+  const managers = await pool.query(
+    `SELECT u.id
+     FROM users u
+     JOIN roles r ON r.role_id = u.role_id
+     WHERE u.status = 'Active'
+       AND r.slug = 'branch_manager'
+       AND u.branch_id = $1`,
+    [branchId]
+  );
+  if (!managers.rows.length) return;
+  const who = String(salesAgentName || 'A sales agent').trim() || 'A sales agent';
+  const where = String(areaName || 'an assigned area').trim() || 'an assigned area';
+  const when = workDate ? ` (${workDate})` : '';
+  await Promise.all(managers.rows.map((row) => insertUserNotification(pool, {
+    userId: row.id,
+    title: 'Field report submitted',
+    message: `${who} submitted a Field Activity Report for ${where}${when}.`,
+    category: 'Field Report',
+    relatedEntity: 'field_report',
+    relatedId: reportId,
+  })));
+});
+
+export const notifyFarReviewDecisionToSalesAgent = guard('far review decision', async (pool, {
+  salesAgentId,
+  reportId,
+  reviewStatus,
+  reviewNotes,
+}) => {
+  if (!salesAgentId || !reportId || !reviewStatus) return;
+  const note = String(reviewNotes || '').trim();
+  const notePart = note ? ` Note: ${note}` : '';
+  await insertUserNotification(pool, {
+    userId: salesAgentId,
+    title: reviewStatus === 'Reviewed' ? 'Field report reviewed' : 'Field report needs follow-up',
+    message: reviewStatus === 'Reviewed'
+      ? `Your Field Activity Report #${reportId} was marked Reviewed.${notePart}`
+      : `Your Field Activity Report #${reportId} was marked Needs Follow-up.${notePart}`,
+    category: 'Field Report',
+    relatedEntity: 'field_report',
+    relatedId: reportId,
+  });
+});
+
+export const notifyFarReopenedToSalesAgent = guard('far reopen edit', async (pool, {
+  salesAgentId,
+  reportId,
+  reopenUntilIso,
+}) => {
+  if (!salesAgentId || !reportId) return;
+  const until = reopenUntilIso ? ` until ${reopenUntilIso}` : '';
+  await insertUserNotification(pool, {
+    userId: salesAgentId,
+    title: 'Field report reopened for edit',
+    message: `Branch Manager reopened Field Activity Report #${reportId} for editing${until}.`,
+    category: 'Field Report',
+    relatedEntity: 'field_report',
+    relatedId: reportId,
+  });
+});
+
 export function startOperationalNotificationSweep(pool) {
   let running = false;
   const run = async () => {

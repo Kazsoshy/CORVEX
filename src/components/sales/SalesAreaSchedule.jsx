@@ -1155,11 +1155,7 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
             <p className="muted">
               This closes the assigned area. Your Field Activity Report remains the record of overall outcome.
               Sales and new customers are optional and are not required for completion.
-            </p>
-            <div className="muted" style={{ marginTop: 8 }}>
-              {outcomes.sales_logged || 0} sales · {outcomes.new_customers || 0} new customers · FAR submitted
-              {canonicalFar?.activity_type ? ` (${canonicalFar.activity_type})` : ''}
-            </div>
+            </p>  
             <div className="flex justify-end gap-2 mt-4">
               <button className="button ghost" type="button" disabled={updating} onClick={() => setDoneOpen(false)}>
                 Cancel

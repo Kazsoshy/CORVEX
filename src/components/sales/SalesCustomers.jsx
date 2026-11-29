@@ -20,6 +20,8 @@ import {
 import { openExternalNavigation } from '../../utils/mapsNavigation';
 import { paymentStanding as sharedPaymentStanding } from '../../utils/customerStanding.js';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
+import { formatEveryNthOfMonth } from '../../utils/creditReview.js';
+import { normalizePaymentDueDay } from '../../utils/calculateSale.js';
 import { useServerPagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePagination';
 import LeafletMap from '../common/LeafletMap';
 import { EmptyState } from '../shared/EmptyState';
@@ -742,6 +744,21 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
               { label: 'Address', value: customer.address || '—' },
               { label: 'Account Status', value: <StatusBadge status={customer.status || '—'} /> },
               { label: 'Account Eligibility', value: accountEligibilityLabel(customer) },
+              {
+                label: 'Payment Due Day',
+                value: (() => {
+                  const dueDay = normalizePaymentDueDay(
+                    customer.creditInfo?.payment_due_day
+                    ?? customer.payment_due_day
+                    ?? customer.credit_info?.payment_due_day
+                  );
+                  if (dueDay != null) return formatEveryNthOfMonth(dueDay);
+                  if (customerCreditLimit(customer) > 0) {
+                    return 'Not set — BM sets on CI approve';
+                  }
+                  return 'Not applicable';
+                })(),
+              },
               { label: 'ID / KYC Status', value: <StatusBadge status={kycStatusLabel(customer)} /> },
               { label: 'Government ID', value: customer.id_type ? `${customer.id_type} · ${customer.id_number || '—'}` : '—' },
               { label: 'Credit Status', value: <StatusBadge status={creditStatusLabel(customer)} /> },

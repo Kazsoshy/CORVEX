@@ -1411,6 +1411,13 @@ button.outline-btn:hover {
   color: var(--text) !important;
 }
 
+.segmented-control .segment:disabled,
+.segmented-control .segment[aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
 .segmented-control .segment.active {
   background: var(--surface) !important;
   color: var(--brand) !important;
@@ -5694,4 +5701,22 @@ tr.corvex-record-highlight > td {
   .invoice-review-drawer {
     width: 100vw;
   }
+}
+
+/* Log a Sale — submit processing modal */
+.log-sale-processing {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 28px 12px 20px;
+  text-align: center;
+}
+.log-sale-processing .loading-spinner {
+  width: 36px;
+  height: 36px;
+  margin-bottom: 4px;
+}
+.log-sale-processing h3 {
+  margin: 0;
 }

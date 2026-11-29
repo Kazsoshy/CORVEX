@@ -23,6 +23,7 @@ export function GCashSpotCashPanel({
   proofError,
   onReferenceChange,
   onPaymentProofChange,
+  disabled = false,
 }) {
   const [qrOpen, setQrOpen] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
@@ -90,7 +91,7 @@ export function GCashSpotCashPanel({
         </div>
 
         <div className="log-sale-gcash-actions">
-          <button className="button" type="button" onClick={() => setQrOpen(true)}>
+          <button className="button" type="button" disabled={disabled} onClick={() => setQrOpen(true)}>
             Show GCash QR
           </button>
           <div className="muted" style={{ fontSize: '0.82rem' }}>
@@ -109,6 +110,7 @@ export function GCashSpotCashPanel({
               autoComplete="off"
               placeholder="At least 6 characters"
               value={reference}
+              disabled={disabled}
               onChange={(e) => onReferenceChange?.(e.target.value)}
             />
             {error ? <p className="form-error">{error}</p> : null}
@@ -120,6 +122,7 @@ export function GCashSpotCashPanel({
               <button
                 className="button secondary"
                 type="button"
+                disabled={disabled}
                 onClick={() => setCameraOpen(true)}
               >
                 Open camera
@@ -127,6 +130,7 @@ export function GCashSpotCashPanel({
               <button
                 className="button ghost"
                 type="button"
+                disabled={disabled}
                 onClick={() => galleryInputRef.current?.click()}
               >
                 Upload screenshot
@@ -135,6 +139,7 @@ export function GCashSpotCashPanel({
                 <button
                   className="button ghost"
                   type="button"
+                  disabled={disabled}
                   onClick={() => onPaymentProofChange?.('', null)}
                 >
                   Remove
@@ -146,6 +151,7 @@ export function GCashSpotCashPanel({
               className="sr-only"
               type="file"
               accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+              disabled={disabled}
               onChange={(e) => {
                 const file = e.target.files?.[0];
                 e.target.value = '';

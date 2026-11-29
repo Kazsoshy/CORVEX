@@ -616,7 +616,7 @@ export function CreditHistoryListPage({
                 {[10, 25, 50, 100].map((n) => (
                   <option key={n} value={n}>{n}</option>
                 ))}
-              </select>
+            </select>
             </label>
             <button className="button secondary" type="button" onClick={() => setSearch(searchDraft)}>
               Search
@@ -633,9 +633,9 @@ export function CreditHistoryListPage({
           <>
             <div className="corvex-table-wrapper payment-history-table-wrap">
               <table className="corvex-table payment-history-table">
-                <thead>
-                  <tr>
-                    <th>Customer</th>
+              <thead>
+                <tr>
+                  <th>Customer</th>
                     <th>Receipt / Invoice</th>
                     <th className="is-money">
                       <button type="button" className="th-sort" onClick={() => toggleSort('paid')}>
@@ -731,11 +731,11 @@ export function CreditHistoryListPage({
                             } : null,
                           ]}
                         />
-                      </td>
+                    </td>
                     </tr>
                   ))}
-                </tbody>
-              </table>
+              </tbody>
+            </table>
             </div>
             <Pagination {...pagination} />
           </>
@@ -752,7 +752,7 @@ export function CreditHistoryListPage({
           />
         ) : null}
       </section>
-    </div>
+            </div>
   );
 }
 
@@ -772,7 +772,7 @@ function DetailGrid({ rows }) {
         <div key={row.label} className="payment-detail-grid__item">
           <dt className="muted">{row.label}</dt>
           <dd>{row.value}</dd>
-        </div>
+          </div>
       ))}
     </dl>
   );
@@ -1005,7 +1005,7 @@ export function CreditHistoryDetailPage({
                 </p>
               ) : null}
             </div>
-          </div>
+        </div>
         ) : proofRequired ? (
           <p className="muted">No proof uploaded.</p>
         ) : (
@@ -1096,7 +1096,7 @@ export function CreditHistoryDetailPage({
           </div>
         </div>
       ) : null}
-    </div>
+      </div>
   );
 }
 
