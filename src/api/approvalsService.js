@@ -30,6 +30,21 @@ export async function patchCreditInvestigation(id, body) {
   }
 }
 
+export async function patchCreditInvestigationPreferredDueDay(id, paymentDueDay) {
+  try {
+    const response = await apiClient.patch(`/approvals/credit-investigations/${id}/preferred-due-day`, {
+      requested_payment_due_day: Number(paymentDueDay),
+    });
+    return response.data;
+  } catch (error) {
+    console.error('Failed to set preferred due day:', error);
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to set preferred due day.',
+    };
+  }
+}
+
 export async function fetchSpecialCollectionRequests() {
   try {
     const response = await apiClient.get('/approvals/special-collections');
@@ -279,6 +294,17 @@ export function mapCreditInvestigationRow(row) {
     requestedLimit: row.requested_credit_limit != null ? Number(row.requested_credit_limit) : null,
     suggestedLimit: snapSuggestion != null ? Number(snapSuggestion) : null,
     approvedLimit: row.approved_credit_limit != null ? Number(row.approved_credit_limit) : null,
+    approvedPaymentDueDay: row.approved_payment_due_day != null
+      ? Number(row.approved_payment_due_day)
+      : null,
+    requestedPaymentDueDay: row.requested_payment_due_day != null
+      ? Number(row.requested_payment_due_day)
+      : null,
+    livePaymentDueDay: row.live_payment_due_day != null
+      ? Number(row.live_payment_due_day)
+      : (row.live?.financial?.payment_due_day != null
+        ? Number(row.live.financial.payment_due_day)
+        : null),
     riskLevel: row.risk_level || row.leaflet_classification || null,
     monthlyIncome: Number(row.monthly_income || 0),
     businessType: row.business_type,

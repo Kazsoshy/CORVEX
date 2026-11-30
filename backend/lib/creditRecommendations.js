@@ -403,6 +403,7 @@ export async function convertRecommendationToCi(client, {
   submittedBy,
   requestReason = null,
   requestedCreditLimit = null,
+  requestedPaymentDueDay = null,
   requestRemarks = null,
   creditProfile = null,
 }) {
@@ -457,6 +458,7 @@ export async function convertRecommendationToCi(client, {
     submittedBy,
     requestReason: reason,
     requestedCreditLimit,
+    requestedPaymentDueDay,
     requestRemarks: remarks,
     creditProfile,
   });

@@ -62,6 +62,8 @@ export function matchBranchManagerRoute(pathname) {
 
 export function buildBranchManagerBreadcrumbs(pageType, params = {}) {
   const crumbs = [{ label: 'Dashboard', to: '/branch-manager/dashboard' }];
+  const collectorPathId = params.collectorId ? encodeURIComponent(String(params.collectorId).replace(/\/+$/, '')) : '';
+  const collectorBase = '/branch-manager/field-operations/collectors';
   const collector = params.collectorId ? getCollectorById(params.collectorId) : null;
   const agent = params.agentId ? getSalesAgentById(params.agentId) : null;
   const ci = params.ciId ? getCIById(params.ciId) : null;
@@ -89,8 +91,8 @@ export function buildBranchManagerBreadcrumbs(pageType, params = {}) {
     case 'routePerformance': return [...crumbs, ...fieldOps, { label: "Today's Routes", to: '/branch-manager/field-operations/performance' }];
     case 'collectorRoutes': return [...crumbs, ...fieldOps, { label: 'Collector Dispatch', to: '/branch-manager/field-operations/collectors' }];
     case 'collectorRouteHistory': return [...crumbs, ...fieldOps, { label: 'Collector Dispatch', to: '/branch-manager/field-operations/collectors' }, { label: 'Route History', to: '/branch-manager/field-operations/collectors/history' }];
-    case 'collectorAgentRouteHistory': return [...crumbs, ...fieldOps, { label: 'Collector Dispatch', to: '/branch-manager/field-operations/collectors' }, { label: collector?.name ?? 'Collector', to: `/branch-manager/field-operations/collectors/${params.collectorId}` }, { label: 'Route History', to: `/branch-manager/field-operations/collectors/${params.collectorId}/history` }];
-    case 'collectorDetail': return [...crumbs, ...fieldOps, { label: 'Collector Dispatch', to: '/branch-manager/field-operations/collectors' }, { label: collector?.name ?? 'Daily Dispatch', to: `/branch-manager/field-operations/collectors/${params.collectorId}` }];
+    case 'collectorAgentRouteHistory': return [...crumbs, ...fieldOps, { label: 'Collector Dispatch', to: '/branch-manager/field-operations/collectors' }, { label: collector?.name ?? 'Collector', to: `${collectorBase}/${collectorPathId}` }, { label: 'Route History', to: `${collectorBase}/${collectorPathId}/history` }];
+    case 'collectorDetail': return [...crumbs, ...fieldOps, { label: 'Collector Dispatch', to: '/branch-manager/field-operations/collectors' }, { label: collector?.name ?? 'Daily Dispatch', to: `${collectorBase}/${collectorPathId}` }];
     case 'salesSchedules': return [...crumbs, ...fieldOps, { label: 'Sales Agent Dispatch', to: '/branch-manager/field-operations/sales' }];
     case 'salesAssignmentHistory': return [...crumbs, ...fieldOps, { label: 'Sales Agent Dispatch', to: '/branch-manager/field-operations/sales' }, { label: 'Assignment History', to: '/branch-manager/field-operations/sales/history' }];
     case 'salesAgentAssignmentHistory': return [...crumbs, ...fieldOps, { label: 'Sales Agent Dispatch', to: '/branch-manager/field-operations/sales' }, { label: agent?.name ?? 'Sales Agent', to: `/branch-manager/field-operations/sales/${params.agentId}` }, { label: 'Assignment History', to: `/branch-manager/field-operations/sales/${params.agentId}/history` }];

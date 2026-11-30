@@ -1,6 +1,6 @@
 import { ApplyError, SyncConflict } from './syncErrors.js';
 import { AUDIT_STATUS, writeAuditLog } from './auditLog.js';
-import { markSpotCashCollectedForCustomer } from './spotCashPayment.js';
+import { markSpotCashCollectedForVisits } from './spotCashPayment.js';
 
 function money(value) {
   return Math.round(Number(value) * 100) / 100;
@@ -297,6 +297,7 @@ export async function applyCollectionPayment(client, user, body, ipAddress = '12
     ...payment,
     customer_id: customerId,
     collector_id: user.id,
+    visit_id: visitGate.visit?.visit_id ?? null,
   });
 
   let receiptsId = null;
@@ -438,8 +439,11 @@ async function applyConfirmedCollection(client, payment) {
     );
   }
   await recordAllocatedCredit(client, payment, previousBalance, amount);
+  const paymentVisitId = Number(payment.visit_id);
+  const hasPaymentVisit = Number.isFinite(paymentVisitId) && paymentVisitId > 0;
+  let completedVisitIds = [];
   try {
-    await client.query(
+    const completed = await client.query(
       `UPDATE field_visits
        SET status = 'Completed',
            visit_outcome = 'Collected',
@@ -447,21 +451,37 @@ async function applyConfirmedCollection(client, payment) {
            updated_at = CURRENT_TIMESTAMP
        WHERE user_id = $1 AND customer_id = $2
          AND scheduled_date <= CURRENT_DATE
-         AND (status <> 'Completed' OR visit_outcome IS DISTINCT FROM 'Collected')`,
-      [payment.collector_id, payment.customer_id]
+         AND (status <> 'Completed' OR visit_outcome IS DISTINCT FROM 'Collected')
+         AND (
+           sales_invoice_id IS NULL
+           OR ($3::int IS NOT NULL AND visit_id = $3::int)
+         )
+       RETURNING visit_id`,
+      [payment.collector_id, payment.customer_id, hasPaymentVisit ? paymentVisitId : null]
     );
+    completedVisitIds = completed.rows.map((r) => Number(r.visit_id));
   } catch {
-    await client.query(
+    const completed = await client.query(
       `UPDATE field_visits
        SET status = 'Completed'
        WHERE user_id = $1 AND customer_id = $2
          AND scheduled_date <= CURRENT_DATE
-         AND status <> 'Completed'`,
-      [payment.collector_id, payment.customer_id]
+         AND status <> 'Completed'
+         AND (
+           sales_invoice_id IS NULL
+           OR ($3::int IS NOT NULL AND visit_id = $3::int)
+         )
+       RETURNING visit_id`,
+      [payment.collector_id, payment.customer_id, hasPaymentVisit ? paymentVisitId : null]
     );
+    completedVisitIds = completed.rows.map((r) => Number(r.visit_id));
+  }
+  // If payment targeted a Spot Cash invoice visit that was already Completed, still settle it.
+  if (hasPaymentVisit && !completedVisitIds.includes(paymentVisitId)) {
+    completedVisitIds.push(paymentVisitId);
   }
   try {
-    await markSpotCashCollectedForCustomer(client, payment.customer_id, payment.payment_date);
+    await markSpotCashCollectedForVisits(client, completedVisitIds, payment.payment_date);
   } catch (spotErr) {
     console.warn('[collectionPayment] spot cash collected mark skipped:', spotErr.message);
   }

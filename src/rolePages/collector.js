@@ -17,6 +17,7 @@ export const collectorRole = {
       items: [
         { label: "Today's Route", to: '/collector/route' },
         { label: 'Field Activity Reports', to: '/collector/field-reports' },
+        { label: 'My Availability', to: '/collector/availability' },
       ],
     },
     {
@@ -39,6 +40,7 @@ export const collectorRole = {
     { label: 'Dashboard', to: '/collector/dashboard' },
     { label: "Today's Route", to: '/collector/route' },
     { label: 'Field Activity Reports', to: '/collector/field-reports' },
+    { label: 'My Availability', to: '/collector/availability' },
     { label: 'Customers', to: '/collector/accounts' },
     { label: 'Collection History', to: '/collector/history' },
     { label: 'Notifications', to: '/collector/notifications' },

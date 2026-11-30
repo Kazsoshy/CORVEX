@@ -1121,15 +1121,30 @@ export function ApprovalCenterPage({
   };
 
   const confirmInvoice = async (invoiceId) => {
+    const seed = invoiceReview?.seed
+      || invoiceList.find((row) => Number(row.sales_invoices_id) === Number(invoiceId))
+      || null;
+    const needsSameDayPickup = String(seed?.spot_cash_settlement || '').toLowerCase() === 'awaiting_pickup';
+
     setBusyKey(`invoice-confirm-${invoiceId}`);
     const result = await patchSalesInvoiceReview(invoiceId, { status: 'Confirmed' });
     setBusyKey(null);
     if (result.success) {
-      showToast?.(result.message || 'Invoice acknowledged.', 'success');
+      showToast?.(
+        needsSameDayPickup
+          ? (result.message || 'Invoice acknowledged.') + ' Assign a collector for same-day cash pickup.'
+          : (result.message || 'Invoice acknowledged.'),
+        'success'
+      );
       removeInvoiceFromQueue(invoiceId);
       fetchApprovalCenterSummary().then((summaryRes) => {
         if (summaryRes.success) setSummary(summaryRes.data || null);
       });
+      if (needsSameDayPickup && opsBase) {
+        navigate(
+          `${opsBase}/field-operations/collectors?spotCashPickup=${encodeURIComponent(invoiceId)}`
+        );
+      }
     } else {
       showToast?.(result.message || 'Acknowledge failed.', 'error');
       throw new Error(result.message || 'Acknowledge failed.');
@@ -1781,7 +1796,7 @@ export function ApprovalCenterPage({
                             seed: inv,
                           })}
                         >
-                          <td><strong>{inv.invoice_number}</strong></td>
+                        <td><strong>{inv.invoice_number}</strong></td>
                           <td>
                             {inv.customer_name}
                             {inv.customer_code ? (
@@ -1789,8 +1804,8 @@ export function ApprovalCenterPage({
                                 {inv.customer_code}
                               </span>
                             ) : null}
-                          </td>
-                          <td>
+                        </td>
+                        <td>
                             <span className="received-by-cell">
                               <span>{inv.sales_agent_name}</span>
                               <span className="role-inline-badge">Sales Agent</span>
@@ -1810,9 +1825,9 @@ export function ApprovalCenterPage({
                             {waitingLabel(submittedAt) ? (
                               <div className={waitingToneClass(submittedAt)} style={{ fontSize: '0.75rem' }}>
                                 {waitingLabel(submittedAt)}
-                              </div>
-                            ) : null}
-                          </td>
+                            </div>
+                          ) : null}
+                        </td>
                           <td className="table-actions" onClick={(e) => e.stopPropagation()}>
                             <RowActionMenu
                               label="Row actions"
@@ -1841,8 +1856,8 @@ export function ApprovalCenterPage({
                                 },
                               ]}
                             />
-                          </td>
-                        </tr>
+                        </td>
+                      </tr>
                       );
                     })}
                   </tbody>
@@ -2076,24 +2091,24 @@ export function ApprovalCenterPage({
             <h3>Territory / Identity Reviews</h3>
             <p className="list-section-subtitle">
               Approve territory-exception registrations (and other Pending Identity Review holds) so the account can sell, or reject to mark Inactive.
-            </p>
-          </div>
+              </p>
+            </div>
           {identityReviewList.length ? (
-            <div className="corvex-table-wrapper">
-              <table className="corvex-table">
-                <thead>
-                  <tr>
-                    <th>Customer</th>
+              <div className="corvex-table-wrapper">
+                <table className="corvex-table">
+                  <thead>
+                    <tr>
+                      <th>Customer</th>
                     <th>Code</th>
                     <th>Territory</th>
                     <th>Hold</th>
                     <th>Exception note</th>
-                    <th>Sales Agent</th>
+                      <th>Sales Agent</th>
                     <th>Submitted</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
                   {identityReviewList.map((customer) => {
                     const name = formatCustomerFullName(customer) || customerDisplayName(customer) || '—';
                     const code = formatCustomerDisplayId(customer);
@@ -2161,9 +2176,9 @@ export function ApprovalCenterPage({
                       </tr>
                     );
                   })}
-                </tbody>
-              </table>
-            </div>
+                  </tbody>
+                </table>
+              </div>
           ) : (
             <EmptyState
               title="Nothing waiting for your decision"

@@ -8,6 +8,7 @@ export function ConfirmModal({
   title,
   description,
   details = [],
+  children = null,
   confirmLabel = 'Confirm',
   cancelLabel = 'Cancel',
   confirmTone = 'primary',
@@ -47,8 +48,26 @@ export function ConfirmModal({
         className="modal-content modal-content--sm"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="modal-header">
-          <h3 id={titleId}>{title}</h3>
+        <div className="modal-header" style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start' }}>
+          <h3 id={titleId} style={{ margin: 0 }}>{title}</h3>
+          <button
+            type="button"
+            className="button ghost"
+            aria-label="Close"
+            disabled={busy}
+            onClick={onCancel}
+            style={{
+              width: 36,
+              height: 36,
+              minWidth: 36,
+              padding: 0,
+              fontSize: '1.25rem',
+              lineHeight: 1,
+              color: 'var(--text-secondary)',
+            }}
+          >
+            ×
+          </button>
         </div>
         {description ? (
           <p className="muted modal-confirm-copy">{description}</p>
@@ -66,6 +85,7 @@ export function ConfirmModal({
             ))}
           </dl>
         ) : null}
+        {children}
         <div className="modal-actions">
           <button className="button secondary" type="button" disabled={busy} onClick={onCancel}>
             {cancelLabel}

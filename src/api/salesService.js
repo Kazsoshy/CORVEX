@@ -452,6 +452,21 @@ export async function fetchSalesCreditInvestigationById(id) {
   }
 }
 
+export async function patchSalesCreditInvestigationPreferredDueDay(id, paymentDueDay) {
+  try {
+    const response = await apiClient.patch(`/sales/credit-investigations/${id}/preferred-due-day`, {
+      requested_payment_due_day: Number(paymentDueDay),
+    });
+    return response.data;
+  } catch (error) {
+    console.error('Failed to set preferred due day:', error);
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to set preferred due day.',
+    };
+  }
+}
+
 export async function fetchSalesCreditRecommendations(params = {}) {
   try {
     const response = await apiClient.get('/sales/credit-recommendations', { params });

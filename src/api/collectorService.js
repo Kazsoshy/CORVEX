@@ -368,6 +368,43 @@ export async function fetchCollectorDashboard() {
   }
 }
 
+export async function fetchMyUnavailability() {
+  try {
+    const response = await apiClient.get('/collector/unavailability');
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to load unavailability.',
+      data: [],
+    };
+  }
+}
+
+export async function submitMyUnavailability(body) {
+  try {
+    const response = await apiClient.post('/collector/unavailability', body);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to submit unavailability.',
+    };
+  }
+}
+
+export async function cancelMyUnavailability(id) {
+  try {
+    const response = await apiClient.patch(`/collector/unavailability/${id}/cancel`);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to cancel unavailability.',
+    };
+  }
+}
+
 export async function fetchCollectorPaymentMethods() {
   try {
     const response = await apiClient.get('/collector/payment-methods');

@@ -65,10 +65,12 @@ export function CreditReviewRequestModal({
   showToast,
   defaultReason = '',
   defaultRequestedLimit = '',
+  defaultRequestedPaymentDueDay = '',
   defaultRemarks = '',
   resubmitCiId = null,
   recommendationId = null,
   isFirstCredit = null,
+  pendingUpdate = false,
 }) {
   const firstCredit = useMemo(() => {
     if (typeof isFirstCredit === 'boolean') return isFirstCredit;
@@ -76,6 +78,7 @@ export function CreditReviewRequestModal({
   }, [isFirstCredit, customer]);
 
   const isResubmit = Boolean(resubmitCiId);
+  const isPendingUpdate = Boolean(pendingUpdate && resubmitCiId);
   const showCreditProfile = firstCredit;
 
   const resolvedDefaultReason = firstCredit
@@ -92,6 +95,7 @@ export function CreditReviewRequestModal({
 
   const [reason, setReason] = useState(resolvedDefaultReason);
   const [requestedLimit, setRequestedLimit] = useState('');
+  const [requestedPaymentDueDay, setRequestedPaymentDueDay] = useState('');
   const [remarks, setRemarks] = useState('');
   const [profile, setProfile] = useState(() => emptyProfile(customer));
   const [submitting, setSubmitting] = useState(false);
@@ -106,6 +110,17 @@ export function CreditReviewRequestModal({
         ? String(defaultRequestedLimit)
         : ''
     );
+    const liveDue = customer?.creditInfo?.payment_due_day
+      ?? customer?.payment_due_day
+      ?? null;
+    const duePrefill = defaultRequestedPaymentDueDay !== '' && defaultRequestedPaymentDueDay != null
+      ? defaultRequestedPaymentDueDay
+      : liveDue;
+    setRequestedPaymentDueDay(
+      duePrefill != null && duePrefill !== ''
+        ? String(duePrefill)
+        : ''
+    );
     setRemarks(defaultRemarks || '');
     setProfile(emptyProfile(customer));
     setPhotoReplaced(false);
@@ -117,6 +132,7 @@ export function CreditReviewRequestModal({
     recommendationId,
     resubmitCiId,
     defaultRequestedLimit,
+    defaultRequestedPaymentDueDay,
     defaultRemarks,
   ]);
 
@@ -183,6 +199,12 @@ export function CreditReviewRequestModal({
         return;
       }
     }
+    const dueDayNum = Number(requestedPaymentDueDay);
+    if (!(dueDayNum >= 1 && dueDayNum <= 28)) {
+      setError('Select the customer\'s preferred payment due day (1–28).');
+      return;
+    }
+
     setSubmitting(true);
     setError('');
 
@@ -207,6 +229,7 @@ export function CreditReviewRequestModal({
       customer_id: customerId,
       request_reason: showCreditProfile ? 'First installment' : reason,
       requested_credit_limit: requestedLimit !== '' ? Number(requestedLimit) : null,
+      requested_payment_due_day: dueDayNum,
       request_remarks: remarks.trim() || null,
       resubmit_ci_id: resubmitCiId || undefined,
       recommendation_id: recommendationId || customer?._recommendationId || undefined,
@@ -244,7 +267,9 @@ export function CreditReviewRequestModal({
       >
         <div className="modal-header">
           <h3 id="credit-review-request-title">
-            {isResubmit ? 'Revise credit application' : 'Apply for Credit'}
+            {isPendingUpdate
+              ? 'Set preferred payment due day'
+              : (isResubmit ? 'Revise credit application' : 'Apply for Credit')}
           </h3>
           <p className="muted" style={{ margin: '4px 0 0' }}>
             {name}{code !== '—' ? ` · ${code}` : ''}
@@ -252,11 +277,13 @@ export function CreditReviewRequestModal({
           </p>
         </div>
         <p className="muted">
-          {isResubmit
-            ? 'Edit the fields below using the Branch Manager revision instructions. The same investigation returns to Pending with a refreshed snapshot.'
-            : showCreditProfile
-              ? 'First installment needs civil status, alternate contact, employment, and government ID so Branch Manager has a complete credit profile. Limit suggestion still uses ~30% of income/revenue minus obligations (₱1,000–₱50,000 policy cap) — BM still approves.'
-              : 'Branch Manager decides the approved limit. The system may suggest from ~30% of income/revenue minus obligations (₱1,000–₱50,000 policy cap) — BM still approves.'}
+          {isPendingUpdate
+            ? 'Select the day of the month the customer can pay. Branch Manager will see this as the customer preferred due day and can confirm or change it when approving.'
+            : (isResubmit
+              ? 'Edit the fields below using the Branch Manager revision instructions. The same investigation returns to Pending with a refreshed snapshot.'
+              : showCreditProfile
+                ? 'First installment needs civil status, alternate contact, employment, and government ID so Branch Manager has a complete credit profile. Limit suggestion still uses ~30% of income/revenue minus obligations (₱1,000–₱50,000 policy cap) — BM still approves.'
+                : 'Branch Manager decides the approved limit. The system may suggest from ~30% of income/revenue minus obligations (₱1,000–₱50,000 policy cap) — BM still approves.')}
         </p>
 
         <div className="form-group">
@@ -426,6 +453,26 @@ export function CreditReviewRequestModal({
         </div>
 
         <div className="form-group">
+          <label htmlFor="cr-payment-due-day">Preferred payment due day (1–28) *</label>
+          <select
+            id="cr-payment-due-day"
+            className="filter-select"
+            value={requestedPaymentDueDay}
+            onChange={(e) => setRequestedPaymentDueDay(e.target.value)}
+          >
+            <option value="">Select day of month</option>
+            {Array.from({ length: 28 }, (_, i) => i + 1).map((day) => (
+              <option key={day} value={day}>
+                {day}
+              </option>
+            ))}
+          </select>
+          <p className="muted" style={{ fontSize: '0.78rem', marginTop: 4 }}>
+            Ask the customer which day of the month they can pay. Branch Manager confirms or changes this on approve.
+          </p>
+        </div>
+
+        <div className="form-group">
           <label htmlFor="cr-remarks">Short remarks — optional</label>
           <textarea
             id="cr-remarks"
@@ -444,8 +491,10 @@ export function CreditReviewRequestModal({
           </button>
           <button className="button" type="button" onClick={handleSubmit} disabled={submitting}>
             {submitting
-              ? 'Submitting…'
-              : (isResubmit ? 'Resubmit for BM' : 'Submit application')}
+              ? 'Saving…'
+              : (isPendingUpdate
+                ? 'Save for Branch Manager'
+                : (isResubmit ? 'Resubmit for BM' : 'Submit application'))}
           </button>
         </div>
       </div>

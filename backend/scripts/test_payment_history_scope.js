@@ -27,5 +27,9 @@ assert.ok(reports.includes('CREDIT_HISTORY_DETAIL_SELECT'), 'detail select inclu
 assert.ok(reports.includes('Viewed payment proof'), 'proof views are audited');
 assert.ok(reports.includes("router.post('/credit-history/:id/proof-access'"), 'proof download audit route');
 assert.ok(reports.includes('req.query.received_by'), 'received_by name filter supported');
+assert.ok(
+  reports.includes("(ch.sales_id IS NULL OR si.status = 'Confirmed')"),
+  'Pending Review invoice payments hidden from Payment History'
+);
 
 console.log('PASS payment history scope/security checks');

@@ -2,6 +2,7 @@ import { insertStockMovement, upsertBranchInventoryStock } from './branchInvento
 import { manilaDateString } from './sawCollection.js';
 import { ApplyError, SyncConflict } from './syncErrors.js';
 import { calculateSalesPricing, POLICY_VERSION } from './salesPricingPolicy.js';
+import { nextPaymentDueDate, normalizePaymentDueDay } from './paymentDueDay.js';
 import { OVERDUE_CUSTOMER_SQL } from './customerStanding.js';
 import { isValidDate, positiveInteger } from './salesAreaAssignments.js';
 import { recordSpotCashGcashPayment } from './spotCashPayment.js';
@@ -155,22 +156,34 @@ export async function applySalesInvoice(client, user, body) {
     throw new ApplyError('Only Active customers can be used for Log a Sale.', 400);
   }
 
+  // Spot Cash: Cash/GCash is chosen now (same-day settlement).
+  // Installment: method is chosen per visit at collection — store Cash as invoice placeholder only.
   let paymentMethodId = positiveInteger(body.payment_method_id);
+  let methodName = null;
   if (payType === 'full') {
     if (!paymentMethodId) throw new ApplyError('payment_method_id is required for pay-in-full sales.');
+    const paymentResult = await client.query(
+      `SELECT payment_method_id, method_name FROM payment_methods
+       WHERE payment_method_id = $1 AND status = 'Active'`,
+      [paymentMethodId]
+    );
+    if (!paymentResult.rows.length) throw new ApplyError('Invalid payment method.');
+    methodName = String(paymentResult.rows[0].method_name || '').trim().toLowerCase();
+    if (!['cash', 'gcash'].includes(methodName)) {
+      throw new ApplyError('Only Cash and GCash payment methods are supported for Spot Cash Log Sale.');
+    }
   } else {
-    if (!paymentMethodId) throw new ApplyError('payment_method_id is required for installment sales.');
-  }
-
-  const paymentResult = await client.query(
-    `SELECT payment_method_id, method_name FROM payment_methods
-     WHERE payment_method_id = $1 AND status = 'Active'`,
-    [paymentMethodId]
-  );
-  if (!paymentResult.rows.length) throw new ApplyError('Invalid payment method.');
-  const methodName = String(paymentResult.rows[0].method_name || '').trim().toLowerCase();
-  if (!['cash', 'gcash'].includes(methodName)) {
-    throw new ApplyError('Only Cash and GCash payment methods are supported for Log Sale.');
+    const cashMethod = await client.query(
+      `SELECT payment_method_id, method_name FROM payment_methods
+       WHERE LOWER(TRIM(method_name)) = 'cash' AND status = 'Active'
+       ORDER BY payment_method_id
+       LIMIT 1`
+    );
+    if (!cashMethod.rows.length) {
+      throw new ApplyError('Cash payment method is not configured. Ask an administrator to activate Cash.');
+    }
+    paymentMethodId = Number(cashMethod.rows[0].payment_method_id);
+    methodName = 'cash';
   }
 
   const gcashReference = String(body.gcash_reference ?? body.reference_number ?? '').trim();
@@ -233,11 +246,41 @@ export async function applySalesInvoice(client, user, body) {
 
   const originalTotal = money(lineItems.reduce((sum, item) => sum + item.lineTotal, 0));
   if (originalTotal <= 0) throw new ApplyError('Invoice total must be greater than zero.');
+
+  let creditRow = null;
+  let lockedFirstDue = null;
+  if (payType === 'installment') {
+    const creditResult = await client.query(
+      `SELECT COALESCE(cci.credit_limit, 0) AS credit_limit,
+              cci.payment_due_day,
+              COALESCE(ca.outstanding_balance, 0) AS outstanding_balance,
+              (${OVERDUE_CUSTOMER_SQL}) AS has_overdue
+       FROM customers c
+       LEFT JOIN customer_credit_info cci ON cci.customer_id = c.customer_id
+       LEFT JOIN customer_activity ca ON ca.customer_id = c.customer_id
+       WHERE c.customer_id = $1`,
+      [customerId]
+    );
+    creditRow = creditResult.rows[0] || {};
+    const paymentDueDay = normalizePaymentDueDay(creditRow.payment_due_day);
+    if (paymentDueDay == null) {
+      throw new ApplyError(
+        'Branch Manager must set a payment due day (1–28) on Credit Investigation approve before installment sales.',
+        400
+      );
+    }
+    lockedFirstDue = nextPaymentDueDate(invoicesDate, paymentDueDay);
+    if (!lockedFirstDue) {
+      throw new ApplyError('Could not compute installment first due date from the BM payment due day.');
+    }
+  }
+
+  // Installment first due is server-locked to BM payment_due_day (ignore client first_due_date).
   const pricing = calculateSalesPricing({
     total: originalTotal,
     arrangement: payType,
     invoiceDate: invoicesDate,
-    firstDueDate,
+    firstDueDate: payType === 'installment' ? lockedFirstDue : firstDueDate,
   });
   if (pricing.error) throw new ApplyError(pricing.error);
 
@@ -270,27 +313,13 @@ export async function applySalesInvoice(client, user, body) {
     if (downPayment >= originalTotal) {
       throw new ApplyError('down_payment must be less than the invoice total.');
     }
-    resolvedFirstDue = firstDueDate && isValidDate(firstDueDate) ? firstDueDate : null;
-    if (!resolvedFirstDue) throw new ApplyError('first_due_date is required for installment sales.');
-    if (resolvedFirstDue < invoicesDate) {
-      throw new ApplyError('first_due_date cannot be earlier than invoices_date.');
-    }
 
-    const creditResult = await client.query(
-      `SELECT COALESCE(cci.credit_limit, 0) AS credit_limit,
-              COALESCE(ca.outstanding_balance, 0) AS outstanding_balance,
-              (${OVERDUE_CUSTOMER_SQL}) AS has_overdue
-       FROM customers c
-       LEFT JOIN customer_credit_info cci ON cci.customer_id = c.customer_id
-       LEFT JOIN customer_activity ca ON ca.customer_id = c.customer_id
-       WHERE c.customer_id = $1`,
-      [customerId]
-    );
-    const creditLimit = money(creditResult.rows[0]?.credit_limit || 0);
-    const outstanding = money(creditResult.rows[0]?.outstanding_balance || 0);
-    if (creditResult.rows[0]?.has_overdue) {
+    resolvedFirstDue = lockedFirstDue;
+    const creditLimit = money(creditRow?.credit_limit || 0);
+    const outstanding = money(creditRow?.outstanding_balance || 0);
+    if (creditRow?.has_overdue) {
       throw new ApplyError(
-        'This customer has overdue credit. Cash sales are allowed; installment/credit stays restricted until Branch Manager exception.',
+        'This customer has overdue credit. Spot Cash is allowed; installment stays locked until overdue is settled through collector collection or a recorded GCash payment.',
         400
       );
     }

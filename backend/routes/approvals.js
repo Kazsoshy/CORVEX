@@ -9,6 +9,7 @@ import {
   applyCreditReviewDecision,
   buildCustomerCreditEvidence,
   mapCreditReviewApiRow,
+  updateRequestedPaymentDueDay,
 } from '../lib/creditReview.js';
 import {
   convertRecommendationToCi,
@@ -268,6 +269,54 @@ router.get('/credit-investigations/:id', async (req, res) => {
   }
 });
 
+router.patch('/credit-investigations/:id/preferred-due-day', async (req, res) => {
+  const client = await req.app.locals.pool.connect();
+  try {
+    const user = req.currentUser;
+    const ciId = Number(req.params.id);
+    if (!Number.isFinite(ciId)) {
+      return res.status(400).json({ success: false, message: 'Invalid credit review id.' });
+    }
+    const paymentDueDay = req.body.requested_payment_due_day
+      ?? req.body.preferred_payment_due_day
+      ?? req.body.payment_due_day;
+
+    await client.query('BEGIN');
+    const updated = await updateRequestedPaymentDueDay(client, {
+      ciId,
+      paymentDueDay,
+      actorId: user.id,
+      branchId: isUnscoped(user) ? null : user.branchId,
+    });
+    await client.query('COMMIT');
+
+    await writeAuditFromReq(req.app.locals.pool, req, {
+      module: 'Credit Approvals',
+      activity: 'Set Preferred Due Day',
+      action: 'Set Preferred Due Day',
+      description: `Set customer preferred payment due day to ${updated.requestedPaymentDueDay} on credit investigation #${ciId}.`,
+      status: AUDIT_STATUS.UPDATED,
+      affectedRecord: `credit_investigation:${ciId}`,
+      branchId: updated.row?.branch_id ?? null,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: `Preferred payment due day set to every ${updated.requestedPaymentDueDay}.`,
+      data: mapCreditReviewApiRow(updated.row),
+    });
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch { /* ignore */ }
+    if (err.status) {
+      return res.status(err.status).json({ success: false, message: err.message });
+    }
+    console.error('[Approvals] PATCH /credit-investigations/:id/preferred-due-day error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to set preferred due day.' });
+  } finally {
+    client.release();
+  }
+});
+
 router.patch('/credit-investigations/:id', async (req, res) => {
   const client = await req.app.locals.pool.connect();
   try {
@@ -278,6 +327,7 @@ router.patch('/credit-investigations/:id', async (req, res) => {
       rejection_reason: rejectionReason,
       decision_remarks: decisionRemarks,
       approved_credit_limit: approvedCreditLimit,
+      approved_payment_due_day: approvedPaymentDueDay,
     } = req.body;
 
     await client.query('BEGIN');
@@ -287,6 +337,7 @@ router.patch('/credit-investigations/:id', async (req, res) => {
       reviewerId: user.id,
       status,
       approvedCreditLimit,
+      approvedPaymentDueDay,
       rejectionReason,
       decisionRemarks: decisionRemarks || rejectionReason,
     });
@@ -301,7 +352,7 @@ router.patch('/credit-investigations/:id', async (req, res) => {
     });
 
     const message = status === 'Approved'
-      ? `Credit review approved. Limit set to ₱${Number(decided.approvedLimit || 0).toLocaleString('en-PH', { minimumFractionDigits: 2 })}.`
+      ? `Credit review approved. Limit set to ₱${Number(decided.approvedLimit || 0).toLocaleString('en-PH', { minimumFractionDigits: 2 })}${decided.approvedPaymentDueDay != null ? ` · due day ${decided.approvedPaymentDueDay}` : ''}.`
       : `Credit review ${String(status).toLowerCase()}.`;
 
     const auditStatus = status === 'Approved'

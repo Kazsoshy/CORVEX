@@ -171,6 +171,71 @@ export async function assignCollectorCollectionRoute(collectorId, body) {
   }
 }
 
+export async function fetchCollectorUnavailability(params = {}) {
+  try {
+    const response = await apiClient.get('/branch-manager/collector-unavailability', { params });
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to load unavailability.',
+      data: [],
+    };
+  }
+}
+
+export async function updateCollectorUnavailability(id, body) {
+  try {
+    const response = await apiClient.patch(`/branch-manager/collector-unavailability/${id}`, body);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to update unavailability.',
+    };
+  }
+}
+
+export async function fetchCollectorBookCoverage(params = {}) {
+  try {
+    const response = await apiClient.get('/branch-manager/collector-book-coverage', { params });
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to load book coverage.',
+      data: [],
+    };
+  }
+}
+
+export async function createCollectorBookCoverage(body) {
+  try {
+    const response = await apiClient.post('/branch-manager/collector-book-coverage', body);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to create coverage.',
+      data: error.response?.data?.data || null,
+    };
+  }
+}
+
+export async function cancelCollectorBookCoverage(id) {
+  try {
+    const response = await apiClient.patch(`/branch-manager/collector-book-coverage/${id}`, {
+      status: 'Cancelled',
+    });
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to cancel coverage.',
+    };
+  }
+}
+
 /** Branch-wide (or collector-filtered) synthetic collection route history — read-only. */
 export async function getCollectorRouteHistory(params = {}) {
   try {

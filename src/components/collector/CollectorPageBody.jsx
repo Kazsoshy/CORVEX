@@ -10,6 +10,10 @@ import {
   fetchCollectorDashboard,
   fetchCollectorPaymentMethods,
   submitCollectionPayment,
+  submitFieldVisitOutcome,
+  fetchMyUnavailability,
+  submitMyUnavailability,
+  cancelMyUnavailability,
 } from '../../api/collectorService';
 import { AccountsPage, AccountDetailPage } from './CollectorCustomers';
 import {
@@ -34,6 +38,7 @@ import {
 import { NotificationsInbox } from '../shared/NotificationsInbox';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
+import { ConfirmModal } from '../shared/ConfirmModal';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
 import { RowActionMenu } from '../shared/RowActionMenu';
 import { AccountProfilePanel } from '../shared/AccountProfilePanel';
@@ -1422,6 +1427,244 @@ function ProfilePage({
     settings={<SettingsPage embedded showToast={showToast} />}
   />;
 }
+function AvailabilityPage({ showToast }) {
+  const [unavailability, setUnavailability] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [unavailBusy, setUnavailBusy] = useState(false);
+  const [submitOpen, setSubmitOpen] = useState(false);
+  const [cancelRow, setCancelRow] = useState(null);
+  const [unavailForm, setUnavailForm] = useState({
+    start_date: manilaDateInputValue(),
+    end_date: manilaDateInputValue(),
+    reason: '',
+  });
+
+  const refreshUnavailability = async () => {
+    const res = await fetchMyUnavailability();
+    setUnavailability(res.success ? (res.data || []) : []);
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      setLoading(true);
+      const res = await fetchMyUnavailability();
+      if (cancelled) return;
+      setUnavailability(res.success ? (res.data || []) : []);
+      if (!res.success) showToast?.(res.message || 'Failed to load availability.', 'error');
+      setLoading(false);
+    }
+    load();
+    return () => { cancelled = true; };
+  }, [showToast]);
+
+  const openSubmitConfirm = (e) => {
+    e.preventDefault();
+    if (!unavailForm.start_date) {
+      showToast?.('Select a start date.', 'error');
+      return;
+    }
+    if (!(unavailForm.end_date || unavailForm.start_date)) {
+      showToast?.('Select an end date.', 'error');
+      return;
+    }
+    if (!String(unavailForm.reason || '').trim()) {
+      showToast?.('Enter a reason for your request.', 'error');
+      return;
+    }
+    if ((unavailForm.end_date || unavailForm.start_date) < unavailForm.start_date) {
+      showToast?.('End date must be on or after the start date.', 'error');
+      return;
+    }
+    setSubmitOpen(true);
+  };
+
+  const submitUnavailability = async () => {
+    setUnavailBusy(true);
+    const res = await submitMyUnavailability({
+      start_date: unavailForm.start_date,
+      end_date: unavailForm.end_date || unavailForm.start_date,
+      reason: String(unavailForm.reason || '').trim(),
+    });
+    setUnavailBusy(false);
+    if (res.success) {
+      showToast?.(res.message || 'Unavailability submitted.', 'success');
+      setSubmitOpen(false);
+      setUnavailForm({
+        start_date: manilaDateInputValue(),
+        end_date: manilaDateInputValue(),
+        reason: '',
+      });
+      await refreshUnavailability();
+    } else {
+      showToast?.(res.message || 'Could not submit unavailability.', 'error');
+    }
+  };
+
+  const cancelUnavailability = async () => {
+    if (!cancelRow) return;
+    setUnavailBusy(true);
+    const res = await cancelMyUnavailability(cancelRow.unavailability_id);
+    setUnavailBusy(false);
+    if (res.success) {
+      showToast?.(res.message || 'Request cancelled.', 'success');
+      setCancelRow(null);
+      await refreshUnavailability();
+    } else {
+      showToast?.(res.message || 'Could not cancel.', 'error');
+    }
+  };
+
+  if (loading) return <LoadingState message="Loading availability..." />;
+
+  const endDate = unavailForm.end_date || unavailForm.start_date;
+
+  return (
+    <div className="page">
+      <section className="panel content-panel mb-4">
+        <div className="list-section-header">
+          <div>
+            <h3 style={{ margin: 0 }}>My Availability</h3>
+            <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
+              Request days you cannot work. Your Branch Manager confirms or rejects the request
+              and can assign temporary cover for your book. This does not change Primary Collector ownership.
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={openSubmitConfirm} className="flex flex-wrap gap-3 items-end">
+          <label className="flex flex-col gap-1 text-sm">
+            From
+            <input
+              type="date"
+              className="input"
+              value={unavailForm.start_date}
+              onChange={(e) => setUnavailForm((p) => ({ ...p, start_date: e.target.value }))}
+              required
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-sm">
+            To
+            <input
+              type="date"
+              className="input"
+              value={unavailForm.end_date}
+              onChange={(e) => setUnavailForm((p) => ({ ...p, end_date: e.target.value }))}
+              required
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-sm" style={{ minWidth: 240, flex: 1 }}>
+            Reason
+            <input
+              className="input"
+              value={unavailForm.reason}
+              onChange={(e) => setUnavailForm((p) => ({ ...p, reason: e.target.value }))}
+              placeholder="e.g. Leave, medical, training"
+              required
+            />
+          </label>
+          <button className="button" type="submit" disabled={unavailBusy}>
+            Review &amp; submit
+          </button>
+        </form>
+      </section>
+
+      <section className="panel content-panel">
+        <div className="list-section-header">
+          <div>
+            <h3 style={{ margin: 0 }}>Request history</h3>
+            <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
+              Open requests and recent decisions (including rejections).
+            </p>
+          </div>
+        </div>
+
+        {unavailability.length ? (
+          <div className="corvex-table-wrapper">
+            <table className="corvex-table">
+              <thead>
+                <tr>
+                  <th>From</th>
+                  <th>To</th>
+                  <th>Reason</th>
+                  <th>Status</th>
+                  <th>BM notes</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {unavailability.map((row) => (
+                  <tr key={row.unavailability_id}>
+                    <td>{formatDisplayDate(row.start_date)}</td>
+                    <td>{formatDisplayDate(row.end_date)}</td>
+                    <td>{row.reason || '—'}</td>
+                    <td><StatusBadge status={row.status} /></td>
+                    <td>
+                      {row.status === 'Rejected' && row.review_notes
+                        ? row.review_notes
+                        : row.review_notes || '—'}
+                    </td>
+                    <td className="table-actions">
+                      {row.status === 'Requested' ? (
+                        <button
+                          className="button ghost"
+                          type="button"
+                          disabled={unavailBusy}
+                          onClick={() => setCancelRow(row)}
+                        >
+                          Cancel request
+                        </button>
+                      ) : (
+                        <span className="muted">—</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <EmptyState
+            title="No unavailability requests yet"
+            description="Submit dates above when you will not be available for collection work."
+          />
+        )}
+      </section>
+
+      <ConfirmModal
+        open={submitOpen}
+        title="Submit unavailability request"
+        description="Your Branch Manager will review this request before it takes effect."
+        details={[
+          { label: 'From', value: formatDisplayDate(unavailForm.start_date) },
+          { label: 'To', value: formatDisplayDate(endDate) },
+          { label: 'Reason', value: String(unavailForm.reason || '').trim() || '—', fullWidth: true },
+        ]}
+        confirmLabel="Submit request"
+        busy={unavailBusy}
+        onConfirm={submitUnavailability}
+        onCancel={() => !unavailBusy && setSubmitOpen(false)}
+      />
+
+      <ConfirmModal
+        open={Boolean(cancelRow)}
+        title="Cancel unavailability request"
+        description="Withdraw this request before your Branch Manager confirms it."
+        details={cancelRow ? [
+          { label: 'From', value: formatDisplayDate(cancelRow.start_date) },
+          { label: 'To', value: formatDisplayDate(cancelRow.end_date) },
+          { label: 'Reason', value: cancelRow.reason || '—', fullWidth: true },
+        ] : []}
+        confirmLabel="Cancel request"
+        confirmTone="danger"
+        busy={unavailBusy}
+        onConfirm={cancelUnavailability}
+        onCancel={() => !unavailBusy && setCancelRow(null)}
+      />
+    </div>
+  );
+}
+
 function SettingsPage({
   showToast,
   embedded = false,
@@ -1484,6 +1727,8 @@ export function CollectorPageBody({
   switch (page.pageType) {
     case 'dashboard':
       return <DashboardPage {...props} />;
+    case 'availability':
+      return <AvailabilityPage {...props} />;
     case 'settings':
       return <SettingsPage {...props} />;
     case 'routeList':

@@ -1485,7 +1485,7 @@ router.post('/', async (req, res) => {
   }
   if (!cashRegistration && customerType === 'Individual') {
     if (civilStatus && !CIVIL_STATUSES.has(civilStatus)) {
-      return res.status(400).json({ success: false, message: 'A valid civil status is required.' });
+    return res.status(400).json({ success: false, message: 'A valid civil status is required.' });
     }
   }
   if (!addressParts.address_province || !addressParts.address_city || !addressParts.address_barangay) {
@@ -1519,7 +1519,7 @@ router.post('/', async (req, res) => {
 
   if (!cashRegistration) {
     const customerFullName = [resolvedFirstName, middle_name, resolvedLastName].filter(Boolean).join(' ');
-    const contactFullName = [contact_person_fname, contact_person_mname, contact_person_lname].filter(Boolean).join(' ');
+  const contactFullName = [contact_person_fname, contact_person_mname, contact_person_lname].filter(Boolean).join(' ');
     const alternateContactProvided = Boolean(
       contact_person_fname || contact_person_mname || contact_person_lname
         || contact_person_phone || contact_person_relationship
@@ -1533,10 +1533,10 @@ router.post('/', async (req, res) => {
     }
     if (alternateContactProvided && customerType === 'Individual'
       && (namesMatchCustomer(customerFullName, contactFullName) || phonesMatch(contact_phone, contact_person_phone))) {
-      return res.status(400).json({
-        success: false,
-        message: 'Primary contact must be someone else to call when the customer is unreachable.',
-      });
+    return res.status(400).json({
+      success: false,
+      message: 'Primary contact must be someone else to call when the customer is unreachable.',
+    });
     }
   }
 
@@ -1549,11 +1549,11 @@ router.post('/', async (req, res) => {
       || String(requestCreditRaw || '').toLowerCase() === 'true'
       || String(req.body?.apply_for_credit || '').toLowerCase() === 'true');
   if (customerType === 'Individual' && wantsCredit) {
-    if (!idType || !GOVERNMENT_ID_TYPES.has(idType)) {
-      return res.status(400).json({ success: false, message: 'A valid government ID type is required.' });
-    }
-    if (!idNumber) {
-      return res.status(400).json({ success: false, message: 'Government ID number is required.' });
+  if (!idType || !GOVERNMENT_ID_TYPES.has(idType)) {
+    return res.status(400).json({ success: false, message: 'A valid government ID type is required.' });
+  }
+  if (!idNumber) {
+    return res.status(400).json({ success: false, message: 'Government ID number is required.' });
     }
   }
 
@@ -1875,6 +1875,9 @@ router.post('/', async (req, res) => {
         submittedBy: req.currentUser.id,
         requestReason: reason,
         requestedCreditLimit: requestedCreditLimitRaw,
+        requestedPaymentDueDay: req.body.requested_payment_due_day
+          ?? req.body.preferred_payment_due_day
+          ?? req.body.payment_due_day,
         requestRemarks: String(creditRequestRemarksRaw || '').trim()
           || 'Submitted with customer registration.',
       });
@@ -1964,14 +1967,14 @@ router.post('/', async (req, res) => {
         note: territoryOverrideNote,
       });
     } else {
-      if (portalMeta) {
-        const inbox = portalMeta.portalEmail;
-        createMessage = emailResult?.sent
-          ? `Customer created. Activation email sent to ${inbox} — the customer can open it in Gmail (or their inbox) to activate their account.`
-          : `Customer created, but the activation email could not be delivered to ${inbox}. Share the activation link manually or use Resend Invitation.`;
-        if (emailResult?.error) {
-          createMessage += ` (${emailResult.error})`;
-        }
+    if (portalMeta) {
+      const inbox = portalMeta.portalEmail;
+      createMessage = emailResult?.sent
+        ? `Customer created. Activation email sent to ${inbox} — the customer can open it in Gmail (or their inbox) to activate their account.`
+        : `Customer created, but the activation email could not be delivered to ${inbox}. Share the activation link manually or use Resend Invitation.`;
+      if (emailResult?.error) {
+        createMessage += ` (${emailResult.error})`;
+      }
       }
       await notifyCustomerCreated(req.app.locals.pool, {
         branchId: resolvedBranchId,

@@ -6,6 +6,7 @@ const ROUTE_DEFINITIONS = [
   { pattern: /^\/collector\/route$/, pageType: 'routeList' },
   { pattern: /^\/collector\/field-reports\/(\d+)$/, pageType: 'fieldActivityReportDetail', params: ['reportId'] },
   { pattern: /^\/collector\/field-reports$/, pageType: 'fieldActivityReports' },
+  { pattern: /^\/collector\/availability$/, pageType: 'availability' },
   { pattern: /^\/collector\/accounts$/, pageType: 'accounts' },
   { pattern: /^\/collector\/history$/, pageType: 'history' },
   { pattern: /^\/collector\/history\/([^/]+)$/, pageType: 'collectionPaymentDetail', params: ['paymentId'] },
@@ -70,6 +71,9 @@ export function buildCollectorBreadcrumbs(pageType, params = {}, parentContext =
 
     case 'fieldActivityReports':
       return [...crumbs, { label: 'Field Activity Reports', to: '/collector/field-reports' }];
+
+    case 'availability':
+      return [...crumbs, { label: 'My Availability', to: '/collector/availability' }];
 
     case 'fieldActivityReportDetail':
       return [
@@ -166,6 +170,7 @@ export function resolveCollectorPage(pathname, search = '') {
     routeSummary: 'Route Summary',
     fieldActivityReports: 'Field Activity Reports',
     fieldActivityReportDetail: 'Field Activity Report',
+    availability: 'My Availability',
     accounts: 'Customers',
     accountDetail: 'Customer Detail',
     customerMap: 'Customer Map',
@@ -194,6 +199,7 @@ export function isCollectorNavActive(fullPath, navTo) {
   if (navTo === '/collector/dashboard') return pathname === '/collector/dashboard';
   if (navTo === '/collector/route') return pathname.startsWith('/collector/route') || fullPath.includes('from=route');
   if (navTo === '/collector/field-reports') return pathname === '/collector/field-reports' || pathname.startsWith('/collector/field-reports/');
+  if (navTo === '/collector/availability') return pathname === '/collector/availability';
   if (navTo === '/collector/accounts') {
     return pathname === '/collector/accounts'
       || pathname.startsWith('/collector/account-detail/')

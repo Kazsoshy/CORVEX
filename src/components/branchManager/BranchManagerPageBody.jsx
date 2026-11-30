@@ -35,7 +35,10 @@ import { TerritoriesPage } from '../territories/TerritoriesPage';
 import { OmPoliciesPage } from '../operatingManager/OmPoliciesPage';
 import { InvoiceDetailsPage } from '../sales/InvoiceDetailsPage';
 import { BranchLeafletPage } from './BranchLeafletPage';
-import { FieldActivityReportsPage, FieldActivityReportDetailPage } from './FieldActivityReportsPages.jsx';
+import {
+  FieldActivityReportsPage,
+  FieldActivityReportDetailPage,
+} from './FieldActivityReportsPages.index.js';
 import {
   CollectorsDispatchRoster,
   CollectorDispatchDetailPage,
@@ -344,7 +347,7 @@ function ReportsHubPage({
       : pageType === 'reportDelinquency' ? 'delinquency'
         : pageType === 'reportInvoices' ? 'invoices'
           : pageType === 'reportCollection' ? 'collection'
-            : 'collection';
+        : 'collection';
   const [tab, setTab] = useState(initialTab);
   useEffect(() => {
     setTab(initialTab);
@@ -395,7 +398,7 @@ function ReportsHubPage({
   }];
 
   const reloadCore = async () => {
-    setLoading(true);
+      setLoading(true);
     setLoadErrors({});
     const [
       staffResult,
@@ -417,20 +420,20 @@ function ReportsHubPage({
     const nextErrors = {};
     if (staffResult.success) setStaff(staffResult.data || { collectors: [], salesAgents: [] });
     else nextErrors.staff = true;
-    if (collectionResult.success) setCollectionData(collectionResult.data);
+      if (collectionResult.success) setCollectionData(collectionResult.data);
     else { setCollectionData(null); nextErrors.collection = true; }
-    if (salesResult.success) setSalesData(salesResult.data);
+      if (salesResult.success) setSalesData(salesResult.data);
     else { setSalesData(null); nextErrors.sales = true; }
-    if (inventoryResult.success) setInventoryData(inventoryResult.data);
+      if (inventoryResult.success) setInventoryData(inventoryResult.data);
     else { setInventoryData(null); nextErrors.inventory = true; }
-    if (delinquencyResult.success) setDelinquencyData(delinquencyResult.data);
+      if (delinquencyResult.success) setDelinquencyData(delinquencyResult.data);
     else { setDelinquencyData(null); nextErrors.delinquency = true; }
-    if (complianceResult.success) setComplianceData(complianceResult.data);
+      if (complianceResult.success) setComplianceData(complianceResult.data);
     else { setComplianceData(null); nextErrors.compliance = true; }
-    if (kpiResult.success) setKpi(kpiResult.data);
+      if (kpiResult.success) setKpi(kpiResult.data);
     else { setKpi(null); nextErrors.kpi = true; }
     setLoadErrors(nextErrors);
-    setLoading(false);
+      setLoading(false);
   };
 
   const reloadInvoices = async (page = invoicePage) => {
@@ -1522,7 +1525,7 @@ function AlertsPage({
                 {f === 'Route Operations' ? 'Route' : f}
               </button>
             ))}
-          </div>
+        </div>
           <div className="segmented-control">
             {['All', 'Critical', 'Warning', 'Informational'].map((s) => (
               <button
@@ -1581,9 +1584,9 @@ function AlertsPage({
                           </div>
                         ) : null}
                       </td>
-                      <td>{a.category || a.type || '—'}</td>
-                      <td><Severity severity={a.severity} /></td>
-                      <td>{formatDisplayDateTime(a.time || a.date)}</td>
+                    <td>{a.category || a.type || '—'}</td>
+                    <td><Severity severity={a.severity} /></td>
+                    <td>{formatDisplayDateTime(a.time || a.date)}</td>
                       <td>{a.resolved ? '—' : a.ageLabel}</td>
                       <td>{a.assignedToName || 'Unassigned'}</td>
                       <td>
@@ -1822,7 +1825,7 @@ function AuditLogPage({
   const [viewingLog, setViewingLog] = useState(null);
 
   const load = async () => {
-    setLoading(true);
+      setLoading(true);
     setError('');
     const result = await getBranchAuditLogs({
       limit: 300,
@@ -1836,8 +1839,8 @@ function AuditLogPage({
     else {
       setLogs([]);
       setError(result.message || 'Failed to load branch activity.');
-    }
-    setLoading(false);
+      }
+      setLoading(false);
   };
 
   useEffect(() => {
@@ -2018,7 +2021,7 @@ function AuditLogPage({
             </div>
             <div style={{ marginTop: 16 }}>
               <DetailRowsTable rows={branchActivityDetailRows(viewingLog)} />
-            </div>
+                </div>
             {referenceDeepLink(viewingLog, opsBase) ? (
               <div className="flex justify-end" style={{ marginTop: 12 }}>
                 <button
@@ -2032,10 +2035,10 @@ function AuditLogPage({
                 >
                   Open related record
                 </button>
-              </div>
+                </div>
             ) : null}
-          </div>
-        </div>
+                </div>
+            </div>
       ) : null}
     </div>;
 }

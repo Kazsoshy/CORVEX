@@ -4,12 +4,19 @@ import {
   computeCollectorSawPriority,
   previewCollectionRoute,
   assignCollectionVisits,
+  assignSpotCashPickupVisit,
   getCollectionAssignmentsForDate,
   mapSawPriorityRow,
+  suggestCollectorsForSpotCashPickups,
 } from '../lib/sawCollectionData.js';
 import { manilaDateString } from '../lib/sawCollection.js';
 import { buildCollectorSawRoad } from '../lib/sawRoad.js';
-import { notifyScheduleAssigned, notifyAreaScheduleAssigned } from '../lib/operationalNotifications.js';
+import {
+  notifyAreaScheduleAssigned,
+  notifyFarReopenedToSalesAgent,
+  notifyFarReviewDecisionToSalesAgent,
+  notifyScheduleAssigned,
+} from '../lib/operationalNotifications.js';
 import { loadBranchDashboardAnalytics } from '../lib/branchManagerDashboardAnalytics.js';
 import {
   AREA_ASSIGNMENT_FROM,
@@ -32,9 +39,16 @@ import {
   FAR_SELECT_COLUMNS,
   FAR_WORK_DATE_SQL,
   FAR_REVIEW_STATUSES,
+  isFarEditableNow,
   mapFarRow,
 } from '../lib/fieldActivityReports.js';
 import { loadStaffPerformance } from '../lib/staffPerformance.js';
+import {
+  assertBranchCollector,
+  findOverlappingActiveCoverage,
+  parseCoverageDate,
+} from '../lib/collectorCoverage.js';
+import { insertUserNotification } from '../lib/creditInvestigationNotifications.js';
 
 const router = express.Router();
 router.use(requireRole(ROLE_SETS.branchOps), requireAssignedBranch);
@@ -110,7 +124,7 @@ router.get('/staff', requireAuth, async (req, res) => {
 
     const collectors = await Promise.all(
       result.rows.filter((u) => u.role_slug === 'collector').map(async (u) => {
-        const [visitsResult, collectionsResult, bookResult, todayRouteResult] = await Promise.all([
+        const [visitsResult, collectionsResult, bookResult, todayRouteResult, unavailResult, coverAsPrimary, coverAsCovering] = await Promise.all([
           pool.query(
             `SELECT
                COUNT(*) AS assigned,
@@ -144,6 +158,36 @@ router.get('/staff', requireAuth, async (req, res) => {
              WHERE user_id = $1
                AND visit_type = 'Collection'
                AND scheduled_date = $2::date`,
+            [u.id, dispatchDate]
+          ),
+          pool.query(
+            `SELECT unavailability_id, start_date::text AS start_date, end_date::text AS end_date,
+                    status, source, reason
+             FROM collector_unavailability
+             WHERE collector_id = $1
+               AND status IN ('Requested', 'Confirmed')
+               AND start_date <= $2::date
+               AND end_date >= $2::date
+             ORDER BY CASE status WHEN 'Confirmed' THEN 0 ELSE 1 END, unavailability_id
+             LIMIT 3`,
+            [u.id, dispatchDate]
+          ),
+          pool.query(
+            `SELECT coverage_id, covering_collector_id,
+                    start_date::text AS start_date, end_date::text AS end_date
+             FROM collector_book_coverage
+             WHERE primary_collector_id = $1 AND status = 'Active'
+               AND start_date <= $2::date AND end_date >= $2::date
+             LIMIT 3`,
+            [u.id, dispatchDate]
+          ),
+          pool.query(
+            `SELECT coverage_id, primary_collector_id,
+                    start_date::text AS start_date, end_date::text AS end_date
+             FROM collector_book_coverage
+             WHERE covering_collector_id = $1 AND status = 'Active'
+               AND start_date <= $2::date AND end_date >= $2::date
+             LIMIT 3`,
             [u.id, dispatchDate]
           ),
         ]);
@@ -182,7 +226,13 @@ router.get('/staff', requireAuth, async (req, res) => {
           todayStops,
           todayCompleted,
           todayRemaining,
-          needsAttention: todayRouteStatus === 'Needs Attention',
+          unavailable: (unavailResult.rows || []).some((r) => r.status === 'Confirmed'),
+          unavailabilityRequested: (unavailResult.rows || []).some((r) => r.status === 'Requested'),
+          unavailability: unavailResult.rows || [],
+          coveredBy: coverAsPrimary.rows || [],
+          coveringFor: coverAsCovering.rows || [],
+          needsAttention: todayRouteStatus === 'Needs Attention'
+            || (unavailResult.rows || []).some((r) => r.status === 'Requested'),
           hasMapStops: todayStops > 0,
           // Legacy lifetime fields kept for Scorecards / older consumers
           accountsAssigned: assigned,
@@ -1136,7 +1186,7 @@ router.get('/staff/collectors/:id/saw-priority', requireAuth, async (req, res) =
     const branchId = branchRow.rows[0]?.branch_id ?? user.branchId;
     const scheduledDate = req.query.scheduled_date || manilaDateString();
 
-    const { asOf, ranked, stats, bookStats } = await computeCollectorSawPriority(pool, {
+    const { asOf, ranked, stats, bookStats, activeCovers } = await computeCollectorSawPriority(pool, {
       collectorId,
       branchId,
       asOfDate: scheduledDate,
@@ -1145,7 +1195,9 @@ router.get('/staff/collectors/:id/saw-priority', requireAuth, async (req, res) =
 
     const assignments = await getCollectionAssignmentsForDate(pool, collectorId, scheduledDate);
     const assignedIds = new Set(assignments.map((a) => Number(a.customer_id)));
-    const emptyBook = (Number(bookStats?.ownBook) || 0) === 0;
+    const emptyOwnBook = (Number(bookStats?.ownBook) || 0) === 0;
+    const hasCoverage = (Number(bookStats?.coverage) || 0) > 0;
+    const emptyBook = emptyOwnBook && !hasCoverage;
 
     return res.status(200).json({
       success: true,
@@ -1154,12 +1206,15 @@ router.get('/staff/collectors/:id/saw-priority', requireAuth, async (req, res) =
         asOf,
         stats,
         bookStats,
+        activeCovers: activeCovers || [],
         scheduledDate,
         assignedCustomerIds: [...assignedIds],
         emptyBook,
         emptyBookMessage: emptyBook
-          ? 'No customers are currently assigned to this Collector\'s permanent collection portfolio. Assign this Collector as Assigned Collector on customer records, then refresh.'
-          : null,
+          ? 'No customers are currently assigned to this Collector\'s permanent collection portfolio. Assign this Collector as Primary Collector on customer records, then refresh.'
+          : (emptyOwnBook && hasCoverage
+            ? 'This collector has no permanent book customers eligible today, but temporary whole-book coverage customers are listed below.'
+            : null),
       },
     });
   } catch (err) {
@@ -1236,6 +1291,22 @@ router.post('/staff/collectors/:id/collection-assignments', requireAuth, async (
     }
 
     const scheduledDate = req.body.scheduled_date || manilaDateString();
+    const unavailableCheck = await pool.query(
+      `SELECT unavailability_id
+       FROM collector_unavailability
+       WHERE collector_id = $1
+         AND status = 'Confirmed'
+         AND start_date <= $2::date
+         AND end_date >= $2::date
+       LIMIT 1`,
+      [collectorId, scheduledDate]
+    );
+    if (unavailableCheck.rows.length) {
+      return res.status(409).json({
+        success: false,
+        message: 'This collector is confirmed unavailable for that work date. Assign temporary cover and publish the covering collector instead.',
+      });
+    }
     let customerIds = Array.isArray(req.body.customer_ids) ? req.body.customer_ids : [];
 
     const topN = Number(req.body.assign_top_n);
@@ -1333,6 +1404,11 @@ router.get('/spot-cash-pickups', requireAuth, async (req, res) => {
               COALESCE(NULLIF(TRIM(CONCAT_WS(' ', c.first_name, c.last_name)), ''), 'Customer') AS customer_name,
               c.contact_phone,
               c.customer_code,
+              c.account_manager_id,
+              c.latitude::float AS cust_lat,
+              c.longitude::float AS cust_lon,
+              b.latitude::float AS branch_lat,
+              b.longitude::float AS branch_lon,
               sa.full_name AS sales_agent_name,
               fv.visit_id,
               fv.user_id AS assigned_collector_id,
@@ -1340,29 +1416,40 @@ router.get('/spot-cash-pickups', requireAuth, async (req, res) => {
               COALESCE(NULLIF(TRIM(CONCAT_WS(' ', col.first_name, col.last_name)), ''), col.full_name) AS assigned_collector_name
        FROM sales_invoices si
        JOIN customers c ON c.customer_id = si.customer_id
+       JOIN branches b ON b.id = si.branch_id
        LEFT JOIN users sa ON sa.id = si.sales_agent_id
-       LEFT JOIN LATERAL (
-         SELECT visit_id, user_id, status
-         FROM field_visits
-         WHERE customer_id = si.customer_id
-           AND visit_type = 'Collection'
-           AND scheduled_date = $2::date
-           AND status IN ('Pending', 'Completed')
-         ORDER BY visit_id DESC
-         LIMIT 1
-       ) fv ON TRUE
+       LEFT JOIN field_visits fv
+         ON fv.visit_id = si.spot_cash_pickup_visit_id
+        AND fv.visit_type = 'Collection'
+        AND fv.status IN ('Pending', 'Completed')
        LEFT JOIN users col ON col.id = fv.user_id
        WHERE si.branch_id = $1
          AND si.pay_type = 'full'
          AND si.spot_cash_settlement = 'awaiting_pickup'
-         AND si.status IN ('Pending Review', 'Confirmed')
+         AND si.status = 'Confirmed'
        ORDER BY si.invoices_date DESC, si.sales_invoices_id DESC`,
-      [branchId, today]
+      [branchId]
     );
+
+    const suggestions = await suggestCollectorsForSpotCashPickups(pool, {
+      branchId,
+      scheduledDate: today,
+      pickups: result.rows,
+    });
+
+    const data = result.rows.map((row) => {
+      const hint = suggestions.get(Number(row.customer_id)) || null;
+      return {
+        ...row,
+        suggested_collector: hint?.suggested || null,
+        suggested_collectors: hint?.alternatives || [],
+      };
+    });
+
     return res.status(200).json({
       success: true,
-      data: result.rows,
-      meta: { today, branchId, count: result.rows.length },
+      data,
+      meta: { today, branchId, count: data.length },
     });
   } catch (err) {
     console.error('[Branch Manager] GET /spot-cash-pickups error:', err.message);
@@ -1410,44 +1497,64 @@ router.post('/spot-cash-pickups/:invoiceId/assign', requireAuth, async (req, res
         message: 'Only Spot Cash invoices awaiting pickup can be assigned.',
       });
     }
+    if (String(inv.status || '') !== 'Confirmed') {
+      return res.status(400).json({
+        success: false,
+        message: 'Acknowledge the sales invoice in Approval Center before assigning a same-day pickup.',
+      });
+    }
 
     const allowed = await assertStaffInBranch(pool, user, collectorId, 'collector');
     if (!allowed) {
       return res.status(404).json({ success: false, message: 'Collector not found in your branch.' });
     }
 
-    const result = await assignCollectionVisits(pool, {
+    const unavailableSpot = await pool.query(
+      `SELECT unavailability_id
+       FROM collector_unavailability
+       WHERE collector_id = $1
+         AND status = 'Confirmed'
+         AND start_date <= $2::date
+         AND end_date >= $2::date
+       LIMIT 1`,
+      [collectorId, scheduledDate]
+    );
+    if (unavailableSpot.rows.length) {
+      return res.status(409).json({
+        success: false,
+        message: 'This collector is confirmed unavailable today and cannot take Spot Cash pickups.',
+      });
+    }
+
+    const result = await assignSpotCashPickupVisit(pool, {
       collectorId,
       branchId: inv.branch_id,
-      customerIds: [inv.customer_id],
+      customerId: inv.customer_id,
+      invoiceId,
       scheduledDate,
     });
 
-    if (!result.created.length) {
-      const skip = result.skipped?.[0];
-      const reason = skip?.reason || 'assignment_conflict';
-      if (reason === 'already_scheduled' && Number(skip?.assigned_collector_id) === collectorId) {
-        return res.status(200).json({
-          success: true,
-          message: `Already assigned to this collector for ${scheduledDate}.`,
-          data: { ...result, invoice_number: inv.invoice_number },
-        });
-      }
+    if (!result.ok) {
+      const reason = result.reason || 'assignment_conflict';
       return res.status(409).json({
         success: false,
         message: reason === 'assigned_to_other_collector'
-          ? `Already assigned to ${skip?.assigned_collector_name || 'another collector'} for today.`
-          : 'Could not create a same-day pickup visit (duplicate assignment).',
+          ? `Already assigned to ${result.assigned_collector_name || 'another collector'} for today.`
+          : reason === 'not_in_branch'
+            ? 'Customer is outside this branch.'
+            : 'Could not create a same-day pickup visit (duplicate assignment).',
         data: result,
       });
     }
 
-    await notifyScheduleAssigned(pool, {
-      userId: collectorId,
-      scheduledDate: result.scheduledDate,
-      visitType: 'Collection',
-      customerNames: [inv.customer_name],
-    });
+    if (result.created) {
+      await notifyScheduleAssigned(pool, {
+        userId: collectorId,
+        scheduledDate: result.scheduledDate,
+        visitType: 'Collection',
+        customerNames: [inv.customer_name],
+      });
+    }
 
     await writeAuditFromReq(pool, req, {
       module: 'Collections and Payments',
@@ -1459,10 +1566,16 @@ router.post('/spot-cash-pickups/:invoiceId/assign', requireAuth, async (req, res
       branchId: inv.branch_id,
     });
 
-    return res.status(201).json({
+    return res.status(result.created ? 201 : 200).json({
       success: true,
-      message: `Assigned same-day Spot Cash pickup for ${inv.invoice_number}.`,
-      data: { ...result, invoice_number: inv.invoice_number, customer_id: inv.customer_id },
+      message: result.created
+        ? `Assigned same-day Spot Cash pickup for ${inv.invoice_number}.`
+        : `Pickup for ${inv.invoice_number} is already assigned to this collector.`,
+      data: {
+        ...result,
+        invoice_number: inv.invoice_number,
+        customer_id: inv.customer_id,
+      },
     });
   } catch (err) {
     console.error('[Branch Manager] POST /spot-cash-pickups/:invoiceId/assign error:', err.message);
@@ -1499,7 +1612,7 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
       return res.status(404).json({ success: false, message: 'Collector not found.' });
     }
 
-    const [bookRes, publishedRes, historyRes] = await Promise.all([
+    const [bookRes, publishedRes, historyRes, unavailRes] = await Promise.all([
       pool.query(
         `SELECT COUNT(*)::int AS book_size
          FROM customers
@@ -1510,12 +1623,14 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
       pool.query(
         `SELECT fv.visit_id, fv.status, fv.visit_outcome, fv.scheduled_date,
                 c.customer_id, c.customer_code, c.address,
-                c.latitude, c.longitude,
+                c.latitude, c.longitude, c.account_manager_id,
                 COALESCE(ca.outstanding_balance, 0)::float AS outstanding_balance,
-                COALESCE(NULLIF(TRIM(CONCAT_WS(' ', c.first_name, c.last_name)), ''), 'Customer') AS customer_name
+                COALESCE(NULLIF(TRIM(CONCAT_WS(' ', c.first_name, c.last_name)), ''), 'Customer') AS customer_name,
+                COALESCE(NULLIF(TRIM(CONCAT_WS(' ', am.first_name, am.last_name)), ''), am.full_name) AS account_manager_name
          FROM field_visits fv
          JOIN customers c ON c.customer_id = fv.customer_id
          LEFT JOIN customer_activity ca ON ca.customer_id = c.customer_id
+         LEFT JOIN users am ON am.id = c.account_manager_id
          WHERE fv.user_id = $1
            AND fv.visit_type = 'Collection'
            AND fv.scheduled_date = $2::date
@@ -1536,7 +1651,20 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
          LIMIT 30`,
         [collectorId, scheduledDate]
       ),
+      pool.query(
+        `SELECT unavailability_id, start_date::text AS start_date, end_date::text AS end_date,
+                status, reason, review_notes
+         FROM collector_unavailability
+         WHERE collector_id = $1
+           AND status = 'Confirmed'
+           AND start_date <= $2::date
+           AND end_date >= $2::date
+         ORDER BY unavailability_id
+         LIMIT 1`,
+        [collectorId, scheduledDate]
+      ),
     ]);
+    const unavailable = Boolean(unavailRes.rows[0]);
 
     const publishedStops = publishedRes.rows.map((row, idx) => ({
       stopNumber: idx + 1,
@@ -1550,6 +1678,11 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
       status: row.status || 'Pending',
       visitOutcome: row.visit_outcome || null,
       scheduledDate,
+      accountManagerId: row.account_manager_id != null ? Number(row.account_manager_id) : null,
+      accountManagerName: row.account_manager_name || null,
+      bookSource: Number(row.account_manager_id) === Number(collectorId)
+        ? 'own_book'
+        : (row.account_manager_id != null ? 'coverage' : 'own_book'),
       priorityScore: null,
       priorityRank: null,
       lat: row.latitude != null ? Number(row.latitude) : null,
@@ -1598,6 +1731,8 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
           joinedAt: profile.created_at || null,
           accountBookSize: Number(bookRes.rows[0]?.book_size) || 0,
           todayRouteStatus,
+          unavailable,
+          unavailability: unavailRes.rows[0] || null,
         },
         scheduledDate,
         publishedRoute: publishedStops,
@@ -2346,7 +2481,7 @@ router.patch('/field-activity-reports/:id/review', requireAuth, async (req, res)
       : 'WHERE far.report_id = $1';
 
     const existing = await pool.query(
-      `SELECT far.report_id, far.assignment_id, far.is_superseded, far.visit_id
+      `SELECT far.report_id, far.assignment_id, far.is_superseded, far.visit_id, far.user_id, far.review_status
        ${FAR_FROM_SQL}
        ${whereSql}`,
       params
@@ -2354,8 +2489,27 @@ router.patch('/field-activity-reports/:id/review', requireAuth, async (req, res)
     if (!existing.rows.length) {
       return res.status(404).json({ success: false, message: 'Field activity report not found.' });
     }
+    const currentStatus = String(existing.rows[0].review_status || 'Submitted');
     if (existing.rows[0].is_superseded) {
       return res.status(400).json({ success: false, message: 'Superseded reports cannot be reviewed.' });
+    }
+    if (currentStatus === 'Reviewed') {
+      return res.status(409).json({
+        success: false,
+        message: 'This report is already acknowledged (Reviewed) and is locked from further review updates.',
+      });
+    }
+    if (reviewStatus === 'Reviewed' && currentStatus !== 'Submitted') {
+      return res.status(409).json({
+        success: false,
+        message: 'Acknowledge is only available after the sales agent resubmits (status Submitted).',
+      });
+    }
+    if (reviewStatus === 'Needs Follow-up' && !['Submitted', 'Needs Follow-up'].includes(currentStatus)) {
+      return res.status(409).json({
+        success: false,
+        message: 'Needs Follow-up can only be set from Submitted or Needs Follow-up.',
+      });
     }
 
     const updated = await pool.query(
@@ -2364,6 +2518,7 @@ router.patch('/field-activity-reports/:id/review', requireAuth, async (req, res)
            review_notes = $2,
            reviewed_at = CURRENT_TIMESTAMP,
            reviewed_by = $3,
+           followup_edit_used = CASE WHEN $1 = 'Needs Follow-up' THEN FALSE ELSE followup_edit_used END,
            updated_at = CURRENT_TIMESTAMP
        WHERE report_id = $4
        RETURNING report_id`,
@@ -2377,6 +2532,12 @@ router.patch('/field-activity-reports/:id/review', requireAuth, async (req, res)
       description: `Marked FAR #${reportId} as ${reviewStatus}.`,
       status: AUDIT_STATUS.UPDATED,
       affectedRecord: `field_report:${reportId}`,
+    });
+    await notifyFarReviewDecisionToSalesAgent(pool, {
+      salesAgentId: existing.rows[0].user_id,
+      reportId,
+      reviewStatus,
+      reviewNotes,
     });
 
     const detail = await pool.query(
@@ -2414,8 +2575,19 @@ router.post('/field-activity-reports/:id/reopen-edit', requireAuth, async (req, 
       ? 'WHERE u.branch_id = $1 AND far.report_id = $2'
       : 'WHERE far.report_id = $1';
 
+    const reopenNotes = String(req.body?.review_notes || req.body?.notes || '').trim();
+    if (!reopenNotes) {
+      return res.status(400).json({
+        success: false,
+        message: 'A note describing what to change is required to reopen editing.',
+      });
+    }
+
     const existing = await pool.query(
-      `SELECT far.report_id, far.assignment_id, far.is_superseded, far.visit_id
+      `SELECT far.report_id, far.assignment_id, far.is_superseded, far.visit_id, far.user_id,
+              far.review_status, far.edit_reopened_until, far.followup_edit_used,
+              saa.work_date::text AS assignment_work_date,
+              saa.end_date::text AS assignment_end_date
        ${FAR_FROM_SQL}
        ${whereSql}`,
       params
@@ -2423,23 +2595,47 @@ router.post('/field-activity-reports/:id/reopen-edit', requireAuth, async (req, 
     if (!existing.rows.length) {
       return res.status(404).json({ success: false, message: 'Field activity report not found.' });
     }
-    if (!existing.rows[0].assignment_id) {
+    const row = existing.rows[0];
+    if (!row.assignment_id) {
       return res.status(400).json({
         success: false,
         message: 'Only Sales Agent assignment reports can be reopened for editing.',
       });
     }
-    if (existing.rows[0].is_superseded) {
+    if (row.is_superseded) {
       return res.status(400).json({ success: false, message: 'Superseded reports cannot be reopened.' });
+    }
+    if (String(row.review_status || '') === 'Reviewed') {
+      return res.status(409).json({
+        success: false,
+        message: 'Acknowledged reports cannot be reopened for editing.',
+      });
+    }
+    if (isFarEditableNow({
+      workDate: row.assignment_work_date,
+      endDate: row.assignment_end_date,
+      editReopenedUntil: row.edit_reopened_until,
+      reviewStatus: row.review_status,
+      followupEditUsed: Boolean(row.followup_edit_used),
+    })) {
+      return res.status(409).json({
+        success: false,
+        message: 'Editing is still open for the sales agent. Reopen is only available after that window closes or the one-time follow-up edit is used.',
+      });
     }
 
     const until = new Date(Date.now() + hours * 60 * 60 * 1000);
     await pool.query(
       `UPDATE field_activity_reports
        SET edit_reopened_until = $1,
+           followup_edit_used = FALSE,
+           review_status = 'Needs Follow-up',
+           review_notes = $2,
+           reviewed_at = CURRENT_TIMESTAMP,
+           reviewed_by = $3,
            updated_at = CURRENT_TIMESTAMP
-       WHERE report_id = $2`,
-      [until.toISOString(), reportId]
+       WHERE report_id = $4`,
+      [until.toISOString(), reopenNotes, user.id, reportId]
     );
 
     await writeAuditFromReq(pool, req, {
@@ -2449,6 +2645,17 @@ router.post('/field-activity-reports/:id/reopen-edit', requireAuth, async (req, 
       description: `Reopened FAR #${reportId} for editing until ${until.toISOString()}.`,
       status: AUDIT_STATUS.UPDATED,
       affectedRecord: `field_report:${reportId}`,
+    });
+    await notifyFarReopenedToSalesAgent(pool, {
+      salesAgentId: row.user_id,
+      reportId,
+      reopenUntilIso: until.toISOString(),
+    });
+    await notifyFarReviewDecisionToSalesAgent(pool, {
+      salesAgentId: row.user_id,
+      reportId,
+      reviewStatus: 'Needs Follow-up',
+      reviewNotes: reopenNotes,
     });
 
     const detail = await pool.query(
@@ -2460,7 +2667,7 @@ router.post('/field-activity-reports/:id/reopen-edit', requireAuth, async (req, 
 
     return res.status(200).json({
       success: true,
-      message: `Editing reopened for ${hours} hour(s). Assignment status is unchanged.`,
+      message: `Editing reopened for ${hours} hour(s). Sales agent can edit once, then await acknowledgement.`,
       data: mapFarRow(detail.rows[0], { includePhoto: true }),
     });
   } catch (err) {
@@ -3017,6 +3224,382 @@ router.patch('/staff/sales/:id/area-assignments/:assignmentId', requireAuth, asy
   } catch (err) {
     console.error('[Branch Manager] PATCH sales area-assignments error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to update area assignment.' });
+  }
+});
+
+// ── Collector unavailability + whole-book temporary coverage ─────────────────
+
+router.get('/collector-unavailability', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const { branchScoped, bid } = scopeUser(req.currentUser);
+    const workDate = parseCoverageDate(req.query.date) || manilaDateString();
+    const status = String(req.query.status || '').trim();
+    const params = [];
+    const conditions = [];
+    if (branchScoped) {
+      params.push(bid);
+      conditions.push(`cu.branch_id = $${params.length}`);
+    }
+    if (status && ['Requested', 'Confirmed', 'Cancelled', 'Rejected'].includes(status)) {
+      params.push(status);
+      conditions.push(`cu.status = $${params.length}`);
+    } else {
+      conditions.push(`cu.status IN ('Requested', 'Confirmed')`);
+    }
+    params.push(workDate);
+    conditions.push(`cu.start_date <= $${params.length}::date AND cu.end_date >= $${params.length}::date`);
+
+    const result = await pool.query(
+      `SELECT cu.unavailability_id, cu.branch_id, cu.collector_id,
+              cu.start_date::text AS start_date, cu.end_date::text AS end_date,
+              cu.status, cu.source, cu.reason, cu.review_notes, cu.created_at,
+              COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), u.full_name, 'Collector') AS collector_name
+       FROM collector_unavailability cu
+       JOIN users u ON u.id = cu.collector_id
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY cu.status ASC, cu.start_date ASC, cu.unavailability_id DESC`,
+      params
+    );
+    return res.status(200).json({ success: true, data: result.rows, meta: { date: workDate } });
+  } catch (err) {
+    console.error('[Branch Manager] GET /collector-unavailability error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load unavailability.' });
+  }
+});
+
+router.post('/collector-unavailability', requireAuth, async (_req, res) => {
+  return res.status(403).json({
+    success: false,
+    message: 'Branch Managers cannot mark collectors unavailable. The collector must submit a request from My Availability; confirm it here, then assign cover.',
+  });
+});
+
+router.patch('/collector-unavailability/:id', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const { branchScoped, bid } = scopeUser(user);
+    const id = Number(req.params.id);
+    const nextStatus = String(req.body.status || '').trim();
+    const reviewNotes = String(req.body.review_notes || '').trim().slice(0, 500) || null;
+    if (!Number.isFinite(id) || !['Confirmed', 'Rejected'].includes(nextStatus)) {
+      return res.status(400).json({ success: false, message: 'Valid id and status (Confirmed|Rejected) are required.' });
+    }
+    if (nextStatus === 'Rejected' && !reviewNotes) {
+      return res.status(400).json({ success: false, message: 'Rejection reason (review_notes) is required.' });
+    }
+    const existing = await pool.query(
+      `SELECT * FROM collector_unavailability WHERE unavailability_id = $1`,
+      [id]
+    );
+    const row = existing.rows[0];
+    if (!row) return res.status(404).json({ success: false, message: 'Unavailability not found.' });
+    if (branchScoped && Number(row.branch_id) !== Number(bid)) {
+      return res.status(404).json({ success: false, message: 'Unavailability not found.' });
+    }
+    if (row.status !== 'Requested') {
+      return res.status(400).json({
+        success: false,
+        message: 'Only Requested collector submissions can be confirmed or rejected.',
+      });
+    }
+    if (String(row.source || '') !== 'self') {
+      return res.status(400).json({
+        success: false,
+        message: 'Only collector self-requests can be reviewed. Collectors must submit from My Availability.',
+      });
+    }
+    const updated = await pool.query(
+      `UPDATE collector_unavailability
+       SET status = $2,
+           review_notes = COALESCE($4, review_notes),
+           reviewed_by = $3,
+           reviewed_at = CURRENT_TIMESTAMP,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE unavailability_id = $1
+       RETURNING unavailability_id, branch_id, collector_id,
+                 start_date::text AS start_date, end_date::text AS end_date,
+                 status, source, reason, review_notes`,
+      [id, nextStatus, user.id, reviewNotes]
+    );
+    await writeAuditFromReq(pool, req, {
+      module: 'Field Operations',
+      activity: 'Collector Unavailability',
+      action: nextStatus === 'Confirmed' ? 'Confirm Unavailability' : 'Reject Unavailability',
+      description: nextStatus === 'Rejected'
+        ? `Rejected unavailability #${id}: ${reviewNotes}`
+        : `Confirmed unavailability #${id}.`,
+      status: AUDIT_STATUS.UPDATED,
+      affectedRecord: `unavailability:${id}`,
+    });
+    const dateRange = `${String(row.start_date).slice(0, 10)}–${String(row.end_date).slice(0, 10)}`;
+    if (nextStatus === 'Confirmed') {
+      await insertUserNotification(pool, {
+        userId: row.collector_id,
+        title: 'Unavailability confirmed',
+        message: `Your Branch Manager confirmed you are unavailable ${dateRange}.`,
+        category: 'Schedule',
+        relatedEntity: 'unavailability',
+        relatedId: String(id),
+      });
+    } else if (nextStatus === 'Rejected') {
+      await insertUserNotification(pool, {
+        userId: row.collector_id,
+        title: 'Unavailability rejected',
+        message: `Your unavailability request for ${dateRange} was rejected: ${reviewNotes}`,
+        category: 'Schedule',
+        relatedEntity: 'unavailability',
+        relatedId: String(id),
+      });
+    }
+    return res.status(200).json({
+      success: true,
+      data: updated.rows[0],
+      message: nextStatus === 'Confirmed' ? 'Unavailability confirmed.' : 'Unavailability rejected.',
+    });
+  } catch (err) {
+    console.error('[Branch Manager] PATCH /collector-unavailability error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to update unavailability.' });
+  }
+});
+
+router.get('/collector-book-coverage', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const { branchScoped, bid } = scopeUser(req.currentUser);
+    const workDate = parseCoverageDate(req.query.date) || manilaDateString();
+    const params = [workDate];
+    let branchSql = '';
+    if (branchScoped) {
+      params.push(bid);
+      branchSql = ` AND cbc.branch_id = $${params.length}`;
+    }
+    const result = await pool.query(
+      `SELECT cbc.coverage_id, cbc.branch_id, cbc.primary_collector_id, cbc.covering_collector_id,
+              cbc.start_date::text AS start_date, cbc.end_date::text AS end_date,
+              cbc.status, cbc.notes, cbc.unavailability_id,
+              COALESCE(NULLIF(TRIM(CONCAT_WS(' ', p.first_name, p.last_name)), ''), p.full_name, 'Collector') AS primary_collector_name,
+              COALESCE(NULLIF(TRIM(CONCAT_WS(' ', c.first_name, c.last_name)), ''), c.full_name, 'Collector') AS covering_collector_name,
+              (
+                SELECT COUNT(*)::int
+                FROM field_visits fv
+                WHERE fv.user_id = cbc.covering_collector_id
+                  AND fv.visit_type = 'Collection'
+                  AND fv.scheduled_date >= cbc.start_date
+                  AND fv.scheduled_date <= cbc.end_date
+                  AND fv.status IN ('Pending', 'Completed')
+              ) AS covering_published_stops
+       FROM collector_book_coverage cbc
+       JOIN users p ON p.id = cbc.primary_collector_id
+       JOIN users c ON c.id = cbc.covering_collector_id
+       WHERE cbc.status = 'Active'
+         AND cbc.start_date <= $1::date AND cbc.end_date >= $1::date
+         ${branchSql}
+       ORDER BY cbc.start_date ASC, cbc.coverage_id DESC`,
+      params
+    );
+    return res.status(200).json({ success: true, data: result.rows, meta: { date: workDate } });
+  } catch (err) {
+    console.error('[Branch Manager] GET /collector-book-coverage error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load book coverage.' });
+  }
+});
+
+router.post('/collector-book-coverage', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const { branchScoped, bid } = scopeUser(user);
+    const branchId = branchScoped ? bid : Number(req.body.branch_id || user.branchId);
+    if (!branchId) {
+      return res.status(400).json({ success: false, message: 'Branch is required.' });
+    }
+    const primaryId = Number(req.body.primary_collector_id);
+    const coveringId = Number(req.body.covering_collector_id);
+    const startDate = parseCoverageDate(req.body.start_date);
+    const endDate = parseCoverageDate(req.body.end_date) || startDate;
+    const notes = String(req.body.notes || '').trim().slice(0, 500) || null;
+    const unavailabilityId = req.body.unavailability_id != null ? Number(req.body.unavailability_id) : null;
+    if (!Number.isFinite(primaryId) || !Number.isFinite(coveringId) || !startDate || !endDate) {
+      return res.status(400).json({
+        success: false,
+        message: 'primary_collector_id, covering_collector_id, start_date, and end_date are required.',
+      });
+    }
+    if (!Number.isFinite(unavailabilityId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'unavailability_id is required. Confirm a collector request first, then assign cover against that request.',
+      });
+    }
+    if (primaryId === coveringId) {
+      return res.status(400).json({ success: false, message: 'Covering collector must be different from the Primary Collector.' });
+    }
+    if (endDate < startDate) {
+      return res.status(400).json({ success: false, message: 'end_date must be on or after start_date.' });
+    }
+    const [primaryCheck, coveringCheck] = await Promise.all([
+      assertBranchCollector(pool, primaryId, branchId),
+      assertBranchCollector(pool, coveringId, branchId),
+    ]);
+    if (!primaryCheck.ok) return res.status(400).json({ success: false, message: primaryCheck.message });
+    if (!coveringCheck.ok) return res.status(400).json({ success: false, message: coveringCheck.message });
+
+    const unavailResult = await pool.query(
+      `SELECT unavailability_id, collector_id, branch_id, status,
+              start_date::text AS start_date, end_date::text AS end_date
+       FROM collector_unavailability
+       WHERE unavailability_id = $1`,
+      [unavailabilityId]
+    );
+    const unavail = unavailResult.rows[0];
+    if (!unavail) {
+      return res.status(400).json({ success: false, message: 'Confirmed unavailability request not found.' });
+    }
+    if (branchScoped && Number(unavail.branch_id) !== Number(bid)) {
+      return res.status(400).json({ success: false, message: 'Confirmed unavailability request not found.' });
+    }
+    if (Number(unavail.branch_id) !== Number(branchId)) {
+      return res.status(400).json({ success: false, message: 'Unavailability request is not in this branch.' });
+    }
+    if (unavail.status !== 'Confirmed') {
+      return res.status(400).json({
+        success: false,
+        message: 'Confirm the collector unavailability request before assigning cover.',
+      });
+    }
+    if (Number(unavail.collector_id) !== Number(primaryId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Primary collector must match the confirmed unavailability request.',
+      });
+    }
+    if (startDate < String(unavail.start_date).slice(0, 10) || endDate > String(unavail.end_date).slice(0, 10)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Coverage dates must fall within the confirmed unavailability range.',
+      });
+    }
+
+    const overlaps = await findOverlappingActiveCoverage(pool, {
+      primaryCollectorId: primaryId,
+      startDate,
+      endDate,
+    });
+    if (overlaps.length) {
+      return res.status(409).json({
+        success: false,
+        message: 'An active whole-book cover already overlaps these dates for this Primary Collector.',
+        data: { overlaps },
+      });
+    }
+
+    const inserted = await pool.query(
+      `INSERT INTO collector_book_coverage
+         (branch_id, primary_collector_id, covering_collector_id, start_date, end_date, status, notes, unavailability_id, created_by)
+       VALUES ($1, $2, $3, $4::date, $5::date, 'Active', $6, $7, $8)
+       RETURNING coverage_id, branch_id, primary_collector_id, covering_collector_id,
+                 start_date::text AS start_date, end_date::text AS end_date, status, notes, unavailability_id`,
+      [branchId, primaryId, coveringId, startDate, endDate, notes, unavailabilityId, user.id]
+    );
+
+    await writeAuditFromReq(pool, req, {
+      module: 'Field Operations',
+      activity: 'Collector Book Coverage',
+      action: 'Create Coverage',
+      description: `Temporary whole-book cover: primary #${primaryId} → covering #${coveringId} (${startDate}–${endDate}).`,
+      status: AUDIT_STATUS.CREATED,
+      affectedRecord: `coverage:${inserted.rows[0].coverage_id}`,
+    });
+
+    await Promise.all([
+      insertUserNotification(pool, {
+        userId: coveringId,
+        title: 'Temporary collection cover assigned',
+        message: `You may receive another collector's book in Dispatch for ${startDate}–${endDate}. Review and publish a route for those dates.`,
+        category: 'Schedule',
+        relatedEntity: 'coverage',
+        relatedId: String(inserted.rows[0].coverage_id),
+      }),
+      insertUserNotification(pool, {
+        userId: primaryId,
+        title: 'Temporary cover on your book',
+        message: `Another collector will cover your collection book for ${startDate}–${endDate}. Your Primary Collector ownership is unchanged.`,
+        category: 'Schedule',
+        relatedEntity: 'coverage',
+        relatedId: String(inserted.rows[0].coverage_id),
+      }),
+    ]);
+
+    return res.status(201).json({
+      success: true,
+      data: inserted.rows[0],
+      message: 'Temporary whole-book coverage created. Open the covering collector in Dispatch to publish routes.',
+    });
+  } catch (err) {
+    console.error('[Branch Manager] POST /collector-book-coverage error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to create book coverage.' });
+  }
+});
+
+router.patch('/collector-book-coverage/:id', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const { branchScoped, bid } = scopeUser(user);
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id) || String(req.body.status || '').trim() !== 'Cancelled') {
+      return res.status(400).json({ success: false, message: 'Only status Cancelled is supported.' });
+    }
+    const existing = await pool.query(
+      `SELECT * FROM collector_book_coverage WHERE coverage_id = $1`,
+      [id]
+    );
+    const row = existing.rows[0];
+    if (!row) return res.status(404).json({ success: false, message: 'Coverage not found.' });
+    if (branchScoped && Number(row.branch_id) !== Number(bid)) {
+      return res.status(404).json({ success: false, message: 'Coverage not found.' });
+    }
+    if (row.status !== 'Active') {
+      return res.status(409).json({ success: false, message: 'Coverage is already cancelled.' });
+    }
+    const publishedOnCover = await pool.query(
+      `SELECT COUNT(*)::int AS stops
+       FROM field_visits
+       WHERE user_id = $1
+         AND visit_type = 'Collection'
+         AND scheduled_date >= $2::date
+         AND scheduled_date <= $3::date
+         AND status IN ('Pending', 'Completed')`,
+      [row.covering_collector_id, row.start_date, row.end_date]
+    );
+    if (Number(publishedOnCover.rows[0]?.stops) > 0) {
+      return res.status(409).json({
+        success: false,
+        message: 'Cannot cancel cover after the covering collector already has a published route in this date range.',
+      });
+    }
+    const updated = await pool.query(
+      `UPDATE collector_book_coverage
+       SET status = 'Cancelled', updated_at = CURRENT_TIMESTAMP
+       WHERE coverage_id = $1
+       RETURNING coverage_id, primary_collector_id, covering_collector_id,
+                 start_date::text AS start_date, end_date::text AS end_date, status`,
+      [id]
+    );
+    await writeAuditFromReq(pool, req, {
+      module: 'Field Operations',
+      activity: 'Collector Book Coverage',
+      action: 'Cancel Coverage',
+      description: `Cancelled whole-book coverage #${id}.`,
+      status: AUDIT_STATUS.UPDATED,
+      affectedRecord: `coverage:${id}`,
+    });
+    return res.status(200).json({ success: true, data: updated.rows[0], message: 'Coverage cancelled.' });
+  } catch (err) {
+    console.error('[Branch Manager] PATCH /collector-book-coverage error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to cancel coverage.' });
   }
 });
 

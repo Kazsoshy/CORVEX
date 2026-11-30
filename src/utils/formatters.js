@@ -1,7 +1,7 @@
-const LONG_DATE_OPTIONS = { year: 'numeric', month: 'long', day: 'numeric' };
+const LONG_DATE_OPTIONS = { year: 'numeric', month: 'short', day: 'numeric' };
 const LONG_DATETIME_OPTIONS = {
   year: 'numeric',
-  month: 'long',
+  month: 'short',
   day: 'numeric',
   hour: 'numeric',
   minute: '2-digit',
@@ -62,7 +62,7 @@ export function formatPhone(value) {
   return raw;
 }
 
-/** @returns {string} e.g. January 19, 2026 */
+/** @returns {string} e.g. Jan 19, 2026 */
 export function formatDisplayDate(value) {
   if (value === null || value === undefined || value === '') return '—';
   const date = parseDisplayDate(value);
@@ -70,7 +70,7 @@ export function formatDisplayDate(value) {
   return date.toLocaleDateString('en-US', LONG_DATE_OPTIONS);
 }
 
-/** @returns {string} e.g. January 19, 2026, 3:45 PM */
+/** @returns {string} e.g. Jan 19, 2026, 3:45 PM */
 export function formatDisplayDateTime(value) {
   if (value === null || value === undefined || value === '') return '—';
   const date = parseDisplayDate(value);

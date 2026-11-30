@@ -18,6 +18,7 @@ import {
   manilaNow,
 } from '../lib/collectionPayment.js';
 import { AUDIT_STATUS, writeAuditFromReq } from '../lib/auditLog.js';
+import { parseCoverageDate } from '../lib/collectorCoverage.js';
 
 const router = express.Router();
 
@@ -1508,6 +1509,162 @@ router.post('/incidents', async (req, res) => {
   } catch (error) {
     console.error('[Collector] POST /incidents error:', error);
     return res.status(500).json({ success: false, message: 'Failed to submit incident report.' });
+  }
+});
+
+// ── Collector self-reported unavailability (BM confirms / covers) ────────────
+
+router.get('/unavailability', async (req, res) => {
+  const pool = req.app.locals.pool;
+  const userId = req.currentUser.id;
+  try {
+    const result = await pool.query(
+      `SELECT unavailability_id, branch_id, collector_id,
+              start_date::text AS start_date, end_date::text AS end_date,
+              status, source, reason, review_notes, created_at, reviewed_at
+       FROM collector_unavailability
+       WHERE collector_id = $1
+         AND (
+           status IN ('Requested', 'Confirmed')
+           OR created_at >= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila') - INTERVAL '30 days'
+         )
+       ORDER BY
+         CASE status WHEN 'Requested' THEN 0 WHEN 'Confirmed' THEN 1 ELSE 2 END,
+         start_date DESC,
+         unavailability_id DESC
+       LIMIT 20`,
+      [userId]
+    );
+    return res.status(200).json({ success: true, data: result.rows });
+  } catch (error) {
+    console.error('[Collector] GET /unavailability error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load unavailability.' });
+  }
+});
+
+router.post('/unavailability', async (req, res) => {
+  const pool = req.app.locals.pool;
+  const user = req.currentUser;
+  const userId = user.id;
+  const branchId = user.branchId;
+  if (!branchId) {
+    return res.status(400).json({ success: false, message: 'Your account has no branch assignment.' });
+  }
+  const startDate = parseCoverageDate(req.body.start_date);
+  const endDate = parseCoverageDate(req.body.end_date) || startDate;
+  const reason = String(req.body.reason || '').trim().slice(0, 500);
+  if (!startDate || !endDate) {
+    return res.status(400).json({ success: false, message: 'start_date is required (YYYY-MM-DD).' });
+  }
+  if (endDate < startDate) {
+    return res.status(400).json({ success: false, message: 'end_date must be on or after start_date.' });
+  }
+  if (!reason) {
+    return res.status(400).json({ success: false, message: 'Reason is required.' });
+  }
+
+  try {
+    const overlap = await pool.query(
+      `SELECT unavailability_id
+       FROM collector_unavailability
+       WHERE collector_id = $1
+         AND status IN ('Requested', 'Confirmed')
+         AND start_date <= $3::date
+         AND end_date >= $2::date
+       LIMIT 1`,
+      [userId, startDate, endDate]
+    );
+    if (overlap.rows.length) {
+      return res.status(409).json({
+        success: false,
+        message: 'You already have an open unavailability request overlapping these dates.',
+      });
+    }
+
+    const inserted = await pool.query(
+      `INSERT INTO collector_unavailability
+         (branch_id, collector_id, start_date, end_date, status, source, reason, created_by)
+       VALUES ($1, $2, $3::date, $4::date, 'Requested', 'self', $5, $2)
+       RETURNING unavailability_id, start_date::text AS start_date, end_date::text AS end_date,
+                 status, source, reason, created_at`,
+      [branchId, userId, startDate, endDate, reason]
+    );
+
+    const managers = await pool.query(
+      `SELECT u.id
+       FROM users u
+       JOIN roles r ON r.role_id = u.role_id
+       WHERE u.status = 'Active'
+         AND r.slug = 'branch_manager'
+         AND u.branch_id = $1`,
+      [branchId]
+    );
+    const collectorName = user.fullName
+      || [user.firstName, user.lastName].filter(Boolean).join(' ')
+      || 'A collector';
+    await Promise.all(managers.rows.map((row) => insertUserNotification(pool, {
+      userId: row.id,
+      title: 'Collector unavailability request',
+      message: `${collectorName} requested unavailability ${startDate}–${endDate}. Open Collector Dispatch to confirm and assign temporary cover.`,
+      category: 'Schedule',
+      relatedEntity: 'unavailability',
+      relatedId: String(inserted.rows[0].unavailability_id),
+    })));
+
+    await writeAuditFromReq(pool, req, {
+      module: 'Collections',
+      activity: 'Unavailability Request',
+      action: 'Request Unavailability',
+      description: `Requested unavailability ${startDate}–${endDate}.`,
+      status: AUDIT_STATUS.CREATED,
+      affectedRecord: `unavailability:${inserted.rows[0].unavailability_id}`,
+    });
+
+    return res.status(201).json({
+      success: true,
+      data: inserted.rows[0],
+      message: 'Unavailability submitted. Your Branch Manager will confirm and arrange cover if needed.',
+    });
+  } catch (error) {
+    console.error('[Collector] POST /unavailability error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to submit unavailability.' });
+  }
+});
+
+router.patch('/unavailability/:id/cancel', async (req, res) => {
+  const pool = req.app.locals.pool;
+  const userId = req.currentUser.id;
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) {
+    return res.status(400).json({ success: false, message: 'Invalid unavailability id.' });
+  }
+  try {
+    const existing = await pool.query(
+      `SELECT unavailability_id, status
+       FROM collector_unavailability
+       WHERE unavailability_id = $1 AND collector_id = $2`,
+      [id, userId]
+    );
+    if (!existing.rows.length) {
+      return res.status(404).json({ success: false, message: 'Unavailability not found.' });
+    }
+    if (existing.rows[0].status !== 'Requested') {
+      return res.status(409).json({
+        success: false,
+        message: 'Only Requested unavailability can be cancelled by you. Ask your Branch Manager for Confirmed records.',
+      });
+    }
+    const updated = await pool.query(
+      `UPDATE collector_unavailability
+       SET status = 'Cancelled', updated_at = CURRENT_TIMESTAMP
+       WHERE unavailability_id = $1 AND collector_id = $2
+       RETURNING unavailability_id, status, start_date::text AS start_date, end_date::text AS end_date`,
+      [id, userId]
+    );
+    return res.status(200).json({ success: true, data: updated.rows[0], message: 'Unavailability request cancelled.' });
+  } catch (error) {
+    console.error('[Collector] PATCH /unavailability cancel error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to cancel unavailability.' });
   }
 });
 

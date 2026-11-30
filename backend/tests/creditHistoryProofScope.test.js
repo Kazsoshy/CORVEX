@@ -20,6 +20,10 @@ test('payment detail returns proof only through branch-scoped credit history que
     reports.includes('(cp.collectionpayment_id IS NULL OR cp.branch_id = $'),
     'payment branch must match customer/caller branch'
   );
+  assert.ok(
+    reports.includes("(ch.sales_id IS NULL OR si.status = 'Confirmed')"),
+    'invoice-linked payments wait for BM Confirmed before Payment History'
+  );
 });
 
 test('BM proof access endpoints re-check branch scope before audit', () => {

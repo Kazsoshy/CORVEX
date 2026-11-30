@@ -212,8 +212,11 @@ export async function ensureSchema(client) {
     ALTER TABLE credit_investigations ADD COLUMN IF NOT EXISTS risk_level VARCHAR(20);
     ALTER TABLE credit_investigations ADD COLUMN IF NOT EXISTS risk_reasons_json JSONB NOT NULL DEFAULT '[]'::jsonb;
     ALTER TABLE credit_investigations ADD COLUMN IF NOT EXISTS approved_credit_limit DECIMAL(12, 2);
+    ALTER TABLE credit_investigations ADD COLUMN IF NOT EXISTS approved_payment_due_day SMALLINT;
+    ALTER TABLE credit_investigations ADD COLUMN IF NOT EXISTS requested_payment_due_day SMALLINT;
     ALTER TABLE credit_investigations ADD COLUMN IF NOT EXISTS decision_remarks TEXT;
     ALTER TABLE credit_investigations ADD COLUMN IF NOT EXISTS decided_at TIMESTAMP;
+    ALTER TABLE customer_credit_info ADD COLUMN IF NOT EXISTS payment_due_day SMALLINT;
     ALTER TABLE customers ALTER COLUMN longitude DROP NOT NULL;
 
     ALTER TABLE purchase_requests ADD COLUMN IF NOT EXISTS sales_invoices_id INTEGER;
@@ -230,6 +233,8 @@ export async function ensureSchema(client) {
     ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS monthly_amount DECIMAL(12, 2);
     ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS first_due_date DATE;
     ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS spot_cash_settlement VARCHAR(30);
+    ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS spot_cash_pickup_visit_id INTEGER;
+    ALTER TABLE field_visits ADD COLUMN IF NOT EXISTS sales_invoice_id INTEGER;
   `);
 
   await client.query(`
@@ -702,6 +707,7 @@ export async function ensureSchema(client) {
     ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS is_superseded BOOLEAN NOT NULL DEFAULT FALSE;
     ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS superseded_by INTEGER;
     ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS edit_reopened_until TIMESTAMPTZ;
+    ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS followup_edit_used BOOLEAN NOT NULL DEFAULT FALSE;
 
     ALTER TABLE field_visits ADD COLUMN IF NOT EXISTS visit_outcome VARCHAR(40);
     ALTER TABLE field_visits ADD COLUMN IF NOT EXISTS visit_remarks TEXT;
@@ -711,13 +717,19 @@ export async function ensureSchema(client) {
     ALTER TABLE collection_payment ADD COLUMN IF NOT EXISTS payment_proof_image TEXT;
   `);
 
-  // One active Collection visit per customer per day (any collector).
-  // Status CHECK only allows Pending|Completed, so this covers all live assignments.
+  // General Collection: one visit per customer per day (sales_invoice_id IS NULL).
+  // Spot Cash Cash pickups may use invoice-specific Collection rows the same day.
   try {
+    await client.query(`DROP INDEX IF EXISTS uq_field_visits_collection_customer_day`);
     await client.query(`
       CREATE UNIQUE INDEX IF NOT EXISTS uq_field_visits_collection_customer_day
       ON field_visits (customer_id, scheduled_date)
-      WHERE visit_type = 'Collection'
+      WHERE visit_type = 'Collection' AND sales_invoice_id IS NULL
+    `);
+    await client.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_field_visits_collection_spot_cash_invoice
+      ON field_visits (sales_invoice_id)
+      WHERE visit_type = 'Collection' AND sales_invoice_id IS NOT NULL
     `);
   } catch (err) {
     console.error('[ensureSchema] field_visits unique day index:', err.message);
@@ -873,6 +885,83 @@ export async function ensureSchema(client) {
     `);
   } catch (err) {
     console.error('[ensureSchema] operational_alerts indexes:', err.message);
+  }
+
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS collector_unavailability (
+      unavailability_id   SERIAL PRIMARY KEY,
+      branch_id           INTEGER NOT NULL REFERENCES branches(id),
+      collector_id        INTEGER NOT NULL REFERENCES users(id),
+      start_date          DATE NOT NULL,
+      end_date            DATE NOT NULL,
+      status              VARCHAR(20) NOT NULL DEFAULT 'Requested',
+      source              VARCHAR(20) NOT NULL DEFAULT 'self',
+      reason              VARCHAR(500),
+      review_notes        VARCHAR(500),
+      created_by          INTEGER REFERENCES users(id),
+      reviewed_by         INTEGER REFERENCES users(id),
+      reviewed_at         TIMESTAMP,
+      created_at          TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at          TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    ALTER TABLE collector_unavailability
+      ADD COLUMN IF NOT EXISTS review_notes VARCHAR(500);
+    CREATE INDEX IF NOT EXISTS idx_collector_unavailability_collector_dates
+      ON collector_unavailability (collector_id, start_date, end_date);
+    CREATE INDEX IF NOT EXISTS idx_collector_unavailability_branch_status
+      ON collector_unavailability (branch_id, status);
+
+    CREATE TABLE IF NOT EXISTS collector_book_coverage (
+      coverage_id             SERIAL PRIMARY KEY,
+      branch_id               INTEGER NOT NULL REFERENCES branches(id),
+      primary_collector_id    INTEGER NOT NULL REFERENCES users(id),
+      covering_collector_id   INTEGER NOT NULL REFERENCES users(id),
+      start_date              DATE NOT NULL,
+      end_date                DATE NOT NULL,
+      status                  VARCHAR(20) NOT NULL DEFAULT 'Active',
+      notes                   VARCHAR(500),
+      unavailability_id       INTEGER REFERENCES collector_unavailability(unavailability_id) ON DELETE SET NULL,
+      created_by              INTEGER REFERENCES users(id),
+      created_at              TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at              TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_collector_book_coverage_primary_dates
+      ON collector_book_coverage (primary_collector_id, start_date, end_date);
+    CREATE INDEX IF NOT EXISTS idx_collector_book_coverage_covering_dates
+      ON collector_book_coverage (covering_collector_id, start_date, end_date);
+    CREATE INDEX IF NOT EXISTS idx_collector_book_coverage_branch_status
+      ON collector_book_coverage (branch_id, status);
+  `);
+
+  try {
+    await client.query(`
+      DO $$
+      DECLARE
+        cname text;
+      BEGIN
+        SELECT con.conname INTO cname
+        FROM pg_constraint con
+        JOIN pg_class rel ON rel.oid = con.conrelid
+        JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+        WHERE nsp.nspname = 'public'
+          AND rel.relname = 'collector_unavailability'
+          AND con.contype = 'c'
+          AND pg_get_constraintdef(con.oid) ILIKE '%status%'
+          AND pg_get_constraintdef(con.oid) NOT ILIKE '%Rejected%';
+        IF cname IS NOT NULL THEN
+          EXECUTE format('ALTER TABLE collector_unavailability DROP CONSTRAINT %I', cname);
+        END IF;
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_constraint WHERE conname = 'collector_unavailability_status_check'
+        ) THEN
+          ALTER TABLE collector_unavailability
+            ADD CONSTRAINT collector_unavailability_status_check
+            CHECK (status IN ('Requested', 'Confirmed', 'Cancelled', 'Rejected'));
+        END IF;
+      END $$;
+    `);
+  } catch (err) {
+    console.error('[ensureSchema] collector_unavailability status check:', err.message);
   }
 
   try {

@@ -174,6 +174,11 @@ function creditHistoryScope(user, { queryBranchId } = {}) {
     params.push(Number(branchId));
   }
 
+  // Spot Cash GCash writes the ledger at sale time while the invoice is still
+  // Pending Review. Keep those rows off Payment History until BM acknowledges
+  // (Confirmed). Non-invoice collections (sales_id null) stay visible.
+  conditions.push(`(ch.sales_id IS NULL OR si.status = 'Confirmed')`);
+
   return { conditions, params, pIdx, branchId };
 }
 

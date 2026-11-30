@@ -22,6 +22,9 @@ import {
   loadLogSaleDraft,
   manilaToday,
   money,
+  nextPaymentDueDate,
+  normalizePaymentDueDay,
+  ordinalDueDayLabel,
   queuedOfflineInstallmentCredit,
   saveLogSaleDraft,
 } from '../../utils/calculateSale.js';
@@ -39,6 +42,7 @@ import { ScheduleModal } from './logSale/ScheduleModal';
 import { EarlySettlementModal } from './logSale/EarlySettlementModal';
 import { SaleSummaryCard } from './logSale/SaleSummaryCard';
 import { ConfirmSubmitModal } from './logSale/ConfirmSubmitModal';
+import { OverdueInstallmentModal } from './logSale/OverdueInstallmentModal';
 
 const EMPTY_LINE = () => ({ productId: '', quantity: 1, _key: createIdempotencyKey() });
 
@@ -58,6 +62,7 @@ export function LogSalePage({
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [overdueModalOpen, setOverdueModalOpen] = useState(false);
   const [discardOpen, setDiscardOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -89,7 +94,6 @@ export function LogSalePage({
   const [errors, setErrors] = useState({});
   const [deviceSales, setDeviceSales] = useState([]);
   const [draftBanner, setDraftBanner] = useState(null);
-  const [successInvoice, setSuccessInvoice] = useState(null);
   const [dirty, setDirty] = useState(false);
   const [undoLine, setUndoLine] = useState(null);
 
@@ -112,6 +116,35 @@ export function LogSalePage({
 
   const pricingMatchesTotal = pricing && Math.abs(Number(pricing.originalTotal) - money(totalAmount)) < 0.01;
   const creditLimit = money(customerDetail?.creditInfo?.credit_limit || 0);
+  const paymentDueDay = normalizePaymentDueDay(customerDetail?.creditInfo?.payment_due_day);
+  // Prefer customer-detail hasOverdueInvoice (OVERDUE_CUSTOMER_SQL). Credit-context
+  // overdue_count is supporting detail only — must not flag fully paid Confirmed invoices.
+  const detailSaysOverdue = Boolean(
+    customerDetail?.hasOverdueInvoice
+    || customerDetail?.has_overdue_invoice
+  );
+  const contextOverdueCount = Number(creditContext?.financial?.overdue_count || 0);
+  const contextOverdueAmount = money(creditContext?.financial?.overdue_amount || 0);
+  const hasOverdueCredit = customerDetail
+    ? detailSaysOverdue
+    : (contextOverdueCount > 0 && contextOverdueAmount > 0);
+  const overdueCount = detailSaysOverdue
+    ? (contextOverdueCount > 0 ? contextOverdueCount : null)
+    : (hasOverdueCredit ? contextOverdueCount : null);
+  const overdueAmount = hasOverdueCredit ? contextOverdueAmount : 0;
+  const installmentAllowed = Boolean(form.customerId)
+    && creditLimit > 0
+    && paymentDueDay != null
+    && !hasOverdueCredit;
+  const installmentBlockedReason = !form.customerId
+    ? 'Select a customer first.'
+    : (creditLimit <= 0
+      ? 'This customer is Spot Cash / Cash only until a credit limit is approved.'
+      : (paymentDueDay == null
+        ? 'Credit is approved, but payment due day is not set. Submit a credit review so Branch Manager can lock the monthly due day.'
+        : (hasOverdueCredit
+          ? 'Overdue credit on file. Installment unlocks after collector or recorded GCash settlement — Spot Cash is still allowed.'
+          : null)));
   const outstanding = money(customerDetail?.activity?.outstanding_balance || 0);
   const queuedCredit = queuedOfflineInstallmentCredit(deviceSales, form.customerId);
   const cartObligation = money(pricingMatchesTotal ? pricing?.finalObligation : totalAmount);
@@ -125,6 +158,10 @@ export function LogSalePage({
   const creditLimitExceeded = creditEval.exceeded;
 
   const itemCount = lineItems.filter((l) => l.productId).length;
+  const paymentStepLocked = !form.customerId || itemCount <= 0;
+  const paymentStepLockReason = !form.customerId
+    ? 'Select a customer first before choosing payment.'
+    : 'Add at least one product first before choosing payment.';
   const markDirty = () => setDirty(true);
 
   // Resume draft banner (once on mount)
@@ -144,10 +181,38 @@ export function LogSalePage({
   useEffect(() => {
     setForm((prev) => {
       if (prev.payType !== 'installment') return prev;
+      if (paymentDueDay != null) {
+        const locked = nextPaymentDueDate(prev.invoicesDate || today, paymentDueDay);
+        if (locked && locked !== prev.firstDueDate) {
+          return { ...prev, firstDueDate: locked };
+        }
+        return prev;
+      }
       if (prev.firstDueDate) return prev;
       return { ...prev, firstDueDate: addCalendarMonths(prev.invoicesDate || today, 1) };
     });
-  }, [form.payType, form.invoicesDate, today]);
+  }, [form.payType, form.invoicesDate, today, paymentDueDay]);
+
+  // Hard lock: Spot Cash–only customers cannot stay on Installment (draft/UI race).
+  useEffect(() => {
+    if (installmentAllowed) return;
+    if (form.payType !== 'installment') return;
+    setForm((prev) => ({
+      ...prev,
+      payType: 'full',
+      paymentMethodId: '',
+      dueDate: '',
+    }));
+    setGcashReference('');
+    setGcashPaymentProof('');
+    setErrors((prev) => ({
+      ...prev,
+      payType: undefined,
+      paymentMethodId: undefined,
+      gcashReference: undefined,
+      gcashPaymentProof: undefined,
+    }));
+  }, [installmentAllowed, form.payType]);
 
   const selectedMethodName = useMemo(() => {
     const method = fullPaymentMethods.find(
@@ -188,13 +253,13 @@ export function LogSalePage({
 
   useEffect(() => {
     function onBeforeUnload(e) {
-      if (!dirty || successInvoice) return;
+      if (!dirty || submitting) return;
       e.preventDefault();
       e.returnValue = '';
     }
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [dirty, successInvoice]);
+  }, [dirty, submitting]);
 
   useEffect(() => {
     async function loadCustomerDetail(id) {
@@ -219,16 +284,35 @@ export function LogSalePage({
         setCustomerDetail(result.data);
         setSelectedCustomer(result.data);
         const limit = money(result.data.creditInfo?.credit_limit || 0);
-        if (limit > 0) {
+        const dueDay = normalizePaymentDueDay(result.data.creditInfo?.payment_due_day);
+        if (limit > 0 && dueDay != null) {
           setForm((prev) => {
-            if (prev.payType === 'installment') return prev;
+            const locked = nextPaymentDueDate(prev.invoicesDate || today, dueDay);
+            if (prev.payType === 'installment') {
+              return locked && locked !== prev.firstDueDate
+                ? { ...prev, firstDueDate: locked }
+                : prev;
+            }
             return {
               ...prev,
               payType: 'installment',
               paymentMethodId: '',
-              firstDueDate: prev.firstDueDate || addCalendarMonths(prev.invoicesDate || today, 1),
+              firstDueDate: locked || addCalendarMonths(prev.invoicesDate || today, 1),
             };
           });
+        } else {
+          // Spot Cash–only / missing due day: never leave Installment selected.
+          setForm((prev) => {
+            if (prev.payType !== 'installment') return prev;
+            return {
+              ...prev,
+              payType: 'full',
+              paymentMethodId: '',
+              dueDate: '',
+            };
+          });
+          setGcashReference('');
+          setGcashPaymentProof('');
         }
       } else {
         setCustomerDetail(null);
@@ -435,17 +519,9 @@ export function LogSalePage({
       if (!Number.isInteger(months) || months < 1 || months > 24) {
         nextErrors.termMonths = 'Months must be a whole number from 1 to 24.';
       }
-      const down = money(form.downPayment);
-      if (down < 0) nextErrors.downPayment = 'Down payment cannot be negative.';
-      if (down >= money(totalAmount) && money(totalAmount) > 0) {
-        nextErrors.downPayment = 'Down payment must be less than the invoice total.';
-      }
       if (!form.firstDueDate) nextErrors.firstDueDate = 'First due date is required.';
       if (form.firstDueDate && form.firstDueDate < form.invoicesDate) {
         nextErrors.firstDueDate = 'First due date cannot be earlier than the invoice date.';
-      }
-      if (!form.paymentMethodId) {
-        nextErrors.paymentMethodId = 'Select a payment method.';
       }
       const offline = !isBrowserOnline();
       if (!customerDetail?.creditInfo || creditLimit <= 0) {
@@ -476,7 +552,10 @@ export function LogSalePage({
 
   const buildPayload = (items) => ({
     customer_id: Number(form.customerId),
-    payment_method_id: form.paymentMethodId ? Number(form.paymentMethodId) : undefined,
+    // Installment: Cash/GCash is chosen at collection; backend stores Cash as invoice placeholder.
+    payment_method_id: form.payType === 'full' && form.paymentMethodId
+      ? Number(form.paymentMethodId)
+      : undefined,
     invoices_date: today,
     due_date: form.payType === 'installment' ? form.firstDueDate : undefined,
     notes,
@@ -529,11 +608,38 @@ export function LogSalePage({
     ? `Exceeds credit limit by ${formatCurrency(creditEval.overBy)}`
     : (Object.keys(errors).length ? 'Fix highlighted fields before submitting.' : null);
 
+  function switchToSpotCashFromOverdue() {
+    setForm((prev) => ({
+      ...prev,
+      payType: 'full',
+      paymentMethodId: '',
+      dueDate: '',
+    }));
+    setGcashReference('');
+    setGcashPaymentProof('');
+    setErrors((prev) => ({
+      ...prev,
+      payType: undefined,
+      paymentMethodId: undefined,
+      firstDueDate: undefined,
+      termMonths: undefined,
+      downPayment: undefined,
+    }));
+    setOverdueModalOpen(false);
+    setConfirmOpen(false);
+    markDirty();
+    showToast?.('Switched to Spot Cash. Choose Cash or GCash, then submit.', 'success');
+  }
+
   const handleSubmitClick = () => {
     const { nextErrors } = buildValidation();
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length) {
       showToast('Please fix the errors before submitting.', 'error');
+      return;
+    }
+    if (form.payType === 'installment' && hasOverdueCredit) {
+      setOverdueModalOpen(true);
       return;
     }
     setConfirmOpen(true);
@@ -583,17 +689,27 @@ export function LogSalePage({
         await keepLocal(payload);
         return;
       }
-      showToast(result.message || 'Failed to log sale.', 'error');
+      const message = result.message || 'Failed to log sale.';
+      if (/overdue credit/i.test(message) || /installment stays locked/i.test(message)) {
+        setConfirmOpen(false);
+        setOverdueModalOpen(true);
+        return;
+      }
+      showToast(message, 'error');
       return;
     }
 
-    setConfirmOpen(false);
-    setSubmitting(false);
     clearLogSaleDraft();
     setDirty(false);
-    setSuccessInvoice(result.data);
-    showToast(result.message || 'Sale logged successfully.', 'success');
+    const invoiceNo = result.data.invoice_number || '';
+    showToast(
+      result.message || (invoiceNo ? `Sale logged — ${invoiceNo}` : 'Sale logged successfully.'),
+      'success'
+    );
     idempotencyRef.current = createIdempotencyKey();
+    setSubmitting(false);
+    setConfirmOpen(false);
+    navigate('/sales/history');
   };
 
   const handleCancel = () => {
@@ -614,65 +730,7 @@ export function LogSalePage({
     navigate('/sales/dashboard');
   }
 
-  function resetForAnotherSale() {
-    setSuccessInvoice(null);
-    setLineItems([EMPTY_LINE()]);
-    setNotes('');
-    setGcashReference('');
-    setGcashPaymentProof('');
-    setErrors({});
-    setPricing(null);
-    setForm((prev) => ({
-      ...prev,
-      paymentMethodId: '',
-      dueDate: '',
-      downPayment: '0',
-      firstDueDate: addCalendarMonths(today, 1),
-    }));
-    idempotencyRef.current = createIdempotencyKey();
-    setDirty(false);
-  }
-
   if (loading) return <LoadingState message="Loading log a sale form..." />;
-
-  if (successInvoice) {
-    const settlement = successInvoice.spot_cash_settlement;
-    const settlementLine = settlement === 'gcash_recorded'
-      ? 'Payment recorded (GCash). Invoice still awaits Branch Head document review.'
-      : settlement === 'awaiting_pickup'
-        ? 'Awaiting same-day collector cash pickup. Invoice still awaits Branch Head document review.'
-        : 'Invoice was created and sent for Branch Head review.';
-    return (
-      <div className="page">
-        <section className="panel content-panel log-sale-success">
-          <h3>Sale submitted</h3>
-          <p className="muted">
-            Invoice <strong>{successInvoice.invoice_number}</strong> — {settlementLine}
-          </p>
-          {successInvoice.spot_cash_payment?.receipt_number ? (
-            <p className="muted" style={{ marginTop: 8 }}>
-              Receipt <strong>{successInvoice.spot_cash_payment.receipt_number}</strong>
-              {successInvoice.spot_cash_payment.reference_number
-                ? ` · Ref ${successInvoice.spot_cash_payment.reference_number}`
-                : ''}
-            </p>
-          ) : null}
-          <div className="flex flex-wrap gap-2" style={{ marginTop: 16 }}>
-            <button
-              className="button"
-              type="button"
-              onClick={() => navigate(`/sales/invoices/${encodeURIComponent(successInvoice.invoice_number)}`)}
-            >
-              View invoice
-            </button>
-            <button className="button secondary" type="button" onClick={resetForAnotherSale}>
-              Log another sale
-            </button>
-          </div>
-        </section>
-      </div>
-    );
-  }
 
   const summaryProps = {
     customer: selectedCustomer || customerDetail,
@@ -754,7 +812,15 @@ export function LogSalePage({
             products={products}
             error={errors.items}
             invoiceTotal={totalAmount}
-            onAddClick={() => setPickerOpen(true)}
+            addDisabled={!form.customerId}
+            addDisabledReason={!form.customerId ? 'Select a customer first before adding products.' : ''}
+            onAddClick={() => {
+              if (!form.customerId) {
+                showToast?.('Select a customer first before adding products.', 'error');
+                return;
+              }
+              setPickerOpen(true);
+            }}
             onQuantityChange={updateLineQuantity}
             onRequestRemove={requestRemoveLine}
           />
@@ -765,10 +831,15 @@ export function LogSalePage({
             paymentMethods={fullPaymentMethods}
             invoicesDate={form.invoicesDate}
             firstDueDate={form.firstDueDate}
+            paymentDueDay={paymentDueDay}
+            paymentDueDayLabel={ordinalDueDayLabel(paymentDueDay)}
             pricing={pricing}
             errors={errors}
             creditLimitExceeded={creditLimitExceeded}
             overBy={creditEval.overBy}
+            installmentAllowed={installmentAllowed}
+            installmentBlockedReason={installmentBlockedReason}
+            installmentHelpLabel={hasOverdueCredit ? 'Why installment is blocked' : 'Apply for Credit'}
             branchPaymentSettings={branchPaymentSettings}
             branchPaymentLoading={branchPaymentLoading}
             gcashReference={gcashReference}
@@ -787,12 +858,31 @@ export function LogSalePage({
               markDirty();
             }}
             onPayTypeChange={(payType) => {
+              if (paymentStepLocked) {
+                showToast?.(paymentStepLockReason, 'error');
+                return;
+              }
+              if (payType === 'installment' && !installmentAllowed) {
+                if (hasOverdueCredit) {
+                  setOverdueModalOpen(true);
+                  return;
+                }
+                showToast?.(
+                  installmentBlockedReason
+                    || 'Installment is not available for this customer.',
+                  'error'
+                );
+                return;
+              }
               setForm((prev) => ({
                 ...prev,
                 payType,
                 paymentMethodId: '',
                 dueDate: '',
-                firstDueDate: prev.firstDueDate || addCalendarMonths(prev.invoicesDate || today, 1),
+                firstDueDate: paymentDueDay != null
+                  ? (nextPaymentDueDate(prev.invoicesDate || today, paymentDueDay)
+                    || addCalendarMonths(prev.invoicesDate || today, 1))
+                  : (prev.firstDueDate || addCalendarMonths(prev.invoicesDate || today, 1)),
               }));
               setGcashReference('');
               setGcashPaymentProof('');
@@ -806,6 +896,10 @@ export function LogSalePage({
               markDirty();
             }}
             onPaymentMethodChange={(paymentMethodId) => {
+              if (paymentStepLocked) {
+                showToast?.(paymentStepLockReason, 'error');
+                return;
+              }
               setForm((prev) => ({ ...prev, paymentMethodId }));
               setErrors((prev) => ({
                 ...prev,
@@ -815,19 +909,34 @@ export function LogSalePage({
               }));
               markDirty();
             }}
-            onFirstDueDateChange={(firstDueDate) => {
-              setForm((prev) => ({ ...prev, firstDueDate }));
-              markDirty();
+            onFirstDueDateChange={() => {
+              // Locked to BM payment due day — ignore client edits.
             }}
             onOpenSchedule={() => setScheduleOpen(true)}
             onOpenSettlement={() => setSettlementOpen(true)}
-            onRequestCreditReview={() => {
-              if (creditContext?.pending_review?.ci_id) {
-                navigate(`/sales/credit-investigations/${creditContext.pending_review.ci_id}`);
-                return;
-              }
-              setCreditReviewOpen(true);
-            }}
+            onRequestCreditReview={
+              paymentStepLocked
+                ? undefined
+                : (
+              ((form.customerId && !installmentAllowed && !hasOverdueCredit) || creditLimitExceeded)
+                ? () => {
+                  if (creditContext?.pending_review?.ci_id) {
+                    navigate(`/sales/credit-investigations/${creditContext.pending_review.ci_id}`);
+                    return;
+                  }
+                  if (creditLimit > 0 && paymentDueDay == null) {
+                    navigate(`/sales/credit-investigations?customerId=${form.customerId}`);
+                    return;
+                  }
+                  setCreditReviewOpen(true);
+                }
+                : (form.customerId && hasOverdueCredit && !installmentAllowed
+                  ? () => setOverdueModalOpen(true)
+                  : undefined)
+                )
+            }
+            locked={paymentStepLocked}
+            lockReason={paymentStepLockReason}
           />
 
           <section className="panel content-panel log-sale-step" aria-labelledby="log-sale-step-review">
@@ -911,6 +1020,24 @@ export function LogSalePage({
         busy={submitting}
         onCancel={() => !submitting && setConfirmOpen(false)}
         onConfirm={handleConfirmedSubmit}
+      />
+
+      <OverdueInstallmentModal
+        open={overdueModalOpen}
+        overdueCount={
+          Number(creditContext?.financial?.overdue_count || 0) > 0
+            ? Number(creditContext.financial.overdue_count)
+            : (hasOverdueCredit ? overdueCount || null : null)
+        }
+        overdueAmount={overdueAmount > 0 ? overdueAmount : null}
+        onClose={() => setOverdueModalOpen(false)}
+        onSwitchToSpotCash={switchToSpotCashFromOverdue}
+        onViewCustomer={form.customerId
+          ? () => {
+            setOverdueModalOpen(false);
+            navigate(`/sales/customer-detail/${form.customerId}`);
+          }
+          : undefined}
       />
 
       <ConfirmModal

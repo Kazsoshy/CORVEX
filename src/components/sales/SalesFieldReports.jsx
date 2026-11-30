@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
   fetchSalesAreaAssignments,
+  fetchSalesAreaAssignmentById,
   fetchSalesFieldReportById,
   fetchSalesFieldReports,
   submitSalesFieldReport,
@@ -17,9 +18,10 @@ import { SALES_ASSIGNMENT_OUTCOMES, outcomeLabel, reportPhotoSrc } from '../../u
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
-import { RowActionMenu } from '../shared/RowActionMenu';
 import { Pagination } from '../shared/Pagination';
+import { RowActionMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
+import { FarSubmitModal } from './fieldReports/FarSubmitModal';
 
 function manilaToday() {
   return new Intl.DateTimeFormat('en-CA', {
@@ -30,10 +32,43 @@ function manilaToday() {
   }).format(new Date());
 }
 
-function areaLabel(assignment) {
-  if (!assignment) return '—';
-  const date = assignment.work_date ? formatDisplayDate(assignment.work_date) : '';
-  return [assignment.area_name, date].filter(Boolean).join(' · ');
+function toManilaDateKey(value) {
+  if (value == null || value === '') return '';
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    if (/^\d{4}-\d{2}-\d{2}[T\s]/.test(trimmed)) {
+      const parsed = new Date(trimmed);
+      if (!Number.isNaN(parsed.getTime())) {
+        return new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Asia/Manila',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(parsed);
+      }
+    }
+  }
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Manila',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+function reviewStatusLabel(status) {
+  const value = String(status || 'Submitted').trim();
+  if (value === 'Reviewed') return 'Acknowledged';
+  return value || 'Submitted';
+}
+
+function canEditSalesFar(report) {
+  if (!report || report.is_superseded) return false;
+  if (String(report.review_status || '') === 'Reviewed') return false;
+  return report.editable !== false;
 }
 
 function reportAreaLabel(report) {
@@ -56,6 +91,38 @@ function emptyForm(assignmentId = '') {
   };
 }
 
+function normalizeFarSummary(raw) {
+  if (!raw) return null;
+  if (Object.prototype.hasOwnProperty.call(raw, 'customers_visited_count')) {
+    return raw;
+  }
+
+  const salesRows = Array.isArray(raw.sales) ? raw.sales : [];
+  const customerRows = Array.isArray(raw.customers) ? raw.customers : [];
+  const handledMap = new Map();
+  for (const row of [...salesRows, ...customerRows]) {
+    const id = Number(row?.customer_id);
+    if (!Number.isInteger(id) || id <= 0 || handledMap.has(id)) continue;
+    handledMap.set(id, row?.customer_name || 'Customer');
+  }
+  const amount = salesRows.reduce((sum, row) => sum + Number(row?.total_amount || 0), 0);
+  return {
+    sales_logged: Number(raw.sales_logged || salesRows.length || 0),
+    new_accounts_created: Number(raw.new_customers || customerRows.length || 0),
+    total_sales_amount: Number(amount.toFixed(2)),
+    customers_visited_count: handledMap.size,
+    customers_visited_names: [...handledMap.values()].slice(0, 25),
+    new_accounts_names: customerRows
+      .map((row) => row?.customer_name || 'Customer')
+      .filter(Boolean)
+      .slice(0, 25),
+    assignment_progress: {
+      covered: handledMap.size,
+      total: customerRows.length,
+    },
+  };
+}
+
 async function readImageAsDataUrl(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -75,13 +142,14 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
   const [assignments, setAssignments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-  const [activeTab, setActiveTab] = useState('queue');
   const [listScope, setListScope] = useState('today');
+  const [statusFilter, setStatusFilter] = useState('all');
   const [formOpen, setFormOpen] = useState(Boolean(preselectedAssignmentId) || mode === 'new');
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState(emptyForm(preselectedAssignmentId));
   const [errors, setErrors] = useState({});
   const [deviceReports, setDeviceReports] = useState([]);
+  const [modalSummary, setModalSummary] = useState(null);
 
   async function loadDeviceReports() {
     try {
@@ -122,8 +190,6 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
   }, []);
 
   useEffect(() => {
-    if (!preselectedAssignmentId && mode !== 'new' && mode !== 'edit') return;
-    setActiveTab('queue');
     if (!preselectedAssignmentId) {
       if (mode === 'new') setFormOpen(true);
       return;
@@ -132,6 +198,17 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
       (r) => String(r.assignment_id) === String(preselectedAssignmentId) && !r.is_superseded
     );
     if (existing) {
+      if (!canEditSalesFar(existing)) {
+        setFormOpen(false);
+        setEditingId(null);
+        showToast?.(
+          String(existing.review_status || '') === 'Reviewed'
+            ? 'This report was acknowledged and can no longer be edited.'
+            : 'Editing is closed for this report. Ask your Branch Manager to reopen if needed.',
+          'error'
+        );
+        return;
+      }
       setEditingId(existing.report_id);
       setForm({
         assignment_id: String(preselectedAssignmentId),
@@ -148,7 +225,7 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
       setForm((prev) => ({ ...prev, assignment_id: String(preselectedAssignmentId) }));
       setFormOpen(true);
     }
-  }, [preselectedAssignmentId, mode, reports]);
+  }, [preselectedAssignmentId, mode, reports, showToast]);
 
   const reportsByAssignment = useMemo(() => {
     const map = new Map();
@@ -170,24 +247,58 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
   const today = manilaToday();
   const filteredReports = useMemo(() => {
     const active = reports.filter((r) => !r.is_superseded);
-    if (listScope === 'all') return active;
-    return active.filter((r) => {
-      const work = String(r.work_date || r.scheduled_date || '').slice(0, 10);
-      const created = r.created_at
-        ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date(r.created_at))
-        : '';
+    const byDate = active.filter((r) => {
+      const work = toManilaDateKey(r.work_date || r.scheduled_date || r.end_date);
+      const created = toManilaDateKey(r.created_at);
       const day = work || created;
       if (listScope === 'today') return day === today;
-      return day && day !== today;
+      return Boolean(day) && day < today;
     });
-  }, [reports, listScope, today]);
+    const byStatus = statusFilter === 'all'
+      ? byDate
+      : byDate.filter((r) => {
+        const status = String(r.review_status || 'Submitted');
+        if (statusFilter === 'acknowledged') return status === 'Reviewed';
+        if (statusFilter === 'followup') return status === 'Needs Follow-up';
+        return status === 'Submitted';
+      });
+    return [...byStatus].sort((a, b) => {
+      const dayA = toManilaDateKey(a.work_date || a.scheduled_date || a.created_at);
+      const dayB = toManilaDateKey(b.work_date || b.scheduled_date || b.created_at);
+      if (dayA !== dayB) return dayB.localeCompare(dayA);
+      return String(b.created_at || '').localeCompare(String(a.created_at || ''));
+    });
+  }, [reports, listScope, statusFilter, today]);
 
-  const pagination = usePagination(filteredReports, { resetKey: listScope });
+  const pagination = usePagination(filteredReports, {
+    resetKey: `${listScope}-${statusFilter}`,
+  });
 
   const updateField = (key, value) => {
     setForm((prev) => ({ ...prev, [key]: value }));
     setErrors((prev) => ({ ...prev, [key]: undefined }));
   };
+
+  useEffect(() => {
+    async function loadAssignmentSummary() {
+      if (!formOpen || !form.assignment_id) {
+        setModalSummary(null);
+        return;
+      }
+      const assignmentId = Number(form.assignment_id);
+      if (!Number.isInteger(assignmentId) || assignmentId <= 0) {
+        setModalSummary(null);
+        return;
+      }
+      const result = await fetchSalesAreaAssignmentById(assignmentId);
+      if (result.success) {
+        setModalSummary(normalizeFarSummary(result.data?.outcomes));
+      } else {
+        setModalSummary(null);
+      }
+    }
+    loadAssignmentSummary();
+  }, [formOpen, form.assignment_id]);
 
   const onPhotoChange = async (event) => {
     const file = event.target.files?.[0];
@@ -297,7 +408,6 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
   };
 
   const startCreate = () => {
-    setActiveTab('queue');
     setEditingId(null);
     setForm(emptyForm(eligibleForCreate[0]?.assignment_id || ''));
     setErrors({});
@@ -305,7 +415,15 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
   };
 
   const startEdit = (report) => {
-    setActiveTab('queue');
+    if (!canEditSalesFar(report)) {
+      showToast?.(
+        String(report.review_status || '') === 'Reviewed'
+          ? 'This report was acknowledged and can no longer be edited.'
+          : 'Editing is closed for this report. Ask your Branch Manager to reopen if needed.',
+        'error'
+      );
+      return;
+    }
     setEditingId(report.report_id);
     setForm({
       assignment_id: String(report.assignment_id || ''),
@@ -332,258 +450,148 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
       <section className="panel content-panel">
         <div className="list-section-header">
           <div>
+            <h3>Field Activity Reports</h3>
             <p className="muted" style={{ marginTop: 4 }}>
               One consolidated report per assigned area. Submit before marking the assignment Done.
             </p>
           </div>
+          <div className="list-section-actions flex flex-wrap gap-2">
+            <button
+              className="button"
+              type="button"
+              onClick={startCreate}
+              disabled={!eligibleForCreate.length}
+            >
+              Submit FAR
+            </button>
+          </div>
         </div>
 
-        <div
-          className="segmented-control"
-          role="tablist"
-          aria-label="Field activity report views"
-          style={{ marginBottom: 16, flexWrap: 'wrap' }}
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'queue'}
-            className={activeTab === 'queue' ? 'segment active' : 'segment'}
-            onClick={() => setActiveTab('queue')}
-          >
-            Field Activity Reports
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'mine'}
-            className={activeTab === 'mine' ? 'segment active' : 'segment'}
-            onClick={() => setActiveTab('mine')}
-          >
-            My Reports
-          </button>
-        </div>
+        <FarSubmitModal
+          open={formOpen}
+          editingId={editingId}
+          lockAssignedArea={Boolean(preselectedAssignmentId)}
+          form={form}
+          errors={errors}
+          submitting={submitting}
+          assignments={assignments}
+          eligibleForCreate={eligibleForCreate}
+          summary={modalSummary}
+          formatDisplayDate={formatDisplayDate}
+          onClose={() => { setFormOpen(false); setEditingId(null); setModalSummary(null); }}
+          onSubmit={handleSubmit}
+          onPhotoChange={onPhotoChange}
+          updateField={updateField}
+        />
+      </section>
 
-        {activeTab === 'queue' ? (
-          <>
-            <div className="list-section-header" style={{ marginBottom: 12 }}>
-              <div className="list-section-actions flex flex-wrap gap-2">
-                {formOpen ? (
-                  <button className="button secondary" type="button" onClick={() => { setFormOpen(false); setEditingId(null); }}>
-                    Hide Form
-                  </button>
-                ) : (
-                  <button
-                    className="button"
-                    type="button"
-                    onClick={startCreate}
-                    disabled={!eligibleForCreate.length}
-                  >
-                    Submit FAR
-                  </button>
-                )}
-              </div>
+      <section className="panel content-panel">
+        <div className="list-section-header">
+          <div>
+            <h3>My Reports</h3>
+            <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.82rem' }}>
+              Submitted FARs for your assignments. Use filters to find reports that need follow-up.
+            </p>
+          </div>
+        </div>
+        <div className="list-section-toolbar">
+          <div className="list-section-controls" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            <div className="segmented-control" role="group" aria-label="Today or history">
+              <button
+                type="button"
+                className={listScope === 'today' ? 'segment active' : 'segment'}
+                onClick={() => setListScope('today')}
+              >
+                Today
+              </button>
+              <button
+                type="button"
+                className={listScope === 'history' ? 'segment active' : 'segment'}
+                onClick={() => setListScope('history')}
+              >
+                History
+              </button>
             </div>
+            <select
+              className="filter-select"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Review status"
+            >
+              <option value="all">All statuses</option>
+              <option value="submitted">Submitted</option>
+              <option value="followup">Needs Follow-up</option>
+              <option value="acknowledged">Acknowledged</option>
+            </select>
+          </div>
+        </div>
 
-            {!formOpen && !eligibleForCreate.length ? (
-              <EmptyState
-                title="No assignments waiting for a report"
-                description="Start an In Progress assignment from your schedule, or open an existing report to edit before the deadline."
-                actionLabel="Open Schedule"
-                onAction={() => navigate('/sales/schedule')}
-              />
-            ) : null}
-
-            {formOpen ? (
-              <div style={{ marginTop: 16 }}>
-                <h4 style={{ marginTop: 0 }}>{editingId ? 'Edit Field Activity Report' : 'Submit Field Activity Report'}</h4>
-                <div className="form-grid">
-                  <div className="form-field">
-                    <label htmlFor="far-assignment">Assigned Area</label>
-                    <select
-                      id="far-assignment"
-                      className="filter-select"
-                      value={form.assignment_id}
-                      disabled={Boolean(editingId)}
-                      onChange={(e) => updateField('assignment_id', e.target.value)}
-                    >
-                      <option value="">Select assigned area</option>
-                      {(editingId ? assignments : eligibleForCreate).map((a) => (
-                        <option key={a.assignment_id} value={a.assignment_id}>
-                          {areaLabel(a)} · {a.status}
-                        </option>
-                      ))}
-                    </select>
-                    {errors.assignment_id ? <p className="form-error">{errors.assignment_id}</p> : null}
-                  </div>
-
-                  <div className="form-field">
-                    <label htmlFor="far-outcome">Overall Assignment Outcome</label>
-                    <select
-                      id="far-outcome"
-                      className="filter-select"
-                      value={form.overall_outcome}
-                      onChange={(e) => updateField('overall_outcome', e.target.value)}
-                    >
-                      <option value="">Select outcome</option>
-                      {SALES_ASSIGNMENT_OUTCOMES.map((outcome) => (
-                        <option key={outcome} value={outcome}>{outcome}</option>
-                      ))}
-                    </select>
-                    {errors.overall_outcome ? <p className="form-error">{errors.overall_outcome}</p> : null}
-                  </div>
-
-                  <div className="form-field" style={{ gridColumn: '1 / -1' }}>
-                    <label htmlFor="far-remarks">Remarks</label>
-                    <textarea
-                      id="far-remarks"
-                      className="filter-input"
-                      rows={4}
-                      value={form.remarks}
-                      onChange={(e) => updateField('remarks', e.target.value)}
-                      placeholder="Summarize the assigned area covered, canvassing activities performed, prospective customers encountered, products promoted, results, and any follow-up requirements."
-                    />
-                    {errors.remarks ? <p className="form-error">{errors.remarks}</p> : null}
-                  </div>
-
-                  <div className="form-field" style={{ gridColumn: '1 / -1' }}>
-                    <label htmlFor="far-photo">Photo Evidence</label>
-                    <input id="far-photo" type="file" accept="image/*" onChange={onPhotoChange} disabled={form.photo_exception} />
-                    <p className="muted" style={{ marginTop: 4 }}>
-                      JPG/PNG/WebP, max about 700KB. {editingId && !form.photo ? 'Leave empty to keep the current photo.' : 'Required unless you record a photo exception.'}
-                    </p>
-                    {form.photoName ? <p className="muted">Selected: {form.photoName}</p> : null}
-                    {form.photo ? (
-                      <img src={form.photo} alt="Evidence preview" style={{ marginTop: 8, maxWidth: 240, borderRadius: 8 }} />
-                    ) : null}
-                    {errors.photo ? <p className="form-error">{errors.photo}</p> : null}
-                    <label className="flex items-center gap-2" style={{ marginTop: 8 }}>
-                      <input
-                        type="checkbox"
-                        checked={form.photo_exception}
-                        onChange={(e) => {
-                          updateField('photo_exception', e.target.checked);
-                          if (e.target.checked) {
-                            updateField('photo', '');
-                            updateField('photoName', '');
-                          }
-                        }}
-                      />
-                      <span>Photo cannot be provided (exception)</span>
-                    </label>
-                    {form.photo_exception ? (
-                      <>
-                        <textarea
-                          className="filter-input"
-                          rows={2}
-                          style={{ marginTop: 8 }}
-                          value={form.photo_exception_reason}
-                          onChange={(e) => updateField('photo_exception_reason', e.target.value)}
-                          placeholder="Explain why photo evidence is unavailable. Branch Manager will see this."
+        {filteredReports.length ? (
+          <>
+            <div className="corvex-table-wrapper">
+              <table className="corvex-table">
+                <thead>
+                  <tr>
+                    <th>Assigned Area</th>
+                    <th>Work Date</th>
+                    <th>Overall Outcome</th>
+                    <th>Activity Summary</th>
+                    <th>Report Status</th>
+                    <th>Submitted At</th>
+                    <th>Last Updated</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pagination.paginatedData.map((report) => (
+                    <tr key={report.report_id}>
+                      <td>{reportAreaLabel(report)}</td>
+                      <td>{report.work_date ? formatDisplayDate(report.work_date) : '—'}</td>
+                      <td>{outcomeLabel(report.activity_type)}</td>
+                      <td>
+                        {report.activity_summary
+                          ? `Sales ${report.activity_summary.sales_logged || 0} · New ${report.activity_summary.new_accounts_created || 0} · Customers ${report.activity_summary.customers_visited_count || 0}`
+                          : '—'}
+                      </td>
+                      <td><StatusBadge status={reviewStatusLabel(report.review_status)} /></td>
+                      <td>{formatDisplayDateTime(report.created_at)}</td>
+                      <td>{formatDisplayDateTime(report.updated_at || report.created_at)}</td>
+                      <td className="table-actions" onClick={(e) => e.stopPropagation()}>
+                        <RowActionMenu
+                          label="FAR actions"
+                          items={[
+                            {
+                              key: 'view',
+                              label: 'View',
+                              onSelect: () => navigate(`/sales/field-reports/${report.report_id}`),
+                            },
+                            canEditSalesFar(report) ? {
+                              key: 'edit',
+                              label: 'Edit',
+                              onSelect: () => startEdit(report),
+                            } : null,
+                          ]}
                         />
-                        {errors.photo_exception_reason ? <p className="form-error">{errors.photo_exception_reason}</p> : null}
-                      </>
-                    ) : null}
-                  </div>
-                </div>
-                <div className="flex flex-wrap justify-end gap-2 mt-4">
-                  <button className="button secondary" type="button" onClick={() => { setFormOpen(false); setEditingId(null); }}>
-                    Cancel
-                  </button>
-                  <button className="button" type="button" disabled={submitting} onClick={handleSubmit}>
-                    {submitting ? 'Saving…' : editingId ? 'Save Changes' : 'Submit Report'}
-                  </button>
-                </div>
-              </div>
-            ) : null}
-          </>
-        ) : null}
-
-        {activeTab === 'mine' ? (
-          <>
-            <div className="list-section-header" style={{ marginBottom: 12 }}>
-              <div className="list-section-actions">
-                <div className="segmented-control" aria-label="Report date scope">
-                  {[
-                    { id: 'today', label: 'Today' },
-                    { id: 'history', label: 'History' },
-                    { id: 'all', label: 'All' },
-                  ].map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      className={listScope === opt.id ? 'segment active' : 'segment'}
-                      onClick={() => setListScope(opt.id)}
-                    >
-                      {opt.label}
-                    </button>
+                      </td>
+                    </tr>
                   ))}
-                </div>
-              </div>
+                </tbody>
+              </table>
             </div>
-
-            {filteredReports.length ? (
-              <>
-                <div className="corvex-table-wrapper">
-                  <table className="corvex-table">
-                    <thead>
-                      <tr>
-                        <th>Assigned Area</th>
-                        <th>Work Date</th>
-                        <th>Overall Outcome</th>
-                        <th>Report Status</th>
-                        <th>Submitted At</th>
-                        <th>Last Updated</th>
-                        <th>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {pagination.paginatedData.map((report) => (
-                        <tr key={report.report_id}>
-                          <td>{reportAreaLabel(report)}</td>
-                          <td>{report.work_date ? formatDisplayDate(report.work_date) : '—'}</td>
-                          <td>{outcomeLabel(report.activity_type)}</td>
-                          <td><StatusBadge status={report.review_status || 'Submitted'} /></td>
-                          <td>{formatDisplayDateTime(report.created_at)}</td>
-                          <td>{formatDisplayDateTime(report.updated_at || report.created_at)}</td>
-                          <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                            <RowActionMenu
-                              label="Field report actions"
-                              items={[
-                                {
-                                  key: 'view',
-                                  label: 'View',
-                                  onSelect: () => navigate(`/sales/field-reports/${report.report_id}`),
-                                },
-                                report.editable !== false ? {
-                                  key: 'edit',
-                                  label: 'Edit',
-                                  onSelect: () => startEdit(report),
-                                } : null,
-                              ]}
-                            />
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                <Pagination {...pagination} />
-              </>
-            ) : (
-              <EmptyState
-                title={listScope === 'today' ? 'No FAR submitted today' : listScope === 'history' ? 'No historical reports' : 'No reports yet'}
-                description={
-                  eligibleForCreate.length
-                    ? 'Submit a Field Activity Report for an In Progress assignment.'
-                    : 'All eligible assignments already have reports, or no assignments are available.'
-                }
-                actionLabel={eligibleForCreate.length ? 'Submit FAR' : 'Open Schedule'}
-                onAction={() => (eligibleForCreate.length ? startCreate() : navigate('/sales/schedule'))}
-              />
-            )}
+            <Pagination {...pagination} />
           </>
-        ) : null}
+        ) : (
+          <EmptyState
+            title={listScope === 'today' ? 'No FAR submitted today' : 'No historical reports'}
+            description={
+              eligibleForCreate.length
+                ? 'Submit a Field Activity Report for an In Progress assignment.'
+                : 'No reports match these filters. Start an In Progress assignment from your schedule when you need a new FAR.'
+            }
+            actionLabel={eligibleForCreate.length ? 'Submit FAR' : undefined}
+            onAction={eligibleForCreate.length ? startCreate : undefined}
+          />
+        )}
       </section>
     </div>
   );
@@ -619,14 +627,18 @@ export function FieldActivityReportDetailPage({ reportId, navigate, showToast })
   }
 
   const photoSrc = reportPhotoSrc(report.photo);
-  const canEdit = report.editable !== false && !report.is_superseded;
+  const canEdit = canEditSalesFar(report);
+  const acknowledged = String(report.review_status || '') === 'Reviewed';
+  const needsFollowup = String(report.review_status || '') === 'Needs Follow-up';
+  const summary = report.activity_summary || null;
+  const bmNotes = String(report.review_notes || '').trim();
 
   return (
     <div className="page">
       <section className="panel content-panel">
         <div className="panel-section-header">
           <h3>Field Activity Report</h3>
-          <StatusBadge status={report.review_status || 'Submitted'} />
+          <StatusBadge status={reviewStatusLabel(report.review_status)} />
         </div>
         <DetailRowsTable
           rows={[
@@ -635,17 +647,43 @@ export function FieldActivityReportDetailPage({ reportId, navigate, showToast })
             { label: 'Assignment', value: report.assignment_id ? `#${report.assignment_id}` : '—' },
             { label: 'Overall Outcome', value: outcomeLabel(report.activity_type) },
             { label: 'Remarks', value: report.remarks || '—' },
+            { label: 'Branch Manager Notes', value: bmNotes || '—' },
             { label: 'Photo Exception', value: report.photo_exception_reason || '—' },
             { label: 'Submitted', value: formatDisplayDateTime(report.created_at) },
             { label: 'Last Updated', value: formatDisplayDateTime(report.updated_at || report.created_at) },
             {
               label: 'Activity Summary',
-              value: report.activity_summary
-                ? `Sales ${report.activity_summary.sales_logged || 0} · New customers ${report.activity_summary.new_customers || 0}`
+              value: summary
+                ? `Sales ${summary.sales_logged || 0} · New accounts ${summary.new_accounts_created || 0} · Customers ${summary.customers_visited_count || 0} · Amount PHP ${Number(summary.total_sales_amount || 0).toFixed(2)}`
                 : '—',
             },
           ]}
         />
+        {acknowledged ? (
+          <p className="muted" style={{ marginTop: 12 }}>
+            This report was acknowledged by your Branch Manager. No further edits are allowed.
+          </p>
+        ) : null}
+        {(needsFollowup || (bmNotes && canEdit)) ? (
+          <div className="panel" style={{ marginTop: 12, padding: 12 }}>
+            <h4 style={{ margin: '0 0 6px' }}>Branch Manager follow-up</h4>
+            <p style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{bmNotes || 'Follow-up requested.'}</p>
+            {canEdit ? (
+              <p className="muted" style={{ margin: '8px 0 0' }}>
+                You can edit this report once based on the note above, then wait for Branch Manager acknowledgement.
+              </p>
+            ) : (
+              <p className="muted" style={{ margin: '8px 0 0' }}>
+                Waiting for Branch Manager review. Ask BM to reopen if another change is needed.
+              </p>
+            )}
+          </div>
+        ) : null}
+        {!canEdit && !acknowledged && !needsFollowup ? (
+          <p className="muted" style={{ marginTop: 12 }}>
+            Editing is closed for this report. Ask your Branch Manager to reopen editing if another change is needed.
+          </p>
+        ) : null}
         {photoSrc ? (
           <div style={{ marginTop: 12 }}>
             <p className="muted">Photo evidence</p>
@@ -664,6 +702,17 @@ export function FieldActivityReportDetailPage({ reportId, navigate, showToast })
                 </li>
               ))}
             </ul>
+          </div>
+        ) : null}
+        {summary ? (
+          <div style={{ marginTop: 16 }}>
+            <h4 style={{ marginBottom: 8 }}>System Activity Summary</h4>
+            <p className="muted" style={{ margin: '4px 0' }}>
+              New accounts: {(summary.new_accounts_names || []).slice(0, 8).join(', ') || 'None yet'}
+            </p>
+            <p className="muted" style={{ margin: '4px 0' }}>
+              Assignment progress: {summary.assignment_progress?.covered || 0}/{summary.assignment_progress?.total || 0}
+            </p>
           </div>
         ) : null}
         <div className="flex flex-wrap justify-end gap-2 mt-4">

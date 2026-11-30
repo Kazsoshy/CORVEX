@@ -1,5 +1,5 @@
 import { formatCurrency } from '../../../utils/formatters.js';
-import { money, paymentStanding } from '../../../utils/calculateSale.js';
+import { money, ordinalDueDayLabel, paymentStanding, normalizePaymentDueDay } from '../../../utils/calculateSale.js';
 import { StatusBadge } from '../../StatusBadge';
 import { InfoHint } from '../../shared/InfoHint';
 import { CustomerSearchSelect, customerLabel } from './CustomerSearchSelect';
@@ -22,6 +22,7 @@ export function CustomerCard({
     ? Math.max(0, money(customerDetail?.creditInfo?.credit_limit || 0) - outstanding)
     : null;
   const risk = creditContext?.risk?.level || creditContext?.pending_review?.risk_level || null;
+  const paymentDueDay = normalizePaymentDueDay(customerDetail?.creditInfo?.payment_due_day);
 
   return (
     <section className="panel content-panel log-sale-step" aria-labelledby="log-sale-step-customer">
@@ -66,6 +67,10 @@ export function CustomerCard({
           <div className="log-sale-fact">
             <span className="muted">Outstanding</span>
             <strong>{formatCurrency(outstanding)}</strong>
+          </div>
+          <div className="log-sale-fact">
+            <span className="muted">Payment due day</span>
+            <strong>{paymentDueDay != null ? `Every ${ordinalDueDayLabel(paymentDueDay)}` : 'Not set'}</strong>
           </div>
           <div className="log-sale-fact">
             <span className="muted">Risk</span>

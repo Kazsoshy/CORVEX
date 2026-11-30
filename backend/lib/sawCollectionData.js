@@ -8,6 +8,7 @@ import {
 } from './sawCollection.js';
 import { osrmDrivingTable } from './osrm.js';
 import { optimizePriorityAwareRoute } from './routeOrder.js';
+import { loadActiveCoversForCoveringCollector } from './collectorCoverage.js';
 
 /**
  * Candidate pool for collector priority ranking:
@@ -87,20 +88,115 @@ export async function fetchSawSourceRows(pool, { collectorId, branchId }) {
   return result.rows;
 }
 
+/**
+ * Customers from another Primary Collector's permanent book temporarily covered
+ * by this collector on scheduledDate (Active collector_book_coverage).
+ */
+export async function fetchCoveredSawSourceRows(pool, { coveringCollectorId, branchId, scheduledDate }) {
+  const covers = await loadActiveCoversForCoveringCollector(pool, {
+    coveringCollectorId,
+    workDate: scheduledDate,
+  });
+  const primaryIds = [...new Set(covers.map((c) => Number(c.primary_collector_id)).filter((n) => n > 0))];
+  if (!primaryIds.length) return { rows: [], covers: [] };
+
+  const result = await pool.query(
+    `
+    WITH invoice_payments AS (
+      SELECT ch.sales_id, COALESCE(SUM(ch.payment_amount), 0) AS paid
+      FROM credit_history ch
+      WHERE ch.sales_id IS NOT NULL
+      GROUP BY ch.sales_id
+    ),
+    open_invoices AS (
+      SELECT
+        si.customer_id,
+        si.due_date,
+        si.total_amount,
+        CASE
+          WHEN COALESCE(ip.paid, 0) >= si.total_amount THEN 'Paid'
+          WHEN COALESCE(ip.paid, 0) > 0 THEN 'Partial'
+          ELSE 'Unpaid'
+        END AS invoice_status
+      FROM sales_invoices si
+      LEFT JOIN invoice_payments ip ON ip.sales_id = si.sales_invoices_id
+      WHERE si.status IN ('Confirmed', 'Pending Review')
+        AND si.due_date IS NOT NULL
+        AND si.customer_id IS NOT NULL
+    )
+    SELECT
+      c.customer_id,
+      c.customer_code,
+      $1::INTEGER AS collector_id,
+      c.account_manager_id,
+      'coverage'::text AS book_status,
+      COALESCE(
+        NULLIF(TRIM(CONCAT_WS(' ', am.first_name, am.last_name)), ''),
+        NULL
+      ) AS account_manager_name,
+      c.status,
+      COALESCE(ca.outstanding_balance, 0)::FLOAT AS outstanding_balance,
+      oi.invoice_status,
+      oi.due_date,
+      c.latitude::FLOAT AS cust_lat,
+      c.longitude::FLOAT AS cust_lon,
+      b.latitude::FLOAT AS branch_lat,
+      b.longitude::FLOAT AS branch_lon,
+      c.first_name,
+      c.last_name,
+      c.address,
+      c.contact_phone,
+      t.territory_name,
+      COALESCE(t.status, 'Active') AS territory_status
+    FROM customers c
+    JOIN customer_activity ca ON ca.customer_id = c.customer_id
+    JOIN branches b ON b.id = c.branch_id
+    JOIN open_invoices oi ON oi.customer_id = c.customer_id
+    LEFT JOIN users am ON am.id = c.account_manager_id
+    LEFT JOIN territories t ON t.territory_id = c.territory_id
+    WHERE c.branch_id = $2
+      AND c.status = 'Active'
+      AND c.account_manager_id = ANY($3::int[])
+      AND COALESCE(ca.outstanding_balance, 0) > 0
+      AND oi.invoice_status IN ('Unpaid', 'Partial')
+      AND c.latitude IS NOT NULL
+      AND c.longitude IS NOT NULL
+      AND b.latitude IS NOT NULL
+      AND b.longitude IS NOT NULL
+    `,
+    [coveringCollectorId, branchId, primaryIds]
+  );
+  return { rows: result.rows, covers };
+}
+
 export async function computeCollectorSawPriority(pool, { collectorId, branchId, asOfDate, scheduledDate }) {
   if (branchId == null) {
     return {
       asOf: asOfDate || manilaDateString(),
       ranked: [],
-      stats: { eligible: 0, ranked: 0, ownBook: 0, territoryDefault: 0, unassigned: 0 },
-      bookStats: { ownBook: 0, territoryDefault: 0, unassignedEligible: 0 },
+      stats: { eligible: 0, ranked: 0, ownBook: 0, territoryDefault: 0, unassigned: 0, coverage: 0 },
+      bookStats: { ownBook: 0, territoryDefault: 0, unassignedEligible: 0, coverage: 0 },
+      activeCovers: [],
     };
   }
 
-  const raw = await fetchSawSourceRows(pool, { collectorId, branchId });
-  const eligible = filterEligibleRows(raw, collectorId);
   const asOf = asOfDate || manilaDateString();
   const date = scheduledDate || asOf;
+  const ownRaw = await fetchSawSourceRows(pool, { collectorId, branchId });
+  const covered = await fetchCoveredSawSourceRows(pool, {
+    coveringCollectorId: collectorId,
+    branchId,
+    scheduledDate: date,
+  });
+  const seen = new Set(ownRaw.map((r) => Number(r.customer_id)));
+  const mergedRaw = [...ownRaw];
+  for (const row of covered.rows) {
+    const id = Number(row.customer_id);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    mergedRaw.push(row);
+  }
+  const eligible = filterEligibleRows(mergedRaw, collectorId);
   let ranked = runSawPipeline(eligible, { asOfDate: asOf });
 
   // Annotate same-day conflicts (any collector) for BM UI disable/reason.
@@ -133,21 +229,25 @@ export async function computeCollectorSawPriority(pool, { collectorId, branchId,
   }
 
   const ownBook = ranked.filter((r) => r.book_status === 'own_book').length;
+  const coverageBook = ranked.filter((r) => r.book_status === 'coverage').length;
 
   return {
     asOf,
     ranked,
+    activeCovers: covered.covers || [],
     stats: {
-      sourceRows: raw.length,
+      sourceRows: mergedRaw.length,
       eligible: eligible.length,
       ranked: ranked.length,
       ownBook,
+      coverage: coverageBook,
       territoryDefault: 0,
       unassigned: 0,
       blocked: ranked.filter((r) => r.assignment_block).length,
     },
     bookStats: {
       ownBook,
+      coverage: coverageBook,
       territoryDefault: 0,
       unassignedEligible: 0,
     },
@@ -639,7 +739,8 @@ export async function assignCollectionVisits(pool, {
         continue;
       }
 
-      // Same customer + same date must not have an active Collection visit for ANY collector.
+      // Same customer + same date: one general (non-invoice) Collection visit for any collector.
+      // Spot Cash invoice-specific visits are tracked separately via sales_invoice_id.
       const existing = await client.query(
         `SELECT fv.visit_id, fv.user_id, fv.status,
                 COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), 'Collector') AS collector_name
@@ -648,6 +749,7 @@ export async function assignCollectionVisits(pool, {
          WHERE fv.customer_id = $1
            AND fv.visit_type = 'Collection'
            AND fv.scheduled_date = $2::date
+           AND fv.sales_invoice_id IS NULL
            AND fv.status IN ('Pending', 'Completed')
          ORDER BY fv.visit_id ASC
          LIMIT 1
@@ -670,8 +772,8 @@ export async function assignCollectionVisits(pool, {
 
       try {
         const ins = await client.query(
-          `INSERT INTO field_visits (customer_id, user_id, visit_type, scheduled_date, status)
-           VALUES ($1, $2, 'Collection', $3::date, 'Pending')
+          `INSERT INTO field_visits (customer_id, user_id, visit_type, scheduled_date, status, sales_invoice_id)
+           VALUES ($1, $2, 'Collection', $3::date, 'Pending', NULL)
            RETURNING visit_id, customer_id, scheduled_date, status`,
           [customerId, collectorId, date]
         );
@@ -767,4 +869,260 @@ export async function persistSawResults(pool, rankedRows, { replaceAll = false }
   } finally {
     client.release();
   }
+}
+
+/**
+ * Create or reuse an invoice-specific Collection visit for a Spot Cash Cash pickup.
+ * Does not collide with general SAW Collection stops for the same customer/day.
+ */
+export async function assignSpotCashPickupVisit(pool, {
+  collectorId,
+  branchId,
+  customerId,
+  invoiceId,
+  scheduledDate,
+}) {
+  const date = scheduledDate || manilaDateString();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const cust = await client.query(
+      `SELECT customer_id FROM customers WHERE customer_id = $1 AND branch_id = $2`,
+      [customerId, branchId]
+    );
+    if (!cust.rows.length) {
+      await client.query('ROLLBACK');
+      return { ok: false, reason: 'not_in_branch' };
+    }
+
+    const linked = await client.query(
+      `SELECT fv.visit_id, fv.user_id, fv.status,
+              COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), u.full_name, 'Collector') AS collector_name
+       FROM field_visits fv
+       JOIN users u ON u.id = fv.user_id
+       WHERE fv.sales_invoice_id = $1
+         AND fv.visit_type = 'Collection'
+         AND fv.scheduled_date = $2::date
+         AND fv.status IN ('Pending', 'Completed')
+       ORDER BY fv.visit_id DESC
+       LIMIT 1
+       FOR UPDATE`,
+      [invoiceId, date]
+    );
+
+    if (linked.rows.length) {
+      const row = linked.rows[0];
+      if (Number(row.user_id) !== Number(collectorId)) {
+        await client.query('ROLLBACK');
+        return {
+          ok: false,
+          reason: 'assigned_to_other_collector',
+          visit_id: row.visit_id,
+          assigned_collector_id: row.user_id,
+          assigned_collector_name: row.collector_name,
+          visit_status: row.status,
+        };
+      }
+      await client.query(
+        `UPDATE sales_invoices
+         SET spot_cash_pickup_visit_id = $1, updated_at = CURRENT_TIMESTAMP
+         WHERE sales_invoices_id = $2`,
+        [row.visit_id, invoiceId]
+      );
+      await client.query('COMMIT');
+      return {
+        ok: true,
+        created: false,
+        visit_id: row.visit_id,
+        visit_status: row.status,
+        scheduledDate: date,
+      };
+    }
+
+    const ins = await client.query(
+      `INSERT INTO field_visits (customer_id, user_id, visit_type, scheduled_date, status, sales_invoice_id)
+       VALUES ($1, $2, 'Collection', $3::date, 'Pending', $4)
+       RETURNING visit_id, status`,
+      [customerId, collectorId, date, invoiceId]
+    );
+    const visit = ins.rows[0];
+    await client.query(
+      `UPDATE sales_invoices
+       SET spot_cash_pickup_visit_id = $1, updated_at = CURRENT_TIMESTAMP
+       WHERE sales_invoices_id = $2`,
+      [visit.visit_id, invoiceId]
+    );
+    await client.query('COMMIT');
+    return {
+      ok: true,
+      created: true,
+      visit_id: visit.visit_id,
+      visit_status: visit.status,
+      scheduledDate: date,
+    };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    if (err?.code === '23505') {
+      return { ok: false, reason: 'assignment_conflict' };
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Suggest collectors for Spot Cash Cash same-day pickups using SAW proximity:
+ * prefer a collector who already has a published Collection stop near the pickup
+ * customer today (Haversine, same distance idea as SAW's 30% distance factor).
+ * Falls back to portfolio account manager, then branch→customer distance.
+ *
+ * @param {import('pg').Pool} pool
+ * @param {{ branchId: number, scheduledDate?: string, pickups: Array<{ customer_id: number, cust_lat?: number|null, cust_lon?: number|null, account_manager_id?: number|null, branch_lat?: number|null, branch_lon?: number|null }> }} args
+ */
+export async function suggestCollectorsForSpotCashPickups(pool, {
+  branchId,
+  scheduledDate,
+  pickups = [],
+}) {
+  const date = scheduledDate || manilaDateString();
+  if (!pickups.length || branchId == null) return new Map();
+
+  const collectorsRes = await pool.query(
+    `SELECT u.id,
+            COALESCE(NULLIF(TRIM(u.full_name), ''), NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), u.email) AS name
+     FROM users u
+     JOIN roles r ON r.role_id = u.role_id
+     WHERE u.branch_id = $1
+       AND r.slug = 'collector'
+       AND COALESCE(u.status, 'Active') = 'Active'
+     ORDER BY name ASC`,
+    [branchId]
+  );
+  const collectors = collectorsRes.rows.map((r) => ({
+    id: Number(r.id),
+    name: r.name || `Collector ${r.id}`,
+  }));
+  if (!collectors.length) return new Map();
+
+  const stopsRes = await pool.query(
+    `SELECT fv.user_id AS collector_id,
+            fv.customer_id,
+            COALESCE(NULLIF(TRIM(CONCAT_WS(' ', c.first_name, c.last_name)), ''), 'Customer') AS stop_customer_name,
+            c.latitude::float AS stop_lat,
+            c.longitude::float AS stop_lon
+     FROM field_visits fv
+     JOIN customers c ON c.customer_id = fv.customer_id
+     JOIN users u ON u.id = fv.user_id
+     WHERE fv.visit_type = 'Collection'
+       AND fv.scheduled_date = $1::date
+       AND fv.status IN ('Pending', 'Completed')
+       AND u.branch_id = $2
+       AND c.latitude IS NOT NULL
+       AND c.longitude IS NOT NULL`,
+    [date, branchId]
+  );
+
+  const stopsByCollector = new Map();
+  for (const stop of stopsRes.rows) {
+    const cid = Number(stop.collector_id);
+    if (!stopsByCollector.has(cid)) stopsByCollector.set(cid, []);
+    stopsByCollector.get(cid).push({
+      customer_id: Number(stop.customer_id),
+      name: stop.stop_customer_name,
+      lat: Number(stop.stop_lat),
+      lon: Number(stop.stop_lon),
+    });
+  }
+
+  const round1 = (n) => Math.round(Number(n) * 10) / 10;
+  const suggestions = new Map();
+
+  for (const pickup of pickups) {
+    const pickupId = Number(pickup.customer_id);
+    const plat = Number(pickup.cust_lat);
+    const plon = Number(pickup.cust_lon);
+    const hasPickupCoords = Number.isFinite(plat) && Number.isFinite(plon);
+    const portfolioId = pickup.account_manager_id != null
+      ? Number(pickup.account_manager_id)
+      : null;
+    const branchLat = Number(pickup.branch_lat);
+    const branchLon = Number(pickup.branch_lon);
+    const hasBranchCoords = Number.isFinite(branchLat) && Number.isFinite(branchLon);
+
+    const ranked = collectors.map((collector) => {
+      const stops = stopsByCollector.get(collector.id) || [];
+      let nearestKm = null;
+      let nearestStopName = null;
+      if (hasPickupCoords && stops.length) {
+        for (const stop of stops) {
+          const d = haversineKm(plat, plon, stop.lat, stop.lon);
+          if (!Number.isFinite(d)) continue;
+          if (nearestKm == null || d < nearestKm) {
+            nearestKm = d;
+            nearestStopName = stop.name;
+          }
+        }
+      }
+      const branchDistanceKm = hasPickupCoords && hasBranchCoords
+        ? haversineKm(branchLat, branchLon, plat, plon)
+        : null;
+      const isPortfolio = portfolioId != null && collector.id === portfolioId;
+      // Lower sort key = better. Prefer route proximity, then portfolio, then branch distance, then load.
+      const proximityKey = nearestKm != null ? nearestKm : Number.POSITIVE_INFINITY;
+      const portfolioKey = isPortfolio ? 0 : 1;
+      const branchKey = branchDistanceKm != null ? branchDistanceKm : Number.POSITIVE_INFINITY;
+      const loadKey = stops.length;
+      return {
+        collector_id: collector.id,
+        collector_name: collector.name,
+        nearest_stop_km: nearestKm != null ? round1(nearestKm) : null,
+        nearest_stop_customer: nearestStopName,
+        stops_today: stops.length,
+        is_portfolio: isPortfolio,
+        branch_distance_km: branchDistanceKm != null ? round1(branchDistanceKm) : null,
+        _sort: [proximityKey, portfolioKey, branchKey, loadKey, collector.id],
+      };
+    });
+
+    ranked.sort((a, b) => {
+      for (let i = 0; i < a._sort.length; i += 1) {
+        if (a._sort[i] !== b._sort[i]) return a._sort[i] - b._sort[i];
+      }
+      return 0;
+    });
+
+    const top = ranked.slice(0, 3).map(({ _sort, ...rest }) => rest);
+    const best = top[0] || null;
+    let reason = null;
+    if (best) {
+      if (best.nearest_stop_km != null) {
+        reason = `Nearest to today's SAW route — ${best.nearest_stop_km} km from stop at ${best.nearest_stop_customer || 'a scheduled customer'} (${best.stops_today} stop${best.stops_today === 1 ? '' : 's'} today)`;
+      } else if (best.is_portfolio) {
+        reason = 'Assigned collector on this customer\'s permanent collection portfolio';
+      } else if (best.branch_distance_km != null) {
+        reason = `Closest available collector by branch→customer distance (${best.branch_distance_km} km) — no nearby published stops today`;
+      } else {
+        reason = 'Available collector in this branch';
+      }
+    }
+
+    suggestions.set(pickupId, {
+      suggested: best
+        ? {
+          collector_id: best.collector_id,
+          collector_name: best.collector_name,
+          nearest_stop_km: best.nearest_stop_km,
+          nearest_stop_customer: best.nearest_stop_customer,
+          stops_today: best.stops_today,
+          is_portfolio: best.is_portfolio,
+          reason,
+        }
+        : null,
+      alternatives: top,
+    });
+  }
+
+  return suggestions;
 }

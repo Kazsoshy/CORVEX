@@ -420,6 +420,9 @@ async function applyCustomerRegistration(client, user, payload) {
       submittedBy: user.id,
       requestReason: cleanText(payload.credit_request_reason, 120) || 'First installment',
       requestedCreditLimit: payload.requested_credit_limit,
+      requestedPaymentDueDay: payload.requested_payment_due_day
+        ?? payload.preferred_payment_due_day
+        ?? payload.payment_due_day,
       requestRemarks: cleanText(payload.credit_request_remarks) || 'Synced offline registration credit request.',
     });
     ciId = created.row?.ci_id || null;

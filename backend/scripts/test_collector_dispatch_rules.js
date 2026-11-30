@@ -122,6 +122,7 @@ async function main() {
           WHERE fv.customer_id = c.customer_id
             AND fv.visit_type = 'Collection'
             AND fv.scheduled_date = $3::date
+            AND fv.sales_invoice_id IS NULL
         )
       ORDER BY c.customer_id
       LIMIT 1
