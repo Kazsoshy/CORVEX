@@ -480,7 +480,6 @@ export function SalesCreditReviewsPage({ navigate, showToast }) {
       <section className="panel content-panel">
         <div className="list-section-header" style={{ alignItems: 'flex-start' }}>
           <div>
-            <h3>Credit Reviews</h3>
             <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
               Status of credit checks for your customers — prepared using payment and account information, with Branch Manager decisions when needed.
             </p>

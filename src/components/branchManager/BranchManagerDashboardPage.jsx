@@ -6,7 +6,6 @@ import { formatCurrency } from '../../utils/formatters.js';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { StatusBadge } from '../StatusBadge';
-import { getCurrentUser } from '../../api/authService.js';
 import { getBranchAnalytics, getBranchAlerts } from '../../api/branchManagerService.js';
 import { getReportCollection, getReportSales } from '../../api/reportsService.js';
 import { fetchNotifications } from '../../api/notificationService.js';
@@ -80,13 +79,9 @@ function KpiCard({ label, value, detail, hint, title, onClick, warn }) {
  */
 export function BranchManagerDashboardPage({
   navigate,
-  branchName,
   opsBase,
   showToast,
 }) {
-  const currentUser = getCurrentUser();
-  const userName = currentUser?.fullName || 'User';
-  const userBranch = currentUser?.branch?.name || branchName || 'Branch';
   const { drilldown, closeDrilldown, openApiDrilldown } = useChartDrilldown({ showToast });
 
   const [loading, setLoading] = useState(true);
@@ -198,18 +193,6 @@ export function BranchManagerDashboardPage({
 
   return (
     <div className="page">
-      {/* A. Header — who / when */}
-      <section className="panel dashboard-greeting">
-        <div className="flex flex-col gap-1">
-          <p className="text-[0.82rem] font-bold tracking-widest uppercase text-navy/60 m-0">{userBranch}</p>
-          <h2 style={{ marginBottom: 2 }}>{userName}</h2>
-          <p className="muted" style={{ margin: 0 }}>{periodLine}</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <button className="button ghost" type="button" onClick={refresh}>Refresh</button>
-        </div>
-      </section>
-
       {analyticsError ? (
         <EmptyState
           title="Branch overview unavailable"

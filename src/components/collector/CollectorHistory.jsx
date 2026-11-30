@@ -203,7 +203,7 @@ export function CollectionHistoryPage({ navigate, showToast }) {
       <DeviceQueue rows={devicePayments} />
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
-          <h3>Collection History</h3>
+         
         </div>
 
         <div className="list-section-toolbar suppliers-toolbar audit-logs-toolbar">

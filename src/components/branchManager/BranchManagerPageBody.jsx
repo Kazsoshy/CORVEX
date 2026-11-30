@@ -90,7 +90,6 @@ function FieldOperationsHub({
   showToast,
   pageType,
   opsBase,
-  branchName,
 }) {
   const { drilldown, closeDrilldown, openLocalDrilldown } = useChartDrilldown({ showToast });
   const initialTab = pageType === 'routePerformance' ? 'performance' : 'overview';
@@ -169,13 +168,6 @@ function FieldOperationsHub({
   const paginated_route_performance = pagination_route_performance.paginatedData;
   if (loading) return <LoadingState variant="dashboard" message="Loading routes and schedules..." />;
   return <div className="page">
-      <section className="panel content-panel" style={{ marginBottom: 12 }}>
-        <h3 style={{ margin: 0 }}>Field Operations</h3>
-        <p className="muted" style={{ margin: '4px 0 0' }}>
-          Assign, dispatch, and monitor today’s field work for {branchName || 'your branch'}.
-          {staff.dispatchDate ? ` · Dispatch date ${formatDisplayDate(staff.dispatchDate)}` : ''}
-        </p>
-      </section>
       <div className="segmented-control">
         {tabs.map(t => <button key={t.key} className={tab === t.key ? 'segment active' : 'segment'} type="button" onClick={() => { setTab(t.key); navigate(t.path); }}>{t.label}</button>)}
       </div>

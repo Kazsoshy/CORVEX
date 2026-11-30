@@ -934,7 +934,6 @@ export function BranchCustomerDetailPage({
             type="button"
             onClick={() => navigate(`${opsBase}/field-activity-reports?customer_id=${encodeURIComponent(customer.customer_id)}&scope=week`)}
           >
-            Field Activity Reports
           </button>
         </div>
       </section>

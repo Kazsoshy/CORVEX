@@ -144,7 +144,6 @@ export function FieldActivityReportsPage({
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
           <div>
-            <h3>Field Activity Reports</h3>
             <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.82rem' }}>
               Review field reports submitted by collectors and sales agents
               {showBranch ? ' across branches' : ' in your branch'}.

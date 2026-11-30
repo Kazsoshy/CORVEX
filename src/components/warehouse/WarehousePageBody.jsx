@@ -73,8 +73,6 @@ function DashboardPage({
   navigate,
   showToast
 }) {
-  const user = getCurrentUser();
-  const branchName = user?.branch?.name || 'your branch';
   const [dashboard, setDashboard] = useState(null);
   const [loading, setLoading] = useState(true);
 
@@ -101,57 +99,44 @@ function DashboardPage({
   if (loading) return <LoadingState message="Loading dashboard..." />;
 
   return (
-    <div className="warehouse-dashboard relative z-10 grid gap-5 w-full">
-      <section className="dashboard-section" aria-labelledby="wh-overview-heading">
-        <div className="dashboard-section-header">
-          <h3 id="wh-overview-heading" className="dashboard-section-title">Overview</h3>
-          <p className="dashboard-section-sub">Action queues for {branchName}</p>
-        </div>
-
+    <div className="warehouse-dashboard relative z-10 w-full">
+      <section className="dashboard-section" aria-label="Overview">
         <StatsGrid stats={[
           {
             label: 'Ready to Ship',
             value: String(summary.readyToShip ?? 0),
+            icon: 'transfer',
             title: 'Approved outbound transfers waiting for you to ship',
             onClick: () => openTransferQueue('Action required'),
           },
           {
             label: 'Awaiting Approval',
             value: String(summary.awaitingApproval ?? 0),
+            icon: 'clock',
             title: 'Your outbound transfer requests still pending approval',
             onClick: () => openTransferQueue('Awaiting approval'),
           },
           {
             label: 'Incoming',
             value: String(summary.incoming ?? 0),
+            icon: 'restock',
             title: 'Shipped transfers waiting for you to receive',
             onClick: () => openTransferQueue('Incoming'),
           },
           {
             label: 'Needs Restock',
             value: String(summary.needsRestock ?? 0),
+            icon: 'alert-triangle',
             title: 'Out of stock, critical, or low at your branch',
             onClick: () => navigate('/warehouse/branch-stock?stock=Attention'),
           },
         ]} />
 
-        <div className="dashboard-actions" style={{ marginTop: 14 }}>
-          <button className="button ghost" type="button" onClick={() => navigate('/warehouse/transfers/new')}>
-            New Transfer
-          </button>
-          <button className="button ghost" type="button" onClick={() => navigate('/warehouse/restock-history/new')}>
-            Record Restock
-          </button>
-          <button className="button ghost" type="button" onClick={() => navigate('/warehouse/stock-counts/new')}>
-            New Stock Count
-          </button>
-        </div>
-
-        <section className="panel dashboard-panel-compact alert-panel" style={{ marginTop: 14 }}>
+        <section className="panel dashboard-panel-compact alert-panel">
           <div className="dashboard-panel-heading">
             <h4>Low-Stock Signal</h4>
             <button
-              className="button secondary"
+              className="button secondary warehouse-view-all-btn"
               type="button"
               onClick={() => navigate('/warehouse/branch-stock?stock=Attention')}
             >
@@ -160,14 +145,14 @@ function DashboardPage({
           </div>
           {lowStockSignal.length ? (
             <div className="corvex-table-wrapper dashboard-table-wrap">
-              <table className="corvex-table">
+              <table className="corvex-table warehouse-low-stock-table">
                 <thead>
                   <tr>
-                    <th>Product</th>
-                    <th>SKU</th>
-                    <th className="text-right">On hand</th>
-                    <th className="text-right">Reorder</th>
-                    <th>Status</th>
+                    <th style={{ width: '34%' }}>Product</th>
+                    <th style={{ width: '24%' }}>SKU</th>
+                    <th style={{ width: '13%' }}>On hand</th>
+                    <th style={{ width: '13%' }}>Reorder</th>
+                    <th style={{ width: '16%' }}>Status</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -179,8 +164,8 @@ function DashboardPage({
                     >
                       <td><strong>{p.product_name}</strong></td>
                       <td><span className="mono-cell">{p.sku || '—'}</span></td>
-                      <td className="text-right">{p.available_stock ?? 0}</td>
-                      <td className="text-right">{p.reorder_level ?? '—'}</td>
+                      <td style={{ fontWeight: 600 }}>{p.available_stock ?? 0}</td>
+                      <td>{p.reorder_level ?? '—'}</td>
                       <td><StatusBadge status={p.stock_status} /></td>
                     </tr>
                   ))}
@@ -199,11 +184,11 @@ function DashboardPage({
           <p className="dashboard-section-sub">Latest transfers and restocks</p>
         </div>
 
-        <div className="dashboard-widgets grid two-up">
+        <div className="dashboard-widgets grid two-up warehouse-activity-grid">
           <section className="panel dashboard-panel-compact">
             <div className="dashboard-panel-heading">
               <h4>Recent Transfers</h4>
-              <button className="button secondary" type="button" onClick={() => navigate('/warehouse/transfers?tab=requests')}>
+              <button className="button secondary warehouse-view-all-btn" type="button" onClick={() => navigate('/warehouse/transfers?tab=requests')}>
                 View all
               </button>
             </div>
@@ -214,7 +199,7 @@ function DashboardPage({
                     <tr>
                       <th>Ref</th>
                       <th>From / To</th>
-                      <th className="text-right">Qty</th>
+                      <th style={{ width: 64 }}>Qty</th>
                       <th>Status</th>
                     </tr>
                   </thead>
@@ -233,12 +218,12 @@ function DashboardPage({
                             </span>
                           ) : null}
                         </td>
-                        <td style={{ fontSize: '0.85rem' }}>
+                        <td style={{ fontSize: '0.84rem' }}>
                           {(t.source_branch || t.source_branch_name || '—')}
                           {' → '}
                           {(t.destination_branch || t.destination_branch_name || '—')}
                         </td>
-                        <td className="text-right">{Number(t.total_quantity ?? t.quantity ?? 0)}</td>
+                        <td style={{ fontWeight: 600 }}>{Number(t.total_quantity ?? t.quantity ?? 0)}</td>
                         <td>{t.status ? <StatusBadge status={t.status} /> : '—'}</td>
                       </tr>
                     ))}
@@ -253,7 +238,7 @@ function DashboardPage({
           <section className="panel dashboard-panel-compact">
             <div className="dashboard-panel-heading">
               <h4>Recent Restocks</h4>
-              <button className="button secondary" type="button" onClick={() => navigate('/warehouse/restock-history')}>
+              <button className="button secondary warehouse-view-all-btn" type="button" onClick={() => navigate('/warehouse/restock-history')}>
                 View all
               </button>
             </div>
@@ -265,7 +250,7 @@ function DashboardPage({
                       <th>Delivery ref</th>
                       <th>Supplier</th>
                       <th>Date</th>
-                      <th className="text-right">Qty</th>
+                      <th className="text-right" style={{ width: 64 }}>Qty</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -284,8 +269,8 @@ function DashboardPage({
                           ) : null}
                         </td>
                         <td>{r.supplier_name || r.supplier || '—'}</td>
-                        <td>{formatDisplayDate(r.received_date)}</td>
-                        <td className="text-right qty-positive">+{Number(r.quantity ?? 0)}</td>
+                        <td style={{ whiteSpace: 'nowrap' }}>{formatDisplayDate(r.received_date)}</td>
+                        <td className="text-right qty-positive" style={{ fontWeight: 600 }}>+{Number(r.quantity ?? 0)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -415,12 +400,7 @@ function InventoryPage({
     <div className="page">
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
-          <div>
-            <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.88rem' }}>
-              Active products available for your branch stock work
-              {user?.branch?.name ? ` · ${branchName}` : ''}.
-            </p>
-          </div>
+         
         </div>
         <div className="list-section-toolbar">
           <div className="list-section-controls">
@@ -1604,11 +1584,7 @@ function MovementsPage({
     <div className="page">
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
-          <div>
-            <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.88rem' }}>
-              Inventory transactions for your branch · {branchName}
-            </p>
-          </div>
+         
         </div>
 
         <div className="list-section-toolbar">
@@ -2267,18 +2243,7 @@ function TransfersPage({
     <div className="page">
       <section className="panel content-panel relative overflow-hidden">
         <div className="transfers-toolbar" style={{ marginBottom: 12 }}>
-          <div className="segmented-control">
-            <button className={mainTab === 'requests' ? 'segment active' : 'segment'} type="button" onClick={() => setMainTab('requests')}>
-              Active
-            </button>
-            <button className={mainTab === 'history' ? 'segment active' : 'segment'} type="button" onClick={() => setMainTab('history')}>
-              History
-            </button>
-          </div>
-        </div>
-
-        {mainTab === 'requests' ? (
-          <div className="transfers-filter-bar" style={{ marginBottom: 12 }}>
+          {mainTab === 'requests' ? (
             <div className="segmented-control">
               {[
                 { key: 'Action required', label: `Action required (${counts.readyToShip})` },
@@ -2296,8 +2261,16 @@ function TransfersPage({
                 </button>
               ))}
             </div>
+          ) : null}
+          <div className="segmented-control" style={{ marginLeft: 'auto' }}>
+            <button className={mainTab === 'requests' ? 'segment active' : 'segment'} type="button" onClick={() => setMainTab('requests')}>
+              Active
+            </button>
+            <button className={mainTab === 'history' ? 'segment active' : 'segment'} type="button" onClick={() => setMainTab('history')}>
+              History
+            </button>
           </div>
-        ) : null}
+        </div>
 
         <div className="list-section-toolbar">
           <div className="list-section-controls" style={{ marginBottom: 12 }}>
@@ -3302,11 +3275,6 @@ function SuppliersPage({
     <div className="page">
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
-          <div>
-            <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.88rem' }}>
-              Vendors used when recording restocks for your branch.
-            </p>
-          </div>
         </div>
         <div className="list-section-toolbar">
           <div className="list-section-controls">
@@ -3590,11 +3558,6 @@ function ProductCategoriesPage({
     <div className="page">
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
-          <div>
-            <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.88rem' }}>
-              How products are grouped in the catalog (managed by Operating Manager).
-            </p>
-          </div>
         </div>
         <div className="list-section-toolbar">
           <div className="list-section-controls">

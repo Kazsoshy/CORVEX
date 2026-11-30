@@ -1067,7 +1067,6 @@ export function SalesHistoryPage({
       <DeviceQueue rows={deviceSales} />
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
-          <h3>Sales Transactions</h3>
         </div>
         <div className="list-section-toolbar suppliers-toolbar audit-logs-toolbar">
           <div className="list-section-controls audit-logs-filters">

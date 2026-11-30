@@ -192,10 +192,7 @@ export function BranchLeafletPage({
             >
               {scopedBranchLabel}
             </p>
-            <h3 style={{ margin: 0 }}>Field Map</h3>
-            <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
-              View your branch&apos;s customers and planned field activities.
-            </p>
+           
           </div>
         </div>
 

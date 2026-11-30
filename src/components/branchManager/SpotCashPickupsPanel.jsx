@@ -64,12 +64,6 @@ export function SpotCashPickupsPanel({ showToast, navigate, opsBase }) {
   return (
     <section className="panel content-panel" style={{ marginBottom: 16 }}>
       <div className="list-section-header" style={{ alignItems: 'flex-start' }}>
-        <div>
-          <h3 style={{ margin: 0 }}>Spot Cash pickups (today)</h3>
-          <p className="muted" style={{ margin: '4px 0 0' }}>
-            Cash Spot Cash sales awaiting same-day collector pickup. Assign a collector; they collect the full amount on their published route.
-          </p>
-        </div>
       </div>
 
       <p className="muted" style={{ marginTop: 8 }}>

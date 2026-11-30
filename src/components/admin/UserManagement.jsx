@@ -562,9 +562,6 @@ export function UserListPage({ navigate, showToast }) {
             <h3 style={{ margin: 0 }}>
               Employees <span className="text-ink/70" style={{ fontWeight: 400, fontSize: '0.88rem' }}>({totalRecords})</span>
             </h3>
-            <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
-              Branch staff accounts across all branches. Operating Manager and Super Admin accounts are managed separately.
-            </p>
           </div>
           <button className="button" style={{ flex: '0 0 auto', whiteSpace: 'nowrap' }} type="button" onClick={() => setShowAddUserModal(true)}>
             + Add User

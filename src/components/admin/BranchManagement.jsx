@@ -575,9 +575,6 @@ export function BranchListPage({ navigate, showToast, adminBase = DEFAULT_ADMIN_
                 ({branches.length})
               </span>
             </h3>
-            <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.88rem' }}>
-              Branch Codes are system-generated. Status follows configured branch policies and recorded operations.
-            </p>
           </div>
           <button className="button" type="button" onClick={openCreateBranch}>+ Add Branch</button>
         </div>

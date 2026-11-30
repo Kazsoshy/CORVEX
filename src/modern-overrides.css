@@ -2406,6 +2406,46 @@ input[type="search"]::-webkit-search-results-decoration {
   color: var(--text);
 }
 
+.warehouse-dashboard {
+  display: grid;
+  gap: 16px;
+}
+
+.warehouse-dashboard .dashboard-section {
+  gap: 12px;
+}
+
+.warehouse-view-all-btn {
+  min-height: 32px !important;
+  padding: 5px 12px !important;
+  font-size: 0.8125rem !important;
+}
+
+.warehouse-dashboard .dashboard-panel-compact {
+  padding: 14px 16px !important;
+}
+
+.warehouse-dashboard .dashboard-panel-heading {
+  margin-bottom: 10px;
+}
+
+.warehouse-dashboard .dashboard-table-wrap .corvex-table th,
+.warehouse-dashboard .dashboard-table-wrap .corvex-table td {
+  padding: 8px 12px !important;
+}
+
+.warehouse-activity-grid {
+  align-items: stretch !important;
+  gap: 14px !important;
+}
+
+.warehouse-activity-grid > .panel.dashboard-panel-compact {
+  height: 100%;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+}
+
 .wh-threshold-alerts {
   display: flex;
   flex-direction: column;

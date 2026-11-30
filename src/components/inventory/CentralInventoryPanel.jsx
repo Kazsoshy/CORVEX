@@ -150,7 +150,6 @@ export function CentralInventoryPanel({
         <div className="list-section-header inv-overview-header">
           <div>
             <p className="inv-overview-eyebrow">Inventory Centralization</p>
-            <h3>{title}</h3>
           </div>
           <div className="inv-overview-actions">
             <StatusBadge status={aligned ? 'Aligned' : 'Needs alignment'} />

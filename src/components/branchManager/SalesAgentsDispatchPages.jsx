@@ -150,13 +150,6 @@ export function SalesAgentsDispatchRoster({ navigate, opsBase, showToast }) {
     <div className="page">
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header" style={{ alignItems: 'flex-start' }}>
-          <div>
-            <h3>Sales Agent Dispatch</h3>
-            <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
-              Daily canvassing coverage for the selected work date.
-              {orgScope ? ' Organization-wide.' : ` Branch: ${currentUser?.branch?.name || 'your branch'}.`}
-            </p>
-          </div>
         </div>
 
         <div className="list-section-toolbar suppliers-toolbar audit-logs-toolbar">
