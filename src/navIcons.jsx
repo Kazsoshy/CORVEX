@@ -708,6 +708,7 @@ const LABEL_ICON_KEY = {
   'Customer Records': 'accounts',
   'Customer Credit History': 'accounts',
   'User Management': 'accounts',
+  'SAW Results': 'route',
   'Branch Management': 'home',
   'Inventory Management': 'inventory',
   'Branch Stock': 'inventory',

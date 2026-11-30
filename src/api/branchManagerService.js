@@ -171,6 +171,66 @@ export async function assignCollectorCollectionRoute(collectorId, body) {
   }
 }
 
+export async function fetchCollectorTerritories(collectorId) {
+  try {
+    const response = await apiClient.get(
+      `/branch-manager/staff/collectors/${collectorId}/territories`
+    );
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to load collector territories.',
+      data: [],
+    };
+  }
+}
+
+export async function updateCollectorTerritories(collectorId, territoryIds) {
+  try {
+    const response = await apiClient.put(
+      `/branch-manager/staff/collectors/${collectorId}/territories`,
+      { territory_ids: territoryIds }
+    );
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to update collector territories.',
+      data: [],
+    };
+  }
+}
+
+export async function fetchTerritoryCollectors(territoryId) {
+  try {
+    const response = await apiClient.get(`/branch-manager/territories/${territoryId}/collectors`);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to load territory collectors.',
+      data: [],
+    };
+  }
+}
+
+export async function updateTerritoryCollectors(territoryId, collectorIds) {
+  try {
+    const response = await apiClient.put(
+      `/branch-manager/territories/${territoryId}/collectors`,
+      { collector_ids: collectorIds }
+    );
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to update territory collectors.',
+      data: [],
+    };
+  }
+}
+
 export async function fetchCollectorUnavailability(params = {}) {
   try {
     const response = await apiClient.get('/branch-manager/collector-unavailability', { params });

@@ -8,8 +8,14 @@ import { LoadingState } from '../shared/LoadingState';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
 import { StatusBadge } from '../StatusBadge';
 import { formatDisplayDate, formatDisplayDateTime, formatPhone } from '../../utils/formatters.js';
+import { fetchTerritories } from '../../api/territoriesService';
+import {
+  fetchCollectorTerritories,
+  updateCollectorTerritories,
+} from '../../api/branchManagerService';
 
-const USERS_PATH = '/operating-manager/admin/users';
+const DEFAULT_USERS_PATH = '/operating-manager/admin/users';
+const BM_FIELD_ROLE_SLUGS = ['collector', 'sales_staff', 'inventory_staff'];
 const BRANCH_ROLE_SLUGS = new Set(['branch_manager', 'inventory_staff', 'sales_staff', 'collector']);
 const NON_ASSIGNABLE_ROLE_SLUGS = new Set(['super_admin', 'operating_manager', 'customer', 'client']);
 
@@ -519,11 +525,21 @@ const SORTABLE = [
   { key: 'branch', label: 'Branch', className: 'cell-branch' },
 ];
 
-export function UserListPage({ navigate, showToast }) {
+export function UserListPage({
+  navigate,
+  showToast,
+  basePath = DEFAULT_USERS_PATH,
+  lockedBranchId = null,
+  allowedRoleSlugs = null,
+}) {
+  const branchLocked = lockedBranchId != null && lockedBranchId !== '';
+  const roleAllow = Array.isArray(allowedRoleSlugs) && allowedRoleSlugs.length
+    ? new Set(allowedRoleSlugs)
+    : null;
   const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('All');
-  const [branchFilter, setBranchFilter] = useState('All');
+  const [branchFilter, setBranchFilter] = useState(branchLocked ? String(lockedBranchId) : 'All');
   const [statusFilter, setStatusFilter] = useState('All');
   const [sort, setSort] = useState({ key: 'created_at', order: 'desc' });
   const [users, setUsers] = useState([]);
@@ -542,6 +558,10 @@ export function UserListPage({ navigate, showToast }) {
   const [credentialNotice, setCredentialNotice] = useState(null);
 
   useEffect(() => {
+    if (branchLocked) setBranchFilter(String(lockedBranchId));
+  }, [branchLocked, lockedBranchId]);
+
+  useEffect(() => {
     const t = setTimeout(() => setSearch(searchInput.trim()), 300);
     return () => clearTimeout(t);
   }, [searchInput]);
@@ -555,21 +575,25 @@ export function UserListPage({ navigate, showToast }) {
     Promise.allSettled([apiClient.get('/roles'), apiClient.get('/branches')]).then(([rolesRes, branchesRes]) => {
       if (!active) return;
       if (rolesRes.status === 'fulfilled' && rolesRes.value.data?.success) {
-        setRoles((rolesRes.value.data.data?.roles || []).filter((r) => !NON_ASSIGNABLE_ROLE_SLUGS.has(r.slug)));
+        const list = (rolesRes.value.data.data?.roles || []).filter((r) => !NON_ASSIGNABLE_ROLE_SLUGS.has(r.slug));
+        setRoles(roleAllow ? list.filter((r) => roleAllow.has(r.slug)) : list);
       }
       if (branchesRes.status === 'fulfilled' && branchesRes.value.data?.success) {
         setBranches(branchesRes.value.data.data || []);
       }
     });
     return () => { active = false; };
-  }, []);
+  // roleAllow identity is stable enough via allowedRoleSlugs prop for BM/OM shells
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allowedRoleSlugs]);
 
   useEffect(() => {
     let active = true;
     const params = { page: currentPage, limit: DEFAULT_PAGE_SIZE, sort: sort.key, order: sort.order };
     if (search) params.search = search;
     if (roleFilter !== 'All') params.role = roleFilter;
-    if (branchFilter !== 'All') params.branch_id = branchFilter;
+    if (branchLocked) params.branch_id = lockedBranchId;
+    else if (branchFilter !== 'All') params.branch_id = branchFilter;
     if (statusFilter !== 'All') params.status = statusFilter;
     setLoading(true);
     apiClient.get('/users', { params })
@@ -591,9 +615,14 @@ export function UserListPage({ navigate, showToast }) {
       })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [currentPage, search, roleFilter, branchFilter, statusFilter, sort, reloadKey, showToast]);
+  }, [currentPage, search, roleFilter, branchFilter, statusFilter, sort, reloadKey, showToast, branchLocked, lockedBranchId]);
 
   const refresh = () => setReloadKey((k) => k + 1);
+  const formScopeProps = {
+    basePath,
+    lockedBranchId: branchLocked ? lockedBranchId : null,
+    allowedRoleSlugs: roleAllow ? [...roleAllow] : null,
+  };
 
   const toggleSort = (key) => {
     setSort((prev) => (prev.key === key
@@ -641,7 +670,9 @@ export function UserListPage({ navigate, showToast }) {
               Employees <span className="text-ink/70" style={{ fontWeight: 400, fontSize: '0.88rem' }}>({totalRecords})</span>
             </h3>
             <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
-              Branch staff accounts across all branches. Operating Manager and Super Admin accounts are managed separately.
+              {branchLocked
+                ? 'Staff accounts for your branch only (Collectors, Sales Agents, Warehouse). Changes are audited and notify Operating Managers.'
+                : 'Branch staff accounts across all branches. Operating Manager and Super Admin accounts are managed separately.'}
             </p>
           </div>
           <button className="button" style={{ flex: '0 0 auto', whiteSpace: 'nowrap' }} type="button" onClick={() => setShowAddUserModal(true)}>
@@ -662,10 +693,12 @@ export function UserListPage({ navigate, showToast }) {
             <option value="All">All Roles</option>
             {roles.map((r) => <option key={roleId(r)} value={r.slug}>{roleName(r)}</option>)}
           </select>
+          {!branchLocked ? (
           <select className="filter-select" value={branchFilter} onChange={(e) => setBranchFilter(e.target.value)} aria-label="Branch filter">
             <option value="All">All Branches</option>
             {branches.map((b) => <option key={branchId(b)} value={branchId(b)}>{branchName(b)}</option>)}
           </select>
+          ) : null}
           <select className="filter-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="Status filter">
             <option value="All">All Statuses</option>
             <option value="Active">Active</option>
@@ -761,6 +794,7 @@ export function UserListPage({ navigate, showToast }) {
               navigate={navigate}
               showToast={showToast}
               isModal
+              {...formScopeProps}
               onCancel={() => setShowAddUserModal(false)}
               onSuccess={({ user, credential }) => {
                 setShowAddUserModal(false);
@@ -780,6 +814,7 @@ export function UserListPage({ navigate, showToast }) {
               navigate={navigate}
               showToast={showToast}
               isModal
+              {...formScopeProps}
               onCancel={() => setEditingUserId(null)}
               onSuccess={() => { setEditingUserId(null); refresh(); }}
             />
@@ -832,16 +867,36 @@ const EMPTY_FORM = {
   contact_number: '',
   role_id: '',
   branch_id: '',
+  territory_ids: [],
 };
 
-export function UserFormPage({ userId, navigate, showToast, isModal = false, onCancel, onSuccess }) {
+export function UserFormPage({
+  userId,
+  navigate,
+  showToast,
+  isModal = false,
+  onCancel,
+  onSuccess,
+  basePath = DEFAULT_USERS_PATH,
+  lockedBranchId = null,
+  allowedRoleSlugs = null,
+}) {
+  const usersPath = basePath || DEFAULT_USERS_PATH;
+  const branchLocked = lockedBranchId != null && lockedBranchId !== '';
+  const roleAllow = Array.isArray(allowedRoleSlugs) && allowedRoleSlugs.length
+    ? new Set(allowedRoleSlugs)
+    : null;
   const isEdit = Boolean(userId);
   const [loading, setLoading] = useState(true);
   const [branches, setBranches] = useState([]);
   const [roles, setRoles] = useState([]);
   const [slots, setSlots] = useState([]);
   const [original, setOriginal] = useState(null);
-  const [form, setForm] = useState(EMPTY_FORM);
+  const [form, setForm] = useState(() => (
+    branchLocked
+      ? { ...EMPTY_FORM, branch_id: String(lockedBranchId) }
+      : EMPTY_FORM
+  ));
   const [errors, setErrors] = useState({});
   const [submitting, setSubmitting] = useState(false);
   const [serverError, setServerError] = useState('');
@@ -851,6 +906,7 @@ export function UserFormPage({ userId, navigate, showToast, isModal = false, onC
   const [reassignTo, setReassignTo] = useState('');
   const [acknowledged, setAcknowledged] = useState(false);
   const [createdNotice, setCreatedNotice] = useState(null);
+  const [branchTerritories, setBranchTerritories] = useState([]);
 
   useEffect(() => {
     let active = true;
@@ -872,7 +928,8 @@ export function UserFormPage({ userId, navigate, showToast, isModal = false, onC
         }
         if (rolesRes.status === 'fulfilled' && rolesRes.value.data?.success) {
           const list = rolesRes.value.data.data?.roles || rolesRes.value.data.roles || [];
-          setRoles(list.filter((r) => r?.slug && !NON_ASSIGNABLE_ROLE_SLUGS.has(r.slug)));
+          const filtered = list.filter((r) => r?.slug && !NON_ASSIGNABLE_ROLE_SLUGS.has(r.slug));
+          setRoles(roleAllow ? filtered.filter((r) => roleAllow.has(r.slug)) : filtered);
         } else {
           setRoles([]);
           showToast(errorMessage(rolesRes.reason, 'Failed to load roles for assignment.'), 'error');
@@ -884,6 +941,13 @@ export function UserFormPage({ userId, navigate, showToast, isModal = false, onC
           if (userRes?.status === 'fulfilled' && userRes.value.data?.success) {
             const u = userRes.value.data.data;
             setOriginal(u);
+            let territoryIds = [];
+            if (u.role?.slug === 'collector' || String(u.role_slug || '') === 'collector') {
+              const terrRes = await fetchCollectorTerritories(userId);
+              if (terrRes.success) {
+                territoryIds = (terrRes.data || []).map((t) => Number(t.territory_id)).filter(Boolean);
+              }
+            }
             setForm({
               first_name: u.first_name || '',
               middle_name: u.middle_name || '',
@@ -891,11 +955,16 @@ export function UserFormPage({ userId, navigate, showToast, isModal = false, onC
               email: u.email || '',
               contact_number: u.contact_number || u.phone || '',
               role_id: u.role_id != null ? String(u.role_id) : (u.role?.id != null ? String(u.role.id) : ''),
-              branch_id: u.branch_id != null ? String(u.branch_id) : '',
+              branch_id: branchLocked
+                ? String(lockedBranchId)
+                : (u.branch_id != null ? String(u.branch_id) : ''),
+              territory_ids: territoryIds,
             });
           } else {
             showToast(errorMessage(userRes?.reason, 'Failed to load this employee.'), 'error');
           }
+        } else if (branchLocked) {
+          setForm((prev) => ({ ...prev, branch_id: String(lockedBranchId) }));
         }
       } catch (err) {
         showToast(errorMessage(err, 'Failed to load the user form.'), 'error');
@@ -905,20 +974,23 @@ export function UserFormPage({ userId, navigate, showToast, isModal = false, onC
     }
     load();
     return () => { active = false; };
-  }, [isEdit, userId, showToast]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isEdit, userId, showToast, branchLocked, lockedBranchId]);
 
   const assignableRoles = useMemo(() => {
     const byId = new Map(roles.map((r) => [String(roleId(r)), r]));
     // Keep the employee's current role visible on edit even if the catalog briefly omitted it
     if (original?.role && original.role_id != null && !byId.has(String(original.role_id))) {
-      byId.set(String(original.role_id), {
-        id: original.role_id,
-        name: original.role.name,
-        slug: original.role.slug,
-      });
+      if (!roleAllow || roleAllow.has(original.role.slug)) {
+        byId.set(String(original.role_id), {
+          id: original.role_id,
+          name: original.role.name,
+          slug: original.role.slug,
+        });
+      }
     }
-    return [...byId.values()];
-  }, [roles, original]);
+    return [...byId.values()].filter((r) => !roleAllow || roleAllow.has(r.slug));
+  }, [roles, original, roleAllow]);
 
   const selectedRole = useMemo(
     () => assignableRoles.find((r) => String(roleId(r)) === String(form.role_id)) || null,
@@ -926,6 +998,26 @@ export function UserFormPage({ userId, navigate, showToast, isModal = false, onC
   );
   const roleSlug = selectedRole?.slug || original?.role?.slug || '';
   const needsBranch = BRANCH_ROLE_SLUGS.has(roleSlug);
+  const isCollectorRole = roleSlug === 'collector';
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadTerritoriesForBranch() {
+      if (!isCollectorRole || !form.branch_id) {
+        setBranchTerritories([]);
+        return;
+      }
+      const res = await fetchTerritories({
+        branch_id: form.branch_id,
+        status: 'Active',
+      });
+      if (cancelled) return;
+      if (res.success) setBranchTerritories(res.data || []);
+      else setBranchTerritories([]);
+    }
+    loadTerritoriesForBranch();
+    return () => { cancelled = true; };
+  }, [isCollectorRole, form.branch_id]);
   const isBranchManagerRole = roleSlug === 'branch_manager';
   const slotByBranch = useMemo(() => new Map(slots.map((s) => [String(s.branchId), s])), [slots]);
 
@@ -966,6 +1058,8 @@ export function UserFormPage({ userId, navigate, showToast, isModal = false, onC
       if (key === 'role_id') {
         const nextSlug = assignableRoles.find((r) => String(roleId(r)) === String(value))?.slug;
         if (!BRANCH_ROLE_SLUGS.has(nextSlug)) next.branch_id = '';
+        if (nextSlug !== 'collector') next.territory_ids = [];
+        if (name === 'branch_id') next.territory_ids = [];
       }
       return next;
     });
@@ -1007,7 +1101,9 @@ export function UserFormPage({ userId, navigate, showToast, isModal = false, onC
       last_name: form.last_name.trim(),
       contact_number: form.contact_number.trim() || null,
       role_id: Number(form.role_id),
-      branch_id: needsBranch ? Number(form.branch_id) : null,
+      branch_id: branchLocked
+        ? Number(lockedBranchId)
+        : (needsBranch ? Number(form.branch_id) : null),
     };
     try {
       if (isEdit) {
@@ -1016,14 +1112,27 @@ export function UserFormPage({ userId, navigate, showToast, isModal = false, onC
           payload.acknowledge_handover = acknowledged;
         }
         await apiClient.put(`/users/${userId}`, payload);
+        if (isCollectorRole && form.branch_id) {
+          const terrRes = await updateCollectorTerritories(userId, form.territory_ids || []);
+          if (!terrRes.success) {
+            showToast(terrRes.message || 'User saved, but territory zones failed to update.', 'error');
+          }
+        }
         showToast(assignmentChanged
           ? 'User updated. Their sessions were ended so the new role or branch takes effect at next sign-in.'
           : 'User updated successfully.', 'success');
         if (onSuccess) onSuccess();
-        else navigate(USERS_PATH);
+        else navigate(usersPath);
       } else {
         const res = await apiClient.post('/users', { ...payload, email: form.email.trim().toLowerCase() });
         const result = { user: res.data?.data, credential: res.data?.initialCredential };
+        const newId = result.user?.id || result.user?.user_id;
+        if (isCollectorRole && form.branch_id && newId) {
+          const terrRes = await updateCollectorTerritories(newId, form.territory_ids || []);
+          if (!terrRes.success) {
+            showToast(terrRes.message || 'User created, but territory zones failed to save.', 'error');
+          }
+        }
         showToast('User created. Status: Active.', 'success');
         if (onSuccess) onSuccess(result);
         else setCreatedNotice(result);
@@ -1039,7 +1148,7 @@ export function UserFormPage({ userId, navigate, showToast, isModal = false, onC
     }
   };
 
-  const cancel = () => (onCancel ? onCancel() : navigate(USERS_PATH));
+  const cancel = () => (onCancel ? onCancel() : navigate(usersPath));
 
   if (createdNotice) {
     return (
@@ -1047,7 +1156,7 @@ export function UserFormPage({ userId, navigate, showToast, isModal = false, onC
         user={createdNotice.user}
         credential={createdNotice.credential}
         title="Account Created"
-        onClose={() => navigate(USERS_PATH)}
+        onClose={() => navigate(usersPath)}
       />
     );
   }
@@ -1140,6 +1249,17 @@ export function UserFormPage({ userId, navigate, showToast, isModal = false, onC
             </div>
             <div className="form-group">
               <label htmlFor="uf-branch">Branch {needsBranch ? <span className="required">*</span> : null}</label>
+              {branchLocked ? (
+                <input
+                  id="uf-branch"
+                  className="filter-input"
+                  value={branches.find((b) => String(branchId(b)) === String(lockedBranchId))
+                    ? branchName(branches.find((b) => String(branchId(b)) === String(lockedBranchId)))
+                    : `Branch #${lockedBranchId}`}
+                  disabled
+                  readOnly
+                />
+              ) : (
               <select
                 id="uf-branch"
                 className="filter-select"
@@ -1160,6 +1280,7 @@ export function UserFormPage({ userId, navigate, showToast, isModal = false, onC
                   );
                 }) : null}
               </select>
+              )}
               {isBranchManagerRole ? (
                 <small className="text-ink/70">Each branch has one active Branch Manager. Branches that already have one are unavailable.</small>
               ) : !needsBranch && form.role_id ? (
@@ -1168,6 +1289,41 @@ export function UserFormPage({ userId, navigate, showToast, isModal = false, onC
                 <small className="text-ink/70">Branch staff roles require a home branch.</small>
               )}
               {errors.branch_id ? <p className="form-error">{errors.branch_id}</p> : null}
+              {isCollectorRole && form.branch_id ? (
+                <div className="form-group" style={{ gridColumn: '1 / -1' }}>
+                  <label>Collection territories (zones)</label>
+                  <p className="muted" style={{ margin: '4px 0 8px', fontSize: '0.85rem' }}>
+                    Select one or more territories this collector covers. Primary customer ownership is still set per customer.
+                  </p>
+                  {!branchTerritories.length ? (
+                    <p className="muted">No Active territories in this branch yet. Create territories first, or assign zones later from Territories.</p>
+                  ) : (
+                    <div style={{ maxHeight: 180, overflow: 'auto', border: '1px solid var(--border-color, #ddd)', padding: 8 }}>
+                      {branchTerritories.map((t) => {
+                        const tid = Number(t.territory_id);
+                        const checked = (form.territory_ids || []).includes(tid);
+                        return (
+                          <label key={tid} style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '4px 0' }}>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => {
+                                setForm((prev) => {
+                                  const set = new Set(prev.territory_ids || []);
+                                  if (set.has(tid)) set.delete(tid);
+                                  else set.add(tid);
+                                  return { ...prev, territory_ids: [...set] };
+                                });
+                              }}
+                            />
+                            <span>{t.territory_name}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              ) : null}
             </div>
           </div>
 

@@ -1,10 +1,12 @@
 import express from 'express';
-import { requirePermission } from '../middleware/auth.js';
+import { requirePermission, allowRolesOrPermission, ROLE_SETS } from '../middleware/auth.js';
 import { recordPermissionChangeEvent } from '../lib/security/detectors.js';
 import { AUDIT_STATUS, writeAuditFromReq } from '../lib/auditLog.js';
 
 const router = express.Router();
-router.use(requirePermission(
+/** BM needs roles.view for User Management dropdowns (field roles only). */
+router.use(allowRolesOrPermission(
+  [...ROLE_SETS.userAdmin, 'branch_manager'],
   'roles.view', 'roles.create', 'roles.edit', 'roles.delete', 'roles.assign',
 ));
 
@@ -13,12 +15,15 @@ router.use(requirePermission(
 // ──────────────────────────────────────────────────────────────────────────────
 /** Roles outside Operating Manager user-management / assignment scope. */
 const HIDDEN_FROM_OM_SLUGS = ['super_admin', 'operating_manager', 'customer', 'client'];
+/** Branch Manager may only assign field staff roles. */
+const BM_ASSIGNABLE_ROLE_SLUGS = ['collector', 'sales_staff', 'inventory_staff'];
 
 router.get('/', async (req, res) => {
   try {
     const pool = req.app.locals.pool;
     const actorSlug = req.currentUser?.roleSlug;
     const isSuperAdmin = actorSlug === 'super_admin';
+    const isBranchManager = actorSlug === 'branch_manager';
 
     const includeArchived = String(req.query.status || '').toLowerCase() === 'all';
     const conditions = [];
@@ -30,6 +35,10 @@ router.get('/', async (req, res) => {
     if (!isSuperAdmin) {
       params.push(HIDDEN_FROM_OM_SLUGS);
       conditions.push(`slug <> ALL($${params.length}::text[])`);
+    }
+    if (isBranchManager) {
+      params.push(BM_ASSIGNABLE_ROLE_SLUGS);
+      conditions.push(`slug = ANY($${params.length}::text[])`);
     }
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 

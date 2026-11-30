@@ -498,6 +498,42 @@ export const notifyFarReopenedToSalesAgent = guard('far reopen edit', async (poo
   });
 });
 
+/** Inform Operating Managers when a Branch Manager creates/edits/disables branch staff. */
+export const notifyOmBranchUserChange = guard('bm user change', async (pool, {
+  actorName,
+  branchName,
+  actionLabel,
+  targetName,
+  targetEmployeeId = null,
+  targetUserId = null,
+  branchId = null,
+}) => {
+  if (!actionLabel || !targetName) return;
+  const managers = await pool.query(
+    `SELECT u.id
+     FROM users u
+     JOIN roles r ON r.role_id = u.role_id
+     WHERE u.status = 'Active'
+       AND r.slug = 'operating_manager'`
+  );
+  if (!managers.rows.length) return;
+
+  const who = actorName || 'Branch Manager';
+  const branch = branchName || (branchId != null ? `branch #${branchId}` : 'their branch');
+  const emp = targetEmployeeId ? ` (${targetEmployeeId})` : '';
+  const title = `Branch staff ${String(actionLabel).toLowerCase()}`;
+  const message = `${who} ${String(actionLabel).toLowerCase()} ${targetName}${emp} at ${branch}. Review User Management or Audit Logs.`;
+
+  await Promise.all(managers.rows.map((row) => insertUserNotification(pool, {
+    userId: row.id,
+    title,
+    message,
+    category: 'User Management',
+    relatedEntity: 'user',
+    relatedId: targetUserId != null ? String(targetUserId) : null,
+  })));
+});
+
 export function startOperationalNotificationSweep(pool) {
   let running = false;
   const run = async () => {

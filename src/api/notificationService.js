@@ -287,6 +287,20 @@ export function resolveNotificationNavigation(row, {
       else if (isSales && id) path = withQuery(`/sales/customers/verification/${id}`, { highlight: id });
       break;
 
+    case 'user':
+      if (isOm) {
+        path = id
+          ? withQuery('/operating-manager/admin/users', { highlight: id })
+          : '/operating-manager/admin/users';
+      } else if (isBm) {
+        path = id
+          ? withQuery(`${opsBase}/users`, { highlight: id })
+          : `${opsBase}/users`;
+      } else if (isAdmin) {
+        path = '/super-admin/users';
+      }
+      break;
+
     case 'customer':
       if (
         (isBm || isOm)
@@ -305,13 +319,13 @@ export function resolveNotificationNavigation(row, {
       else if (isCustomer) path = '/customer/account-details';
       else if (cat.includes('overdue')) {
         if (isOm) path = '/operating-manager/saw-results';
-        else if (isBm) path = `${opsBase}/reports/delinquency`;
+        else if (isBm) path = `${opsBase}/saw-results`;
       }
       break;
 
     case 'overdue':
       if (isOm) path = '/operating-manager/saw-results';
-      else if (isBm) path = `${opsBase}/reports/delinquency`;
+      else if (isBm) path = `${opsBase}/saw-results`;
       else if (isCustomer) path = '/customer/account-details';
       else if (isCollector) path = '/collector/accounts';
       break;
@@ -393,8 +407,10 @@ export function resolveNotificationNavigation(row, {
       else if (isBm) path = `${opsBase}/field-activity-reports`;
     } else if (cat.includes('security') && isAdmin) {
       path = '/super-admin/security';
-    } else if (cat.includes('user') && isAdmin) {
-      path = '/super-admin/users';
+    } else if (cat.includes('user management') || (cat.includes('user') && (isOm || isBm || isAdmin))) {
+      if (isOm) path = '/operating-manager/admin/users';
+      else if (isBm) path = `${opsBase}/users`;
+      else if (isAdmin) path = '/super-admin/users';
     } else if (cat.includes('backup') && isAdmin) {
       path = '/super-admin/backup';
     } else if (cat.includes('stock') || cat.includes('inventory')) {

@@ -202,21 +202,11 @@ const SORT_ACCESSORS = {
   days_overdue: (row) => (row.days_overdue == null ? -Infinity : Number(row.days_overdue)),
 };
 
-function whyRecommended(row, highBalanceThreshold) {
-  const tags = [];
-  const overdue = row.days_overdue == null ? null : Number(row.days_overdue);
-  if (overdue != null && Number.isFinite(overdue) && overdue > 0) {
-    tags.push(`${overdue} day${overdue === 1 ? '' : 's'} overdue`);
-  } else if (row.due_date) {
-    tags.push(`Due ${formatDisplayDate(row.due_date)}`);
-  }
-  if (
-    highBalanceThreshold != null
-    && Number(row.outstanding_balance) >= highBalanceThreshold
-  ) {
-    tags.push('High balance');
-  }
-  return tags;
+function visitReasonChips(row) {
+  const reasons = Array.isArray(row.visit_reasons) && row.visit_reasons.length
+    ? row.visit_reasons
+    : (Array.isArray(row.visitReasons) ? row.visitReasons : []);
+  return reasons.filter(Boolean);
 }
 
 export function CollectorDispatchDetailPage({
@@ -329,15 +319,6 @@ export function CollectorDispatchDetailPage({
     () => selectedRows.reduce((sum, row) => sum + (Number(row.outstanding_balance) || 0), 0),
     [selectedRows]
   );
-
-  const highBalanceThreshold = useMemo(() => {
-    if (eligibleRows.length < 4) return null;
-    const sorted = eligibleRows
-      .map((row) => Number(row.outstanding_balance) || 0)
-      .sort((a, b) => b - a);
-    const threshold = sorted[Math.floor(sorted.length * 0.25)];
-    return threshold > 0 ? threshold : null;
-  }, [eligibleRows]);
 
   const query = search.trim().toLowerCase();
   function matchesSearch(row) {
@@ -626,7 +607,7 @@ export function CollectorDispatchDetailPage({
               <th>Address</th>
               {sortHeader('outstanding_balance', 'Outstanding')}
               <th>Last payment</th>
-              {sortHeader('days_overdue', 'Why recommended')}
+              <th>Visit reason</th>
             </tr>
           </thead>
           <tbody>
@@ -636,7 +617,7 @@ export function CollectorDispatchDetailPage({
               const stopNo = selectedOrder.indexOf(id) + 1;
               const hasPin = Boolean(validLatLng(row.latitude ?? row.lat, row.longitude ?? row.lng));
               const lastPayment = row.last_payment_date ?? row.lastPaymentDate ?? row.last_payment_at;
-              const tags = whyRecommended(row, highBalanceThreshold);
+              const tags = visitReasonChips(row);
               const bookTag = row.book_status === 'coverage'
                 ? (row.account_manager_name ? `Cover: ${row.account_manager_name}` : 'Temporary cover')
                 : null;
@@ -740,7 +721,7 @@ export function CollectorDispatchDetailPage({
         <EmptyState
           title="No customers are currently assigned to this Collector's permanent collection portfolio."
           description={sawMeta?.emptyBookMessage
-            || 'Assign this Collector as Assigned Collector on customer records in Customer Management, then return here. Territories define geography, not portfolio ownership.'}
+            || 'Assign this collector as Primary Collector on customer records (Field staffing), then return here. Territory zones (Territories / User setup) define geography coverage; they do not replace Primary ownership.'}
           actionLabel="Open Customer Management"
           onAction={() => navigate(`${opsBase}/customers`)}
         />
@@ -805,6 +786,30 @@ export function CollectorDispatchDetailPage({
             </p>
             <p className="muted" style={{ marginTop: 6, marginBottom: 0 }}>
               Route status: <StatusBadge status={routeStatus} />
+              {' · '}
+              Portfolio: <strong>{profile.accountBookSize ?? 0}</strong>
+            </p>
+            <p style={{ marginTop: 8, marginBottom: 0, display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+              <span className="muted">Zones:</span>
+              {(profile.territories || []).length ? (
+                (profile.territories || []).map((t) => (
+                  <span
+                    key={t.territory_id || t.territory_name}
+                    style={{
+                      ...CHIP_STYLE,
+                      color: '#0f4c75',
+                      borderColor: '#bfdbfe',
+                      background: '#eff6ff',
+                    }}
+                  >
+                    {t.territory_name || t.name}
+                  </span>
+                ))
+              ) : (
+                <span className="muted">
+                  None assigned — assign zones in Territories (or User setup).
+                </span>
+              )}
             </p>
             {isUnavailable ? (
               <p className="muted" style={{ marginTop: 8, marginBottom: 0 }}>
@@ -1045,13 +1050,16 @@ export function CollectorDispatchDetailPage({
                   <th>Book</th>
                   <th>Address</th>
                   <th>Outstanding</th>
+                  <th>Visit reason</th>
                   <th>Visit Status</th>
                   <th>Visit Outcome</th>
                   <th>Scheduled Date</th>
                 </tr>
               </thead>
               <tbody>
-                {paginationRoute.paginatedData.map((r) => (
+                {paginationRoute.paginatedData.map((r) => {
+                  const reasons = visitReasonChips(r);
+                  return (
                   <tr key={`${r.visitId || r.customerId}-${r.stopNumber}`}>
                     <td><strong>#{r.stopNumber}</strong></td>
                     <td>{r.customerName || r.account}</td>
@@ -1064,11 +1072,19 @@ export function CollectorDispatchDetailPage({
                     </td>
                     <td>{r.address || '—'}</td>
                     <td>{r.outstandingBalance != null ? formatCurrency(r.outstandingBalance) : '—'}</td>
+                    <td>
+                      {reasons.length ? (
+                        <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 4 }}>
+                          {reasons.map((tag) => <span key={tag} style={CHIP_STYLE}>{tag}</span>)}
+                        </span>
+                      ) : '—'}
+                    </td>
                     <td><StatusBadge status={r.status} /></td>
                     <td>{r.visitOutcome || r.visit_outcome || '—'}</td>
                     <td>{formatDisplayDate(r.scheduledDate || scheduledDate)}</td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

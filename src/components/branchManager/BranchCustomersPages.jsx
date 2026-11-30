@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   fetchCustomers,
   fetchCustomerById,
@@ -453,6 +453,34 @@ export function BranchCustomerDetailPage({
     return () => { cancelled = true; };
   }, [customer?.assigned_sales_agent_id, customer?.account_manager_id]);
 
+  const customerTerritoryId = customer?.territory_id != null
+    ? Number(customer.territory_id)
+    : null;
+
+  const collectorsForDropdown = useMemo(() => {
+    const inZone = (u) => {
+      const zones = u.territories || [];
+      return zones.some((t) => Number(t.territory_id) === customerTerritoryId);
+    };
+    const sorted = [...collectors].sort((a, b) => {
+      if (!customerTerritoryId) return 0;
+      const aIn = inZone(a) ? 0 : 1;
+      const bIn = inZone(b) ? 0 : 1;
+      if (aIn !== bIn) return aIn - bIn;
+      return staffDisplayName(a).localeCompare(staffDisplayName(b));
+    });
+    return sorted;
+  }, [collectors, customerTerritoryId]);
+
+  const collectorCoversCustomerTerritory = (collectorId) => {
+    if (!customerTerritoryId || !collectorId) return true;
+    const u = collectors.find((c) => Number(c.id) === Number(collectorId));
+    if (!u) return true;
+    const zones = u.territories || [];
+    if (!zones.length) return false;
+    return zones.some((t) => Number(t.territory_id) === customerTerritoryId);
+  };
+
   const openStaffConfirm = () => {
     if (!customer) return;
     if (coverageIntent === 'temporary') {
@@ -486,6 +514,12 @@ export function BranchCustomerDetailPage({
     const collectorName = nextCollector
       ? staffDisplayName(collectors.find((u) => Number(u.id) === nextCollector))
       : 'Unassigned';
+    const crossZone = Boolean(
+      nextCollector
+      && customerTerritoryId
+      && nextCollector !== currentCollector
+      && !collectorCoversCustomerTerritory(nextCollector)
+    );
     setStaffConfirm({
       assigned_sales_agent_id: nextSa,
       account_manager_id: nextCollector,
@@ -494,6 +528,8 @@ export function BranchCustomerDetailPage({
       previousCollectorName,
       collectorChanged: nextCollector !== currentCollector,
       saChanged: nextSa !== currentSa,
+      crossZone,
+      crossZoneAck: false,
     });
   };
 
@@ -774,9 +810,19 @@ export function BranchCustomerDetailPage({
                     }))}
                   >
                     <option value="">Unassigned</option>
-                    {collectors.map((u) => (
-                      <option key={u.id} value={u.id}>{staffDisplayName(u)}</option>
-                    ))}
+                    {collectorsForDropdown.map((u) => {
+                      const inZone = customerTerritoryId
+                        && (u.territories || []).some((t) => Number(t.territory_id) === customerTerritoryId);
+                      const zoneHint = customerTerritoryId
+                        ? (inZone ? ' · covers this territory' : ' · other zone')
+                        : '';
+                      return (
+                        <option key={u.id} value={u.id}>
+                          {staffDisplayName(u)}
+                          {zoneHint}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
               </div>
@@ -813,6 +859,36 @@ export function BranchCustomerDetailPage({
                       <li>Collections: still require a published visit for the working collector</li>
                     </ul>
                   ) : null}
+                  {staffConfirm.crossZone ? (
+                    <div
+                      style={{
+                        marginTop: 12,
+                        padding: 10,
+                        border: '1px solid var(--warning, #b45309)',
+                        background: 'rgba(245, 158, 11, 0.12)',
+                        borderRadius: 8,
+                      }}
+                    >
+                      <strong>Cross-zone Primary</strong>
+                      <p className="muted" style={{ margin: '6px 0 8px' }}>
+                        {staffConfirm.collectorName}
+                        {' '}
+                        is not assigned to this customer&apos;s territory
+                        {customer.territory_name ? ` (${customer.territory_name})` : ''}
+                        . You can still save for temporary or special cases.
+                      </p>
+                      <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(staffConfirm.crossZoneAck)}
+                          onChange={(e) => setStaffConfirm((prev) => (
+                            prev ? { ...prev, crossZoneAck: e.target.checked } : prev
+                          ))}
+                        />
+                        <span>I understand and want to assign this Primary Collector anyway.</span>
+                      </label>
+                    </div>
+                  ) : null}
                   <div className="modal-actions" style={{ marginTop: 12 }}>
                     <button
                       className="button ghost"
@@ -822,7 +898,12 @@ export function BranchCustomerDetailPage({
                     >
                       Cancel
                     </button>
-                    <button className="button" type="button" disabled={staffBusy} onClick={saveStaffing}>
+                    <button
+                      className="button"
+                      type="button"
+                      disabled={staffBusy || (staffConfirm.crossZone && !staffConfirm.crossZoneAck)}
+                      onClick={saveStaffing}
+                    >
                       {staffBusy ? 'Saving…' : 'Confirm Assignment'}
                     </button>
                   </div>

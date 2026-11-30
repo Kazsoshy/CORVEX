@@ -7,9 +7,10 @@ import {
   assignSpotCashPickupVisit,
   getCollectionAssignmentsForDate,
   mapSawPriorityRow,
+  buildVisitReasons,
   suggestCollectorsForSpotCashPickups,
 } from '../lib/sawCollectionData.js';
-import { manilaDateString } from '../lib/sawCollection.js';
+import { daysOverdueFromDueDate, manilaDateString } from '../lib/sawCollection.js';
 import { buildCollectorSawRoad } from '../lib/sawRoad.js';
 import {
   notifyAreaScheduleAssigned,
@@ -48,6 +49,13 @@ import {
   findOverlappingActiveCoverage,
   parseCoverageDate,
 } from '../lib/collectorCoverage.js';
+import {
+  listTerritoriesForCollector,
+  listCollectorsForTerritory,
+  loadTerritoriesByCollectorIds,
+  replaceCollectorTerritories,
+  replaceTerritoryCollectors,
+} from '../lib/collectorTerritoryStaffing.js';
 import { insertUserNotification } from '../lib/creditInvestigationNotifications.js';
 
 const router = express.Router();
@@ -122,8 +130,14 @@ router.get('/staff', requireAuth, async (req, res) => {
       isBranchScoped ? [bid] : []
     );
 
+    const collectorUserRows = result.rows.filter((u) => u.role_slug === 'collector');
+    const territoriesByCollector = await loadTerritoriesByCollectorIds(
+      pool,
+      collectorUserRows.map((u) => u.id)
+    );
+
     const collectors = await Promise.all(
-      result.rows.filter((u) => u.role_slug === 'collector').map(async (u) => {
+      collectorUserRows.map(async (u) => {
         const [visitsResult, collectionsResult, bookResult, todayRouteResult, unavailResult, coverAsPrimary, coverAsCovering] = await Promise.all([
           pool.query(
             `SELECT
@@ -210,6 +224,8 @@ router.get('/staff', requireAuth, async (req, res) => {
           todayRouteStatus = 'Needs Attention';
         }
 
+        const territories = territoriesByCollector.get(Number(u.id)) || [];
+
         return {
           id: String(u.id),
           name: `${u.first_name} ${u.last_name}`,
@@ -231,6 +247,7 @@ router.get('/staff', requireAuth, async (req, res) => {
           unavailability: unavailResult.rows || [],
           coveredBy: coverAsPrimary.rows || [],
           coveringFor: coverAsCovering.rows || [],
+          territories,
           needsAttention: todayRouteStatus === 'Needs Attention'
             || (unavailResult.rows || []).some((r) => r.status === 'Requested'),
           hasMapStops: todayStops > 0,
@@ -1168,6 +1185,156 @@ router.get('/audit-logs', requireAuth, async (req, res) => {
   }
 });
 
+// GET /api/branch-manager/staff/collectors/:id/territories — zones this collector covers
+router.get('/staff/collectors/:id/territories', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const collectorId = Number(req.params.id);
+    if (!Number.isFinite(collectorId)) {
+      return res.status(400).json({ success: false, message: 'Invalid collector ID.' });
+    }
+    const allowed = await assertStaffInBranch(pool, user, collectorId, 'collector');
+    if (!allowed) {
+      return res.status(404).json({ success: false, message: 'Collector not found.' });
+    }
+    const branchRow = await pool.query(`SELECT branch_id FROM users WHERE id = $1`, [collectorId]);
+    const branchId = branchRow.rows[0]?.branch_id ?? user.branchId;
+    const territories = await listTerritoriesForCollector(pool, { collectorId, branchId });
+    return res.status(200).json({ success: true, data: territories });
+  } catch (err) {
+    console.error('[Branch Manager] GET collector territories error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load collector territories.' });
+  }
+});
+
+// PUT /api/branch-manager/staff/collectors/:id/territories — replace zone set
+router.put('/staff/collectors/:id/territories', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const collectorId = Number(req.params.id);
+    if (!Number.isFinite(collectorId)) {
+      return res.status(400).json({ success: false, message: 'Invalid collector ID.' });
+    }
+    const allowed = await assertStaffInBranch(pool, user, collectorId, 'collector');
+    if (!allowed) {
+      return res.status(404).json({ success: false, message: 'Collector not found.' });
+    }
+    const branchRow = await pool.query(`SELECT branch_id FROM users WHERE id = $1`, [collectorId]);
+    const branchId = branchRow.rows[0]?.branch_id ?? user.branchId;
+    if (branchId == null) {
+      return res.status(400).json({ success: false, message: 'Collector has no branch assignment.' });
+    }
+    const territoryIds = Array.isArray(req.body.territory_ids) ? req.body.territory_ids : [];
+    const result = await replaceCollectorTerritories(pool, {
+      collectorId,
+      branchId,
+      territoryIds,
+    });
+    if (!result.ok) {
+      return res.status(result.status || 400).json({ success: false, message: result.message });
+    }
+    await writeAuditFromReq(pool, req, {
+      module: 'Field Operations',
+      activity: 'Collector Territory Staffing',
+      action: 'Update Collector Territories',
+      description: `Collector #${collectorId}: ${result.territories.length} territory assignment(s).`,
+      status: AUDIT_STATUS.UPDATED,
+      affectedRecord: `collector:${collectorId}:territories`,
+      branchId,
+    });
+    return res.status(200).json({
+      success: true,
+      message: 'Collector territory assignments updated.',
+      data: result.territories,
+    });
+  } catch (err) {
+    console.error('[Branch Manager] PUT collector territories error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to update collector territories.' });
+  }
+});
+
+// GET /api/branch-manager/territories/:id/collectors
+router.get('/territories/:id/collectors', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const { branchScoped, bid } = scopeUser(user);
+    const territoryId = Number(req.params.id);
+    if (!Number.isFinite(territoryId)) {
+      return res.status(400).json({ success: false, message: 'Invalid territory ID.' });
+    }
+    const t = await pool.query(
+      `SELECT territory_id, branch_id, territory_name FROM territories WHERE territory_id = $1`,
+      [territoryId]
+    );
+    if (!t.rows.length) {
+      return res.status(404).json({ success: false, message: 'Territory not found.' });
+    }
+    if (branchScoped && Number(t.rows[0].branch_id) !== Number(bid)) {
+      return res.status(404).json({ success: false, message: 'Territory not found.' });
+    }
+    const collectors = await listCollectorsForTerritory(pool, {
+      territoryId,
+      branchId: t.rows[0].branch_id,
+    });
+    return res.status(200).json({ success: true, data: collectors });
+  } catch (err) {
+    console.error('[Branch Manager] GET territory collectors error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load territory collectors.' });
+  }
+});
+
+// PUT /api/branch-manager/territories/:id/collectors — replace collectors covering this zone
+router.put('/territories/:id/collectors', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const { branchScoped, bid } = scopeUser(user);
+    const territoryId = Number(req.params.id);
+    if (!Number.isFinite(territoryId)) {
+      return res.status(400).json({ success: false, message: 'Invalid territory ID.' });
+    }
+    const t = await pool.query(
+      `SELECT territory_id, branch_id, territory_name FROM territories WHERE territory_id = $1`,
+      [territoryId]
+    );
+    if (!t.rows.length) {
+      return res.status(404).json({ success: false, message: 'Territory not found.' });
+    }
+    if (branchScoped && Number(t.rows[0].branch_id) !== Number(bid)) {
+      return res.status(404).json({ success: false, message: 'Territory not found.' });
+    }
+    const collectorIds = Array.isArray(req.body.collector_ids) ? req.body.collector_ids : [];
+    const result = await replaceTerritoryCollectors(pool, {
+      territoryId,
+      branchId: t.rows[0].branch_id,
+      collectorIds,
+    });
+    if (!result.ok) {
+      return res.status(result.status || 400).json({ success: false, message: result.message });
+    }
+    await writeAuditFromReq(pool, req, {
+      module: 'Territories',
+      activity: 'Territory Collector Staffing',
+      action: 'Update Territory Collectors',
+      description: `Territory #${territoryId}: ${result.collectors.length} collector(s).`,
+      status: AUDIT_STATUS.UPDATED,
+      affectedRecord: `territory:${territoryId}:collectors`,
+      branchId: t.rows[0].branch_id,
+    });
+    return res.status(200).json({
+      success: true,
+      message: 'Territory collector assignments updated.',
+      data: result.collectors,
+    });
+  } catch (err) {
+    console.error('[Branch Manager] PUT territory collectors error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to update territory collectors.' });
+  }
+});
+
 // GET /api/branch-manager/staff/collectors/:id/saw-priority — prioritized eligible candidates
 router.get('/staff/collectors/:id/saw-priority', requireAuth, async (req, res) => {
   try {
@@ -1622,15 +1789,25 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
       // Fast published-route read — no OSRM. Priority candidates come from saw-priority.
       pool.query(
         `SELECT fv.visit_id, fv.status, fv.visit_outcome, fv.scheduled_date,
+                fv.sales_invoice_id,
                 c.customer_id, c.customer_code, c.address,
                 c.latitude, c.longitude, c.account_manager_id,
+                t.territory_name,
                 COALESCE(ca.outstanding_balance, 0)::float AS outstanding_balance,
                 COALESCE(NULLIF(TRIM(CONCAT_WS(' ', c.first_name, c.last_name)), ''), 'Customer') AS customer_name,
-                COALESCE(NULLIF(TRIM(CONCAT_WS(' ', am.first_name, am.last_name)), ''), am.full_name) AS account_manager_name
+                COALESCE(NULLIF(TRIM(CONCAT_WS(' ', am.first_name, am.last_name)), ''), am.full_name) AS account_manager_name,
+                (
+                  SELECT MIN(si.due_date)::text
+                  FROM sales_invoices si
+                  WHERE si.customer_id = c.customer_id
+                    AND si.status IN ('Confirmed', 'Pending Review')
+                    AND si.due_date IS NOT NULL
+                ) AS due_date
          FROM field_visits fv
          JOIN customers c ON c.customer_id = fv.customer_id
          LEFT JOIN customer_activity ca ON ca.customer_id = c.customer_id
          LEFT JOIN users am ON am.id = c.account_manager_id
+         LEFT JOIN territories t ON t.territory_id = c.territory_id
          WHERE fv.user_id = $1
            AND fv.visit_type = 'Collection'
            AND fv.scheduled_date = $2::date
@@ -1666,31 +1843,66 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
     ]);
     const unavailable = Boolean(unavailRes.rows[0]);
 
-    const publishedStops = publishedRes.rows.map((row, idx) => ({
-      stopNumber: idx + 1,
-      visitId: row.visit_id,
-      customerId: row.customer_id,
-      customerCode: row.customer_code,
-      account: row.customer_name,
-      customerName: row.customer_name,
-      address: row.address,
-      outstandingBalance: Number(row.outstanding_balance) || 0,
-      status: row.status || 'Pending',
-      visitOutcome: row.visit_outcome || null,
-      scheduledDate,
-      accountManagerId: row.account_manager_id != null ? Number(row.account_manager_id) : null,
-      accountManagerName: row.account_manager_name || null,
-      bookSource: Number(row.account_manager_id) === Number(collectorId)
-        ? 'own_book'
-        : (row.account_manager_id != null ? 'coverage' : 'own_book'),
-      priorityScore: null,
-      priorityRank: null,
-      lat: row.latitude != null ? Number(row.latitude) : null,
-      lng: row.longitude != null ? Number(row.longitude) : null,
-      latitude: row.latitude != null ? Number(row.latitude) : null,
-      longitude: row.longitude != null ? Number(row.longitude) : null,
-      amount: null,
-    }));
+    const publishedCustomerIds = publishedRes.rows.map((r) => Number(r.customer_id)).filter(Boolean);
+    let farFlags = new Map();
+    if (publishedCustomerIds.length) {
+      const farAny = await pool.query(
+        `SELECT far.customer_id,
+                BOOL_OR(far.activity_type = 'Promise to Pay') AS has_promise_to_pay,
+                BOOL_OR(far.activity_type = 'Follow-up') AS has_follow_up
+         FROM field_activity_reports far
+         WHERE far.customer_id = ANY($1::int[])
+           AND far.activity_type IN ('Promise to Pay', 'Follow-up')
+           AND COALESCE(far.is_superseded, false) = false
+         GROUP BY far.customer_id`,
+        [publishedCustomerIds]
+      );
+      farFlags = new Map(
+        farAny.rows.map((row) => [Number(row.customer_id), {
+          has_promise_to_pay: Boolean(row.has_promise_to_pay),
+          has_follow_up: Boolean(row.has_follow_up),
+        }])
+      );
+    }
+
+    const publishedStops = publishedRes.rows.map((row, idx) => {
+      const daysOverdue = daysOverdueFromDueDate(scheduledDate, row.due_date);
+      const flags = farFlags.get(Number(row.customer_id)) || {};
+      const visitReasons = buildVisitReasons({
+        days_overdue: daysOverdue,
+        due_date: row.due_date,
+        invoice_status: row.due_date ? 'Unpaid' : null,
+        sales_invoice_id: row.sales_invoice_id,
+        ...flags,
+      });
+      return {
+        stopNumber: idx + 1,
+        visitId: row.visit_id,
+        customerId: row.customer_id,
+        customerCode: row.customer_code,
+        account: row.customer_name,
+        customerName: row.customer_name,
+        address: row.address,
+        territoryName: row.territory_name || null,
+        outstandingBalance: Number(row.outstanding_balance) || 0,
+        status: row.status || 'Pending',
+        visitOutcome: row.visit_outcome || null,
+        visitReasons,
+        scheduledDate,
+        accountManagerId: row.account_manager_id != null ? Number(row.account_manager_id) : null,
+        accountManagerName: row.account_manager_name || null,
+        bookSource: Number(row.account_manager_id) === Number(collectorId)
+          ? 'own_book'
+          : (row.account_manager_id != null ? 'coverage' : 'own_book'),
+        priorityScore: null,
+        priorityRank: null,
+        lat: row.latitude != null ? Number(row.latitude) : null,
+        lng: row.longitude != null ? Number(row.longitude) : null,
+        latitude: row.latitude != null ? Number(row.latitude) : null,
+        longitude: row.longitude != null ? Number(row.longitude) : null,
+        amount: null,
+      };
+    });
 
     const completed = publishedStops.filter((s) => s.status === 'Completed').length;
     const pending = publishedStops.filter((s) => s.status === 'Pending').length;
@@ -1716,6 +1928,11 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
     // Ordered stop markers only — never invent road geometry from straight lines.
     const polylines = [];
 
+    const territories = await listTerritoriesForCollector(pool, {
+      collectorId,
+      branchId: profile.branch_id,
+    });
+
     return res.status(200).json({
       success: true,
       data: {
@@ -1733,6 +1950,7 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
           todayRouteStatus,
           unavailable,
           unavailability: unavailRes.rows[0] || null,
+          territories,
         },
         scheduledDate,
         publishedRoute: publishedStops,

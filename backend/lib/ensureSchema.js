@@ -687,6 +687,21 @@ export async function ensureSchema(client) {
         AND COALESCE(p.status, 'Active') = 'Active'
       ON CONFLICT (role_id, permission_id) DO UPDATE SET granted = TRUE, updated_at = NOW()
     `);
+
+    // Branch Manager: branch-scoped staff User Management (not role assignment / policies).
+    await client.query(`
+      INSERT INTO role_permissions (role_id, permission_id, granted)
+      SELECT r.role_id, p.permission_id, TRUE
+      FROM roles r
+      CROSS JOIN permissions p
+      WHERE r.slug = 'branch_manager'
+        AND p.code IN (
+          'users.view', 'users.create', 'users.edit', 'users.disable', 'users.activate',
+          'roles.view'
+        )
+        AND COALESCE(p.status, 'Active') = 'Active'
+      ON CONFLICT (role_id, permission_id) DO UPDATE SET granted = TRUE, updated_at = NOW()
+    `);
   } catch (err) {
     console.error('[ensureSchema] permission catalog:', err.message);
   }

@@ -50,6 +50,7 @@ Code aliases: `branch_manager`, `sales_staff`, `inventory_staff`; extra shell: S
 - Leaflet + OSM for visualization.
 - Routing uses **OSRM** (`backend/lib/osrm.js`) — manuscript mentions OpenRouteService (documented substitution).
 - SAW weights: 40% balance / 30% overdue / 30% distance (`backend/lib` SAW modules).
+- Collector staffing triangle: `territory_assignments` (zones covered) + `customers.account_manager_id` (Primary) + `field_visits` (daily). See [`docs/SAW_HYBRID_SCOPE_DECISIONS.md`](SAW_HYBRID_SCOPE_DECISIONS.md).
 
 ## Offline
 

@@ -1,6 +1,13 @@
 -- Geography-first territories: barangay identity, clear default personnel requirements.
 -- default_* columns remain nullable legacy; no longer required for Active territories.
 
+-- system_settings is created at boot by ensureSchema; create here so fresh migrates succeed.
+CREATE TABLE IF NOT EXISTS system_settings (
+  setting_key   VARCHAR(100) PRIMARY KEY,
+  setting_value TEXT,
+  updated_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 ALTER TABLE territories
   ADD COLUMN IF NOT EXISTS barangay_code VARCHAR(20),
   ADD COLUMN IF NOT EXISTS barangay_name VARCHAR(120),
