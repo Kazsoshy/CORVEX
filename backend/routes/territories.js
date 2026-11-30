@@ -877,7 +877,7 @@ router.put('/:id', async (req, res) => {
       ]
     );
 
-    await client.query(`DELETE FROM territory_assignments WHERE territory_id = $1`, [territoryId]);
+    // Keep territory_assignments (collector zone staffing). Geography edits must not wipe staffing.
     await client.query('COMMIT');
 
     await writeAuditFromReq(req.app.locals.pool, req, {

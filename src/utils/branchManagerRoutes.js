@@ -8,6 +8,10 @@ const ROUTE_DEFINITIONS = [
   { pattern: /^\/branch-manager\/customers$/, pageType: 'customers' },
   { pattern: /^\/branch-manager\/customers\/([^/]+)$/, pageType: 'customerDetail', params: ['customerId'] },
   { pattern: /^\/branch-manager\/territories$/, pageType: 'territories' },
+  { pattern: /^\/branch-manager\/users$/, pageType: 'userList' },
+  { pattern: /^\/branch-manager\/users\/add$/, pageType: 'userForm' },
+  { pattern: /^\/branch-manager\/users\/([^/]+)$/, pageType: 'userForm', params: ['userId'] },
+  { pattern: /^\/branch-manager\/saw-results$/, pageType: 'sawResults' },
   { pattern: /^\/branch-manager\/field-activity-reports$/, pageType: 'fieldActivityReports' },
   { pattern: /^\/branch-manager\/field-activity-reports\/([^/]+)$/, pageType: 'fieldActivityReportDetail', params: ['reportId'] },
   { pattern: /^\/branch-manager\/branch-inventory$/, pageType: 'branchInventory' },
@@ -82,6 +86,9 @@ export function buildBranchManagerBreadcrumbs(pageType, params = {}) {
     case 'customers': return [...crumbs, { label: 'Customers', to: '/branch-manager/customers' }];
     case 'customerDetail': return [...crumbs, { label: 'Customers', to: '/branch-manager/customers' }, { label: 'Customer Detail', to: `/branch-manager/customers/${params.customerId}` }];
     case 'territories': return [...crumbs, { label: 'Territories', to: '/branch-manager/territories' }];
+    case 'userList': return [...crumbs, { label: 'User Management', to: '/branch-manager/users' }];
+    case 'userForm': return [...crumbs, { label: 'User Management', to: '/branch-manager/users' }, { label: params.userId ? 'Edit User' : 'Add User', to: params.userId ? `/branch-manager/users/${params.userId}` : '/branch-manager/users/add' }];
+    case 'sawResults': return [...crumbs, { label: 'SAW Results', to: '/branch-manager/saw-results' }];
     case 'creditHistory': return [...crumbs, ...creditCrumbs];
     case 'creditDetail': return [...crumbs, ...creditCrumbs, { label: 'Payment Details', to: `/branch-manager/credit-history/${params.creditId}` }];
     case 'fieldActivityReports': return [...crumbs, { label: 'Field Activity Reports', to: '/branch-manager/field-activity-reports' }];
@@ -130,6 +137,9 @@ export function resolveBranchManagerPage(pathname) {
     customers: 'Customers',
     customerDetail: 'Customer Detail',
     territories: 'Territories',
+    userList: 'User Management',
+    userForm: 'User Management',
+    sawResults: 'SAW Results',
     fieldActivityReports: 'Field Activity Reports',
     fieldActivityReportDetail: 'Field Activity Report',
     branchInventory: 'Branch Inventory',
@@ -194,6 +204,8 @@ export function isBranchManagerNavActive(fullPath, navTo) {
   if (navTo === '/branch-manager/field-activity-reports') return pathname.startsWith('/branch-manager/field-activity-reports');
   if (navTo === '/branch-manager/branch-inventory') return pathname === '/branch-manager/branch-inventory';
   if (navTo === '/branch-manager/territories') return pathname.startsWith('/branch-manager/territories');
+  if (navTo === '/branch-manager/users') return pathname.startsWith('/branch-manager/users');
+  if (navTo === '/branch-manager/saw-results') return pathname.startsWith('/branch-manager/saw-results');
   if (navTo === '/branch-manager/ci-approvals') return pathname.startsWith('/branch-manager/ci-approvals');
   if (navTo === '/branch-manager/leaflet') return pathname.startsWith('/branch-manager/leaflet');
   if (navTo === '/branch-manager/reports') return pathname.startsWith('/branch-manager/reports');

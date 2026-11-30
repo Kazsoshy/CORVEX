@@ -14,8 +14,14 @@ import {
   geocodeTerritoryBarangay,
   fetchTerritoryDependencies,
 } from '../../api/territoriesService';
+import {
+  getBranchStaff,
+  fetchTerritoryCollectors,
+  updateTerritoryCollectors,
+} from '../../api/branchManagerService';
 import { getCurrentUser } from '../../api/authService';
 import apiClient from '../../api/apiClient';
+import { ConfirmModal } from '../shared/ConfirmModal';
 import {
   getBarangays,
   getCities,
@@ -459,6 +465,12 @@ export function TerritoriesPage({ showToast, navigate, opsBase }) {
   const [deactivateLoading, setDeactivateLoading] = useState(false);
   const [deactivateSubmitting, setDeactivateSubmitting] = useState(false);
 
+  const [staffingRow, setStaffingRow] = useState(null);
+  const [staffingCollectors, setStaffingCollectors] = useState([]);
+  const [staffingSelected, setStaffingSelected] = useState(() => new Set());
+  const [staffingLoading, setStaffingLoading] = useState(false);
+  const [staffingSaving, setStaffingSaving] = useState(false);
+
   const lockedBranchId = isBranchManager ? userBranchId : null;
 
   async function loadTerritories() {
@@ -851,6 +863,65 @@ export function TerritoriesPage({ showToast, navigate, opsBase }) {
     navigate(`${resolvedOpsBase}/customers?territory=${encodeURIComponent(row.territory_id)}`);
   }
 
+  async function openAssignCollectors(row) {
+    setMenuOpenId(null);
+    setStaffingRow(row);
+    setStaffingLoading(true);
+    setStaffingSelected(new Set());
+    setStaffingCollectors([]);
+    try {
+      const [staffRes, assignedRes] = await Promise.all([
+        getBranchStaff(),
+        fetchTerritoryCollectors(row.territory_id),
+      ]);
+      const list = (staffRes.data?.collectors || [])
+        .filter((c) => !row.branch_id || Number(c.branchId) === Number(row.branch_id) || c.branchId == null)
+        .map((c) => ({
+          id: Number(c.id),
+          name: c.name,
+          status: c.status || 'Active',
+        }))
+        .filter((c) => Number.isFinite(c.id));
+      setStaffingCollectors(list);
+      const selected = new Set(
+        (assignedRes.data || [])
+          .map((c) => Number(c.collector_id || c.id))
+          .filter((id) => Number.isFinite(id))
+      );
+      setStaffingSelected(selected);
+    } catch (err) {
+      showToast?.(err.response?.data?.message || 'Failed to load collectors.', 'error');
+      setStaffingRow(null);
+    } finally {
+      setStaffingLoading(false);
+    }
+  }
+
+  function toggleStaffingCollector(id) {
+    setStaffingSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  async function saveStaffingCollectors() {
+    if (!staffingRow) return;
+    setStaffingSaving(true);
+    const res = await updateTerritoryCollectors(
+      staffingRow.territory_id,
+      [...staffingSelected]
+    );
+    setStaffingSaving(false);
+    if (res.success) {
+      showToast?.(res.message || 'Collectors updated for this territory.', 'success');
+      setStaffingRow(null);
+    } else {
+      showToast?.(res.message || 'Failed to save collectors.', 'error');
+    }
+  }
+
   function sortLabel(key, label) {
     const active = sortKey === key;
     return (
@@ -976,6 +1047,7 @@ export function TerritoriesPage({ showToast, navigate, opsBase }) {
                           label={`Actions for ${row.territory_name}`}
                           items={[
                             { key: 'edit', label: 'Edit', onSelect: () => openEdit(row) },
+                            { key: 'assign', label: 'Assign collectors', onSelect: () => openAssignCollectors(row) },
                             String(row.status || 'Active') === 'Active'
                               ? { key: 'deactivate', label: 'Deactivate', danger: true, onSelect: () => openDeactivate(row) }
                               : null,
@@ -1029,6 +1101,50 @@ export function TerritoriesPage({ showToast, navigate, opsBase }) {
         onClose={() => setDeactivateRow(null)}
         onConfirm={confirmDeactivate}
       />
+
+      <ConfirmModal
+        open={Boolean(staffingRow)}
+        title="Collectors covering this zone"
+        description="Select one or more collectors who operate in this territory. This does not change each customer’s Primary Collector."
+        details={staffingRow ? [
+          { label: 'Territory', value: staffingRow.territory_name || '—' },
+        ] : []}
+        confirmLabel="Save collectors"
+        busy={staffingSaving || staffingLoading}
+        onConfirm={saveStaffingCollectors}
+        onCancel={() => {
+          if (!staffingSaving) setStaffingRow(null);
+        }}
+      >
+        {staffingLoading ? (
+          <p className="muted">Loading collectors…</p>
+        ) : !staffingCollectors.length ? (
+          <p className="muted">No collectors found for this branch.</p>
+        ) : (
+          <div style={{ maxHeight: 280, overflow: 'auto', marginTop: 8 }}>
+            {staffingCollectors.map((c) => (
+              <label
+                key={c.id}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '6px 0',
+                  opacity: c.status !== 'Active' ? 0.6 : 1,
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={staffingSelected.has(c.id)}
+                  disabled={staffingSaving || c.status !== 'Active'}
+                  onChange={() => toggleStaffingCollector(c.id)}
+                />
+                <span>{c.name}{c.status !== 'Active' ? ` (${c.status})` : ''}</span>
+              </label>
+            ))}
+          </div>
+        )}
+      </ConfirmModal>
     </div>
   );
 }

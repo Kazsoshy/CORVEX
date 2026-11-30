@@ -304,6 +304,9 @@ export function mapSawRowToRouteStop(row, visitByCustomer = new Map()) {
     longitude: row.longitude,
     invoiceStatus: row.invoice_status,
     dueDate: row.due_date,
+    visitReasons: Array.isArray(row.visit_reasons)
+      ? row.visit_reasons
+      : (Array.isArray(row.visitReasons) ? row.visitReasons : []),
   };
 }
 

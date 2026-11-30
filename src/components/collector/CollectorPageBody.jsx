@@ -655,6 +655,7 @@ function RoutePage({
                       <tr>
                         <th>Customer Name</th>
                         <th>Outstanding Balance</th>
+                        <th>Visit reason</th>
                         <th>Visit Status</th>
                         <th>Available Actions</th>
                       </tr>
@@ -664,6 +665,7 @@ function RoutePage({
                         const visitStatus = isRouteStopCompleted(stop) ? 'Completed' : 'Pending';
                         const callable = hasCallablePhone(stop.phone);
                         const seqNum = stop.routeSequence ?? stop.routeIndex ?? index + 1;
+                        const reasons = Array.isArray(stop.visitReasons) ? stop.visitReasons : [];
                         return (
                           <tr
                             key={stop.id}
@@ -699,6 +701,15 @@ function RoutePage({
                             </td>
                             <td style={{ fontWeight: 600 }}>
                               {formatCurrency(stop.outstandingBalance || 0)}
+                            </td>
+                            <td>
+                              {reasons.length ? (
+                                <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 4 }}>
+                                  {reasons.map((tag) => (
+                                    <StatusBadge key={tag} status={tag} />
+                                  ))}
+                                </span>
+                              ) : '—'}
                             </td>
                             <td>
                               <div className="flex flex-wrap items-center gap-1.5">

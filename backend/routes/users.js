@@ -1,10 +1,17 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
-import { requirePermission, requireRole, isUnscoped, ROLE_SETS } from '../middleware/auth.js';
+import {
+  requirePermission,
+  requireRole,
+  allowRolesOrPermission,
+  isUnscoped,
+  ROLE_SETS,
+} from '../middleware/auth.js';
 import { AUDIT_STATUS, summarizeChanges, writeAuditFromReq } from '../lib/auditLog.js';
 import { getUserPermissionMatrix, saveUserPermissions } from '../lib/permissions.js';
 import { recordPermissionChangeEvent } from '../lib/security/detectors.js';
 import { insertUserNotification } from '../lib/creditInvestigationNotifications.js';
+import { notifyOmBranchUserChange } from '../lib/operationalNotifications.js';
 import { generateTemporaryPassword } from '../lib/initialCredentials.js';
 import {
   BRANCH_ROLE_SLUGS,
@@ -28,11 +35,17 @@ import {
 } from '../lib/userAccounts.js';
 
 const router = express.Router();
-// Catalog permissions are authoritative (Super Admin always passes via middleware).
-router.use(requirePermission(
+/** OM/SA via catalog; Branch Manager via role (branch-scoped staff CRUD). */
+const BM_USER_ADMIN_ROLES = ['branch_manager'];
+router.use(allowRolesOrPermission(
+  [...ROLE_SETS.userAdmin, ...BM_USER_ADMIN_ROLES],
   'users.view', 'users.create', 'users.edit', 'users.disable', 'users.activate',
   'roles.view', 'roles.assign',
 ));
+const requireUsersCreate = allowRolesOrPermission(BM_USER_ADMIN_ROLES, 'users.create');
+const requireUsersEdit = allowRolesOrPermission(BM_USER_ADMIN_ROLES, 'users.edit');
+const requireUsersDisable = allowRolesOrPermission(BM_USER_ADMIN_ROLES, 'users.disable');
+const requireUsersActivate = allowRolesOrPermission(BM_USER_ADMIN_ROLES, 'users.activate');
 
 const EMAIL_LOCKED_MESSAGE = 'Email address is managed through the account security process and cannot be modified from User Management.';
 const PASSWORD_LOCKED_MESSAGE = 'Password management is handled through the secure account recovery process.';
@@ -40,9 +53,46 @@ const PASSWORD_LOCKED_MESSAGE = 'Password management is handled through the secu
 /** Accounts outside an Operating Manager's user management scope. */
 const HIDDEN_ROLE_SLUGS = ['super_admin', 'operating_manager', 'customer', 'client'];
 const OP_BLOCKED_ROLE_SLUGS = new Set(['super_admin', 'operating_manager', 'client', 'customer']);
+/** Branch Manager may only manage field staff in their own branch. */
+const BM_ASSIGNABLE_ROLE_SLUGS = new Set(['collector', 'sales_staff', 'inventory_staff']);
 
 function isSuperAdmin(actor) {
   return actor?.roleSlug === 'super_admin';
+}
+
+function isBranchManagerActor(actor) {
+  return actor?.roleSlug === 'branch_manager';
+}
+
+function bmRoleBlocked(roleSlug) {
+  return !BM_ASSIGNABLE_ROLE_SLUGS.has(String(roleSlug || ''));
+}
+
+function actorDisplayName(actor) {
+  return String(actor?.fullName || '').trim()
+    || [actor?.firstName, actor?.lastName].filter(Boolean).join(' ').trim()
+    || actor?.email
+    || 'Branch Manager';
+}
+
+async function notifyOmIfBmActor(pool, actor, {
+  actionLabel,
+  targetName,
+  targetEmployeeId = null,
+  targetUserId = null,
+  branchId = null,
+  branchName = null,
+}) {
+  if (!isBranchManagerActor(actor)) return;
+  await notifyOmBranchUserChange(pool, {
+    actorName: actorDisplayName(actor),
+    branchName: branchName || actor?.branchName || null,
+    actionLabel,
+    targetName,
+    targetEmployeeId,
+    targetUserId,
+    branchId: branchId ?? actor?.branchId ?? null,
+  });
 }
 
 function isValidEmail(value) {
@@ -126,6 +176,11 @@ function visibilityConditions(actor, startIdx = 1) {
   if (!isUnscoped(actor)) {
     conditions.push(`u.branch_id = $${pIdx++}`);
     params.push(actor?.branchId ?? -1);
+  }
+  // BM must not manage peer Branch Managers (even same branch / inactive).
+  if (isBranchManagerActor(actor)) {
+    conditions.push(`r.slug <> $${pIdx++}`);
+    params.push('branch_manager');
   }
   return { conditions, params, nextIdx: pIdx };
 }
@@ -521,7 +576,7 @@ router.get('/:id/dependencies', async (req, res) => {
 // ──────────────────────────────────────────────────────────────────────────────
 // POST /api/users — Create employee account (always Active, temporary password)
 // ──────────────────────────────────────────────────────────────────────────────
-router.post('/', requirePermission('users.create'), async (req, res) => {
+router.post('/', requireUsersCreate, async (req, res) => {
   const pool = req.app.locals.pool;
   const actor = req.currentUser;
   const body = req.body || {};
@@ -557,6 +612,12 @@ router.post('/', requirePermission('users.create'), async (req, res) => {
         message: 'Operating Managers cannot create Super Admin or Operating Manager accounts.',
       });
     }
+    if (isBranchManagerActor(actor) && bmRoleBlocked(role.slug)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Branch Managers can only create Collector, Sales Agent, or Warehouse accounts for their branch.',
+      });
+    }
 
     // Super Admin may still set an initial password; it is forced to change on first sign-in either way.
     const suppliedPassword = isSuperAdmin(actor) && body.password ? String(body.password) : null;
@@ -568,7 +629,12 @@ router.post('/', requirePermission('users.create'), async (req, res) => {
 
     await client.query('BEGIN');
 
-    const roleBranch = await validateRoleBranch(client, { roleSlug: role.slug, branchId: body.branch_id });
+    const createBranchId = isBranchManagerActor(actor) ? actor.branchId : body.branch_id;
+    if (isBranchManagerActor(actor) && createBranchId == null) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ success: false, message: 'Your account has no branch assignment.' });
+    }
+    const roleBranch = await validateRoleBranch(client, { roleSlug: role.slug, branchId: createBranchId });
     if (roleBranch.error) {
       await client.query('ROLLBACK');
       return res.status(roleBranch.status || 400).json({
@@ -628,6 +694,14 @@ router.post('/', requirePermission('users.create'), async (req, res) => {
       affectedRecord: `user:${newId}`,
       branchId: row.branch_id,
     });
+    await notifyOmIfBmActor(pool, actor, {
+      actionLabel: 'created',
+      targetName: fullName,
+      targetEmployeeId: row.employee_id,
+      targetUserId: newId,
+      branchId: row.branch_id,
+      branchName: row.branch_name,
+    });
 
     noStore(res);
     return res.status(201).json({
@@ -655,7 +729,7 @@ router.post('/', requirePermission('users.create'), async (req, res) => {
 // PUT /api/users/:id — Edit profile and organizational assignment.
 // Status, Employee ID, email, and password are not editable here.
 // ──────────────────────────────────────────────────────────────────────────────
-router.put('/:id', requirePermission('users.edit'), async (req, res) => {
+router.put('/:id', requireUsersEdit, async (req, res) => {
   const pool = req.app.locals.pool;
   const actor = req.currentUser;
   const body = req.body || {};
@@ -741,10 +815,21 @@ router.put('/:id', requirePermission('users.edit'), async (req, res) => {
       if (actor.roleSlug === 'operating_manager' && OP_BLOCKED_ROLE_SLUGS.has(nextRole.slug)) {
         return fail(403, 'Operating Managers cannot assign the Super Admin or Operating Manager role.');
       }
+      if (isBranchManagerActor(actor) && bmRoleBlocked(nextRole.slug)) {
+        return fail(403, 'Branch Managers can only assign Collector, Sales Agent, or Warehouse roles.');
+      }
     }
-    const requestedBranch = body.branch_id !== undefined
-      ? (body.branch_id ? Number(body.branch_id) : null)
-      : target.branch_id;
+    if (isBranchManagerActor(actor) && bmRoleBlocked(target.role_slug)) {
+      return fail(403, 'Branch Managers can only manage Collector, Sales Agent, or Warehouse accounts.');
+    }
+    const requestedBranch = isBranchManagerActor(actor)
+      ? actor.branchId
+      : (body.branch_id !== undefined
+        ? (body.branch_id ? Number(body.branch_id) : null)
+        : target.branch_id);
+    if (isBranchManagerActor(actor) && requestedBranch == null) {
+      return fail(400, 'Your account has no branch assignment.');
+    }
     const isActive = target.status === 'Active';
     const assignmentTouched = roleChanged || Number(requestedBranch || 0) !== Number(target.branch_id || 0);
     let roleBranch = { branchId: target.branch_id };
@@ -873,6 +958,14 @@ router.put('/:id', requirePermission('users.edit'), async (req, res) => {
         category: 'Assignment',
       });
     }
+    await notifyOmIfBmActor(pool, actor, {
+      actionLabel: 'updated',
+      targetName: displayName(after),
+      targetEmployeeId: after.employee_id,
+      targetUserId: after.user_id,
+      branchId: after.branch_id,
+      branchName: after.branch_name,
+    });
 
     return res.status(200).json({ success: true, message: 'User updated successfully.', data: formatUser(after) });
   } catch (err) {
@@ -918,6 +1011,9 @@ async function handleDisable(req, res, { requireReason }) {
     };
     if (Number(target.user_id) === Number(actor.id)) return fail(400, 'You cannot disable your own account.');
     if (target.status !== 'Active') return fail(400, 'This account is already disabled.');
+    if (isBranchManagerActor(actor) && bmRoleBlocked(target.role_slug)) {
+      return fail(403, 'Branch Managers can only disable Collector, Sales Agent, or Warehouse accounts.');
+    }
     if (target.role_slug === 'super_admin') {
       const admins = await client.query(
         `SELECT COUNT(*)::int AS n FROM users u JOIN roles r ON r.role_id = u.role_id
@@ -952,6 +1048,14 @@ async function handleDisable(req, res, { requireReason }) {
         category: 'Assignment',
       });
     }
+    await notifyOmIfBmActor(pool, actor, {
+      actionLabel: 'disabled',
+      targetName: displayName(target),
+      targetEmployeeId: target.employee_id,
+      targetUserId: target.user_id,
+      branchId: target.branch_id,
+      branchName: target.branch_name,
+    });
 
     const updated = await pool.query(`${USER_SELECT} WHERE u.id = $1`, [target.user_id]);
     return res.status(200).json({
@@ -970,13 +1074,13 @@ async function handleDisable(req, res, { requireReason }) {
   }
 }
 
-router.post('/:id/disable', requirePermission('users.disable'), (req, res) => handleDisable(req, res, { requireReason: true }));
-router.delete('/:id', requirePermission('users.disable'), (req, res) => handleDisable(req, res, { requireReason: false }));
+router.post('/:id/disable', requireUsersDisable, (req, res) => handleDisable(req, res, { requireReason: true }));
+router.delete('/:id', requireUsersDisable, (req, res) => handleDisable(req, res, { requireReason: false }));
 
 // ──────────────────────────────────────────────────────────────────────────────
 // POST /api/users/:id/enable  { reason? }
 // ──────────────────────────────────────────────────────────────────────────────
-router.post('/:id/enable', requirePermission('users.activate'), async (req, res) => {
+router.post('/:id/enable', requireUsersActivate, async (req, res) => {
   const pool = req.app.locals.pool;
   const actor = req.currentUser;
   const reason = String(req.body?.reason || '').trim().slice(0, 500);
@@ -991,6 +1095,13 @@ router.post('/:id/enable', requirePermission('users.activate'), async (req, res)
     if (target.status === 'Active') {
       await client.query('ROLLBACK');
       return res.status(400).json({ success: false, message: 'This account is already active.' });
+    }
+    if (isBranchManagerActor(actor) && bmRoleBlocked(target.role_slug)) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({
+        success: false,
+        message: 'Branch Managers can only enable Collector, Sales Agent, or Warehouse accounts.',
+      });
     }
     const roleBranch = await validateRoleBranch(client, {
       roleSlug: target.role_slug,
@@ -1028,6 +1139,14 @@ router.post('/:id/enable', requirePermission('users.activate'), async (req, res)
       affectedRecord: `user:${target.user_id}`,
       branchId: target.branch_id,
     });
+    await notifyOmIfBmActor(pool, actor, {
+      actionLabel: 'enabled',
+      targetName: displayName(target),
+      targetEmployeeId: target.employee_id,
+      targetUserId: target.user_id,
+      branchId: target.branch_id,
+      branchName: target.branch_name,
+    });
 
     const updated = await pool.query(`${USER_SELECT} WHERE u.id = $1`, [target.user_id]);
     return res.status(200).json({
@@ -1049,7 +1168,7 @@ router.post('/:id/enable', requirePermission('users.activate'), async (req, res)
 // Account recovery: issue a one-time temporary password (shown once), force a
 // change at next sign-in, and end existing sessions.
 // ──────────────────────────────────────────────────────────────────────────────
-router.post('/:id/temporary-password', requirePermission('users.edit'), async (req, res) => {
+router.post('/:id/temporary-password', requireUsersEdit, async (req, res) => {
   const pool = req.app.locals.pool;
   const actor = req.currentUser;
   const reason = String(req.body?.reason || '').trim();
@@ -1064,6 +1183,12 @@ router.post('/:id/temporary-password', requirePermission('users.edit'), async (r
     }
     if (target.status !== 'Active') {
       return res.status(400).json({ success: false, message: 'Enable this account before issuing a temporary password.' });
+    }
+    if (isBranchManagerActor(actor) && bmRoleBlocked(target.role_slug)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Branch Managers can only reset passwords for Collector, Sales Agent, or Warehouse accounts.',
+      });
     }
 
     const temporaryPassword = generateTemporaryPassword();
@@ -1088,6 +1213,14 @@ router.post('/:id/temporary-password', requirePermission('users.edit'), async (r
       status: AUDIT_STATUS.PASSWORD_RESET,
       affectedRecord: `user:${target.user_id}`,
       branchId: target.branch_id,
+    });
+    await notifyOmIfBmActor(pool, actor, {
+      actionLabel: 'issued a temporary password for',
+      targetName: displayName(target),
+      targetEmployeeId: target.employee_id,
+      targetUserId: target.user_id,
+      branchId: target.branch_id,
+      branchName: target.branch_name,
     });
 
     noStore(res);

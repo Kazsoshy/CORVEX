@@ -1,5 +1,5 @@
 import express from 'express';
-import { allow, ROLE_SETS } from '../middleware/auth.js';
+import { requireRole, ROLE_SETS } from '../middleware/auth.js';
 import {
   computeOrgSawPriority,
   persistSawResults,
@@ -7,7 +7,8 @@ import {
 import { SAW_WEIGHTS } from '../lib/sawCollection.js';
 
 const router = express.Router();
-router.use(allow(ROLE_SETS.receipts));
+
+const SAW_READ_ROLES = [...ROLE_SETS.receipts, 'branch_manager'];
 
 const SAW_FROM = `
   FROM saw_results sr
@@ -18,12 +19,14 @@ const SAW_FROM = `
 `;
 
 // ──────────────────────────────────────────────────────────────────────────────
-// GET /api/saw-results — Organization SAW ranking (OM / super_admin)
+// GET /api/saw-results — Org SAW ranking (OM / super_admin); BM = own branch only
 // Query: search, branch_id, page, limit
 // ──────────────────────────────────────────────────────────────────────────────
-router.get('/', async (req, res) => {
+router.get('/', requireRole(SAW_READ_ROLES), async (req, res) => {
   try {
     const pool = req.app.locals.pool;
+    const actor = req.currentUser;
+    const isBm = actor?.roleSlug === 'branch_manager';
     const { search, branch_id: branchId, page = 1, limit = 100 } = req.query;
 
     const conditions = [];
@@ -42,7 +45,13 @@ router.get('/', async (req, res) => {
       pIdx += 1;
     }
 
-    if (branchId !== undefined && branchId !== '' && branchId !== 'all') {
+    if (isBm) {
+      if (actor.branchId == null) {
+        return res.status(400).json({ success: false, message: 'Your account has no branch assignment.' });
+      }
+      conditions.push(`c.branch_id = $${pIdx++}`);
+      params.push(Number(actor.branchId));
+    } else if (branchId !== undefined && branchId !== '' && branchId !== 'all') {
       conditions.push(`c.branch_id = $${pIdx++}`);
       params.push(Number(branchId));
     }
@@ -53,6 +62,32 @@ router.get('/', async (req, res) => {
     const limitIdx = pIdx++;
     const offsetIdx = pIdx++;
     params.push(Number(limit), offset);
+
+    const branchListSql = isBm
+      ? `SELECT
+           b.id AS branch_id,
+           b.name AS branch_name,
+           COUNT(sr.result_id)::int AS ranked_count,
+           COALESCE(AVG(sr.score), 0)::float AS avg_score,
+           COALESCE(MAX(sr.score), 0)::float AS top_score
+         FROM branches b
+         LEFT JOIN customers c ON c.branch_id = b.id
+         LEFT JOIN saw_results sr ON sr.customer_id = c.customer_id
+         WHERE b.id = $1
+         GROUP BY b.id, b.name
+         ORDER BY ranked_count DESC, b.name`
+      : `SELECT
+           b.id AS branch_id,
+           b.name AS branch_name,
+           COUNT(sr.result_id)::int AS ranked_count,
+           COALESCE(AVG(sr.score), 0)::float AS avg_score,
+           COALESCE(MAX(sr.score), 0)::float AS top_score
+         FROM branches b
+         LEFT JOIN customers c ON c.branch_id = b.id
+         LEFT JOIN saw_results sr ON sr.customer_id = c.customer_id
+         WHERE COALESCE(b.status, 'Active') = 'Active'
+         GROUP BY b.id, b.name
+         ORDER BY ranked_count DESC, b.name`;
 
     const [result, summaryResult, branchResult] = await Promise.all([
       pool.query(
@@ -101,21 +136,9 @@ router.get('/', async (req, res) => {
          ${where}`,
         filterParams
       ),
-      // Always return every active branch so OM filters are not Davao-only
-      // when secondary branches have customers but no SAW rows yet.
       pool.query(
-        `SELECT
-           b.id AS branch_id,
-           b.name AS branch_name,
-           COUNT(sr.result_id)::int AS ranked_count,
-           COALESCE(AVG(sr.score), 0)::float AS avg_score,
-           COALESCE(MAX(sr.score), 0)::float AS top_score
-         FROM branches b
-         LEFT JOIN customers c ON c.branch_id = b.id
-         LEFT JOIN saw_results sr ON sr.customer_id = c.customer_id
-         WHERE COALESCE(b.status, 'Active') = 'Active'
-         GROUP BY b.id, b.name
-         ORDER BY ranked_count DESC, b.name`
+        branchListSql,
+        isBm ? [Number(actor.branchId)] : []
       ),
     ]);
 
@@ -141,6 +164,10 @@ router.get('/', async (req, res) => {
         topScore: Number(row.top_score) || 0,
       })),
       weights: SAW_WEIGHTS,
+      meta: {
+        branchLocked: isBm,
+        allowRecompute: !isBm,
+      },
     });
   } catch (err) {
     console.error('[SawResults] GET / error:', err.message);
@@ -149,9 +176,9 @@ router.get('/', async (req, res) => {
 });
 
 // ──────────────────────────────────────────────────────────────────────────────
-// POST /api/saw-results/recompute — Org-wide SAW refresh (OM / super_admin)
+// POST /api/saw-results/recompute — Org-wide SAW refresh (OM / super_admin only)
 // ──────────────────────────────────────────────────────────────────────────────
-router.post('/recompute', async (req, res) => {
+router.post('/recompute', requireRole(ROLE_SETS.receipts), async (req, res) => {
   try {
     const pool = req.app.locals.pool;
     const { asOf, ranked, stats } = await computeOrgSawPriority(pool);

@@ -759,9 +759,21 @@ function BookCoveragePanel({
   );
 }
 
+function territoryNames(collector) {
+  return (collector?.territories || [])
+    .map((t) => t.territory_name || t.name)
+    .filter(Boolean);
+}
+
+function zonesLabel(collector) {
+  const names = territoryNames(collector);
+  return names.length ? names.join(', ') : '';
+}
+
 const ROSTER_SORTERS = {
   name: (c) => String(c.name || '').toLowerCase(),
   book: (c) => Number(c.accountBookSize || 0),
+  zones: (c) => zonesLabel(c).toLowerCase(),
   availability: (c) => availabilityLabel(c),
   route: (c) => normalizeRouteStatus(c.todayRouteStatus),
   progress: (c) => {
@@ -844,6 +856,7 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
   const [search, setSearch] = useState('');
   const [routeStatus, setRouteStatus] = useState('all');
   const [activeStatus, setActiveStatus] = useState('Active');
+  const [territoryFilter, setTerritoryFilter] = useState('all');
   const [sort, setSort] = useState({ key: null, dir: 'asc' });
   const [spotCashWaiting, setSpotCashWaiting] = useState(null);
 
@@ -885,6 +898,20 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
     [collectors]
   );
 
+  const territoryOptions = useMemo(() => {
+    const map = new Map();
+    (collectors || []).forEach((c) => {
+      (c.territories || []).forEach((t) => {
+        const id = Number(t.territory_id);
+        const name = t.territory_name || t.name;
+        if (id && name && !map.has(id)) map.set(id, name);
+      });
+    });
+    return [...map.entries()]
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [collectors]);
+
   const kpis = useMemo(() => {
     const active = (collectors || []).filter((c) => String(c.status || 'Active') === 'Active');
     const noRoute = (c) => normalizeRouteStatus(c.todayRouteStatus) === 'No Route';
@@ -913,13 +940,20 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
         const wanted = normalizeRouteStatus(routeStatus);
         if (status !== wanted) return false;
       }
+      if (territoryFilter === 'none') {
+        if ((c.territories || []).length) return false;
+      } else if (territoryFilter !== 'all') {
+        const tid = Number(territoryFilter);
+        const covers = (c.territories || []).some((t) => Number(t.territory_id) === tid);
+        if (!covers) return false;
+      }
       if (!q) return true;
-      const hay = [c.name, c.email, c.employeeCode, c.phone, c.branchName]
+      const hay = [c.name, c.email, c.employeeCode, c.phone, c.branchName, zonesLabel(c)]
         .map((v) => String(v || '').toLowerCase())
         .join(' ');
       return hay.includes(q);
     });
-  }, [collectors, search, routeStatus, activeStatus]);
+  }, [collectors, search, routeStatus, activeStatus, territoryFilter]);
 
   const sorted = useMemo(() => {
     const getValue = sort.key ? ROSTER_SORTERS[sort.key] : null;
@@ -1012,6 +1046,18 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
               <option value="Inactive">Inactive accounts</option>
               <option value="all">All accounts</option>
             </select>
+            <select
+              className="filter-select"
+              value={territoryFilter}
+              onChange={(e) => setTerritoryFilter(e.target.value)}
+              aria-label="Filter by territory zone"
+            >
+              <option value="all">All zones</option>
+              <option value="none">No zones assigned</option>
+              {territoryOptions.map((t) => (
+                <option key={t.id} value={String(t.id)}>{t.name}</option>
+              ))}
+            </select>
             <input
               type="date"
               className="filter-input"
@@ -1034,7 +1080,7 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
           <EmptyState
             title={collectors.length ? 'No collectors match the current filters' : 'No collectors are currently assigned to your branch'}
             description={collectors.length
-              ? 'Adjust search, route status, or account status filters.'
+              ? 'Adjust search, route status, territory, or account status filters.'
               : (orgScope
                 ? 'No collectors match the current filters.'
                 : 'Contact the Operating Manager to create a Collector account.')}
@@ -1047,6 +1093,7 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
                   <tr>
                     <SortableTh label="Collector" sortKey="name" sort={sort} onSort={toggleSort} />
                     {orgScope ? <th>Branch</th> : null}
+                    <SortableTh label="Zones" sortKey="zones" sort={sort} onSort={toggleSort} />
                     <SortableTh label="Portfolio Customers" sortKey="book" sort={sort} onSort={toggleSort} />
                     <SortableTh label="Availability" sortKey="availability" sort={sort} onSort={toggleSort} />
                     <SortableTh label="Today's Route" sortKey="route" sort={sort} onSort={toggleSort} />
@@ -1073,6 +1120,7 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
                       && !isUnavailable;
                     const covers = coverNotes(c, collectorsById);
                     const unavailNote = isUnavailable || c.unavailabilityRequested ? unavailabilityNote(c) : null;
+                    const zones = territoryNames(c);
                     return (
                       <tr
                         key={c.id}
@@ -1086,6 +1134,31 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
                           <div className="text-ink/70" style={{ fontSize: '0.85rem' }}>{c.employeeCode || '—'}</div>
                         </td>
                         {orgScope ? <td>{c.branchName || '—'}</td> : null}
+                        <td>
+                          {zones.length ? (
+                            <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 4 }}>
+                              {zones.map((name) => (
+                                <span
+                                  key={name}
+                                  style={{
+                                    display: 'inline-block',
+                                    padding: '1px 8px',
+                                    borderRadius: 999,
+                                    fontSize: '0.75rem',
+                                    border: '1px solid var(--border, #E2E8F0)',
+                                    background: 'var(--sky-08, #eef4fa)',
+                                  }}
+                                >
+                                  {name}
+                                </span>
+                              ))}
+                            </span>
+                          ) : (
+                            <span className="muted" title="Assign zones in Territories or User Management">
+                              No zones
+                            </span>
+                          )}
+                        </td>
                         <td>{c.accountBookSize ?? 0}</td>
                         <td>
                           <StatusBadge status={avail} />

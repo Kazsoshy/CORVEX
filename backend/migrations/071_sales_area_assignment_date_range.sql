@@ -26,6 +26,19 @@ BEGIN
   END IF;
 END $$;
 
+-- Normalize legacy status labels before tightening the CHECK.
+UPDATE sales_area_assignments
+SET status = 'Assigned'
+WHERE status IN ('Not Started', 'Pending', 'Open');
+
+UPDATE sales_area_assignments
+SET status = 'In Progress'
+WHERE status IN ('Started', 'Active');
+
+UPDATE sales_area_assignments
+SET status = 'Done'
+WHERE status IN ('Completed', 'Complete', 'Finished');
+
 -- Expand status CHECK to include Expired
 ALTER TABLE sales_area_assignments DROP CONSTRAINT IF EXISTS sales_area_assignments_status_check;
 ALTER TABLE sales_area_assignments

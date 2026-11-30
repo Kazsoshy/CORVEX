@@ -34,7 +34,11 @@ import { CreditHistoryListPage, CreditHistoryDetailPage } from '../shared/Credit
 import { TerritoriesPage } from '../territories/TerritoriesPage';
 import { OmPoliciesPage } from '../operatingManager/OmPoliciesPage';
 import { InvoiceDetailsPage } from '../sales/InvoiceDetailsPage';
+import { SawResultsPage } from '../operatingManager/SawResultsPage';
+import { UserFormPage, UserListPage } from '../admin/UserManagement';
 import { BranchLeafletPage } from './BranchLeafletPage';
+
+const BM_FIELD_ROLE_SLUGS = ['collector', 'sales_staff', 'inventory_staff'];
 import {
   FieldActivityReportsPage,
   FieldActivityReportDetailPage,
@@ -2115,6 +2119,38 @@ export function BranchManagerPageBody({
       return <BranchCustomerDetailPage {...p} />;
     case 'territories':
       return <TerritoriesPage {...p} />;
+    case 'userList':
+      return (
+        <UserListPage
+          navigate={navigate}
+          showToast={showToast}
+          basePath={`${opsBase}/users`}
+          lockedBranchId={isOperatingManager ? null : (currentUser?.branch?.id ?? null)}
+          allowedRoleSlugs={isOperatingManager ? null : BM_FIELD_ROLE_SLUGS}
+        />
+      );
+    case 'userForm':
+      return (
+        <UserFormPage
+          userId={page.params?.userId}
+          navigate={navigate}
+          showToast={showToast}
+          basePath={`${opsBase}/users`}
+          lockedBranchId={isOperatingManager ? null : (currentUser?.branch?.id ?? null)}
+          allowedRoleSlugs={isOperatingManager ? null : BM_FIELD_ROLE_SLUGS}
+        />
+      );
+    case 'sawResults':
+      return (
+        <SawResultsPage
+          navigate={navigate}
+          showToast={showToast}
+          lockedBranchId={isOperatingManager ? null : (currentUser?.branch?.id ?? null)}
+          allowRecompute={isOperatingManager}
+          customersBasePath={`${opsBase}/customers`}
+          mapPath={`${opsBase}/leaflet`}
+        />
+      );
     case 'fieldActivityReports':
       return <FieldActivityReportsPage {...p} />;
     case 'fieldActivityReportDetail':

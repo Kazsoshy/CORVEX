@@ -217,14 +217,41 @@ export async function computeCollectorSawPriority(pool, { collectorId, branchId,
     );
     ranked = ranked.map((row) => {
       const hit = byCustomer.get(Number(row.customer_id));
-      if (!hit) return row;
+      if (!hit) return { ...row, visit_reasons: buildVisitReasons(row) };
       const same = Number(hit.user_id) === Number(collectorId);
-      return {
+      const annotated = {
         ...row,
         assignment_block: same ? 'already_scheduled' : 'assigned_to_other_collector',
         assigned_collector_name: hit.collector_name,
         assigned_visit_status: hit.status,
       };
+      return { ...annotated, visit_reasons: buildVisitReasons(annotated) };
+    });
+  }
+
+  // Tag Promise to Pay / Follow-up from existing FAR activity types (no PTP tables).
+  if (ranked.length) {
+    const farAny = await pool.query(
+      `SELECT far.customer_id,
+              BOOL_OR(far.activity_type = 'Promise to Pay') AS has_promise_to_pay,
+              BOOL_OR(far.activity_type = 'Follow-up') AS has_follow_up
+       FROM field_activity_reports far
+       WHERE far.customer_id = ANY($1::int[])
+         AND far.activity_type IN ('Promise to Pay', 'Follow-up')
+         AND COALESCE(far.is_superseded, false) = false
+       GROUP BY far.customer_id`,
+      [ranked.map((r) => Number(r.customer_id))]
+    );
+    const farFlags = new Map(
+      farAny.rows.map((row) => [Number(row.customer_id), {
+        has_promise_to_pay: Boolean(row.has_promise_to_pay),
+        has_follow_up: Boolean(row.has_follow_up),
+      }])
+    );
+    ranked = ranked.map((row) => {
+      const flags = farFlags.get(Number(row.customer_id)) || {};
+      const next = { ...row, ...flags };
+      return { ...next, visit_reasons: buildVisitReasons(next) };
     });
   }
 
@@ -333,8 +360,27 @@ export async function computeOrgSawPriority(pool, { asOfDate } = {}) {
   };
 }
 
+/** Why this customer appears as a collection prospect (chips; no new tables). */
+export function buildVisitReasons(row = {}) {
+  const reasons = [];
+  const days = Number(row.days_overdue);
+  if (Number.isFinite(days) && days > 0) reasons.push('Overdue');
+  else if (row.due_date != null || row.invoice_status) reasons.push('Due');
+
+  if (row.has_promise_to_pay || row.far_promise_to_pay) reasons.push('Promise to Pay');
+  if (row.has_follow_up || row.far_follow_up) reasons.push('Follow-up');
+  if (row.is_spot_cash || row.sales_invoice_id != null || row.visit_type === 'SpotCash') {
+    reasons.push('Spot Cash');
+  }
+  // Dedupe while preserving order
+  return [...new Set(reasons)];
+}
+
 export function mapSawPriorityRow(row) {
   const name = `${row.first_name || ''} ${row.last_name || ''}`.trim() || 'Customer';
+  const visit_reasons = Array.isArray(row.visit_reasons) && row.visit_reasons.length
+    ? row.visit_reasons
+    : buildVisitReasons(row);
   return {
     customer_id: row.customer_id,
     collector_id: row.collector_id,
@@ -349,6 +395,7 @@ export function mapSawPriorityRow(row) {
     assignment_block: row.assignment_block || null,
     assigned_collector_name: row.assigned_collector_name || null,
     assigned_visit_status: row.assigned_visit_status || null,
+    visit_reasons,
     outstanding_balance: Number(row.outstanding_balance) || 0,
     invoice_status: row.invoice_status,
     due_date: row.due_date,

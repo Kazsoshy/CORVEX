@@ -1,4 +1,4 @@
-import apiClient from './apiClient.js';
+import apiClient, { getApiErrorMessage } from './apiClient.js';
 
 export async function fetchCreditInvestigations(params = {}) {
   try {
@@ -6,7 +6,11 @@ export async function fetchCreditInvestigations(params = {}) {
     return response.data;
   } catch (error) {
     console.error('Failed to fetch credit investigations:', error);
-    return { success: false, data: [] };
+    return {
+      success: false,
+      data: [],
+      message: getApiErrorMessage(error, 'Failed to load credit investigations.'),
+    };
   }
 }
 
@@ -16,7 +20,11 @@ export async function fetchCreditInvestigationById(id) {
     return response.data;
   } catch (error) {
     console.error('Failed to fetch credit investigation:', error);
-    return { success: false, data: null };
+    return {
+      success: false,
+      data: null,
+      message: getApiErrorMessage(error, 'Failed to load credit investigation.'),
+    };
   }
 }
 
@@ -26,7 +34,7 @@ export async function patchCreditInvestigation(id, body) {
     return response.data;
   } catch (error) {
     console.error('Failed to update credit investigation:', error);
-    return { success: false, message: error.response?.data?.message || 'Update failed.' };
+    return { success: false, message: getApiErrorMessage(error, 'Update failed.') };
   }
 }
 
@@ -40,7 +48,7 @@ export async function patchCreditInvestigationPreferredDueDay(id, paymentDueDay)
     console.error('Failed to set preferred due day:', error);
     return {
       success: false,
-      message: error.response?.data?.message || 'Failed to set preferred due day.',
+      message: getApiErrorMessage(error, 'Failed to set preferred due day.'),
     };
   }
 }
@@ -51,7 +59,11 @@ export async function fetchSpecialCollectionRequests() {
     return response.data;
   } catch (error) {
     console.error('Failed to fetch special collections:', error);
-    return { success: false, data: [] };
+    return {
+      success: false,
+      data: [],
+      message: getApiErrorMessage(error, 'Failed to load special collections.'),
+    };
   }
 }
 
@@ -61,7 +73,7 @@ export async function patchSpecialCollectionRequest(id, body) {
     return response.data;
   } catch (error) {
     console.error('Failed to update special collection:', error);
-    return { success: false, message: error.response?.data?.message || 'Update failed.' };
+    return { success: false, message: getApiErrorMessage(error, 'Update failed.') };
   }
 }
 
@@ -71,7 +83,11 @@ export async function fetchPendingSalesInvoices() {
     return response.data;
   } catch (error) {
     console.error('Failed to fetch invoices for review:', error);
-    return { success: false, data: [] };
+    return {
+      success: false,
+      data: [],
+      message: getApiErrorMessage(error, 'Failed to load invoices for review.'),
+    };
   }
 }
 
@@ -83,7 +99,7 @@ export async function fetchPendingSalesInvoiceById(id) {
     return {
       success: false,
       data: null,
-      message: error.response?.data?.message || 'Failed to load invoice detail.',
+      message: getApiErrorMessage(error, 'Failed to load invoice detail.'),
     };
   }
 }
@@ -95,7 +111,7 @@ export async function patchSalesInvoiceReview(id, body) {
   } catch (error) {
     return {
       success: false,
-      message: error.response?.data?.message || 'Update failed.',
+      message: getApiErrorMessage(error, 'Update failed.'),
     };
   }
 }
@@ -106,7 +122,11 @@ export async function fetchCollectionsForReview(status = 'Pending') {
     return response.data;
   } catch (error) {
     console.error('Failed to fetch collections for review:', error);
-    return { success: false, data: [] };
+    return {
+      success: false,
+      data: [],
+      message: getApiErrorMessage(error, 'Failed to load collections for review.'),
+    };
   }
 }
 
@@ -117,7 +137,7 @@ export async function patchCollectionReview(id, body) {
   } catch (error) {
     return {
       success: false,
-      message: error.response?.data?.message || 'Update failed.',
+      message: getApiErrorMessage(error, 'Update failed.'),
     };
   }
 }
@@ -128,7 +148,11 @@ export async function fetchApprovalCenterSummary() {
     return response.data;
   } catch (error) {
     console.error('Failed to fetch approval summary:', error);
-    return { success: false, data: null };
+    return {
+      success: false,
+      data: null,
+      message: getApiErrorMessage(error, 'Failed to load approval summary.'),
+    };
   }
 }
 
@@ -137,7 +161,11 @@ export async function fetchCustomerChangeRequests(params = {}) {
     const response = await apiClient.get('/approvals/customer-change-requests', { params });
     return response.data;
   } catch (error) {
-    return { success: false, data: [], message: error.response?.data?.message || 'Failed to load customer changes.' };
+    return {
+      success: false,
+      data: [],
+      message: getApiErrorMessage(error, 'Failed to load customer changes.'),
+    };
   }
 }
 
@@ -146,7 +174,11 @@ export async function fetchCustomerChangeRequestById(id) {
     const response = await apiClient.get(`/approvals/customer-change-requests/${id}`);
     return response.data;
   } catch (error) {
-    return { success: false, data: null, message: error.response?.data?.message || 'Failed to load customer change.' };
+    return {
+      success: false,
+      data: null,
+      message: getApiErrorMessage(error, 'Failed to load customer change.'),
+    };
   }
 }
 
@@ -155,7 +187,10 @@ export async function patchCustomerChangeRequest(id, body) {
     const response = await apiClient.patch(`/approvals/customer-change-requests/${id}`, body);
     return response.data;
   } catch (error) {
-    return { success: false, message: error.response?.data?.message || 'Failed to decide customer change.' };
+    return {
+      success: false,
+      message: getApiErrorMessage(error, 'Failed to decide customer change.'),
+    };
   }
 }
 
@@ -165,7 +200,11 @@ export async function fetchPendingRestocks() {
     return response.data;
   } catch (error) {
     console.error('Failed to fetch restock approvals:', error);
-    return { success: false, data: [] };
+    return {
+      success: false,
+      data: [],
+      message: getApiErrorMessage(error, 'Failed to load restock approvals.'),
+    };
   }
 }
 
@@ -174,7 +213,11 @@ export async function fetchRestockApprovalById(id) {
     const response = await apiClient.get(`/approvals/restocks/${id}`);
     return response.data;
   } catch (error) {
-    return { success: false, data: null, message: error.response?.data?.message || 'Failed to load restock.' };
+    return {
+      success: false,
+      data: null,
+      message: getApiErrorMessage(error, 'Failed to load restock.'),
+    };
   }
 }
 
@@ -185,7 +228,7 @@ export async function patchRestockApproval(id, body) {
   } catch (error) {
     return {
       success: false,
-      message: error.response?.data?.message || 'Failed to decide restock.',
+      message: getApiErrorMessage(error, 'Failed to decide restock.'),
     };
   }
 }
@@ -196,7 +239,11 @@ export async function fetchPendingStockCounts() {
     return response.data;
   } catch (error) {
     console.error('Failed to fetch stock count approvals:', error);
-    return { success: false, data: [] };
+    return {
+      success: false,
+      data: [],
+      message: getApiErrorMessage(error, 'Failed to load stock count approvals.'),
+    };
   }
 }
 
@@ -205,7 +252,11 @@ export async function fetchStockCountApprovalById(id) {
     const response = await apiClient.get(`/approvals/stock-counts/${id}`);
     return response.data;
   } catch (error) {
-    return { success: false, data: null, message: error.response?.data?.message || 'Failed to load stock count.' };
+    return {
+      success: false,
+      data: null,
+      message: getApiErrorMessage(error, 'Failed to load stock count.'),
+    };
   }
 }
 
@@ -216,7 +267,7 @@ export async function patchStockCountApproval(id, body) {
   } catch (error) {
     return {
       success: false,
-      message: error.response?.data?.message || 'Failed to decide stock count.',
+      message: getApiErrorMessage(error, 'Failed to decide stock count.'),
     };
   }
 }

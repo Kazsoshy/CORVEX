@@ -176,8 +176,17 @@ function exportSawPdf(rows) {
   });
 }
 
-export function SawResultsPage({ navigate, showToast }) {
+export function SawResultsPage({
+  navigate,
+  showToast,
+  lockedBranchId = null,
+  allowRecompute = true,
+  customersBasePath = '/operating-manager/operations/customers',
+  mapPath = '/operating-manager/leaflet',
+}) {
   const { drilldown, closeDrilldown, openLocalDrilldown } = useChartDrilldown({ showToast });
+  const branchLocked = lockedBranchId != null && lockedBranchId !== '';
+  const canRecompute = allowRecompute !== false && !branchLocked;
   const [results, setResults] = useState([]);
   const [summary, setSummary] = useState(null);
   const [byBranch, setByBranch] = useState([]);
@@ -186,9 +195,13 @@ export function SawResultsPage({ navigate, showToast }) {
   const [recomputing, setRecomputing] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [search, setSearch] = useState('');
-  const [branchId, setBranchId] = useState('all');
+  const [branchId, setBranchId] = useState(branchLocked ? String(lockedBranchId) : 'all');
   const [sortKey, setSortKey] = useState('ranking');
   const [scoreBand, setScoreBand] = useState('all');
+
+  useEffect(() => {
+    if (branchLocked) setBranchId(String(lockedBranchId));
+  }, [branchLocked, lockedBranchId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -197,7 +210,8 @@ export function SawResultsPage({ navigate, showToast }) {
       try {
         const params = {};
         if (search.trim()) params.search = search.trim();
-        if (branchId !== 'all') params.branch_id = branchId;
+        if (branchLocked) params.branch_id = lockedBranchId;
+        else if (branchId !== 'all') params.branch_id = branchId;
         params.limit = 5000;
         const result = await fetchSawResults(params);
         if (cancelled) return;
@@ -220,9 +234,10 @@ export function SawResultsPage({ navigate, showToast }) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [search, branchId, showToast, reloadKey]);
+  }, [search, branchId, showToast, reloadKey, branchLocked, lockedBranchId]);
 
   async function handleRecompute() {
+    if (!canRecompute) return;
     setRecomputing(true);
     try {
       const result = await recomputeOrgSawResults();
@@ -312,7 +327,7 @@ export function SawResultsPage({ navigate, showToast }) {
   const topScore = Number(summary?.topScore || 0);
   const missingFactors = Number(summary?.missingFactors ?? results.filter((row) => !hasStoredFactors(row)).length);
   const fullQueueLoaded = !search.trim()
-    && branchId === 'all'
+    && (branchLocked || branchId === 'all')
     && scoreBand === 'all'
     && results.length > 0
     && results.length === Number(summary?.total || 0);
@@ -330,10 +345,13 @@ export function SawResultsPage({ navigate, showToast }) {
             <p className="saw-eyebrow">Customer Prioritization</p>
             <h3 style={{ margin: 0 }}>SAW Collection Priority</h3>
             <p className="text-ink/70" style={{ margin: '6px 0 0', fontSize: '0.88rem', maxWidth: 560 }}>
-              Each saved row keeps the balance, days overdue, distance, and normalized values that produced its score. Rank is the order of those scores.
+              {branchLocked
+                ? 'Branch view of persisted SAW scores for your customers. Operating Managers refresh org-wide rankings.'
+                : 'Each saved row keeps the balance, days overdue, distance, and normalized values that produced its score. Rank is the order of those scores.'}
             </p>
           </div>
           <div className="saw-results-actions">
+            {canRecompute ? (
             <button
               className="button"
               type="button"
@@ -342,6 +360,7 @@ export function SawResultsPage({ navigate, showToast }) {
             >
               {recomputing ? 'Recomputing…' : 'Recompute Org SAW'}
             </button>
+            ) : null}
             <button
               className="button secondary"
               type="button"
@@ -355,9 +374,9 @@ export function SawResultsPage({ navigate, showToast }) {
             <button
               className="button secondary"
               type="button"
-              onClick={() => navigate('/operating-manager/leaflet')}
+              onClick={() => navigate(mapPath)}
             >
-              Network Map
+              {branchLocked ? 'Field Map' : 'Network Map'}
             </button>
           </div>
         </div>
@@ -427,7 +446,7 @@ export function SawResultsPage({ navigate, showToast }) {
                 className="icon-action-button"
                 type="button"
                 title="Open customer"
-                onClick={() => navigate(`/operating-manager/operations/customers/${row.customer_id}`)}
+                onClick={() => navigate(`${customersBasePath}/${row.customer_id}`)}
               >
                 <NavIcon name="view" />
               </button>
@@ -443,17 +462,19 @@ export function SawResultsPage({ navigate, showToast }) {
             <input
               className="search-input"
               type="search"
-              placeholder="Search customer, branch, or territory…"
+              placeholder={branchLocked ? 'Search customer or territory…' : 'Search customer, branch, or territory…'}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
           </div>
+          {!branchLocked ? (
           <select className="filter-select" value={branchId} onChange={(e) => setBranchId(e.target.value)}>
             <option value="all">All Branches</option>
             {byBranch.map((branch) => (
               <option key={branch.branchId} value={branch.branchId}>{branch.branchName}</option>
             ))}
           </select>
+          ) : null}
           <select className="filter-select" value={sortKey} onChange={(e) => setSortKey(e.target.value)}>
             <option value="ranking">Sort: SAW Rank</option>
             <option value="score">Sort: Score</option>
@@ -467,6 +488,7 @@ export function SawResultsPage({ navigate, showToast }) {
           </select>
         </div>
 
+        {!branchLocked ? (
         <div className="org-leaflet-branch-chips">
           <button
             type="button"
@@ -492,6 +514,7 @@ export function SawResultsPage({ navigate, showToast }) {
             </button>
           ))}
         </div>
+        ) : null}
 
         <div className="saw-band-legend">
           <button type="button" className={`saw-band high${scoreBand === 'high' ? ' active' : ''}`} onClick={() => setScoreBand(scoreBand === 'high' ? 'all' : 'high')}>
@@ -741,12 +764,12 @@ export function SawResultsPage({ navigate, showToast }) {
                               {
                                 key: 'open',
                                 label: 'Open customer',
-                                onSelect: () => navigate(`/operating-manager/operations/customers/${row.customer_id}`),
+                                onSelect: () => navigate(`${customersBasePath}/${row.customer_id}`),
                               },
                               {
                                 key: 'map',
                                 label: 'View map',
-                                onSelect: () => navigate('/operating-manager/leaflet'),
+                                onSelect: () => navigate(mapPath),
                               },
                             ]}
                           />
