@@ -381,6 +381,7 @@ export function BranchCustomerDetailPage({
   const [staffBusy, setStaffBusy] = useState(false);
   const [reviewNote, setReviewNote] = useState('');
   const [reviewBusy, setReviewBusy] = useState(false);
+  const [detailTab, setDetailTab] = useState('overview');
   const backQuery = typeof window !== 'undefined'
     ? window.location.search
     : '';
@@ -590,9 +591,50 @@ export function BranchCustomerDetailPage({
   const secondary = formatSecondaryContactName(customer);
   const pinOk = hasValidCoords(customer);
   const territoryHold = isTerritoryExceptionHold(customer);
+  const activeInvoices = (customer.recentSales || []).filter((sale) => Number(sale.balance) > 0);
+  const detailTabs = [
+    { key: 'overview', label: 'Overview' },
+    { key: 'invoices', label: `Active invoices (${activeInvoices.length})` },
+    { key: 'credit', label: 'Credit' },
+    { key: 'staffing', label: 'Field staffing' },
+    { key: 'activity', label: 'History' },
+  ];
 
   return (
     <div className="page account-detail-page">
+      <section className="panel content-panel" style={{ marginBottom: 12 }}>
+        <div className="panel-section-header" style={{ marginBottom: 12 }}>
+          <div>
+            <h3>{name}</h3>
+            <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
+              {code}
+              {' · '}
+              {customer.branch_name || branchName || 'Branch'}
+              {territoryHold
+                ? ' — territory exception pending review'
+                : ' — branch supervision (read-only profile; staffing editable)'}
+            </p>
+          </div>
+          <StatusBadge status={standing} />
+        </div>
+        <div className="segmented-control" role="tablist" aria-label="Customer detail sections">
+          {detailTabs.map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              role="tab"
+              aria-selected={detailTab === t.key}
+              className={detailTab === t.key ? 'segment active' : 'segment'}
+              onClick={() => setDetailTab(t.key)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {detailTab === 'overview' ? (
+      <>
       <section className="panel content-panel">
         <div className="panel-section-header">
           <div>
@@ -600,10 +642,9 @@ export function BranchCustomerDetailPage({
             <p className="muted" style={{ marginTop: 4 }}>
               {territoryHold
                 ? 'Territory exception is pending — approve or reject below before sales can start.'
-                : 'Branch supervision view — profile facts are read-only; field staffing can be reassigned below.'}
+                : 'Core identity and contact facts for this account.'}
             </p>
           </div>
-          <StatusBadge status={standing} />
         </div>
         <DetailRowsTable
           rows={[
@@ -701,6 +742,145 @@ export function BranchCustomerDetailPage({
       ) : null}
 
       {!territoryHold ? (
+      <section className="panel content-panel">
+        <div className="panel-section-header">
+          <h3>Money snapshot</h3>
+        </div>
+        <DetailRowsTable
+          rows={[
+            { label: 'Outstanding Balance', value: formatCurrency(outstanding) },
+            { label: 'Credit Limit', value: formatCurrency(creditLimit) },
+            { label: 'Remaining Credit', value: formatCurrency(remaining) },
+            { label: 'Payment Standing', value: <StatusBadge status={standing} /> },
+            { label: 'Days Overdue', value: standing === 'Overdue' ? String(overdueDays) : '—' },
+            { label: 'Open Invoices', value: String(customer.unpaidInvoiceCount ?? activeInvoices.length) },
+          ]}
+        />
+      </section>
+      ) : null}
+
+      <section className="panel content-panel">
+        <div className="panel-section-header">
+          <h3>Location</h3>
+        </div>
+        <DetailRowsTable
+          rows={[
+            { label: 'Address', value: customer.address || '—' },
+            {
+              label: 'Coordinates',
+              value: pinOk
+                ? `${Number(customer.latitude).toFixed(6)}, ${Number(customer.longitude).toFixed(6)}`
+                : 'No map pin',
+            },
+          ]}
+        />
+        {pinOk ? (
+          <div style={{ minHeight: 220, borderRadius: 8, overflow: 'hidden', marginTop: 12 }}>
+            <LeafletMap
+              center={[Number(customer.latitude), Number(customer.longitude)]}
+              zoom={15}
+              height={220}
+              markers={[{
+                id: customer.customer_id,
+                position: [Number(customer.latitude), Number(customer.longitude)],
+                label: name.substring(0, 2).toUpperCase(),
+                color: standing === 'Overdue' ? '#dc2626' : standing === 'Has Balance' ? '#d97706' : '#153450',
+                popup: name,
+              }]}
+            />
+          </div>
+        ) : (
+          <p className="muted">No map pin is set for this customer.</p>
+        )}
+        <div className="flex flex-wrap gap-2" style={{ marginTop: 12 }}>
+          <button
+            className="button secondary"
+            type="button"
+            onClick={() => handleCustomerNavigate(customer, showToast)}
+          >
+            Navigate
+          </button>
+          <button
+            className="button secondary"
+            type="button"
+            disabled={!pinOk}
+            onClick={() => navigate(`${opsBase}/leaflet?customer=${encodeURIComponent(customer.customer_id)}`)}
+          >
+            Open on Field Map
+          </button>
+        </div>
+      </section>
+      </>
+      ) : null}
+
+      {detailTab === 'invoices' ? (
+        <section className="panel content-panel">
+          <div className="panel-section-header">
+            <div>
+              <h3>Active invoices</h3>
+              <p className="muted" style={{ marginTop: 4 }}>
+                Open Confirmed / Pending Review sales with remaining balance — due date and amount still to pay.
+              </p>
+            </div>
+          </div>
+          {activeInvoices.length ? (
+            <div className="corvex-table-wrapper">
+              <table className="corvex-table">
+                <thead>
+                  <tr>
+                    <th>Invoice</th>
+                    <th>Sale date</th>
+                    <th>Due</th>
+                    <th>Pay type</th>
+                    <th>Monthly</th>
+                    <th>Discount</th>
+                    <th>Maturity</th>
+                    <th>Balance due</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {activeInvoices.map((sale) => {
+                    const bal = Number(sale.balance) || 0;
+                    const monthly = Number(sale.monthly_amount);
+                    const amountNow = String(sale.pay_type || '').toLowerCase().includes('install')
+                      && Number.isFinite(monthly) && monthly > 0
+                      ? Math.min(bal, monthly)
+                      : bal;
+                    return (
+                      <tr key={sale.sales_invoices_id}>
+                        <td>{sale.invoice_number || sale.sales_invoices_id}</td>
+                        <td>{sale.invoices_date ? formatDisplayDate(sale.invoices_date) : '—'}</td>
+                        <td>{sale.due_date ? formatDisplayDate(sale.due_date) : '—'}</td>
+                        <td>{sale.pay_type || 'full'}</td>
+                        <td>{Number.isFinite(monthly) && monthly > 0 ? formatCurrency(monthly) : '—'}</td>
+                        <td>{Number(sale.discount_amount) > 0 ? formatCurrency(sale.discount_amount) : '—'}</td>
+                        <td>{sale.original_maturity_date ? formatDisplayDate(sale.original_maturity_date) : '—'}</td>
+                        <td title="Amount still owed on this invoice (installment: next installment capped by balance)">
+                          {formatCurrency(amountNow)}
+                          {amountNow !== bal ? (
+                            <div className="muted" style={{ fontSize: '0.75rem' }}>
+                              of {formatCurrency(bal)} remaining
+                            </div>
+                          ) : null}
+                        </td>
+                        <td><StatusBadge status={sale.status || '—'} /></td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <EmptyState
+              title="No active invoices"
+              description="There are no open Confirmed / Pending Review invoices with a remaining balance."
+            />
+          )}
+        </section>
+      ) : null}
+
+      {detailTab === 'staffing' && !territoryHold ? (
         <section className="panel content-panel">
           <div className="panel-section-header">
             <div>
@@ -920,88 +1100,7 @@ export function BranchCustomerDetailPage({
         </section>
       ) : null}
 
-      {!territoryHold ? (
-      <section className="panel content-panel">
-        <div className="panel-section-header">
-          <h3>Money</h3>
-        </div>
-        <DetailRowsTable
-          rows={[
-            { label: 'Outstanding Balance', value: formatCurrency(outstanding) },
-            { label: 'Credit Limit', value: formatCurrency(creditLimit) },
-            { label: 'Remaining Credit', value: formatCurrency(remaining) },
-            { label: 'Payment Standing', value: <StatusBadge status={standing} /> },
-            { label: 'Days Overdue', value: standing === 'Overdue' ? String(overdueDays) : '—' },
-            { label: 'Open Invoices', value: String(customer.unpaidInvoiceCount ?? '—') },
-            {
-              label: 'Last Payment',
-              value: customer.activity?.last_collection_date
-                ? formatDisplayDate(customer.activity.last_collection_date)
-                : '—',
-            },
-            {
-              label: 'Last Sale',
-              value: customer.activity?.last_sales_visit
-                ? formatDisplayDate(customer.activity.last_sales_visit)
-                : '—',
-            },
-          ]}
-        />
-      </section>
-      ) : null}
-
-      <section className="panel content-panel">
-        <div className="panel-section-header">
-          <h3>Location</h3>
-        </div>
-        <DetailRowsTable
-          rows={[
-            { label: 'Address', value: customer.address || '—' },
-            {
-              label: 'Coordinates',
-              value: pinOk
-                ? `${Number(customer.latitude).toFixed(6)}, ${Number(customer.longitude).toFixed(6)}`
-                : 'No map pin',
-            },
-          ]}
-        />
-        {pinOk ? (
-          <div style={{ minHeight: 220, borderRadius: 8, overflow: 'hidden', marginTop: 12 }}>
-            <LeafletMap
-              center={[Number(customer.latitude), Number(customer.longitude)]}
-              zoom={15}
-              height={220}
-              markers={[{
-                id: customer.customer_id,
-                position: [Number(customer.latitude), Number(customer.longitude)],
-                label: name.substring(0, 2).toUpperCase(),
-                color: standing === 'Overdue' ? '#dc2626' : standing === 'Has Balance' ? '#d97706' : '#153450',
-                popup: name,
-              }]}
-            />
-          </div>
-        ) : (
-          <p className="muted">No map pin is set for this customer.</p>
-        )}
-        <div className="flex flex-wrap gap-2" style={{ marginTop: 12 }}>
-          <button
-            className="button secondary"
-            type="button"
-            onClick={() => handleCustomerNavigate(customer, showToast)}
-          >
-            Navigate
-          </button>
-          <button
-            className="button secondary"
-            type="button"
-            disabled={!pinOk}
-            onClick={() => navigate(`${opsBase}/leaflet?customer=${encodeURIComponent(customer.customer_id)}`)}
-          >
-            Open on Field Map
-          </button>
-        </div>
-      </section>
-
+      {detailTab === 'activity' ? (
       <section className="panel content-panel">
         <div className="panel-section-header">
           <h3>Recent Activity</h3>
@@ -1068,7 +1167,9 @@ export function BranchCustomerDetailPage({
           <p className="muted">No recent payments on record.</p>
         )}
       </section>
+      ) : null}
 
+      {detailTab === 'credit' ? (
       <section className="panel content-panel">
         <div className="panel-section-header">
           <h3>Credit</h3>
@@ -1095,6 +1196,7 @@ export function BranchCustomerDetailPage({
           <EmptyState title="No credit information" description="This customer has no credit record on file." />
         )}
       </section>
+      ) : null}
 
       <section className="panel content-panel">
         <div className="panel-section-header">

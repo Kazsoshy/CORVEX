@@ -142,17 +142,39 @@ export function optimizePriorityAwareRoute({
   });
 
   if (validStops.length <= 1) {
+    const fallback = validStops.length === 1
+      ? buildHaversineMatrix(depot, validStops)
+      : null;
+    const distM = Array.isArray(distanceMatrixKm) && distanceMatrixKm.length === 2
+      ? distanceMatrixKm
+      : fallback;
+    const durM = Array.isArray(durationMatrixMin) && durationMatrixMin.length === 2
+      ? durationMatrixMin
+      : (fallback
+        ? fallback.map((row) => row.map((km) => (
+          Number.isFinite(km) ? Math.round((km / 25) * 60 * 10) / 10 : null
+        )))
+        : null);
     const combined = [...validStops, ...sortStopsBySaw(withoutCoords)];
     return combined.map((stop, idx) => {
       const cleaned = { ...stop };
       delete cleaned._lat;
       delete cleaned._lon;
+      const isFirstValid = idx === 0 && validStops.length === 1;
+      const legDistKm = isFirstValid && Array.isArray(distM) && Number.isFinite(distM[0]?.[1])
+        ? Math.round(distM[0][1] * 10) / 10
+        : null;
+      const legDurMin = isFirstValid && Array.isArray(durM) && Number.isFinite(durM[0]?.[1])
+        ? Math.round(durM[0][1] * 10) / 10
+        : null;
       return {
         ...cleaned,
         sawRank: stop.rank ?? stop.sawRank ?? null,
         sawScore: stop.score ?? stop.saw_score ?? stop.sawScore ?? null,
         routeIndex: idx + 1,
         route_sequence: idx + 1,
+        legDistanceKm: legDistKm,
+        legDurationMin: legDurMin,
       };
     });
   }

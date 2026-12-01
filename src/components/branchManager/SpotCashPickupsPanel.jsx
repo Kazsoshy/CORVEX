@@ -149,11 +149,6 @@ export function SpotCashPickupsPanel({ showToast, navigate, opsBase, dispatchDat
       summary={<span style={{ fontSize: '0.9rem' }}><strong>{countText}</strong></span>}
       open={cardIsOpen}
       onToggle={() => setCardOpen(!cardIsOpen)}
-      actions={(
-        <button className="button secondary" type="button" disabled={loading} onClick={load}>
-          Refresh
-        </button>
-      )}
     >
       {!rows.length ? (
         <EmptyState

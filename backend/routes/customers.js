@@ -1231,6 +1231,11 @@ router.get('/:id', async (req, res) => {
                   si.invoices_date::text AS invoices_date,
                   si.due_date::text AS due_date,
                   si.pay_type,
+                  si.monthly_amount,
+                  si.discount_rate,
+                  si.discount_amount,
+                  si.final_obligation,
+                  si.original_maturity_date::text AS original_maturity_date,
                   GREATEST(0, si.total_amount - COALESCE(ip.paid, 0))::float AS balance
            FROM sales_invoices si
            LEFT JOIN (

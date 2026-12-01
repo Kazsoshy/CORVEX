@@ -37,11 +37,28 @@ export function manilaDateString(date = new Date()) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(date);
 }
 
+/** Normalize PG date / Date / ISO string to YYYY-MM-DD (Manila calendar day). */
+export function toDateOnlyString(value) {
+  if (value == null || value === '') return null;
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(value);
+  }
+  const raw = String(value).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw.slice(0, 10);
+  const parsed = new Date(raw);
+  if (!Number.isNaN(parsed.getTime())) {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(parsed);
+  }
+  return null;
+}
+
 export function daysOverdueFromDueDate(asOfDateStr, dueDate) {
-  if (!dueDate) return 0;
-  const asOf = new Date(`${asOfDateStr}T12:00:00`);
-  const due = new Date(dueDate);
-  const diff = Math.floor((asOf - due) / 86400000);
+  const asOf = toDateOnlyString(asOfDateStr);
+  const due = toDateOnlyString(dueDate);
+  if (!asOf || !due) return 0;
+  const asOfMs = new Date(`${asOf}T12:00:00`).getTime();
+  const dueMs = new Date(`${due}T12:00:00`).getTime();
+  const diff = Math.floor((asOfMs - dueMs) / 86400000);
   return Math.max(0, diff);
 }
 
@@ -122,7 +139,8 @@ export function runSawPipeline(eligibleRows, { asOfDate } = {}) {
     ),
   }));
 
-  const kept = withFeatures.filter((r) => r.distance_km > 0);
+  // Final gate: SAW only ranks accounts that are already past due.
+  const kept = withFeatures.filter((r) => r.distance_km > 0 && Number(r.days_overdue) > 0);
   const scored = computeSawScores(kept);
   const meta = new Map(kept.map((k) => [Number(k.customer_id), k]));
 
@@ -133,7 +151,23 @@ export function runSawPipeline(eligibleRows, { asOfDate } = {}) {
   }));
 }
 
-function isSawEligibleRow(row, { requireCollectorId } = {}) {
+/**
+ * SAW operates only after the invoice deadline has started (strictly overdue).
+ * due_date < work date  ⇒  days_overdue > 0. Due-today and future dues are excluded.
+ */
+export function dueDateStrictlyBefore(dueDate, asOfDate) {
+  const due = toDateOnlyString(dueDate);
+  const asOf = toDateOnlyString(asOfDate);
+  if (!due || !asOf) return false;
+  return due < asOf;
+}
+
+/** @deprecated Use dueDateStrictlyBefore — kept as alias for older imports. */
+export function dueDateOnOrBefore(dueDate, asOfDate) {
+  return dueDateStrictlyBefore(dueDate, asOfDate);
+}
+
+function isSawEligibleRow(row, { requireCollectorId, asOfDate } = {}) {
   if (String(row.status) !== 'Active') return false;
   if (Number(row.outstanding_balance) <= 0) return false;
   if (requireCollectorId != null && Number(row.collector_id) !== Number(requireCollectorId)) {
@@ -142,17 +176,32 @@ function isSawEligibleRow(row, { requireCollectorId } = {}) {
   const inv = String(row.invoice_status || row.invoices_status || '');
   if (!['Unpaid', 'Partial'].includes(inv)) return false;
   if (!row.due_date) return false;
+  if (asOfDate && !dueDateStrictlyBefore(row.due_date, asOfDate)) return false;
+  // Belt-and-suspenders: never rank due-today / not-yet-due even if days were precomputed.
+  if (Number.isFinite(Number(row.days_overdue)) && Number(row.days_overdue) <= 0) return false;
   if (row.cust_lat == null || row.cust_lon == null) return false;
   if (row.branch_lat == null || row.branch_lon == null) return false;
   return true;
 }
 
 /** Filter raw rows like the notebook (before feature engineering). */
-export function filterEligibleRows(rows, collectorId) {
-  return rows.filter((row) => isSawEligibleRow(row, { requireCollectorId: collectorId }));
+export function filterEligibleRows(rows, collectorId, { asOfDate } = {}) {
+  return rows.filter((row) => isSawEligibleRow(row, { requireCollectorId: collectorId, asOfDate }));
 }
 
 /** Org-wide SAW eligibility (no collector portfolio constraint). */
-export function filterOrgEligibleRows(rows) {
-  return rows.filter((row) => isSawEligibleRow(row));
+export function filterOrgEligibleRows(rows, { asOfDate } = {}) {
+  return rows.filter((row) => isSawEligibleRow(row, { asOfDate }));
+}
+
+/** Suggested amount to collect on this visit from open-invoice sale terms. */
+export function amountDueNowFromInvoice(row = {}) {
+  const outstanding = Math.max(0, Number(row.outstanding_balance) || 0);
+  if (outstanding <= 0) return 0;
+  const payType = String(row.pay_type || 'full').trim().toLowerCase();
+  if (payType === 'installment' || payType === 'monthly') {
+    const monthly = Number(row.monthly_amount);
+    if (Number.isFinite(monthly) && monthly > 0) return Math.min(outstanding, monthly);
+  }
+  return outstanding;
 }

@@ -6,6 +6,7 @@ import {
   assignCollectionVisits,
   assignSpotCashPickupVisit,
   getCollectionAssignmentsForDate,
+  loadDispatchRosterSawHints,
   mapSawPriorityRow,
   buildVisitReasons,
   suggestCollectorsForSpotCashPickups,
@@ -444,10 +445,23 @@ router.get('/staff', requireAuth, async (req, res) => {
       })
     );
 
+    const sawHints = await loadDispatchRosterSawHints(pool, {
+      collectorIds: collectors.map((c) => c.id),
+      workDate: dispatchDate,
+    });
+    const collectorsWithHints = collectors.map((c) => {
+      const hint = sawHints.get(Number(c.id)) || { eligibleCount: 0, hasPtpOrFollowUp: false };
+      return {
+        ...c,
+        eligibleCandidateCount: hint.eligibleCount,
+        hasPtpOrFollowUp: hint.hasPtpOrFollowUp,
+      };
+    });
+
     return res.status(200).json({
       success: true,
       data: {
-        collectors,
+        collectors: collectorsWithHints,
         salesAgents,
         dispatchDate,
         branchScoped: isBranchScoped,
@@ -1429,6 +1443,7 @@ router.post('/staff/collectors/:id/route-preview', requireAuth, async (req, res)
         scheduledDate: preview.scheduledDate,
         published: false,
         roadProvider: preview.stats?.roadProvider || null,
+        routeEstimate: preview.stats?.routeEstimate || null,
       },
     });
   } catch (err) {
@@ -1849,7 +1864,15 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
       const farAny = await pool.query(
         `SELECT far.customer_id,
                 BOOL_OR(far.activity_type = 'Promise to Pay') AS has_promise_to_pay,
-                BOOL_OR(far.activity_type = 'Follow-up') AS has_follow_up
+                BOOL_OR(far.activity_type = 'Follow-up') AS has_follow_up,
+                (
+                  ARRAY_AGG(far.remarks ORDER BY far.created_at DESC)
+                  FILTER (WHERE far.activity_type = 'Promise to Pay' AND NULLIF(TRIM(far.remarks), '') IS NOT NULL)
+                )[1] AS ptp_remark,
+                (
+                  ARRAY_AGG(far.remarks ORDER BY far.created_at DESC)
+                  FILTER (WHERE far.activity_type = 'Follow-up' AND NULLIF(TRIM(far.remarks), '') IS NOT NULL)
+                )[1] AS followup_remark
          FROM field_activity_reports far
          WHERE far.customer_id = ANY($1::int[])
            AND far.activity_type IN ('Promise to Pay', 'Follow-up')
@@ -1861,6 +1884,8 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
         farAny.rows.map((row) => [Number(row.customer_id), {
           has_promise_to_pay: Boolean(row.has_promise_to_pay),
           has_follow_up: Boolean(row.has_follow_up),
+          ptp_remark: row.ptp_remark || null,
+          followup_remark: row.followup_remark || null,
         }])
       );
     }
@@ -1885,6 +1910,10 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
         address: row.address,
         territoryName: row.territory_name || null,
         outstandingBalance: Number(row.outstanding_balance) || 0,
+        dueDate: row.due_date || null,
+        daysOverdue,
+        ptp_remark: flags.ptp_remark || null,
+        followup_remark: flags.followup_remark || null,
         status: row.status || 'Pending',
         visitOutcome: row.visit_outcome || null,
         visitReasons,

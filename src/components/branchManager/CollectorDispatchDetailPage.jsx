@@ -73,6 +73,84 @@ function roadProviderNote(provider) {
   return null;
 }
 
+function formatMinutes(min) {
+  const n = Number(min);
+  if (!Number.isFinite(n)) return '—';
+  if (n < 60) return `${Math.round(n)} min`;
+  const h = Math.floor(n / 60);
+  const m = Math.round(n % 60);
+  return m ? `${h}h ${m}m` : `${h}h`;
+}
+
+function haversineKmClient(lat1, lon1, lat2, lon2) {
+  const toRad = (d) => (Number(d) * Math.PI) / 180;
+  const p1 = toRad(lat1);
+  const p2 = toRad(lat2);
+  const dlat = p2 - p1;
+  const dlon = toRad(lon2) - toRad(lon1);
+  const a = Math.sin(dlat / 2) ** 2
+    + Math.cos(p1) * Math.cos(p2) * Math.sin(dlon / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.sqrt(a));
+}
+
+/** Client fallback when API meta.routeEstimate is missing (stale server / no matrix). */
+function buildClientRouteEstimate(orderedRows, depotLat, depotLon) {
+  const stops = (orderedRows || [])
+    .map((row) => validLatLng(
+      row.latitude ?? row.cust_lat ?? row.lat,
+      row.longitude ?? row.cust_lon ?? row.lon
+    ))
+    .filter(Boolean);
+  if (!stops.length || !Number.isFinite(Number(depotLat)) || !Number.isFinite(Number(depotLon))) {
+    return null;
+  }
+  let distanceKm = 0;
+  let prev = [Number(depotLat), Number(depotLon)];
+  for (const stop of stops) {
+    distanceKm += haversineKmClient(prev[0], prev[1], stop[0], stop[1]);
+    prev = stop;
+  }
+  const distance = Math.round(distanceKm * 10) / 10;
+  const durationMin = Math.round((distance / 25) * 60 * 10) / 10;
+  const fuelLiters = Math.round(distance * 0.1 * 10) / 10;
+  return {
+    roadProvider: 'haversine-fallback',
+    distanceKm: distance,
+    durationMin,
+    distanceSavedKm: null,
+    timeSavedMin: null,
+    fuelLiters,
+    fuelCostPhp: Math.round(fuelLiters * 70),
+    fuelLitersPerKm: 0.1,
+    fuelPhpPerLiter: 70,
+  };
+}
+
+/** Hover copy for route estimate metrics — source + how to validate. */
+function routeEstimateTip(key, estimate) {
+  const provider = estimate?.roadProvider || 'unknown';
+  const providerLabel = provider === 'osrm'
+    ? 'OSRM road network (driving table)'
+    : provider === 'haversine-fallback'
+      ? 'straight-line (Haversine) fallback when OSRM is unavailable'
+      : 'priority order only (no road matrix yet)';
+  if (key === 'distance') {
+    return `Source: sum of optimized stop-to-stop leg distances from ${providerLabel} after you click Optimize. Validate: compare with Field Map path length or a maps app for the same stop order; expect small differences vs live traffic.`;
+  }
+  if (key === 'duration') {
+    return `Source: sum of optimized leg drive times from ${providerLabel}. Validate: drive the published order or check OSRM/maps ETA for the same sequence; not a promise of on-street arrival time.`;
+  }
+  if (key === 'saved') {
+    return `Source: SAW priority order path totals minus optimized path totals on the same distance/time matrix. Validate: re-run Optimize; saved values should be ≥ 0 when optimization improves the naive SAW sequence.`;
+  }
+  if (key === 'fuel') {
+    const lpk = estimate?.fuelLitersPerKm ?? 0.1;
+    const php = estimate?.fuelPhpPerLiter ?? 70;
+    return `Source: estimate only — route km × ${lpk} L/km × ₱${php}/L (planning constants, not pump receipts). Validate: compare to actual fuel used on the day; adjust constants in ops policy if your fleet differs.`;
+  }
+  return '';
+}
+
 function buildMarkersFromRows(rows, {
   idKey = 'customer_id',
   labelKey = 'route_sequence',
@@ -209,6 +287,57 @@ function visitReasonChips(row) {
   return reasons.filter(Boolean);
 }
 
+/** Short hover copy explaining why a Visit reason chip was flagged. */
+function visitReasonTooltip(reason, row = {}) {
+  const label = String(reason || '').trim();
+  const dueRaw = row.due_date ?? row.dueDate ?? null;
+  const due = dueRaw ? formatDisplayDate(String(dueRaw).slice(0, 10)) : null;
+  const days = Number(row.days_overdue ?? row.daysOverdue);
+  const bal = Number(row.outstanding_balance ?? row.outstandingBalance);
+  const balText = Number.isFinite(bal) && bal > 0
+    ? ` Outstanding ${formatCurrency(bal)}.`
+    : '';
+  if (label === 'Overdue') {
+    const dayPart = Number.isFinite(days) && days > 0
+      ? `${days} day${days === 1 ? '' : 's'} past due`
+      : 'Past due';
+    return `${dayPart}${due ? ` (due ${due})` : ''}.${balText}`.trim();
+  }
+  if (label === 'Due') {
+    return `${due ? `Open invoice due on ${due}.` : 'Open invoice with a due date and unpaid balance.'}${balText}`.trim();
+  }
+  if (label === 'Promise to Pay') {
+    const remark = String(row.ptp_remark || row.far_ptp_remark || '').trim();
+    return remark
+      ? `FAR Promise to Pay: ${remark.slice(0, 140)}`
+      : 'Flagged from a Field Activity Report — customer promised to pay; follow up on that commitment.';
+  }
+  if (label === 'Follow-up') {
+    const remark = String(row.followup_remark || row.far_followup_remark || '').trim();
+    return remark
+      ? `FAR Follow-up: ${remark.slice(0, 140)}`
+      : 'Flagged from a Field Activity Report — collector marked Follow-up; another visit is needed.';
+  }
+  if (label === 'Spot Cash') {
+    return 'Spot Cash sale awaiting cash pickup on this visit.';
+  }
+  return label || 'Visit reason';
+}
+
+function VisitReasonChips({ row, empty = '—' }) {
+  const tags = visitReasonChips(row);
+  if (!tags.length) return empty;
+  return (
+    <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 4 }}>
+      {tags.map((tag) => (
+        <span key={tag} style={CHIP_STYLE} title={visitReasonTooltip(tag, row)}>
+          {tag}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 export function CollectorDispatchDetailPage({
   collectorId,
   navigate,
@@ -288,10 +417,32 @@ export function CollectorDispatchDetailPage({
   );
   const routeStatus = normalizeRouteStatus(profile?.todayRouteStatus || 'No Route');
 
+  function isPastDueForWorkDate(row) {
+    const days = Number(row.days_overdue ?? row.daysOverdue);
+    if (Number.isFinite(days)) return days > 0;
+    const due = String(row.due_date || '').slice(0, 10);
+    const asOf = String(scheduledDate || '').slice(0, 10);
+    return Boolean(due && asOf && due < asOf);
+  }
+
   const eligibleRows = useMemo(
-    () => sawRows.filter((row) => !row.assignment_block && !assignedIds.has(String(row.customer_id))),
-    [sawRows, assignedIds]
+    () => sawRows.filter((row) => (
+      !row.assignment_block
+      && !assignedIds.has(String(row.customer_id))
+      && isPastDueForWorkDate(row)
+    )),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sawRows, assignedIds, scheduledDate]
   );
+
+  // Drop any previously selected stops that are no longer past-due eligible.
+  useEffect(() => {
+    const allowed = new Set(eligibleRows.map((row) => String(row.customer_id)));
+    setSelectedOrder((prev) => {
+      const next = prev.filter((id) => allowed.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [eligibleRows]);
   const assignedRows = useMemo(
     () => sawRows.filter((row) => (
       row.assignment_block === 'already_scheduled'
@@ -316,9 +467,14 @@ export function CollectorDispatchDetailPage({
     [selectedOrder, rowById]
   );
   const selectedTotal = useMemo(
-    () => selectedRows.reduce((sum, row) => sum + (Number(row.outstanding_balance) || 0), 0),
+    () => selectedRows.reduce((sum, row) => {
+      const dueNow = Number(row.amount_due_now);
+      if (Number.isFinite(dueNow) && dueNow > 0) return sum + dueNow;
+      return sum + (Number(row.outstanding_balance) || 0);
+    }, 0),
     [selectedRows]
   );
+  const routeEstimate = previewMeta?.routeEstimate || previewMeta?.stats?.routeEstimate || null;
 
   const query = search.trim().toLowerCase();
   function matchesSearch(row) {
@@ -497,8 +653,34 @@ export function CollectorDispatchDetailPage({
         ]);
         setSort({ key: 'order', dir: 'asc' });
       }
-      setPreviewMeta(res.meta || {});
+      const meta = res.meta || {};
+      let estimate = meta.routeEstimate || meta.stats?.routeEstimate || null;
+      if (!estimate?.distanceKm && !estimate?.durationMin) {
+        const ordered = (res.data || []).length
+          ? res.data
+          : customerIds.map((id) => rowById.get(String(id))).filter(Boolean);
+        const depotLat = ordered[0]?.branch_lat
+          ?? ordered[0]?.branchLat
+          ?? detail?.profile?.branchLatitude
+          ?? 7.0731;
+        const depotLon = ordered[0]?.branch_lon
+          ?? ordered[0]?.branchLon
+          ?? detail?.profile?.branchLongitude
+          ?? 125.6128;
+        estimate = buildClientRouteEstimate(ordered, depotLat, depotLon) || estimate;
+      }
+      setPreviewMeta({
+        ...meta,
+        routeEstimate: estimate,
+        roadProvider: estimate?.roadProvider
+          || meta.roadProvider
+          || meta.stats?.roadProvider
+          || null,
+      });
       showToast?.('Route preview ready for review.', 'success');
+      setTimeout(() => {
+        document.getElementById('collector-route-estimate')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 80);
     } else {
       showToast?.(res.message || 'Could not preview route.', 'error');
     }
@@ -606,7 +788,9 @@ export function CollectorDispatchDetailPage({
               <th>Contact</th>
               <th>Address</th>
               {sortHeader('outstanding_balance', 'Outstanding')}
-              <th>Last payment</th>
+              <th title="Installment monthly amount when applicable; otherwise remaining outstanding from the open sale">
+                Amount due
+              </th>
               <th>Visit reason</th>
             </tr>
           </thead>
@@ -616,8 +800,15 @@ export function CollectorDispatchDetailPage({
               const isSelected = selectedSet.has(id);
               const stopNo = selectedOrder.indexOf(id) + 1;
               const hasPin = Boolean(validLatLng(row.latitude ?? row.lat, row.longitude ?? row.lng));
-              const lastPayment = row.last_payment_date ?? row.lastPaymentDate ?? row.last_payment_at;
-              const tags = visitReasonChips(row);
+              const amountDue = Number(row.amount_due_now);
+              const amountDueLabel = Number.isFinite(amountDue) && amountDue > 0
+                ? amountDue
+                : Number(row.outstanding_balance) || 0;
+              const payHint = String(row.pay_type || '').toLowerCase().includes('install')
+                ? `Monthly ${formatCurrency(row.monthly_amount || amountDueLabel)}${row.original_maturity_date ? ` · maturity ${formatDisplayDate(row.original_maturity_date)}` : ''}`
+                : (row.discount_amount > 0
+                  ? `Sale terms · discount ${formatCurrency(row.discount_amount)}`
+                  : 'Full remaining balance on open invoice');
               const bookTag = row.book_status === 'coverage'
                 ? (row.account_manager_name ? `Cover: ${row.account_manager_name}` : 'Temporary cover')
                 : null;
@@ -687,12 +878,19 @@ export function CollectorDispatchDetailPage({
                     </span>
                   </td>
                   <td>{formatCurrency(row.outstanding_balance || 0)}</td>
-                  <td>{lastPayment ? formatDisplayDate(lastPayment) : '—'}</td>
+                  <td title={payHint}>{formatCurrency(amountDueLabel)}</td>
                   <td>
                     <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 4 }}>
-                      {tags.map((tag) => <span key={tag} style={CHIP_STYLE}>{tag}</span>)}
-                      {bookTag ? <span style={CHIP_STYLE}>{bookTag}</span> : null}
-                      {!tags.length && !bookTag ? '—' : null}
+                      <VisitReasonChips row={row} empty={null} />
+                      {bookTag ? (
+                        <span
+                          style={CHIP_STYLE}
+                          title="Customer is on another Primary’s book; temporary cover applies for this work date."
+                        >
+                          {bookTag}
+                        </span>
+                      ) : null}
+                      {!visitReasonChips(row).length && !bookTag ? '—' : null}
                     </span>
                   </td>
                 </tr>
@@ -739,7 +937,7 @@ export function CollectorDispatchDetailPage({
       eligibleEmpty = (
         <EmptyState
           title="No customers meet the dispatch rules for this date"
-          description="Eligibility requires an open balance, valid coordinates, and permanent portfolio ownership. Adjust customer records or try another work date."
+          description="Eligibility requires an overdue open invoice (due date before this work date), valid coordinates, and permanent portfolio ownership. Adjust customer records or try another work date."
           actionLabel="Open Customer Management"
           onAction={() => navigate(`${opsBase}/customers`)}
         />
@@ -761,33 +959,43 @@ export function CollectorDispatchDetailPage({
           </button>
         </div>
         <div className="flex flex-col md:flex-row justify-between gap-4 items-start">
-          <div>
-            <h3 style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <h3 style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, margin: 0 }}>
               {profile.name}
               <StatusBadge status={profile.status || 'Active'} />
               {isUnavailable ? <StatusBadge status="Unavailable" /> : null}
             </h3>
-            <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
-              {profile.employeeCode || '—'}
-              {' · '}
-              {profile.branchName || '—'}
-              {profile.phone ? (
-                <>
-                  {' · '}
-                  <PhoneLink value={profile.phone} />
-                </>
-              ) : null}
-              {emailHref ? (
-                <>
-                  {' · '}
-                  <a href={emailHref} className="link">{profile.email}</a>
-                </>
-              ) : null}
-            </p>
-            <p className="muted" style={{ marginTop: 6, marginBottom: 0 }}>
-              Route status: <StatusBadge status={routeStatus} />
-              {' · '}
-              Portfolio: <strong>{profile.accountBookSize ?? 0}</strong>
+            <div
+              style={{
+                marginTop: 10,
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
+                gap: '8px 16px',
+                maxWidth: 560,
+              }}
+            >
+              <div>
+                <div className="muted" style={{ fontSize: '0.75rem' }}>Employee ID</div>
+                <div style={{ fontFamily: 'monospace' }}>{profile.employeeCode || '—'}</div>
+              </div>
+              <div>
+                <div className="muted" style={{ fontSize: '0.75rem' }}>Branch</div>
+                <div>{profile.branchName || '—'}</div>
+              </div>
+              <div>
+                <div className="muted" style={{ fontSize: '0.75rem' }}>Phone</div>
+                <div>{profile.phone ? <PhoneLink value={profile.phone} /> : '—'}</div>
+              </div>
+              <div>
+                <div className="muted" style={{ fontSize: '0.75rem' }}>Email</div>
+                <div>
+                  {emailHref ? <a href={emailHref} className="link">{profile.email}</a> : '—'}
+                </div>
+              </div>
+            </div>
+            <p className="muted" style={{ marginTop: 10, marginBottom: 0, display: 'flex', flexWrap: 'wrap', gap: '6px 12px', alignItems: 'center' }}>
+              <span>Route status: <StatusBadge status={routeStatus} /></span>
+              <span>Portfolio: <strong>{profile.accountBookSize ?? 0}</strong></span>
             </p>
             <p style={{ marginTop: 8, marginBottom: 0, display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
               <span className="muted">Zones:</span>
@@ -818,7 +1026,7 @@ export function CollectorDispatchDetailPage({
               </p>
             ) : null}
           </div>
-          <div className="flex flex-wrap gap-2 items-end">
+          <div className="flex flex-wrap gap-2 items-end" style={{ flexShrink: 0 }}>
             <label className="flex flex-col gap-1 text-sm">
               Work date
               <input
@@ -897,9 +1105,12 @@ export function CollectorDispatchDetailPage({
             <h3 style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               Recommended Customers
               <InfoTip label="How customers are recommended">
-                Customers are ranked by how overdue they are, how much they owe, and how close they are.
-                The list covers this collector&apos;s own customers plus any customers temporarily covered for this date.
+                SAW only includes customers whose invoice deadline has already passed (due date before this work date; days overdue &gt; 0).
+                Due-today and not-yet-due invoices are excluded.
+                Ranked by outstanding balance, days overdue, and distance from the branch.
+                The list covers this collector&apos;s own book plus temporary cover for this date.
                 Publishing sets only this date&apos;s route — it does not change who owns a customer.
+                Already assigned = on a collection visit today. Blocked = already assigned to another collector for this date.
               </InfoTip>
             </h3>
             <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
@@ -957,7 +1168,7 @@ export function CollectorDispatchDetailPage({
               onClick={() => setTab('blocked')}
               title="See why these customers cannot be dispatched"
             >
-              ⚠ {blockedRows.length} blocked · View reasons
+              ⚠ {blockedRows.length} assigned to another collector · View
             </button>
           ) : null}
           <input
@@ -982,52 +1193,109 @@ export function CollectorDispatchDetailPage({
           </p>
         ) : null}
 
-        <div className="grid grid-cols-1 lg:grid-cols-5 gap-4 items-start">
-          <div className="lg:col-span-3 min-w-0">
-            {tab === 'eligible' ? (eligibleTable || eligibleEmpty) : null}
-            {tab === 'assigned' ? (
-              <ExcludedTable
-                rows={visibleAssigned}
-                assignedIds={assignedIds}
-                emptyTitle="No customers are already assigned"
-                emptyDescription="Customers already on a route for this date appear here."
-              />
-            ) : null}
-            {tab === 'blocked' ? (
-              <ExcludedTable
-                rows={visibleBlocked}
-                assignedIds={assignedIds}
-                emptyTitle="No blocked customers"
-                emptyDescription="Every customer in this book can be dispatched for this date."
-              />
-            ) : null}
-          </div>
+        <div className="min-w-0">
+          {tab === 'eligible' ? (eligibleTable || eligibleEmpty) : null}
+          {tab === 'assigned' ? (
+            <ExcludedTable
+              rows={visibleAssigned}
+              assignedIds={assignedIds}
+              emptyTitle="No customers are already assigned"
+              emptyDescription="Customers already on a route for this date appear here."
+            />
+          ) : null}
+          {tab === 'blocked' ? (
+            <ExcludedTable
+              rows={visibleBlocked}
+              assignedIds={assignedIds}
+              emptyTitle="No blocked customers"
+              emptyDescription="Blocked means another collector already has a same-day Collection visit for that customer. Pick Already assigned to see stops on this collector's route."
+            />
+          ) : null}
+        </div>
 
-          <div className="lg:col-span-2 min-w-0 lg:sticky lg:top-4">
-            {mapMarkers.length ? (
-              <>
-                <LeafletMap
-                  center={mapCenter}
-                  zoom={13}
-                  height={440}
-                  fitBounds={mapBounds}
-                  polylines={hasPublished ? (detail?.polylines || []) : []}
-                  markers={mapMarkers}
-                />
-                <p className="muted" style={{ marginTop: 8, marginBottom: 0, fontSize: '0.85rem' }}>
-                  Grey pins are eligible customers; numbered blue pins are selected stops in visiting order.
-                  {selectedMissingCoords > 0
-                    ? ` ${selectedMissingCoords} selected stop(s) have no valid coordinates and are not shown.`
-                    : ''}
+        <div className="min-w-0" style={{ marginTop: 16 }}>
+          {routeEstimate ? (
+            <div
+              id="collector-route-estimate"
+              className="panel"
+              style={{
+                marginBottom: 12,
+                padding: 12,
+                border: '1px solid var(--border-color, #e2e8f0)',
+                background: 'var(--surface-muted, #f8fafc)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
+                <strong>Route estimate</strong>
+                <InfoTip label="About route estimates">
+                  Values appear after Optimize. Distance and time come from the same matrix used to reorder stops
+                  (OSRM when available, otherwise straight-line). Fuel is a planning estimate only — not a pump reading.
+                  Hover each metric for source and how to validate it.
+                </InfoTip>
+              </div>
+              <div className="flex flex-wrap gap-4" style={{ fontSize: '0.9rem' }}>
+                <div title={routeEstimateTip('distance', routeEstimate)}>
+                  <div className="muted">Distance</div>
+                  <strong>
+                    {routeEstimate.distanceKm != null ? `${routeEstimate.distanceKm} km` : '—'}
+                  </strong>
+                </div>
+                <div title={routeEstimateTip('duration', routeEstimate)}>
+                  <div className="muted">Drive time</div>
+                  <strong>{formatMinutes(routeEstimate.durationMin)}</strong>
+                </div>
+                <div title={routeEstimateTip('saved', routeEstimate)}>
+                  <div className="muted">Saved vs SAW order</div>
+                  <strong>
+                    {routeEstimate.distanceSavedKm != null || routeEstimate.timeSavedMin != null
+                      ? `${routeEstimate.distanceSavedKm != null ? `${routeEstimate.distanceSavedKm} km` : '—'} · ${formatMinutes(routeEstimate.timeSavedMin)}`
+                      : '—'}
+                  </strong>
+                </div>
+                <div title={routeEstimateTip('fuel', routeEstimate)}>
+                  <div className="muted">Fuel (est.)</div>
+                  <strong>
+                    {routeEstimate.fuelLiters != null
+                      ? `${routeEstimate.fuelLiters} L · ${formatCurrency(routeEstimate.fuelCostPhp || 0)}`
+                      : '—'}
+                  </strong>
+                </div>
+              </div>
+              {roadProviderNote(routeEstimate.roadProvider) ? (
+                <p className="muted" style={{ marginTop: 8, marginBottom: 0, fontSize: '0.8rem' }}>
+                  {roadProviderNote(routeEstimate.roadProvider)}
                 </p>
-              </>
-            ) : (
-              <EmptyState
-                title="No map locations yet"
-                description="Customers need valid coordinates to appear on the map. The map never shows a default pin."
+              ) : null}
+            </div>
+          ) : selectedCount > 0 ? (
+            <p className="muted" style={{ marginBottom: 12, marginTop: 0, fontSize: '0.85rem' }}>
+              Click Optimize to estimate distance, drive time, savings vs SAW order, and fuel for the selected stops.
+            </p>
+          ) : null}
+
+          {mapMarkers.length ? (
+            <>
+              <LeafletMap
+                center={mapCenter}
+                zoom={13}
+                height={360}
+                fitBounds={mapBounds}
+                polylines={hasPublished ? (detail?.polylines || []) : []}
+                markers={mapMarkers}
               />
-            )}
-          </div>
+              <p className="muted" style={{ marginTop: 8, marginBottom: 0, fontSize: '0.85rem' }}>
+                Grey pins are eligible customers; numbered blue pins are selected stops in visiting order.
+                {selectedMissingCoords > 0
+                  ? ` ${selectedMissingCoords} selected stop(s) have no valid coordinates and are not shown.`
+                  : ''}
+              </p>
+            </>
+          ) : (
+            <EmptyState
+              title="No map locations yet"
+              description="Customers need valid coordinates to appear on the map. The map never shows a default pin."
+            />
+          )}
         </div>
       </section>
 
@@ -1058,7 +1326,14 @@ export function CollectorDispatchDetailPage({
               </thead>
               <tbody>
                 {paginationRoute.paginatedData.map((r) => {
-                  const reasons = visitReasonChips(r);
+                  const reasonRow = {
+                    visit_reasons: r.visit_reasons || r.visitReasons,
+                    due_date: r.due_date || r.dueDate,
+                    days_overdue: r.days_overdue ?? r.daysOverdue,
+                    outstanding_balance: r.outstandingBalance ?? r.outstanding_balance,
+                    ptp_remark: r.ptp_remark,
+                    followup_remark: r.followup_remark,
+                  };
                   return (
                   <tr key={`${r.visitId || r.customerId}-${r.stopNumber}`}>
                     <td><strong>#{r.stopNumber}</strong></td>
@@ -1072,13 +1347,7 @@ export function CollectorDispatchDetailPage({
                     </td>
                     <td>{r.address || '—'}</td>
                     <td>{r.outstandingBalance != null ? formatCurrency(r.outstandingBalance) : '—'}</td>
-                    <td>
-                      {reasons.length ? (
-                        <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 4 }}>
-                          {reasons.map((tag) => <span key={tag} style={CHIP_STYLE}>{tag}</span>)}
-                        </span>
-                      ) : '—'}
-                    </td>
+                    <td><VisitReasonChips row={reasonRow} /></td>
                     <td><StatusBadge status={r.status} /></td>
                     <td>{r.visitOutcome || r.visit_outcome || '—'}</td>
                     <td>{formatDisplayDate(r.scheduledDate || scheduledDate)}</td>

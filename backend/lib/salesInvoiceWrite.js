@@ -314,9 +314,6 @@ export async function applySalesInvoice(client, user, body) {
       invoiceNotes = invoiceNotes ? `${invoiceNotes}\n${pickupNote}` : pickupNote;
     }
   } else {
-    if (downPayment > 0) {
-      throw new ApplyError('Down payments are not supported by the current installment policy.');
-    }
     if (pricing.termMonths !== termMonths) {
       throw new ApplyError(`Installment term is determined by the purchase amount: ${pricing.termMonths} months.`);
     }

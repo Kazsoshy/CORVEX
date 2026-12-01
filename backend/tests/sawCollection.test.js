@@ -4,8 +4,10 @@ import {
   SAW_WEIGHTS,
   haversineKm,
   daysOverdueFromDueDate,
+  dueDateOnOrBefore,
   dedupeEarliestDue,
   computeSawScores,
+  filterEligibleRows,
   runSawPipeline,
 } from '../lib/sawCollection.js';
 
@@ -112,6 +114,35 @@ describe('CORVEX SAW Collection Decision Engine', () => {
       // Customer 20 must be rank 1 (0.68 > 0.49)
       assert.equal(rowB.rank, 1);
       assert.equal(rowA.rank, 2);
+    });
+  });
+
+  describe('dueDateStrictlyBefore / eligibility', () => {
+    it('includes only invoices past due (due_date < work date); excludes due-today and future', () => {
+      assert.equal(dueDateOnOrBefore('2026-12-14', '2026-11-30'), false);
+      assert.equal(dueDateOnOrBefore('2026-11-30', '2026-11-30'), false);
+      assert.equal(dueDateOnOrBefore('2026-11-01', '2026-11-30'), true);
+      const rows = [{
+        customer_id: 1,
+        collector_id: 4,
+        status: 'Active',
+        outstanding_balance: 1000,
+        invoice_status: 'Unpaid',
+        due_date: '2026-12-14',
+        cust_lat: 7.07,
+        cust_lon: 125.61,
+        branch_lat: 7.07,
+        branch_lon: 125.61,
+      }];
+      assert.equal(filterEligibleRows(rows, 4, { asOfDate: '2026-11-30' }).length, 0);
+      assert.equal(
+        filterEligibleRows([{ ...rows[0], due_date: '2026-11-30' }], 4, { asOfDate: '2026-11-30' }).length,
+        0
+      );
+      assert.equal(
+        filterEligibleRows([{ ...rows[0], due_date: '2026-11-29' }], 4, { asOfDate: '2026-11-30' }).length,
+        1
+      );
     });
   });
 

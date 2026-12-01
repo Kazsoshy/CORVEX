@@ -3,7 +3,6 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
-  Cell,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -254,7 +253,8 @@ export function SawResultsPage({
   }
 
   const sorted = useMemo(() => {
-    let rows = [...results];
+    // SAW only ranks past-due accounts (days_overdue > 0).
+    let rows = results.filter((r) => Number(r.days_overdue) > 0);
     if (scoreBand === 'high') rows = rows.filter((r) => Number(r.score) >= 0.75);
     else if (scoreBand === 'mid') rows = rows.filter((r) => Number(r.score) >= 0.45 && Number(r.score) < 0.75);
     else if (scoreBand === 'low') rows = rows.filter((r) => Number(r.score) < 0.45);
@@ -280,16 +280,6 @@ export function SawResultsPage({
     const low = results.filter((r) => Number(r.score) < 0.45).length;
     return { high, mid, low };
   }, [results]);
-
-  const chartData = useMemo(
-    () => byBranch.map((branch, index) => ({
-      name: String(branch.branchName || 'Branch').replace(' Branch', ''),
-      ranked: branch.rankedCount,
-      avg: Number(branch.avgScore || 0),
-      fill: BRANCH_COLORS[index % BRANCH_COLORS.length],
-    })),
-    [byBranch]
-  );
 
   const scoreHistogram = useMemo(() => {
     const buckets = [
@@ -323,7 +313,6 @@ export function SawResultsPage({
   const mapBounds = mapMarkers.map((marker) => marker.position);
   const mapCenter = mapBounds[0] || [6.7534, 125.6558];
   const mappedCount = mapMarkers.length;
-  const topScore = Number(summary?.topScore || 0);
   const missingFactors = Number(summary?.missingFactors ?? results.filter((row) => !hasStoredFactors(row)).length);
   const fullQueueLoaded = !search.trim()
     && (branchLocked || branchId === 'all')
@@ -401,24 +390,6 @@ export function SawResultsPage({
           </div>
         </div>
 
-        <div className="saw-stat-grid">
-          <div className="saw-stat">
-            <span>Ranked customers</span>
-            <strong>{summary?.total ?? results.length}</strong>
-          </div>
-          <div className="saw-stat">
-            <span>Average score</span>
-            <strong>{Number(summary?.avgScore || 0).toFixed(3)}</strong>
-          </div>
-          <div className="saw-stat">
-            <span>Top score</span>
-            <strong>{topScore.toFixed(3)}</strong>
-          </div>
-          <div className="saw-stat">
-            <span>Branches covered</span>
-            <strong>{summary?.branchesCovered ?? byBranch.length}</strong>
-          </div>
-        </div>
       </section>
 
       {topThree.length > 0 ? (
@@ -528,62 +499,7 @@ export function SawResultsPage({
         </div>
       </section>
 
-      <div className="saw-split-grid saw-split-3">
-        <section className="panel content-panel relative overflow-hidden">
-          <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4">
-            <h3 style={{ margin: 0 }}>Ranked by Branch</h3>
-          </div>
-          {chartData.length ? (
-            <ResponsiveContainer width="100%" height={220}>
-              <BarChart
-                data={chartData}
-                style={{ cursor: 'pointer' }}
-                onClick={(state) => {
-                  const label = state?.activeLabel;
-                  if (!label) return;
-                  const branchRows = results.filter((r) => String(r.branch_name || '').replace(' Branch', '') === label
-                    || String(r.branch_name || '') === label);
-                  openLocalDrilldown({
-                    title: 'SAW ranked customers',
-                    category: label,
-                    dateRange: 'Current SAW results',
-                    columnSet: 'saw',
-                    rows: branchRows.map((r) => ({
-                      ranking: r.ranking,
-                      customer_name: r.customer_name,
-                      branch_name: r.branch_name,
-                      score: r.score,
-                      outstanding_balance: r.outstanding_balance,
-                      days_overdue: r.days_overdue,
-                    })),
-                    totals: [
-                      { label: 'Customers', value: branchRows.length },
-                      { label: 'Outstanding', value: formatCurrency(branchRows.reduce((s, r) => s + Number(r.outstanding_balance || 0), 0)) },
-                    ],
-                    filenameBase: `saw-branch-${label}`,
-                  });
-                }}
-              >
-                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                <XAxis dataKey="name" tick={{ fontSize: 12 }} />
-                <YAxis allowDecimals={false} tick={{ fontSize: 12 }} />
-                <Tooltip
-                  formatter={(value, name) => (
-                    name === 'avg' ? Number(value).toFixed(3) : value
-                  )}
-                />
-                <Bar dataKey="ranked" name="Ranked customers" radius={[4, 4, 0, 0]}>
-                  {chartData.map((entry) => (
-                    <Cell key={entry.name} fill={entry.fill} />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
-          ) : (
-            <EmptyState title="No branch breakdown yet" description="SAW results will appear here after collectors recompute priority." />
-          )}
-        </section>
-
+      <div className="saw-split-grid saw-split-2">
         <section className="panel content-panel relative overflow-hidden">
           <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4">
             <div>

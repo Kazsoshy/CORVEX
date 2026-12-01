@@ -6,7 +6,6 @@ import { ConfirmModal } from '../shared/ConfirmModal';
 import { Pagination } from '../shared/Pagination';
 import { usePagination } from '../../hooks/usePagination';
 import { StatusBadge } from '../StatusBadge';
-import { StatsGrid } from '../shared/StatsGrid';
 import { CollapsibleCard } from '../shared/CollapsibleCard';
 import { NavIcon } from '../../navIcons';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
@@ -938,6 +937,7 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
   const [hasLoaded, setHasLoaded] = useState(false);
   const [search, setSearch] = useState('');
   const [routeStatus, setRouteStatus] = useState('all');
+  const [availabilityFilter, setAvailabilityFilter] = useState('all');
   const [activeStatus, setActiveStatus] = useState('Active');
   const [territoryFilter, setTerritoryFilter] = useState('all');
   const [sort, setSort] = useState({ key: null, dir: 'asc' });
@@ -995,29 +995,31 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [collectors]);
 
-  const kpis = useMemo(() => {
-    const active = (collectors || []).filter((c) => String(c.status || 'Active') === 'Active');
-    const noRoute = (c) => normalizeRouteStatus(c.todayRouteStatus) === 'No Route';
-    const stats = [
-      { label: 'Available collectors', value: active.filter((c) => !c.unavailable).length, icon: 'users' },
-      { label: 'Routes published', value: active.filter((c) => !noRoute(c)).length, icon: 'route' },
-      { label: 'Unrouted collectors', value: active.filter(noRoute).length, icon: 'alert-triangle' },
-    ];
-    if (!orgScope) {
-      stats.push({
-        label: 'Spot Cash waiting',
-        value: spotCashWaiting == null ? '—' : spotCashWaiting,
-        icon: 'philippine-peso',
-        title: 'Open Spot Cash pickups not yet assigned to a collector',
-      });
+  const alertLine = useMemo(() => {
+    const parts = [];
+    if (!orgScope && Number(spotCashWaiting) > 0) {
+      parts.push(`${spotCashWaiting} Spot Cash pickup${spotCashWaiting === 1 ? '' : 's'} waiting for assignment`);
     }
-    return stats;
+    const ptpUnrouted = (collectors || []).filter((c) => {
+      if (String(c.status || 'Active') !== 'Active') return false;
+      if (c.unavailable) return false;
+      if (normalizeRouteStatus(c.todayRouteStatus) !== 'No Route') return false;
+      return Boolean(c.hasPtpOrFollowUp);
+    }).length;
+    if (ptpUnrouted > 0) {
+      parts.push(
+        `${ptpUnrouted} collector${ptpUnrouted === 1 ? '' : 's'} with Promise to Pay / Follow-up accounts still unrouted`
+      );
+    }
+    return parts;
   }, [collectors, orgScope, spotCashWaiting]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return (collectors || []).filter((c) => {
       if (activeStatus !== 'all' && String(c.status || 'Active') !== activeStatus) return false;
+      if (availabilityFilter === 'available' && c.unavailable) return false;
+      if (availabilityFilter === 'unavailable' && !c.unavailable) return false;
       const status = normalizeRouteStatus(c.todayRouteStatus);
       if (routeStatus !== 'all') {
         const wanted = normalizeRouteStatus(routeStatus);
@@ -1036,7 +1038,7 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
         .join(' ');
       return hay.includes(q);
     });
-  }, [collectors, search, routeStatus, activeStatus, territoryFilter]);
+  }, [collectors, search, routeStatus, availabilityFilter, activeStatus, territoryFilter]);
 
   const sorted = useMemo(() => {
     const getValue = sort.key ? ROSTER_SORTERS[sort.key] : null;
@@ -1069,8 +1071,6 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
 
   return (
     <div className="page" aria-busy={loading}>
-      <StatsGrid stats={kpis} />
-
       <section
         className="panel content-panel relative overflow-hidden mb-4"
         style={loading ? { opacity: 0.7 } : undefined}
@@ -1084,6 +1084,18 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
                 ? ' Organization-wide collectors.'
                 : ` Branch: ${currentUser?.branch?.name || 'your branch'}.`}
             </p>
+            {alertLine.length ? (
+              <p
+                style={{
+                  marginTop: 8,
+                  marginBottom: 0,
+                  fontSize: '0.9rem',
+                  color: 'var(--warning, #b45309)',
+                }}
+              >
+                {alertLine.join(' · ')}
+              </p>
+            ) : null}
           </div>
           <div className="flex flex-wrap gap-2">
             <button
@@ -1129,11 +1141,23 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
             <span>Route status</span>
             <select className="filter-select" value={routeStatus} onChange={(e) => setRouteStatus(e.target.value)}>
               <option value="all">All</option>
-              <option value="No Route">No Route</option>
+              <option value="No Route">Unrouted (No Route)</option>
               <option value="Published">Published</option>
               <option value="In Progress">In Progress</option>
               <option value="Completed">Completed</option>
               <option value="Needs Attention">Needs Attention</option>
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-sm">
+            <span>Availability</span>
+            <select
+              className="filter-select"
+              value={availabilityFilter}
+              onChange={(e) => setAvailabilityFilter(e.target.value)}
+            >
+              <option value="all">All</option>
+              <option value="available">Available</option>
+              <option value="unavailable">Unavailable</option>
             </select>
           </label>
           <label className="flex flex-col gap-1 text-sm">
@@ -1164,7 +1188,7 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
           <EmptyState
             title={collectors.length ? 'No collectors match the current filters' : 'No collectors are currently assigned to your branch'}
             description={collectors.length
-              ? 'Adjust search, route status, territory, or account status filters.'
+              ? 'Adjust search, route status, availability, territory, or account status filters.'
               : (orgScope
                 ? 'No collectors match the current filters.'
                 : 'Contact the Operating Manager to create a Collector account.')}
@@ -1178,7 +1202,7 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
                     <SortableTh label="Collector" sortKey="name" sort={sort} onSort={toggleSort} />
                     {orgScope ? <th>Branch</th> : null}
                     <SortableTh label="Zones" sortKey="zones" sort={sort} onSort={toggleSort} />
-                    <SortableTh label="Portfolio Customers" sortKey="book" sort={sort} onSort={toggleSort} />
+                    <SortableTh label="Portfolio" sortKey="book" sort={sort} onSort={toggleSort} />
                     <SortableTh label="Availability" sortKey="availability" sort={sort} onSort={toggleSort} />
                     <SortableTh label="Today's Route" sortKey="route" sort={sort} onSort={toggleSort} />
                     <SortableTh label="Progress" sortKey="progress" sort={sort} onSort={toggleSort} />
@@ -1301,20 +1325,18 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
                         {showAccountStatus ? <td><StatusBadge status={c.status || 'Active'} /></td> : null}
                         <td className="table-actions" onClick={(e) => e.stopPropagation()}>
                           <div className="flex gap-2 items-center justify-end">
-                            <button
-                              className={noRoute ? 'button' : 'button secondary'}
-                              type="button"
-                              disabled={isUnavailable}
-                              title={isUnavailable
-                                ? 'Confirmed unavailable — assign cover to another collector'
-                                : undefined}
-                              onClick={() => navigate(dispatchPath(c.id))}
-                            >
-                              {noRoute ? 'Build route' : 'View route'}
-                            </button>
                             <RowActionsMenu
                               label={`More actions for ${c.name}`}
                               items={[
+                                {
+                                  key: 'route',
+                                  label: noRoute ? 'Build route' : 'View route',
+                                  disabled: isUnavailable,
+                                  title: isUnavailable
+                                    ? 'Confirmed unavailable — assign cover to another collector'
+                                    : (noRoute ? 'Open SAW priority and publish a route' : 'Open published / draft route'),
+                                  onSelect: () => navigate(dispatchPath(c.id)),
+                                },
                                 {
                                   key: 'map',
                                   label: canMap ? 'Map' : 'Map (no route)',

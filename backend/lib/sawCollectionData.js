@@ -1,5 +1,6 @@
 import {
   daysOverdueFromDueDate,
+  amountDueNowFromInvoice,
   filterEligibleRows,
   filterOrgEligibleRows,
   haversineKm,
@@ -7,8 +8,96 @@ import {
   runSawPipeline,
 } from './sawCollection.js';
 import { osrmDrivingTable } from './osrm.js';
-import { optimizePriorityAwareRoute } from './routeOrder.js';
+import { buildHaversineMatrix, optimizePriorityAwareRoute, sortStopsBySaw } from './routeOrder.js';
 import { loadActiveCoversForCoveringCollector } from './collectorCoverage.js';
+
+/** Simple fuel estimate constants (field motorcycle / light vehicle planning — not metering). */
+const FUEL_LITERS_PER_KM = 0.1;
+const FUEL_PHP_PER_LITER = 70;
+
+function round1(n) {
+  return Math.round(Number(n) * 10) / 10;
+}
+
+function sumOptimizedLegs(rows) {
+  let distanceKm = 0;
+  let durationMin = 0;
+  let hasDistance = false;
+  let hasDuration = false;
+  for (const row of rows || []) {
+    const d = Number(row.legDistanceKm ?? row.leg_distance_km);
+    const t = Number(row.legDurationMin ?? row.leg_duration_min);
+    if (Number.isFinite(d)) {
+      distanceKm += d;
+      hasDistance = true;
+    }
+    if (Number.isFinite(t)) {
+      durationMin += t;
+      hasDuration = true;
+    }
+  }
+  return {
+    distanceKm: hasDistance ? round1(distanceKm) : null,
+    durationMin: hasDuration ? round1(durationMin) : null,
+  };
+}
+
+function pathTotalsFromMatrices(stopOrder, distanceMatrixKm, durationMatrixMin) {
+  if (!Array.isArray(stopOrder) || stopOrder.length < 1) {
+    return { distanceKm: null, durationMin: null };
+  }
+  let distanceKm = 0;
+  let durationMin = 0;
+  let hasDistance = false;
+  let hasDuration = false;
+  let prev = 0; // depot
+  for (const stop of stopOrder) {
+    const node = Number(stop._matrixIndex);
+    if (!Number.isFinite(node) || node < 1) continue;
+    if (Array.isArray(distanceMatrixKm) && Number.isFinite(distanceMatrixKm[prev]?.[node])) {
+      distanceKm += Number(distanceMatrixKm[prev][node]);
+      hasDistance = true;
+    }
+    if (Array.isArray(durationMatrixMin) && Number.isFinite(durationMatrixMin[prev]?.[node])) {
+      durationMin += Number(durationMatrixMin[prev][node]);
+      hasDuration = true;
+    }
+    prev = node;
+  }
+  return {
+    distanceKm: hasDistance ? round1(distanceKm) : null,
+    durationMin: hasDuration ? round1(durationMin) : null,
+  };
+}
+
+function buildRouteEstimate({ optimizedRows, naiveTotals, roadProvider }) {
+  const optimized = sumOptimizedLegs(optimizedRows);
+  const distanceKm = optimized.distanceKm;
+  const durationMin = optimized.durationMin;
+  const naiveDistanceKm = naiveTotals?.distanceKm ?? null;
+  const naiveDurationMin = naiveTotals?.durationMin ?? null;
+  const distanceSavedKm = distanceKm != null && naiveDistanceKm != null
+    ? round1(Math.max(0, naiveDistanceKm - distanceKm))
+    : null;
+  const timeSavedMin = durationMin != null && naiveDurationMin != null
+    ? round1(Math.max(0, naiveDurationMin - durationMin))
+    : null;
+  const fuelLiters = distanceKm != null ? round1(distanceKm * FUEL_LITERS_PER_KM) : null;
+  const fuelCostPhp = fuelLiters != null ? Math.round(fuelLiters * FUEL_PHP_PER_LITER) : null;
+  return {
+    roadProvider: roadProvider || null,
+    distanceKm,
+    durationMin,
+    naiveDistanceKm,
+    naiveDurationMin,
+    distanceSavedKm,
+    timeSavedMin,
+    fuelLiters,
+    fuelCostPhp,
+    fuelLitersPerKm: FUEL_LITERS_PER_KM,
+    fuelPhpPerLiter: FUEL_PHP_PER_LITER,
+  };
+}
 
 /**
  * Candidate pool for collector priority ranking:
@@ -18,7 +107,8 @@ import { loadActiveCoversForCoveringCollector } from './collectorCoverage.js';
  * - Never expands an empty book to the entire branch
  * - Never silently includes another collector's permanent book
  */
-export async function fetchSawSourceRows(pool, { collectorId, branchId }) {
+export async function fetchSawSourceRows(pool, { collectorId, branchId, asOfDate }) {
+  const asOf = asOfDate || manilaDateString();
   const result = await pool.query(
     `
     WITH invoice_payments AS (
@@ -32,6 +122,11 @@ export async function fetchSawSourceRows(pool, { collectorId, branchId }) {
         si.customer_id,
         si.due_date,
         si.total_amount,
+        si.pay_type,
+        si.monthly_amount,
+        si.discount_amount,
+        si.final_obligation,
+        si.original_maturity_date,
         CASE
           WHEN COALESCE(ip.paid, 0) >= si.total_amount THEN 'Paid'
           WHEN COALESCE(ip.paid, 0) > 0 THEN 'Partial'
@@ -41,6 +136,7 @@ export async function fetchSawSourceRows(pool, { collectorId, branchId }) {
       LEFT JOIN invoice_payments ip ON ip.sales_id = si.sales_invoices_id
       WHERE si.status IN ('Confirmed', 'Pending Review')
         AND si.due_date IS NOT NULL
+        AND si.due_date < $3::date
         AND si.customer_id IS NOT NULL
     )
     SELECT
@@ -57,6 +153,12 @@ export async function fetchSawSourceRows(pool, { collectorId, branchId }) {
       COALESCE(ca.outstanding_balance, 0)::FLOAT AS outstanding_balance,
       oi.invoice_status,
       oi.due_date,
+      oi.pay_type,
+      oi.monthly_amount,
+      oi.discount_amount,
+      oi.final_obligation,
+      oi.original_maturity_date,
+      oi.total_amount AS invoice_total,
       c.latitude::FLOAT AS cust_lat,
       c.longitude::FLOAT AS cust_lon,
       b.latitude::FLOAT AS branch_lat,
@@ -83,7 +185,7 @@ export async function fetchSawSourceRows(pool, { collectorId, branchId }) {
       AND b.latitude IS NOT NULL
       AND b.longitude IS NOT NULL
     `,
-    [collectorId, branchId]
+    [collectorId, branchId, asOf]
   );
   return result.rows;
 }
@@ -92,10 +194,16 @@ export async function fetchSawSourceRows(pool, { collectorId, branchId }) {
  * Customers from another Primary Collector's permanent book temporarily covered
  * by this collector on scheduledDate (Active collector_book_coverage).
  */
-export async function fetchCoveredSawSourceRows(pool, { coveringCollectorId, branchId, scheduledDate }) {
+export async function fetchCoveredSawSourceRows(pool, {
+  coveringCollectorId,
+  branchId,
+  scheduledDate,
+  asOfDate,
+}) {
+  const asOf = asOfDate || scheduledDate || manilaDateString();
   const covers = await loadActiveCoversForCoveringCollector(pool, {
     coveringCollectorId,
-    workDate: scheduledDate,
+    workDate: scheduledDate || asOf,
   });
   const primaryIds = [...new Set(covers.map((c) => Number(c.primary_collector_id)).filter((n) => n > 0))];
   if (!primaryIds.length) return { rows: [], covers: [] };
@@ -113,6 +221,11 @@ export async function fetchCoveredSawSourceRows(pool, { coveringCollectorId, bra
         si.customer_id,
         si.due_date,
         si.total_amount,
+        si.pay_type,
+        si.monthly_amount,
+        si.discount_amount,
+        si.final_obligation,
+        si.original_maturity_date,
         CASE
           WHEN COALESCE(ip.paid, 0) >= si.total_amount THEN 'Paid'
           WHEN COALESCE(ip.paid, 0) > 0 THEN 'Partial'
@@ -122,6 +235,7 @@ export async function fetchCoveredSawSourceRows(pool, { coveringCollectorId, bra
       LEFT JOIN invoice_payments ip ON ip.sales_id = si.sales_invoices_id
       WHERE si.status IN ('Confirmed', 'Pending Review')
         AND si.due_date IS NOT NULL
+        AND si.due_date < $4::date
         AND si.customer_id IS NOT NULL
     )
     SELECT
@@ -138,6 +252,12 @@ export async function fetchCoveredSawSourceRows(pool, { coveringCollectorId, bra
       COALESCE(ca.outstanding_balance, 0)::FLOAT AS outstanding_balance,
       oi.invoice_status,
       oi.due_date,
+      oi.pay_type,
+      oi.monthly_amount,
+      oi.discount_amount,
+      oi.final_obligation,
+      oi.original_maturity_date,
+      oi.total_amount AS invoice_total,
       c.latitude::FLOAT AS cust_lat,
       c.longitude::FLOAT AS cust_lon,
       b.latitude::FLOAT AS branch_lat,
@@ -164,7 +284,7 @@ export async function fetchCoveredSawSourceRows(pool, { coveringCollectorId, bra
       AND b.latitude IS NOT NULL
       AND b.longitude IS NOT NULL
     `,
-    [coveringCollectorId, branchId, primaryIds]
+    [coveringCollectorId, branchId, primaryIds, asOf]
   );
   return { rows: result.rows, covers };
 }
@@ -182,11 +302,12 @@ export async function computeCollectorSawPriority(pool, { collectorId, branchId,
 
   const asOf = asOfDate || manilaDateString();
   const date = scheduledDate || asOf;
-  const ownRaw = await fetchSawSourceRows(pool, { collectorId, branchId });
+  const ownRaw = await fetchSawSourceRows(pool, { collectorId, branchId, asOfDate: asOf });
   const covered = await fetchCoveredSawSourceRows(pool, {
     coveringCollectorId: collectorId,
     branchId,
     scheduledDate: date,
+    asOfDate: asOf,
   });
   const seen = new Set(ownRaw.map((r) => Number(r.customer_id)));
   const mergedRaw = [...ownRaw];
@@ -196,7 +317,7 @@ export async function computeCollectorSawPriority(pool, { collectorId, branchId,
     seen.add(id);
     mergedRaw.push(row);
   }
-  const eligible = filterEligibleRows(mergedRaw, collectorId);
+  const eligible = filterEligibleRows(mergedRaw, collectorId, { asOfDate: asOf });
   let ranked = runSawPipeline(eligible, { asOfDate: asOf });
 
   // Annotate same-day conflicts (any collector) for BM UI disable/reason.
@@ -234,7 +355,15 @@ export async function computeCollectorSawPriority(pool, { collectorId, branchId,
     const farAny = await pool.query(
       `SELECT far.customer_id,
               BOOL_OR(far.activity_type = 'Promise to Pay') AS has_promise_to_pay,
-              BOOL_OR(far.activity_type = 'Follow-up') AS has_follow_up
+              BOOL_OR(far.activity_type = 'Follow-up') AS has_follow_up,
+              (
+                ARRAY_AGG(far.remarks ORDER BY far.created_at DESC)
+                FILTER (WHERE far.activity_type = 'Promise to Pay' AND NULLIF(TRIM(far.remarks), '') IS NOT NULL)
+              )[1] AS ptp_remark,
+              (
+                ARRAY_AGG(far.remarks ORDER BY far.created_at DESC)
+                FILTER (WHERE far.activity_type = 'Follow-up' AND NULLIF(TRIM(far.remarks), '') IS NOT NULL)
+              )[1] AS followup_remark
        FROM field_activity_reports far
        WHERE far.customer_id = ANY($1::int[])
          AND far.activity_type IN ('Promise to Pay', 'Follow-up')
@@ -246,6 +375,8 @@ export async function computeCollectorSawPriority(pool, { collectorId, branchId,
       farAny.rows.map((row) => [Number(row.customer_id), {
         has_promise_to_pay: Boolean(row.has_promise_to_pay),
         has_follow_up: Boolean(row.has_follow_up),
+        ptp_remark: row.ptp_remark || null,
+        followup_remark: row.followup_remark || null,
       }])
     );
     ranked = ranked.map((row) => {
@@ -284,7 +415,8 @@ export async function computeCollectorSawPriority(pool, { collectorId, branchId,
 /**
  * Load invoice-level rows for org-wide SAW (all branches, no collector portfolio filter).
  */
-export async function fetchOrgSawSourceRows(pool) {
+export async function fetchOrgSawSourceRows(pool, { asOfDate } = {}) {
+  const asOf = asOfDate || manilaDateString();
   const result = await pool.query(
     `
     WITH invoice_payments AS (
@@ -298,6 +430,11 @@ export async function fetchOrgSawSourceRows(pool) {
         si.customer_id,
         si.due_date,
         si.total_amount,
+        si.pay_type,
+        si.monthly_amount,
+        si.discount_amount,
+        si.final_obligation,
+        si.original_maturity_date,
         CASE
           WHEN COALESCE(ip.paid, 0) >= si.total_amount THEN 'Paid'
           WHEN COALESCE(ip.paid, 0) > 0 THEN 'Partial'
@@ -307,6 +444,7 @@ export async function fetchOrgSawSourceRows(pool) {
       LEFT JOIN invoice_payments ip ON ip.sales_id = si.sales_invoices_id
       WHERE si.status IN ('Confirmed', 'Pending Review')
         AND si.due_date IS NOT NULL
+        AND si.due_date < $1::date
         AND si.customer_id IS NOT NULL
     )
     SELECT
@@ -316,6 +454,12 @@ export async function fetchOrgSawSourceRows(pool) {
       COALESCE(ca.outstanding_balance, 0)::FLOAT AS outstanding_balance,
       oi.invoice_status,
       oi.due_date,
+      oi.pay_type,
+      oi.monthly_amount,
+      oi.discount_amount,
+      oi.final_obligation,
+      oi.original_maturity_date,
+      oi.total_amount AS invoice_total,
       c.latitude::FLOAT AS cust_lat,
       c.longitude::FLOAT AS cust_lon,
       b.latitude::FLOAT AS branch_lat,
@@ -337,15 +481,16 @@ export async function fetchOrgSawSourceRows(pool) {
       AND c.longitude IS NOT NULL
       AND b.latitude IS NOT NULL
       AND b.longitude IS NOT NULL
-    `
+    `,
+    [asOf]
   );
   return result.rows;
 }
 
 export async function computeOrgSawPriority(pool, { asOfDate } = {}) {
-  const raw = await fetchOrgSawSourceRows(pool);
-  const eligible = filterOrgEligibleRows(raw);
   const asOf = asOfDate || manilaDateString();
+  const raw = await fetchOrgSawSourceRows(pool, { asOfDate: asOf });
+  const eligible = filterOrgEligibleRows(raw, { asOfDate: asOf });
   const ranked = runSawPipeline(eligible, { asOfDate: asOf });
 
   return {
@@ -364,8 +509,8 @@ export async function computeOrgSawPriority(pool, { asOfDate } = {}) {
 export function buildVisitReasons(row = {}) {
   const reasons = [];
   const days = Number(row.days_overdue);
+  // SAW dispatch only surfaces past-due accounts — never label due-today / not-yet-due.
   if (Number.isFinite(days) && days > 0) reasons.push('Overdue');
-  else if (row.due_date != null || row.invoice_status) reasons.push('Due');
 
   if (row.has_promise_to_pay || row.far_promise_to_pay) reasons.push('Promise to Pay');
   if (row.has_follow_up || row.far_follow_up) reasons.push('Follow-up');
@@ -374,6 +519,195 @@ export function buildVisitReasons(row = {}) {
   }
   // Dedupe while preserving order
   return [...new Set(reasons)];
+}
+
+/**
+ * Short hover text for Visit reason chips (BM dispatch detail).
+ * Uses row fields already returned by SAW priority / published stops.
+ */
+export function visitReasonTooltip(reason, row = {}) {
+  const label = String(reason || '').trim();
+  const due = row.due_date ? String(row.due_date).slice(0, 10) : null;
+  const days = Number(row.days_overdue);
+  const bal = Number(row.outstanding_balance);
+  const balText = Number.isFinite(bal) && bal > 0 ? `Outstanding ₱${bal.toLocaleString('en-PH', { maximumFractionDigits: 0 })}.` : null;
+  if (label === 'Overdue') {
+    const dayPart = Number.isFinite(days) && days > 0 ? `${days} day${days === 1 ? '' : 's'} past due` : 'Past due';
+    const duePart = due ? ` (due ${due})` : '';
+    return [dayPart + duePart + '.', balText].filter(Boolean).join(' ');
+  }
+  if (label === 'Due') {
+    return [
+      due ? `Open invoice due on ${due}.` : 'Open invoice with a due date and unpaid balance.',
+      balText,
+    ].filter(Boolean).join(' ');
+  }
+  if (label === 'Promise to Pay') {
+    const remark = String(row.ptp_remark || row.far_ptp_remark || '').trim();
+    return remark
+      ? `FAR Promise to Pay: ${remark.slice(0, 140)}`
+      : 'Flagged from a Field Activity Report — customer promised to pay; follow up on that commitment.';
+  }
+  if (label === 'Follow-up') {
+    const remark = String(row.followup_remark || row.far_followup_remark || '').trim();
+    return remark
+      ? `FAR Follow-up: ${remark.slice(0, 140)}`
+      : 'Flagged from a Field Activity Report — collector marked Follow-up; another visit is needed.';
+  }
+  if (label === 'Spot Cash') {
+    return 'Spot Cash sale awaiting cash pickup on this visit.';
+  }
+  return label || 'Visit reason';
+}
+
+/**
+ * Lightweight roster hints: SAW-eligible candidate counts + PTP/Follow-up flags per collector.
+ * Does not run full SAW scoring (roster only).
+ */
+export async function loadDispatchRosterSawHints(pool, { collectorIds, workDate }) {
+  const ids = [...new Set((collectorIds || []).map((id) => Number(id)).filter((n) => n > 0))];
+  const map = new Map(ids.map((id) => [id, { eligibleCount: 0, hasPtpOrFollowUp: false }]));
+  if (!ids.length) return map;
+
+  const asOf = workDate || manilaDateString();
+
+  const ownEligible = await pool.query(
+    `
+    WITH invoice_payments AS (
+      SELECT ch.sales_id, COALESCE(SUM(ch.payment_amount), 0) AS paid
+      FROM credit_history ch
+      WHERE ch.sales_id IS NOT NULL
+      GROUP BY ch.sales_id
+    ),
+    open_invoices AS (
+      SELECT
+        si.customer_id,
+        CASE
+          WHEN COALESCE(ip.paid, 0) >= si.total_amount THEN 'Paid'
+          WHEN COALESCE(ip.paid, 0) > 0 THEN 'Partial'
+          ELSE 'Unpaid'
+        END AS invoice_status
+      FROM sales_invoices si
+      LEFT JOIN invoice_payments ip ON ip.sales_id = si.sales_invoices_id
+      WHERE si.status IN ('Confirmed', 'Pending Review')
+        AND si.due_date IS NOT NULL
+        AND si.due_date < $2::date
+        AND si.customer_id IS NOT NULL
+    ),
+    eligible AS (
+      SELECT DISTINCT c.customer_id, c.account_manager_id AS collector_id
+      FROM customers c
+      JOIN customer_activity ca ON ca.customer_id = c.customer_id
+      JOIN branches b ON b.id = c.branch_id
+      JOIN open_invoices oi ON oi.customer_id = c.customer_id
+      WHERE c.status = 'Active'
+        AND c.account_manager_id = ANY($1::int[])
+        AND COALESCE(ca.outstanding_balance, 0) > 0
+        AND oi.invoice_status IN ('Unpaid', 'Partial')
+        AND c.latitude IS NOT NULL
+        AND c.longitude IS NOT NULL
+        AND b.latitude IS NOT NULL
+        AND b.longitude IS NOT NULL
+    )
+    SELECT collector_id, COUNT(*)::int AS eligible_count
+    FROM eligible
+    GROUP BY collector_id
+    `,
+    [ids, asOf]
+  );
+  for (const row of ownEligible.rows) {
+    const id = Number(row.collector_id);
+    const cur = map.get(id) || { eligibleCount: 0, hasPtpOrFollowUp: false };
+    cur.eligibleCount += Number(row.eligible_count) || 0;
+    map.set(id, cur);
+  }
+
+  const coverEligible = await pool.query(
+    `
+    WITH covers AS (
+      SELECT covering_collector_id, primary_collector_id
+      FROM collector_book_coverage
+      WHERE status = 'Active'
+        AND covering_collector_id = ANY($1::int[])
+        AND start_date <= $2::date
+        AND end_date >= $2::date
+    ),
+    invoice_payments AS (
+      SELECT ch.sales_id, COALESCE(SUM(ch.payment_amount), 0) AS paid
+      FROM credit_history ch
+      WHERE ch.sales_id IS NOT NULL
+      GROUP BY ch.sales_id
+    ),
+    open_invoices AS (
+      SELECT
+        si.customer_id,
+        CASE
+          WHEN COALESCE(ip.paid, 0) >= si.total_amount THEN 'Paid'
+          WHEN COALESCE(ip.paid, 0) > 0 THEN 'Partial'
+          ELSE 'Unpaid'
+        END AS invoice_status
+      FROM sales_invoices si
+      LEFT JOIN invoice_payments ip ON ip.sales_id = si.sales_invoices_id
+      WHERE si.status IN ('Confirmed', 'Pending Review')
+        AND si.due_date IS NOT NULL
+        AND si.due_date < $2::date
+        AND si.customer_id IS NOT NULL
+    ),
+    eligible AS (
+      SELECT DISTINCT c.customer_id, cov.covering_collector_id AS collector_id
+      FROM covers cov
+      JOIN customers c ON c.account_manager_id = cov.primary_collector_id
+      JOIN customer_activity ca ON ca.customer_id = c.customer_id
+      JOIN branches b ON b.id = c.branch_id
+      JOIN open_invoices oi ON oi.customer_id = c.customer_id
+      WHERE c.status = 'Active'
+        AND COALESCE(ca.outstanding_balance, 0) > 0
+        AND oi.invoice_status IN ('Unpaid', 'Partial')
+        AND c.latitude IS NOT NULL
+        AND c.longitude IS NOT NULL
+        AND b.latitude IS NOT NULL
+        AND b.longitude IS NOT NULL
+    )
+    SELECT collector_id, COUNT(*)::int AS eligible_count
+    FROM eligible
+    GROUP BY collector_id
+    `,
+    [ids, asOf]
+  );
+  for (const row of coverEligible.rows) {
+    const id = Number(row.collector_id);
+    const cur = map.get(id) || { eligibleCount: 0, hasPtpOrFollowUp: false };
+    cur.eligibleCount += Number(row.eligible_count) || 0;
+    map.set(id, cur);
+  }
+
+  const farFlags = await pool.query(
+    `
+    SELECT c.account_manager_id AS collector_id
+    FROM customers c
+    JOIN customer_activity ca ON ca.customer_id = c.customer_id
+    WHERE c.account_manager_id = ANY($1::int[])
+      AND c.status = 'Active'
+      AND COALESCE(ca.outstanding_balance, 0) > 0
+      AND EXISTS (
+        SELECT 1
+        FROM field_activity_reports far
+        WHERE far.customer_id = c.customer_id
+          AND far.activity_type IN ('Promise to Pay', 'Follow-up')
+          AND COALESCE(far.is_superseded, false) = false
+      )
+    GROUP BY c.account_manager_id
+    `,
+    [ids]
+  );
+  for (const row of farFlags.rows) {
+    const id = Number(row.collector_id);
+    const cur = map.get(id) || { eligibleCount: 0, hasPtpOrFollowUp: false };
+    cur.hasPtpOrFollowUp = true;
+    map.set(id, cur);
+  }
+
+  return map;
 }
 
 export function mapSawPriorityRow(row) {
@@ -396,7 +730,15 @@ export function mapSawPriorityRow(row) {
     assigned_collector_name: row.assigned_collector_name || null,
     assigned_visit_status: row.assigned_visit_status || null,
     visit_reasons,
+    ptp_remark: row.ptp_remark || row.far_ptp_remark || null,
+    followup_remark: row.followup_remark || row.far_followup_remark || null,
     outstanding_balance: Number(row.outstanding_balance) || 0,
+    amount_due_now: amountDueNowFromInvoice(row),
+    pay_type: row.pay_type || 'full',
+    monthly_amount: row.monthly_amount != null ? Number(row.monthly_amount) : null,
+    discount_amount: row.discount_amount != null ? Number(row.discount_amount) : null,
+    final_obligation: row.final_obligation != null ? Number(row.final_obligation) : null,
+    original_maturity_date: row.original_maturity_date || null,
     invoice_status: row.invoice_status,
     due_date: row.due_date,
     days_overdue: row.days_overdue,
@@ -418,6 +760,8 @@ export function mapSawPriorityRow(row) {
     generated_at: row.generated_at,
     latitude: row.cust_lat,
     longitude: row.cust_lon,
+    branch_lat: row.branch_lat ?? null,
+    branch_lon: row.branch_lon ?? null,
     visit_id: row.visit_id ?? null,
     visit_status: row.visit_status ?? null,
     visit_outcome: row.visit_outcome ?? null,
@@ -713,6 +1057,7 @@ export async function previewCollectionRoute(pool, {
     routeIndex: idx + 1,
   }));
   let roadProvider = 'priority-order';
+  let naiveTotals = { distanceKm: null, durationMin: null };
 
   if (Number.isFinite(depotLat) && Number.isFinite(depotLon) && combined.length >= 1) {
     const coordRows = combined.filter(
@@ -721,24 +1066,44 @@ export async function previewCollectionRoute(pool, {
     let costMatrix = null;
     let distanceMatrixKm = null;
     let durationMatrixMin = null;
-    if (coordRows.length >= 2) {
+    if (coordRows.length >= 1) {
       const waypointsLonLat = [
         [depotLon, depotLat],
         ...coordRows.map((r) => [Number(r.cust_lon), Number(r.cust_lat)]),
       ];
-      try {
-        const table = await Promise.race([
-          osrmDrivingTable(waypointsLonLat),
-          new Promise((_, reject) => setTimeout(() => reject(new Error('OSRM table timeout')), 4500)),
-        ]);
-        costMatrix = table.durationsMin;
-        distanceMatrixKm = table.distancesKm;
-        durationMatrixMin = table.durationsMin;
-        roadProvider = 'osrm';
-      } catch {
-        roadProvider = 'haversine-fallback';
+      if (coordRows.length >= 2) {
+        try {
+          const table = await Promise.race([
+            osrmDrivingTable(waypointsLonLat),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('OSRM table timeout')), 4500)),
+          ]);
+          costMatrix = table.durationsMin;
+          distanceMatrixKm = table.distancesKm;
+          durationMatrixMin = table.durationsMin;
+          roadProvider = 'osrm';
+        } catch {
+          roadProvider = 'haversine-fallback';
+        }
+      }
+      if (!distanceMatrixKm) {
+        const hv = buildHaversineMatrix(
+          { lat: depotLat, lon: depotLon },
+          coordRows.map((r) => ({ lat: Number(r.cust_lat), lon: Number(r.cust_lon) }))
+        );
+        distanceMatrixKm = hv;
+        // ~25 km/h urban planning speed when OSRM times are unavailable
+        durationMatrixMin = hv.map((row) => row.map((km) => (
+          Number.isFinite(km) ? Math.round((km / 25) * 60 * 10) / 10 : null
+        )));
+        if (!costMatrix) costMatrix = durationMatrixMin;
+        if (roadProvider !== 'osrm') roadProvider = 'haversine-fallback';
       }
     }
+    // Matrix indices: depot=0, then coordRows order 1..N for naive SAW-order comparison.
+    const withMatrixIndex = coordRows.map((row, idx) => ({ ...row, _matrixIndex: idx + 1 }));
+    const sawNaiveOrder = sortStopsBySaw(withMatrixIndex);
+    naiveTotals = pathTotalsFromMatrices(sawNaiveOrder, distanceMatrixKm, durationMatrixMin);
+
     optimized = optimizePriorityAwareRoute({
       depot: { lat: depotLat, lon: depotLon },
       stops: combined,
@@ -748,6 +1113,12 @@ export async function previewCollectionRoute(pool, {
     });
   }
 
+  const routeEstimate = buildRouteEstimate({
+    optimizedRows: optimized,
+    naiveTotals,
+    roadProvider,
+  });
+
   return {
     asOf,
     ranked: optimized,
@@ -756,6 +1127,7 @@ export async function previewCollectionRoute(pool, {
       optimized: optimized.length,
       roadProvider,
       blocked: optimized.filter((r) => r.assignment_block).length,
+      routeEstimate,
     },
     scheduledDate: date,
     published: false,
