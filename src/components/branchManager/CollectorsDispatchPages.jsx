@@ -19,6 +19,7 @@ import {
   fetchCollectorBookCoverage,
   createCollectorBookCoverage,
   cancelCollectorBookCoverage,
+  fetchCoverSuggestions,
   getSpotCashPickups,
 } from '../../api/branchManagerService.js';
 import { SpotCashPickupsPanel } from './SpotCashPickupsPanel.jsx';
@@ -183,6 +184,8 @@ function BookCoveragePanel({
     notes: '',
     unavailability_id: '',
   });
+  const [coverSuggestions, setCoverSuggestions] = useState({ suggestions: [], splitByZone: [] });
+  const [suggestionsBusy, setSuggestionsBusy] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -255,6 +258,33 @@ function BookCoveragePanel({
       }));
     }
   }, [confirmedNeedingCover, form.unavailability_id, form.start_date, form.end_date]);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadSuggestions() {
+      if (!form.primary_collector_id || !form.start_date) {
+        setCoverSuggestions({ suggestions: [], splitByZone: [] });
+        return;
+      }
+      setSuggestionsBusy(true);
+      const res = await fetchCoverSuggestions({
+        primary_collector_id: form.primary_collector_id,
+        date: form.start_date,
+      });
+      if (cancelled) return;
+      setSuggestionsBusy(false);
+      if (res.success) {
+        setCoverSuggestions({
+          suggestions: res.data?.suggestions || [],
+          splitByZone: res.data?.splitByZone || [],
+        });
+      } else {
+        setCoverSuggestions({ suggestions: [], splitByZone: [] });
+      }
+    }
+    loadSuggestions();
+    return () => { cancelled = true; };
+  }, [form.primary_collector_id, form.start_date]);
 
   async function refreshLists() {
     const [uRes, cRes] = await Promise.all([
@@ -348,7 +378,10 @@ function BookCoveragePanel({
     });
     setBusy(false);
     if (res.success) {
-      showToast?.(res.message || 'Coverage created.', 'success');
+      showToast?.(
+        'Coverage created. Publish a Collection route for the covering collector — cover alone does not put customers on a route.',
+        'success'
+      );
       const coveringId = form.covering_collector_id;
       setForm({
         primary_collector_id: '',
@@ -612,9 +645,52 @@ function BookCoveragePanel({
                           Create cover
                         </button>
                       </div>
-                      <p className="muted" style={{ marginTop: 8, marginBottom: 0, color: 'var(--text-secondary)' }}>
-                        Dates are locked to the request. Collectors with no published route today are listed first as suggestions.
-                      </p>
+                      {suggestionsBusy ? (
+                        <p className="muted" style={{ marginTop: 8, marginBottom: 0 }}>Loading cover suggestions…</p>
+                      ) : coverSuggestions.suggestions.length ? (
+                        <div style={{ marginTop: 10 }}>
+                          <p className="muted" style={{ margin: '0 0 6px', color: 'var(--text-secondary)' }}>
+                            Suggested covering collectors (confirm manually — never auto-assigned):
+                          </p>
+                          <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'grid', gap: 6 }}>
+                            {coverSuggestions.suggestions.map((s) => (
+                              <li key={s.collector_id}>
+                                <button
+                                  type="button"
+                                  className="button ghost"
+                                  style={{
+                                    width: '100%',
+                                    textAlign: 'left',
+                                    borderColor: String(form.covering_collector_id) === String(s.collector_id)
+                                      ? 'var(--brand, #153450)'
+                                      : undefined,
+                                  }}
+                                  disabled={busy}
+                                  onClick={() => setForm((p) => ({
+                                    ...p,
+                                    covering_collector_id: String(s.collector_id),
+                                  }))}
+                                >
+                                  <strong>{s.collector_name}</strong>
+                                  <span className="muted" style={{ display: 'block', fontSize: '0.85rem' }}>
+                                    {s.reason}
+                                  </span>
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
+                      {coverSuggestions.splitByZone?.length ? (
+                        <p className="muted" style={{ marginTop: 8, marginBottom: 0, color: 'var(--warning, #b45309)' }}>
+                          No single collector is a strong fit. Consider splitting by zone:{' '}
+                          {coverSuggestions.splitByZone.map((z) => z.zone_name).join(', ')}.
+                        </p>
+                      ) : (
+                        <p className="muted" style={{ marginTop: 8, marginBottom: 0, color: 'var(--text-secondary)' }}>
+                          Dates are locked to the request. Pick a suggested collector or choose manually, then create cover.
+                        </p>
+                      )}
                     </form>
                   </section>
                 ) : null}
@@ -633,7 +709,7 @@ function BookCoveragePanel({
                               {locked ? (
                                 <StatusBadge status="Published" />
                               ) : (
-                                <StatusBadge status="No Route" />
+                                <StatusBadge status="Cover — not published" />
                               )}
                             </div>
                             <div style={{ marginTop: 2 }}>
@@ -644,14 +720,15 @@ function BookCoveragePanel({
                             <div className="muted" style={{ marginTop: 2, color: 'var(--text-secondary)' }}>
                               {locked
                                 ? `Route published · ${publishedStops} stop${publishedStops === 1 ? '' : 's'}`
-                                : 'Route not published yet'}
+                                : 'Cover assigned — route not published'}
                             </div>
                             {!locked ? (
                               <p
                                 role="alert"
                                 style={{ margin: '8px 0 0', color: 'var(--warning, #b45309)', fontSize: '0.9rem' }}
                               >
-                                No published route for {row.covering_collector_name} yet — customers on this book are not on any route.
+                                Cover assigned — route not published for {row.covering_collector_name}.
+                                Open their dispatch and Confirm &amp; Publish or this Primary&apos;s book stays unvisited.
                               </p>
                             ) : (
                               <p className="muted" style={{ margin: '8px 0 0', color: 'var(--text-secondary)' }}>
@@ -1174,6 +1251,7 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
               className="filter-select"
               value={territoryFilter}
               onChange={(e) => setTerritoryFilter(e.target.value)}
+              aria-describedby="collector-dispatch-route-help"
             >
               <option value="all">All zones</option>
               <option value="none">No zones assigned</option>
@@ -1183,6 +1261,12 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
             </select>
           </label>
         </div>
+        <p id="collector-dispatch-route-help" className="muted" style={{ marginTop: 0, marginBottom: 12, fontSize: '0.85rem' }}>
+          Daily default: set work date to today, close out yesterday&apos;s Pending if needed, open a collector, publish Due today / Overdue SAW stops, then the collector works Today&apos;s Route.
+          Zones are staffing geography; Primary ownership (or Active cover) decides who can be published.
+          Spot Cash pickups are a parallel invoice visit and may coexist with a general Collection stop the same day.
+          Needs Attention = past work date still has Pending stops (they do not auto-move). Future dates are draft planning — prefer morning-of publish.
+        </p>
 
         {!filtered.length ? (
           <EmptyState
@@ -1222,13 +1306,19 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
                     const stops = Number(c.todayStops || 0);
                     const completed = Number(c.todayCompleted || 0);
                     const pct = stops > 0 ? Math.min(100, Math.round((completed / stops) * 100)) : 0;
+                    const coveringForCount = (c.coveringFor || []).length;
                     const needsRoute = noRoute
-                      && Number(c.accountBookSize || 0) > 0
                       && String(c.status || 'Active') === 'Active'
-                      && !isUnavailable;
+                      && !isUnavailable
+                      && (Number(c.accountBookSize || 0) > 0 || coveringForCount > 0);
                     const covers = coverNotes(c, collectorsById);
                     const unavailNote = isUnavailable || c.unavailabilityRequested ? unavailabilityNote(c) : null;
                     const zones = territoryNames(c);
+                    const needsRouteLabel = coveringForCount > 0 && Number(c.accountBookSize || 0) === 0
+                      ? 'Needs cover route'
+                      : coveringForCount > 0
+                        ? 'Needs route (incl. cover)'
+                        : 'Needs route';
                     return (
                       <tr
                         key={c.id}
@@ -1296,8 +1386,11 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
                                   background: 'rgba(245, 158, 11, 0.14)',
                                   border: '1px solid var(--warning, #b45309)',
                                 }}
+                                title={coveringForCount
+                                  ? 'Temporary cover is active. Open this collector and Confirm & Publish a route for today (own book and/or covered book).'
+                                  : 'Open dispatch and Confirm & Publish today’s collection route.'}
                               >
-                                Needs route
+                                {needsRouteLabel}
                               </span>
                             </div>
                           ) : null}
