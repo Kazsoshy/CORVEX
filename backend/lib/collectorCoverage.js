@@ -267,7 +267,9 @@ function haversineKmSuggest(lat1, lon1, lat2, lon2) {
 
 /**
  * Suggest top covering collectors for an absent primary (never auto-assigns).
- * score = 0.5 * zoneOverlap + 0.3 * availability + 0.2 * proximity
+ * Uses roster territory_assignments (same Zones column as Dispatch).
+ * score = 0.65 * zoneOverlap + 0.25 * availability + 0.10 * proximity
+ * Zero-overlap candidates are ranked last and omitted from top-N when any overlap exists.
  */
 export async function suggestCoveringCollectors(pool, {
   branchId,
@@ -283,7 +285,18 @@ export async function suggestCoveringCollectors(pool, {
     return { suggestions: [], splitByZone: [] };
   }
 
-  const [primaryZonesRes, candidatesRes, leaveRes, alreadyCoveringRes, primaryCustRes] = await Promise.all([
+  const [rosterZonesRes, bookZonesRes, candidatesRes, leaveRes, alreadyCoveringRes, primaryCustRes] = await Promise.all([
+    // Roster staffing — matches Dispatch "Zones" column
+    pool.query(
+      `SELECT t.territory_id, t.territory_name
+       FROM territory_assignments ta
+       JOIN territories t ON t.territory_id = ta.territory_id
+       WHERE ta.user_id = $1
+         AND (t.branch_id IS NULL OR t.branch_id = $2)
+       ORDER BY t.territory_name ASC`,
+      [primaryId, bid]
+    ),
+    // Fallback: permanent book customer territories
     pool.query(
       `SELECT DISTINCT c.territory_id, t.territory_name
        FROM customers c
@@ -337,12 +350,11 @@ export async function suggestCoveringCollectors(pool, {
     ),
   ]);
 
+  const primaryZoneRows = rosterZonesRes.rows.length ? rosterZonesRes.rows : bookZonesRes.rows;
   const primaryZoneIds = new Set(
-    primaryZonesRes.rows.map((r) => Number(r.territory_id)).filter((n) => Number.isFinite(n) && n > 0)
+    primaryZoneRows.map((r) => Number(r.territory_id)).filter((n) => Number.isFinite(n) && n > 0)
   );
-  const primaryZoneNames = primaryZonesRes.rows
-    .map((r) => r.territory_name)
-    .filter(Boolean);
+  const primaryZoneNames = primaryZoneRows.map((r) => r.territory_name).filter(Boolean);
   const onLeave = new Set(leaveRes.rows.map((r) => Number(r.collector_id)));
   const alreadyCovering = new Set(alreadyCoveringRes.rows.map((r) => Number(r.covering_collector_id)));
   const primaryCustomers = primaryCustRes.rows;
@@ -359,18 +371,18 @@ export async function suggestCoveringCollectors(pool, {
     .map((r) => Number(r.id))
     .filter((id) => Number.isFinite(id) && !onLeave.has(id) && !alreadyCovering.has(id));
   if (!candidateIds.length) {
-    return { suggestions: [], splitByZone: buildSplitByZone(primaryZonesRes.rows) };
+    return { suggestions: [], splitByZone: buildSplitByZone(primaryZoneRows) };
   }
 
-  const [candZonesRes, plannedRes, candStopsRes] = await Promise.all([
+  const allStaffIds = [...new Set([primaryId, ...candidateIds])];
+  const [staffZonesRes, plannedRes, candBookCentroidRes] = await Promise.all([
     pool.query(
-      `SELECT c.account_manager_id AS collector_id, c.territory_id
-       FROM customers c
-       WHERE c.account_manager_id = ANY($1::int[])
-         AND c.branch_id = $2
-         AND c.status = 'Active'
-         AND c.territory_id IS NOT NULL`,
-      [candidateIds, bid]
+      `SELECT ta.user_id AS collector_id, t.territory_id, t.territory_name
+       FROM territory_assignments ta
+       JOIN territories t ON t.territory_id = ta.territory_id
+       WHERE ta.user_id = ANY($1::int[])
+         AND (t.branch_id IS NULL OR t.branch_id = $2)`,
+      [allStaffIds, bid]
     ),
     pool.query(
       `SELECT fv.user_id AS collector_id, COUNT(*)::int AS planned
@@ -383,34 +395,64 @@ export async function suggestCoveringCollectors(pool, {
        GROUP BY fv.user_id`,
       [candidateIds, date]
     ),
+    // Candidate book centroid when they have no published route yet
     pool.query(
-      `SELECT fv.user_id AS collector_id,
+      `SELECT c.account_manager_id AS collector_id,
               AVG(c.latitude::float) AS lat,
               AVG(c.longitude::float) AS lon
-       FROM field_visits fv
-       JOIN customers c ON c.customer_id = fv.customer_id
-       WHERE fv.user_id = ANY($1::int[])
-         AND fv.visit_type = 'Collection'
-         AND fv.scheduled_date = $2::date
-         AND fv.status IN ('Pending', 'Completed')
+       FROM customers c
+       WHERE c.account_manager_id = ANY($1::int[])
+         AND c.branch_id = $2
+         AND c.status = 'Active'
          AND c.latitude IS NOT NULL
          AND c.longitude IS NOT NULL
-       GROUP BY fv.user_id`,
-      [candidateIds, date]
+       GROUP BY c.account_manager_id`,
+      [candidateIds, bid]
     ),
   ]);
 
   const zonesByCollector = new Map();
-  for (const row of candZonesRes.rows) {
+  const zoneNamesByCollector = new Map();
+  for (const row of staffZonesRes.rows) {
     const cid = Number(row.collector_id);
-    if (!zonesByCollector.has(cid)) zonesByCollector.set(cid, new Set());
-    zonesByCollector.get(cid).add(Number(row.territory_id));
+    if (!zonesByCollector.has(cid)) {
+      zonesByCollector.set(cid, new Set());
+      zoneNamesByCollector.set(cid, new Map());
+    }
+    const tid = Number(row.territory_id);
+    zonesByCollector.get(cid).add(tid);
+    zoneNamesByCollector.get(cid).set(tid, row.territory_name);
   }
+  // If a candidate has no staffing rows, fall back to their permanent book territories
+  const missingStaff = candidateIds.filter((id) => !(zonesByCollector.get(id)?.size));
+  if (missingStaff.length) {
+    const bookFallback = await pool.query(
+      `SELECT c.account_manager_id AS collector_id, c.territory_id, t.territory_name
+       FROM customers c
+       LEFT JOIN territories t ON t.territory_id = c.territory_id
+       WHERE c.account_manager_id = ANY($1::int[])
+         AND c.branch_id = $2
+         AND c.status = 'Active'
+         AND c.territory_id IS NOT NULL`,
+      [missingStaff, bid]
+    );
+    for (const row of bookFallback.rows) {
+      const cid = Number(row.collector_id);
+      if (!zonesByCollector.has(cid)) {
+        zonesByCollector.set(cid, new Set());
+        zoneNamesByCollector.set(cid, new Map());
+      }
+      const tid = Number(row.territory_id);
+      zonesByCollector.get(cid).add(tid);
+      if (row.territory_name) zoneNamesByCollector.get(cid).set(tid, row.territory_name);
+    }
+  }
+
   const plannedByCollector = new Map(
     plannedRes.rows.map((r) => [Number(r.collector_id), Number(r.planned) || 0])
   );
-  const stopCentroidByCollector = new Map(
-    candStopsRes.rows
+  const centroidByCollector = new Map(
+    candBookCentroidRes.rows
       .filter((r) => Number.isFinite(Number(r.lat)) && Number.isFinite(Number(r.lon)))
       .map((r) => [Number(r.collector_id), { lat: Number(r.lat), lon: Number(r.lon) }])
   );
@@ -422,39 +464,36 @@ export async function suggestCoveringCollectors(pool, {
     if (planned >= capacity) continue;
     const ownZones = zonesByCollector.get(cid) || new Set();
     let overlapCount = 0;
+    const uniqueOverlap = [];
     for (const z of primaryZoneIds) {
-      if (ownZones.has(z)) overlapCount += 1;
+      if (ownZones.has(z)) {
+        overlapCount += 1;
+        const name = zoneNamesByCollector.get(cid)?.get(z)
+          || primaryZoneRows.find((r) => Number(r.territory_id) === z)?.territory_name;
+        if (name) uniqueOverlap.push(name);
+      }
     }
     const zoneOverlap = primaryZoneIds.size
       ? overlapCount / primaryZoneIds.size
       : (ownZones.size ? 0.5 : 0);
     const availability = Math.max(0, Math.min(1, 1 - (planned / capacity)));
     let proximityKm = null;
-    let proximity = 0.5;
+    let proximity = 0.4;
     if (primaryCentroid) {
-      const candPt = stopCentroidByCollector.get(cid);
+      const candPt = centroidByCollector.get(cid);
       if (candPt) {
         proximityKm = haversineKmSuggest(primaryCentroid.lat, primaryCentroid.lon, candPt.lat, candPt.lon);
-      } else {
-        // Fall back: distance from candidate's own book centroid
-        const bookPts = primaryCustomers; // unused placeholder
-        void bookPts;
-        proximityKm = null;
-      }
-      if (proximityKm != null) {
-        // 0 km → 1, 20+ km → ~0
         proximity = Math.max(0, Math.min(1, 1 - (proximityKm / 20)));
       }
     }
-    const score = 0.5 * zoneOverlap + 0.3 * availability + 0.2 * proximity;
-    const overlapNames = primaryZonesRes.rows
-      .filter((r) => ownZones.has(Number(r.territory_id)))
-      .map((r) => r.territory_name)
-      .filter(Boolean);
-    const uniqueOverlap = [...new Set(overlapNames)];
+    // Zone fit dominates so same-zone collectors outrank empty-route outsiders.
+    const score = 0.65 * zoneOverlap + 0.25 * availability + 0.10 * proximity;
     const reasonParts = [];
-    if (uniqueOverlap.length) reasonParts.push(`Same zone: ${uniqueOverlap.slice(0, 3).join(', ')}`);
-    else reasonParts.push('Limited zone overlap');
+    if (uniqueOverlap.length) {
+      reasonParts.push(`Same zone: ${[...new Set(uniqueOverlap)].slice(0, 4).join(', ')}`);
+    } else {
+      reasonParts.push('No shared roster zones');
+    }
     reasonParts.push(`${planned} stop${planned === 1 ? '' : 's'} planned`);
     if (proximityKm != null) reasonParts.push(`${proximityKm.toFixed(1)} km away`);
     scored.push({
@@ -462,25 +501,36 @@ export async function suggestCoveringCollectors(pool, {
       collector_name: nameById.get(cid) || `Collector #${cid}`,
       score: Math.round(score * 1000) / 1000,
       zone_overlap: Math.round(zoneOverlap * 1000) / 1000,
+      shared_zone_count: overlapCount,
       availability: Math.round(availability * 1000) / 1000,
       proximity: Math.round(proximity * 1000) / 1000,
       planned_stops: planned,
       capacity,
       proximity_km: proximityKm != null ? Math.round(proximityKm * 10) / 10 : null,
-      shared_zones: uniqueOverlap,
+      shared_zones: [...new Set(uniqueOverlap)],
       reason: reasonParts.join(', '),
     });
   }
 
-  scored.sort((a, b) => b.score - a.score || a.planned_stops - b.planned_stops);
-  const top = scored.slice(0, Math.max(1, Number(limit) || 3));
-  const bestScore = top[0]?.score ?? 0;
-  const splitByZone = bestScore < 0.35 || !top.length
-    ? buildSplitByZone(primaryZonesRes.rows)
+  scored.sort((a, b) => (
+    b.shared_zone_count - a.shared_zone_count
+    || b.score - a.score
+    || a.planned_stops - b.planned_stops
+    || String(a.collector_name).localeCompare(String(b.collector_name))
+  ));
+
+  const withOverlap = scored.filter((s) => s.shared_zone_count > 0);
+  const poolForTop = withOverlap.length ? withOverlap : scored;
+  const top = poolForTop.slice(0, Math.max(1, Number(limit) || 3));
+  const bestOverlap = top[0]?.shared_zone_count ?? 0;
+  // Suggest split when no candidate shares most of the absent collector's zones.
+  const splitByZone = bestOverlap <= 0 || (primaryZoneIds.size >= 2 && bestOverlap < Math.ceil(primaryZoneIds.size / 2))
+    ? buildSplitByZone(primaryZoneRows)
     : [];
 
   return {
     suggestions: top,
+    all_scored: scored,
     splitByZone,
     primary_zones: [...new Set(primaryZoneNames)],
     work_date: date,

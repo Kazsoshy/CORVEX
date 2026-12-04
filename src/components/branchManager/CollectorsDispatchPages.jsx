@@ -184,7 +184,11 @@ function BookCoveragePanel({
     notes: '',
     unavailability_id: '',
   });
-  const [coverSuggestions, setCoverSuggestions] = useState({ suggestions: [], splitByZone: [] });
+  const [coverSuggestions, setCoverSuggestions] = useState({
+    suggestions: [],
+    all_scored: [],
+    splitByZone: [],
+  });
   const [suggestionsBusy, setSuggestionsBusy] = useState(false);
 
   useEffect(() => {
@@ -212,17 +216,52 @@ function BookCoveragePanel({
   const hasPendingWork = requestedCount > 0 || confirmedNeedingCover.length > 0;
   const cardIsOpen = cardOpen ?? hasPendingWork;
 
+  const suggestionRank = useMemo(() => {
+    const map = new Map();
+    (coverSuggestions.suggestions || []).forEach((s, idx) => {
+      map.set(Number(s.collector_id), { ...s, rank: idx });
+    });
+    (coverSuggestions.all_scored || []).forEach((s) => {
+      if (!map.has(Number(s.collector_id))) map.set(Number(s.collector_id), s);
+    });
+    return map;
+  }, [coverSuggestions]);
+
   const coveringCandidates = useMemo(() => {
+    const primaryZones = new Set(
+      territoryNames(
+        (collectors || []).find((c) => String(c.id) === String(form.primary_collector_id))
+      ).map((n) => String(n).toLowerCase())
+    );
     const list = (collectors || [])
       .filter((c) => String(c.status || 'Active') === 'Active' && !c.unavailable)
-      .filter((c) => String(c.id) !== String(form.primary_collector_id));
+      .filter((c) => String(c.id) !== String(form.primary_collector_id))
+      .map((c) => {
+        const zones = territoryNames(c);
+        const shared = zones.filter((n) => primaryZones.has(String(n).toLowerCase()));
+        const scored = suggestionRank.get(Number(c.id));
+        return {
+          ...c,
+          _sharedZones: shared,
+          _sharedCount: scored?.shared_zone_count ?? shared.length,
+          _suggestScore: scored?.score ?? (shared.length ? shared.length / Math.max(primaryZones.size, 1) : 0),
+          _suggestReason: scored?.reason || null,
+        };
+      });
     return [...list].sort((a, b) => {
+      if (b._sharedCount !== a._sharedCount) return b._sharedCount - a._sharedCount;
+      if (b._suggestScore !== a._suggestScore) return b._suggestScore - a._suggestScore;
       const aEmpty = Number(a.todayStops || 0) === 0 ? 0 : 1;
       const bEmpty = Number(b.todayStops || 0) === 0 ? 0 : 1;
       if (aEmpty !== bEmpty) return aEmpty - bEmpty;
       return Number(a.accountBookSize || 0) - Number(b.accountBookSize || 0);
     });
-  }, [collectors, form.primary_collector_id]);
+  }, [collectors, form.primary_collector_id, suggestionRank]);
+
+  const selectedCoverSharedCount = useMemo(() => {
+    const hit = coveringCandidates.find((c) => String(c.id) === String(form.covering_collector_id));
+    return hit ? Number(hit._sharedCount || 0) : null;
+  }, [coveringCandidates, form.covering_collector_id]);
 
   useEffect(() => {
     if (!confirmedNeedingCover.length) return;
@@ -263,7 +302,7 @@ function BookCoveragePanel({
     let cancelled = false;
     async function loadSuggestions() {
       if (!form.primary_collector_id || !form.start_date) {
-        setCoverSuggestions({ suggestions: [], splitByZone: [] });
+        setCoverSuggestions({ suggestions: [], all_scored: [], splitByZone: [] });
         return;
       }
       setSuggestionsBusy(true);
@@ -274,12 +313,22 @@ function BookCoveragePanel({
       if (cancelled) return;
       setSuggestionsBusy(false);
       if (res.success) {
+        const suggestions = res.data?.suggestions || [];
         setCoverSuggestions({
-          suggestions: res.data?.suggestions || [],
+          suggestions,
+          all_scored: res.data?.all_scored || [],
           splitByZone: res.data?.splitByZone || [],
         });
+        // Prefill best same-zone suggestion; BM still confirms Create cover.
+        if (suggestions[0]?.collector_id != null) {
+          setForm((prev) => (
+            prev.covering_collector_id
+              ? prev
+              : { ...prev, covering_collector_id: String(suggestions[0].collector_id) }
+          ));
+        }
       } else {
-        setCoverSuggestions({ suggestions: [], splitByZone: [] });
+        setCoverSuggestions({ suggestions: [], all_scored: [], splitByZone: [] });
       }
     }
     loadSuggestions();
@@ -624,10 +673,13 @@ function BookCoveragePanel({
                           >
                             <option value="">Select…</option>
                             {coveringCandidates.map((c) => {
-                              const suggested = Number(c.todayStops || 0) === 0;
+                              const shared = Number(c._sharedCount || 0);
+                              const label = shared > 0
+                                ? `${c.name} · ${shared} shared zone${shared === 1 ? '' : 's'}`
+                                : `${c.name} · no shared zones`;
                               return (
                                 <option key={c.id} value={c.id}>
-                                  {suggested ? `${c.name} (suggested — no route today)` : c.name}
+                                  {label}
                                 </option>
                               );
                             })}
@@ -681,14 +733,20 @@ function BookCoveragePanel({
                           </ul>
                         </div>
                       ) : null}
+                      {selectedCoverSharedCount === 0 && form.covering_collector_id ? (
+                        <p role="alert" style={{ marginTop: 8, marginBottom: 0, color: 'var(--warning, #b45309)' }}>
+                          Selected covering collector shares no roster zones with the absent collector.
+                          Prefer a same-zone suggestion when possible.
+                        </p>
+                      ) : null}
                       {coverSuggestions.splitByZone?.length ? (
                         <p className="muted" style={{ marginTop: 8, marginBottom: 0, color: 'var(--warning, #b45309)' }}>
-                          No single collector is a strong fit. Consider splitting by zone:{' '}
+                          No single collector covers most of these zones. Consider splitting by zone:{' '}
                           {coverSuggestions.splitByZone.map((z) => z.zone_name).join(', ')}.
                         </p>
                       ) : (
                         <p className="muted" style={{ marginTop: 8, marginBottom: 0, color: 'var(--text-secondary)' }}>
-                          Dates are locked to the request. Pick a suggested collector or choose manually, then create cover.
+                          Dates are locked to the request. Same-zone collectors are listed first; confirm Create cover manually.
                         </p>
                       )}
                     </form>
