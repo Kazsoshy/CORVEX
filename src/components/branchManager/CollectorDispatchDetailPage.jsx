@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { InfoTip } from '../shared/InfoTip.jsx';
+import { ConfirmModal } from '../shared/ConfirmModal';
 import { Pagination } from '../shared/Pagination';
 import { usePagination } from '../../hooks/usePagination';
 import { StatusBadge } from '../StatusBadge';
@@ -429,6 +430,7 @@ export function CollectorDispatchDetailPage({
   const [unpublishIds, setUnpublishIds] = useState([]);
   const [closeoutContinued, setCloseoutContinued] = useState(false);
   const [ptpReviewed, setPtpReviewed] = useState(false);
+  const [actionConfirm, setActionConfirm] = useState(null);
   const dragIdRef = useRef(null);
   const suppressAutoPreviewRef = useRef(false);
   const previewRequestIdRef = useRef(0);
@@ -901,8 +903,23 @@ export function CollectorDispatchDetailPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [collectorId, scheduledDate, selectedOrder.join(',')]);
 
-  /* ---------- preview / publish (same flows as before) ---------- */
-  async function runPreview(ids) {
+  /* ---------- preview / publish (ConfirmModal gates mutating actions) ---------- */
+  function closeActionConfirm() {
+    if (assignBusy) return;
+    setActionConfirm(null);
+  }
+
+  function requestActionConfirm(next) {
+    setActionConfirm({
+      confirmTone: 'primary',
+      confirmLabel: 'Confirm',
+      cancelLabel: 'Cancel',
+      details: [],
+      ...next,
+    });
+  }
+
+  async function executeOptimize(ids) {
     const customerIds = (ids || selectedOrder).map(Number);
     if (!customerIds.length) {
       showToast?.('Select customers to preview a route.', 'error');
@@ -917,6 +934,7 @@ export function CollectorDispatchDetailPage({
       preserve_order: false,
     });
     setAssignBusy(false);
+    setActionConfirm(null);
     if (res.success) {
       const optimized = (res.data || []).map((row) => String(row.customer_id));
       if (optimized.length) {
@@ -940,46 +958,37 @@ export function CollectorDispatchDetailPage({
     }, 500);
   }
 
-  async function publishRoute(ids) {
+  function runPreview(ids) {
     const customerIds = (ids || selectedOrder).map(Number);
     if (!customerIds.length) {
-      showToast?.('Select customers before publishing.', 'error');
+      showToast?.('Select customers to preview a route.', 'error');
       return;
     }
-    const incomplete = sawMeta?.incompletePending || [];
-    const incompleteCount = incomplete.reduce((n, d) => n + Number(d.count || 0), 0);
-    if (incompleteCount > 0 && !closeoutContinued) {
-      const ok = window.confirm(
-        `This collector still has ${incompleteCount} Pending stop(s) on earlier work date(s).\n`
-        + 'They do not auto-move. Prefer “Rebook onto this date” (clears earlier Pending, then select & publish), or OK to publish only customers that are not still open earlier.'
-      );
-      if (!ok) return;
-      setCloseoutContinued(true);
-    }
-    const ptpPending = (eligibleRows || []).filter((row) => (
-      (row.has_promise_to_pay || row.has_follow_up)
-      && !selectedOrder.includes(String(row.customer_id))
-    ));
-    if (ptpPending.length && !ptpReviewed) {
-      const ok = window.confirm(
-        `${ptpPending.length} eligible Promise to Pay / Follow-up account(s) are not selected.\n`
-        + 'Review them in the panel below, or OK to publish without them.'
-      );
-      if (!ok) return;
-      setPtpReviewed(true);
-    }
-    if (customerIds.length > CAPACITY_SOFT_LIMIT) {
-      const ok = window.confirm(
-        `You selected ${customerIds.length} stops (soft capacity guide is ${CAPACITY_SOFT_LIMIT}). Continue publishing?`
-      );
-      if (!ok) return;
-    }
+    requestActionConfirm({
+      kind: 'optimize',
+      title: 'Optimize visit order?',
+      description: 'This reorders selected stops for a road/zone-aware preview only. Nothing is published until you Confirm & Publish.',
+      details: [
+        { label: 'Work date', value: formatDisplayDate(scheduledDate) },
+        { label: 'Stops', value: String(customerIds.length) },
+        { label: 'To collect', value: formatCurrency(selectedTotal) },
+      ],
+      confirmLabel: 'Optimize preview',
+      confirmTone: 'secondary',
+      payload: { ids: customerIds },
+    });
+  }
+
+  async function executePublish(customerIds) {
+    setCloseoutContinued(true);
+    setPtpReviewed(true);
     setAssignBusy(true);
     const res = await assignCollectorCollectionRoute(collectorId, {
       scheduled_date: scheduledDate,
       customer_ids: customerIds,
     });
     setAssignBusy(false);
+    setActionConfirm(null);
     if (res.success) {
       showToast?.(res.message || 'Route published.', 'success');
       setSelectedOrder([]);
@@ -994,23 +1003,61 @@ export function CollectorDispatchDetailPage({
     }
   }
 
-  async function unpublishPendingStops(customerIds) {
-    const ids = (customerIds || []).map(Number).filter((n) => Number.isFinite(n) && n > 0);
-    if (!ids.length) {
-      showToast?.('Select pending stops to remove.', 'error');
+  function publishRoute(ids) {
+    const customerIds = (ids || selectedOrder).map(Number);
+    if (!customerIds.length) {
+      showToast?.('Select customers before publishing.', 'error');
       return;
     }
-    const ok = window.confirm(
-      `Remove ${ids.length} pending stop${ids.length === 1 ? '' : 's'} from ${formatDisplayDate(scheduledDate)}?\n`
-      + 'Completed visits and Spot Cash pickups are never removed. The collector will no longer see these stops for this date.'
-    );
-    if (!ok) return;
+    const incomplete = sawMeta?.incompletePending || [];
+    const incompleteCount = incomplete.reduce((n, d) => n + Number(d.count || 0), 0);
+    const ptpPending = (eligibleRows || []).filter((row) => (
+      (row.has_promise_to_pay || row.has_follow_up)
+      && !selectedOrder.includes(String(row.customer_id))
+    ));
+    const warnings = [];
+    if (incompleteCount > 0 && !closeoutContinued) {
+      warnings.push(
+        `${incompleteCount} earlier Pending stop(s) remain — they do not auto-move. Prefer Rebook first, or continue to publish only customers that are not still open earlier.`
+      );
+    }
+    if (ptpPending.length && !ptpReviewed) {
+      warnings.push(
+        `${ptpPending.length} eligible Promise to Pay / Follow-up account(s) are not selected.`
+      );
+    }
+    if (customerIds.length > CAPACITY_SOFT_LIMIT) {
+      warnings.push(
+        `Selected ${customerIds.length} stops (soft capacity guide is ${CAPACITY_SOFT_LIMIT}).`
+      );
+    }
+    requestActionConfirm({
+      kind: 'publish',
+      title: 'Confirm & Publish route?',
+      description: warnings.length
+        ? `Publishing assigns this work date’s Collection route to the collector. ${warnings.join(' ')}`
+        : 'Publishing assigns this work date’s Collection route. The collector will see these stops on Today’s Route. Ownership of customers does not change.',
+      details: [
+        { label: 'Work date', value: formatDisplayDate(scheduledDate) },
+        { label: 'Stops to publish', value: String(customerIds.length) },
+        { label: 'To collect', value: formatCurrency(selectedTotal) },
+        ...(warnings.length
+          ? [{ label: 'Notes', value: warnings.join(' · '), fullWidth: true }]
+          : []),
+      ],
+      confirmLabel: 'Confirm & Publish',
+      payload: { customerIds },
+    });
+  }
+
+  async function executeUnpublish(ids) {
     setAssignBusy(true);
     const res = await unpublishCollectorCollectionRoute(collectorId, {
       scheduled_date: scheduledDate,
       customer_ids: ids,
     });
     setAssignBusy(false);
+    setActionConfirm(null);
     if (res.success) {
       showToast?.(res.message || 'Pending stops removed.', 'success');
       setUnpublishIds([]);
@@ -1020,27 +1067,27 @@ export function CollectorDispatchDetailPage({
     }
   }
 
-  async function rebookIncompleteOntoDate(fromDates = null) {
-    const incomplete = sawMeta?.incompletePending || [];
-    const count = incomplete.reduce((n, d) => n + Number(d.count || 0), 0);
-    if (!count) {
-      showToast?.('No earlier pending stops to rebook.', 'error');
+  function unpublishPendingStops(customerIds) {
+    const ids = (customerIds || []).map(Number).filter((n) => Number.isFinite(n) && n > 0);
+    if (!ids.length) {
+      showToast?.('Select pending stops to remove.', 'error');
       return;
     }
-    const handoffCount = incomplete
-      .filter((row) => row.handoff_from_cover)
-      .reduce((n, d) => n + Number(d.count || 0), 0);
-    const ok = window.confirm(
-      `Clear ${count} earlier Pending stop(s) for this Primary Collector`
-      + (fromDates?.length ? ` on ${fromDates.map(formatDisplayDate).join(', ')}` : '')
-      + ` and prepare them for ${formatDisplayDate(scheduledDate)}?\n\n`
-      + (handoffCount
-        ? `${handoffCount} are unfinished stops from an expired temporary cover (returned to this Primary).\n\n`
-        : '')
-      + 'This removes earlier open Pending visits (Completed / Spot Cash are never touched). '
-      + 'Candidates will be selected here — you still Confirm & Publish for this date. Ownership stays with the Primary.'
-    );
-    if (!ok) return;
+    requestActionConfirm({
+      kind: 'unpublish',
+      title: 'Remove pending stops?',
+      description: 'Completed visits and Spot Cash pickups are never removed. The collector will no longer see these Pending stops for this date.',
+      details: [
+        { label: 'Work date', value: formatDisplayDate(scheduledDate) },
+        { label: 'Pending stops', value: String(ids.length) },
+      ],
+      confirmLabel: 'Remove pending',
+      confirmTone: 'danger',
+      payload: { ids },
+    });
+  }
+
+  async function executeRebook(fromDates) {
     setAssignBusy(true);
     const res = await rebookCollectorIncompleteCollection(collectorId, {
       target_date: scheduledDate,
@@ -1048,6 +1095,7 @@ export function CollectorDispatchDetailPage({
       from_dates: fromDates,
     });
     setAssignBusy(false);
+    setActionConfirm(null);
     if (!res.success) {
       showToast?.(res.message || 'Could not rebook incomplete visits.', 'error');
       return;
@@ -1061,6 +1109,51 @@ export function CollectorDispatchDetailPage({
       setTab('eligible');
     }
     setCloseoutContinued(true);
+  }
+
+  function rebookIncompleteOntoDate(fromDates = null) {
+    const incomplete = sawMeta?.incompletePending || [];
+    const count = incomplete.reduce((n, d) => n + Number(d.count || 0), 0);
+    if (!count) {
+      showToast?.('No earlier pending stops to rebook.', 'error');
+      return;
+    }
+    const handoffCount = incomplete
+      .filter((row) => row.handoff_from_cover)
+      .reduce((n, d) => n + Number(d.count || 0), 0);
+    requestActionConfirm({
+      kind: 'rebook',
+      title: 'Rebook incomplete stops?',
+      description: 'Clears earlier open Pending visits (Completed / Spot Cash are never touched), then selects eligible candidates for this work date. You still Confirm & Publish. Ownership stays with the Primary.',
+      details: [
+        { label: 'Target date', value: formatDisplayDate(scheduledDate) },
+        { label: 'Pending to clear', value: String(count) },
+        ...(fromDates?.length
+          ? [{ label: 'From dates', value: fromDates.map(formatDisplayDate).join(', '), fullWidth: true }]
+          : []),
+        ...(handoffCount
+          ? [{ label: 'From expired cover', value: String(handoffCount), fullWidth: true }]
+          : []),
+      ],
+      confirmLabel: 'Clear & prepare for publish',
+      confirmTone: 'danger',
+      payload: { fromDates },
+    });
+  }
+
+  async function executeClearPendingDate(date) {
+    setAssignBusy(true);
+    const res = await unpublishCollectorCollectionRoute(collectorId, {
+      scheduled_date: date,
+    });
+    setAssignBusy(false);
+    setActionConfirm(null);
+    if (res.success) {
+      showToast?.(res.message || 'Pending stops cleared.', 'success');
+      await reload(scheduledDate);
+    } else {
+      showToast?.(res.message || 'Could not clear pending stops.', 'error');
+    }
   }
 
   if (loading) return <LoadingState variant="detail" message="Loading collector dispatch..." />;
@@ -1452,7 +1545,17 @@ export function CollectorDispatchDetailPage({
             <button
               className="button secondary"
               type="button"
-              onClick={() => navigate(`${opsBase}/field-operations/collectors/${collectorId}/history`)}
+              onClick={() => requestActionConfirm({
+                kind: 'history',
+                title: 'Open collector route history?',
+                description: 'Opens this collector’s published route history for review. No schedule changes are made.',
+                details: [
+                  { label: 'Collector', value: profile?.name || `#${collectorId}` },
+                ],
+                confirmLabel: 'Open history',
+                confirmTone: 'secondary',
+                payload: {},
+              })}
             >
               View Collector Route History
             </button>
@@ -1533,31 +1636,26 @@ export function CollectorDispatchDetailPage({
                 ) : null}
                 {' '}
                 {!row.handoff_from_cover ? (
-                  <button
-                    className="button ghost"
-                    type="button"
-                    style={{ padding: '0 6px' }}
-                    disabled={assignBusy}
-                    onClick={async () => {
-                      const ok = window.confirm(
-                        `Remove all ${row.count} pending stop(s) from ${formatDisplayDate(row.scheduled_date)}?`
-                      );
-                      if (!ok) return;
-                      setAssignBusy(true);
-                      const res = await unpublishCollectorCollectionRoute(collectorId, {
-                        scheduled_date: row.scheduled_date,
-                      });
-                      setAssignBusy(false);
-                      if (res.success) {
-                        showToast?.(res.message || 'Pending stops cleared.', 'success');
-                        await reload(scheduledDate);
-                      } else {
-                        showToast?.(res.message || 'Could not clear pending stops.', 'error');
-                      }
-                    }}
-                  >
-                    Clear pending
-                  </button>
+                <button
+                  className="button ghost"
+                  type="button"
+                  style={{ padding: '0 6px' }}
+                  disabled={assignBusy}
+                  onClick={() => requestActionConfirm({
+                    kind: 'clearPendingDate',
+                    title: 'Clear pending stops?',
+                    description: `Remove all Pending general Collection stops from ${formatDisplayDate(row.scheduled_date)}. Completed and Spot Cash visits are never removed.`,
+                    details: [
+                      { label: 'Work date', value: formatDisplayDate(row.scheduled_date) },
+                      { label: 'Pending stops', value: String(row.count) },
+                    ],
+                    confirmLabel: 'Clear pending',
+                    confirmTone: 'danger',
+                    payload: { date: row.scheduled_date },
+                  })}
+                >
+                  Clear pending
+                </button>
                 ) : null}
                 {' '}
                 <button
@@ -1586,7 +1684,18 @@ export function CollectorDispatchDetailPage({
             <button
               className="button secondary"
               type="button"
-              onClick={() => setCloseoutContinued(true)}
+              onClick={() => requestActionConfirm({
+                kind: 'leaveHistory',
+                title: 'Leave earlier Pendings as history?',
+                description: 'Earlier open Pending stops stay on their original dates and continue to block those customers from a new publish until rebooked or cleared. Continue building today’s draft only.',
+                details: [
+                  { label: 'Earlier pending', value: String(incompletePendingCount) },
+                  { label: 'Current work date', value: formatDisplayDate(scheduledDate) },
+                ],
+                confirmLabel: 'Continue without rebooking',
+                confirmTone: 'secondary',
+                payload: {},
+              })}
             >
               Leave as history and continue
             </button>
@@ -2098,6 +2207,37 @@ export function CollectorDispatchDetailPage({
           </div>
         </div>
       ) : null}
+
+      <ConfirmModal
+        open={Boolean(actionConfirm)}
+        title={actionConfirm?.title || 'Confirm'}
+        description={actionConfirm?.description || ''}
+        details={actionConfirm?.details || []}
+        confirmLabel={actionConfirm?.confirmLabel || 'Confirm'}
+        cancelLabel={actionConfirm?.cancelLabel || 'Cancel'}
+        confirmTone={actionConfirm?.confirmTone || 'primary'}
+        busy={assignBusy}
+        busyLabel="Working…"
+        onCancel={closeActionConfirm}
+        onConfirm={async () => {
+          if (!actionConfirm || assignBusy) return;
+          const { kind, payload } = actionConfirm;
+          if (kind === 'optimize') return executeOptimize(payload?.ids);
+          if (kind === 'publish') return executePublish(payload?.customerIds || []);
+          if (kind === 'unpublish') return executeUnpublish(payload?.ids || []);
+          if (kind === 'rebook') return executeRebook(payload?.fromDates ?? null);
+          if (kind === 'clearPendingDate') return executeClearPendingDate(payload?.date);
+          if (kind === 'leaveHistory') {
+            setCloseoutContinued(true);
+            setActionConfirm(null);
+            return;
+          }
+          if (kind === 'history') {
+            setActionConfirm(null);
+            navigate(`${opsBase}/field-operations/collectors/${collectorId}/history`);
+          }
+        }}
+      />
     </div>
   );
 }
