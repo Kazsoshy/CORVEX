@@ -747,6 +747,8 @@ function BookCoveragePanel({
                       ) : (
                         <p className="muted" style={{ marginTop: 8, marginBottom: 0, color: 'var(--text-secondary)' }}>
                           Dates are locked to the request. Same-zone collectors are listed first; confirm Create cover manually.
+                          Cover does not change Primary ownership — the covering collector only works stops you Confirm &amp; Publish.
+                          After cover ends, unfinished Pendings return to the Primary for rebook.
                         </p>
                       )}
                     </form>

@@ -1669,7 +1669,10 @@ router.post('/staff/collectors/:id/collection-rebook-incomplete', requireAuth, a
 
     let message = 'No earlier pending stops to clear for this collector.';
     if (result.removedCount) {
-      message = `Cleared ${result.removedCount} earlier pending stop(s).`;
+      const handoffN = Number(result.handoffClearedCount) || 0;
+      message = handoffN > 0
+        ? `Cleared ${result.removedCount} earlier pending stop(s) (${handoffN} returned from expired cover). Ownership stays with this Primary Collector.`
+        : `Cleared ${result.removedCount} earlier pending stop(s).`;
       if (result.candidateCustomerIds?.length) {
         message += ` ${result.candidateCustomerIds.length} ready to select for ${result.targetDate} — review SAW order, then Confirm & Publish.`;
       } else {

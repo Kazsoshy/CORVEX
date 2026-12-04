@@ -134,10 +134,13 @@ router.get('/saw-priority', async (req, res) => {
     let published = false;
 
     if (fullList) {
+      // Collector full SAW is own-book only — covered customers appear only via published visits.
       ({ asOf, ranked, stats } = await computeCollectorSawPriority(pool, {
         collectorId: userId,
         branchId,
         asOfDate: scheduledDate,
+        scheduledDate,
+        includeCoverage: false,
       }));
       assignmentMode = false;
       listSource = 'saw';
@@ -239,6 +242,7 @@ router.post('/saw/recompute', async (req, res) => {
     const { asOf, ranked, stats } = await computeCollectorSawPriority(pool, {
       collectorId: userId,
       branchId,
+      includeCoverage: false,
     });
     const saved = ranked.length ? await persistSawResults(pool, ranked) : 0;
 
@@ -593,6 +597,8 @@ router.get('/field-visits/today', async (req, res) => {
   const userId = req.currentUser.id;
 
   try {
+    // Today = work list. Past Pending leftovers from expired cover books are BM handoff
+    // items for the primary — do not keep them on the covering collector's today list.
     const result = await pool.query(
       `SELECT
          fv.visit_id,
@@ -609,8 +615,12 @@ router.get('/field-visits/today', async (req, res) => {
        JOIN customers c ON c.customer_id = fv.customer_id
        WHERE fv.user_id = $1
          AND (
-           fv.scheduled_date = CURRENT_DATE
-           OR (fv.status = 'Pending' AND fv.scheduled_date <= CURRENT_DATE)
+           fv.scheduled_date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date
+           OR (
+             fv.status = 'Pending'
+             AND fv.scheduled_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date
+             AND c.account_manager_id = $1
+           )
          )
        ORDER BY fv.scheduled_date DESC, fv.status DESC, fv.visit_id ASC`,
       [userId]

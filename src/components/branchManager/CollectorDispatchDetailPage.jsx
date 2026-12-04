@@ -1027,12 +1027,18 @@ export function CollectorDispatchDetailPage({
       showToast?.('No earlier pending stops to rebook.', 'error');
       return;
     }
+    const handoffCount = incomplete
+      .filter((row) => row.handoff_from_cover)
+      .reduce((n, d) => n + Number(d.count || 0), 0);
     const ok = window.confirm(
-      `Clear ${count} earlier Pending stop(s) for this collector`
+      `Clear ${count} earlier Pending stop(s) for this Primary Collector`
       + (fromDates?.length ? ` on ${fromDates.map(formatDisplayDate).join(', ')}` : '')
       + ` and prepare them for ${formatDisplayDate(scheduledDate)}?\n\n`
+      + (handoffCount
+        ? `${handoffCount} are unfinished stops from an expired temporary cover (returned to this Primary).\n\n`
+        : '')
       + 'This removes earlier open Pending visits (Completed / Spot Cash are never touched). '
-      + 'Candidates will be selected here — you still Confirm & Publish for this date.'
+      + 'Candidates will be selected here — you still Confirm & Publish for this date. Ownership stays with the Primary.'
     );
     if (!ok) return;
     setAssignBusy(true);
@@ -1500,51 +1506,59 @@ export function CollectorDispatchDetailPage({
             This collector still has <strong>{incompletePendingCount}</strong> Pending general Collection
             stop{incompletePendingCount === 1 ? '' : 's'} on earlier work date{incompletePending.length === 1 ? '' : 's'}.
             They do <strong>not</strong> auto-move to {formatDisplayDate(scheduledDate)}.
+            After temporary cover ends, unfinished cover stops return to this Primary — rebook here (ownership never moved).
             Those customers are blocked from a new publish until you rebook or clear them
             {openEarlierRows.length ? ` (${openEarlierRows.length} listed under Blocked)` : ''}.
           </p>
           <ul style={{ margin: '8px 0', paddingLeft: 18 }}>
             {incompletePending.map((row) => (
-              <li key={row.scheduled_date}>
+              <li key={`${row.scheduled_date}-${row.covering_collector_id || 'own'}-${row.handoff_from_cover ? 'h' : 'o'}`}>
                 {formatDisplayDate(row.scheduled_date)} — {row.count} pending
+                {row.handoff_from_cover
+                  ? ` (expired cover · was on ${row.covering_collector_name || 'covering collector'})`
+                  : ''}
                 {' '}
-                <button
-                  className="button ghost"
-                  type="button"
-                  style={{ padding: '0 6px' }}
-                  onClick={() => {
-                    setScheduledDate(row.scheduled_date);
-                    syncDateInUrl(row.scheduled_date);
-                  }}
-                >
-                  Open date
-                </button>
+                {!row.handoff_from_cover ? (
+                  <button
+                    className="button ghost"
+                    type="button"
+                    style={{ padding: '0 6px' }}
+                    onClick={() => {
+                      setScheduledDate(row.scheduled_date);
+                      syncDateInUrl(row.scheduled_date);
+                    }}
+                  >
+                    Open date
+                  </button>
+                ) : null}
                 {' '}
-                <button
-                  className="button ghost"
-                  type="button"
-                  style={{ padding: '0 6px' }}
-                  disabled={assignBusy}
-                  onClick={async () => {
-                    const ok = window.confirm(
-                      `Remove all ${row.count} pending stop(s) from ${formatDisplayDate(row.scheduled_date)}?`
-                    );
-                    if (!ok) return;
-                    setAssignBusy(true);
-                    const res = await unpublishCollectorCollectionRoute(collectorId, {
-                      scheduled_date: row.scheduled_date,
-                    });
-                    setAssignBusy(false);
-                    if (res.success) {
-                      showToast?.(res.message || 'Pending stops cleared.', 'success');
-                      await reload(scheduledDate);
-                    } else {
-                      showToast?.(res.message || 'Could not clear pending stops.', 'error');
-                    }
-                  }}
-                >
-                  Clear pending
-                </button>
+                {!row.handoff_from_cover ? (
+                  <button
+                    className="button ghost"
+                    type="button"
+                    style={{ padding: '0 6px' }}
+                    disabled={assignBusy}
+                    onClick={async () => {
+                      const ok = window.confirm(
+                        `Remove all ${row.count} pending stop(s) from ${formatDisplayDate(row.scheduled_date)}?`
+                      );
+                      if (!ok) return;
+                      setAssignBusy(true);
+                      const res = await unpublishCollectorCollectionRoute(collectorId, {
+                        scheduled_date: row.scheduled_date,
+                      });
+                      setAssignBusy(false);
+                      if (res.success) {
+                        showToast?.(res.message || 'Pending stops cleared.', 'success');
+                        await reload(scheduledDate);
+                      } else {
+                        showToast?.(res.message || 'Could not clear pending stops.', 'error');
+                      }
+                    }}
+                  >
+                    Clear pending
+                  </button>
+                ) : null}
                 {' '}
                 <button
                   className="button ghost"
@@ -1553,7 +1567,9 @@ export function CollectorDispatchDetailPage({
                   disabled={assignBusy || !canSelect}
                   onClick={() => rebookIncompleteOntoDate([row.scheduled_date])}
                 >
-                  Rebook onto {formatDisplayDate(scheduledDate)}
+                  {row.handoff_from_cover
+                    ? `Return to primary · ${formatDisplayDate(scheduledDate)}`
+                    : `Rebook onto ${formatDisplayDate(scheduledDate)}`}
                 </button>
               </li>
             ))}

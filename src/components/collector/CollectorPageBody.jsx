@@ -191,7 +191,7 @@ function DashboardPage({
   } else if (isUnavailableToday) {
     greetingSub = 'You are confirmed unavailable today. Temporary cover has not been assigned yet — do not work a collection route.';
   } else if (needsCoverRoute && coveringLabel) {
-    greetingSub = `You are covering ${coveringLabel}, but no route has been published to you yet. Wait for your Branch Manager to Confirm & Publish.`;
+    greetingSub = `You are covering ${coveringLabel}. Wait for BM to Confirm & Publish — you only work published stops; ownership stays with the Primary.`;
   } else if (routePublished && routeRemaining > 0) {
     greetingSub = `You have ${routeRemaining} assigned stop${routeRemaining === 1 ? '' : 's'} remaining today. Let's get started.`;
   } else if (routePublished && routeRemaining === 0) {
@@ -318,7 +318,7 @@ function DashboardPage({
             ) : needsCoverRoute ? (
               <EmptyState
                 title={coveringLabel ? `Covering ${coveringLabel}` : 'Temporary cover active'}
-                description="Cover is assigned, but today's route has not been published to you yet. Open Today's Route after your Branch Manager confirms & publishes."
+                description="Cover is assigned, but today's route has not been published to you yet. You will only see BM-published stops (not the Primary's full book). Open Today's Route after Confirm & Publish."
                 actionLabel="Open Today's Route"
                 onAction={() => navigate('/collector/route')}
               />
@@ -727,7 +727,8 @@ function RoutePage({
               `You are assigned as temporary cover`
               + (coveringLabel ? ` for ${coveringLabel}` : '')
               + `, but your Branch Manager has not published today's collection route to you yet. `
-              + `Cover does not move stops automatically — wait for Confirm & Publish on your dispatch, then Own book and Cover stops will appear here labeled separately.`
+              + `Cover does not change Primary ownership and does not unlock their full customer book — `
+              + `only BM-published stops appear here (labeled Own vs Cover).`
             }
           />
         ) : !isPublished ? (

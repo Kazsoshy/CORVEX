@@ -296,6 +296,23 @@ router.get('/', async (req, res) => {
     if (branch_id) { conditions.push(`c.branch_id = $${pIdx++}`); params.push(Number(branch_id)); }
     if (status)    { conditions.push(`c.status = $${pIdx++}`);    params.push(status); }
 
+    // Collectors: permanent book + today's published route only (not full branch / cover book).
+    if (req.currentUser?.roleSlug === 'collector' && req.currentUser?.id) {
+      conditions.push(`(
+        c.account_manager_id = $${pIdx}
+        OR EXISTS (
+          SELECT 1
+          FROM field_visits fv
+          WHERE fv.customer_id = c.customer_id
+            AND fv.user_id = $${pIdx}
+            AND fv.visit_type = 'Collection'
+            AND fv.scheduled_date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date
+        )
+      )`);
+      params.push(req.currentUser.id);
+      pIdx += 1;
+    }
+
     // Match list "creditLimit" column: Cash = no approved limit; Credit = limit > 0.
     const creditLimitExpr = `COALESCE((
       SELECT cci.credit_limit FROM customer_credit_info cci WHERE cci.customer_id = c.customer_id LIMIT 1
@@ -1161,6 +1178,14 @@ router.get('/:id', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Customer not found.' });
     }
     if (!assertSameBranch(res, req.currentUser, customerResult.rows[0].branch_id)) return;
+
+    if (req.currentUser?.roleSlug === 'collector' && req.currentUser?.id) {
+      const { assertCollectorCustomerAccess } = await import('../lib/collectionPayment.js');
+      const access = await assertCollectorCustomerAccess(pool, req.currentUser, Number(req.params.id));
+      if (!access.ok) {
+        return res.status(access.status || 403).json({ success: false, message: access.message });
+      }
+    }
 
     let activityResult = { rows: [] };
     let creditResult = { rows: [] };

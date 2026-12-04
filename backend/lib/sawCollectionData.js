@@ -337,7 +337,14 @@ export async function fetchCoveredSawSourceRows(pool, {
   return { rows, covers };
 }
 
-export async function computeCollectorSawPriority(pool, { collectorId, branchId, asOfDate, scheduledDate }) {
+export async function computeCollectorSawPriority(pool, {
+  collectorId,
+  branchId,
+  asOfDate,
+  scheduledDate,
+  /** BM dispatch includes temporary cover books; collector SAW/recompute must not. */
+  includeCoverage = true,
+}) {
   if (branchId == null) {
     return {
       asOf: asOfDate || manilaDateString(),
@@ -353,12 +360,14 @@ export async function computeCollectorSawPriority(pool, { collectorId, branchId,
   const asOf = asOfDate || manilaDateString();
   const date = scheduledDate || asOf;
   const ownRaw = await fetchSawSourceRows(pool, { collectorId, branchId, asOfDate: asOf });
-  const covered = await fetchCoveredSawSourceRows(pool, {
-    coveringCollectorId: collectorId,
-    branchId,
-    scheduledDate: date,
-    asOfDate: asOf,
-  });
+  const covered = includeCoverage
+    ? await fetchCoveredSawSourceRows(pool, {
+      coveringCollectorId: collectorId,
+      branchId,
+      scheduledDate: date,
+      asOfDate: asOf,
+    })
+    : { rows: [], covers: [] };
   const seen = new Set(ownRaw.map((r) => Number(r.customer_id)));
   const mergedRaw = [...ownRaw];
   for (const row of covered.rows) {
@@ -566,7 +575,7 @@ export async function computeCollectorSawPriority(pool, { collectorId, branchId,
   const ownBook = ranked.filter((r) => r.book_status === 'own_book').length;
   const coverageBook = ranked.filter((r) => r.book_status === 'coverage').length;
 
-  const [excludedNoGps, incompletePending] = await Promise.all([
+  const [excludedNoGps, ownIncomplete, coverHandoff] = await Promise.all([
     fetchNoGpsDispatchCandidates(pool, {
       collectorId,
       branchId,
@@ -575,7 +584,9 @@ export async function computeCollectorSawPriority(pool, { collectorId, branchId,
       coveredPrimaryIds: (covered.covers || []).map((c) => Number(c.primary_collector_id)),
     }),
     fetchIncompletePendingByDate(pool, { collectorId, beforeDate: date }),
+    fetchExpiredCoverHandoffPending(pool, { primaryCollectorId: collectorId, beforeDate: date }),
   ]);
+  const incompletePending = [...coverHandoff, ...ownIncomplete];
 
   return {
     asOf,
@@ -667,7 +678,11 @@ async function fetchNoGpsDispatchCandidates(pool, {
   return result.rows;
 }
 
-/** Pending general Collection visits before the current work date (do not auto-roll). */
+/**
+ * Pending general Collection visits before the current work date (do not auto-roll).
+ * Own-book leftovers only — expired cover Pendings on this collector are surfaced
+ * on the primary via fetchExpiredCoverHandoffPending instead.
+ */
 async function fetchIncompletePendingByDate(pool, { collectorId, beforeDate }) {
   const before = beforeDate || manilaDateString();
   const result = await pool.query(
@@ -675,11 +690,13 @@ async function fetchIncompletePendingByDate(pool, { collectorId, beforeDate }) {
             COUNT(*)::int AS count,
             ARRAY_AGG(fv.customer_id ORDER BY fv.visit_id) AS customer_ids
      FROM field_visits fv
+     JOIN customers c ON c.customer_id = fv.customer_id
      WHERE fv.user_id = $1
        AND fv.visit_type = 'Collection'
        AND fv.sales_invoice_id IS NULL
        AND fv.status = 'Pending'
        AND fv.scheduled_date < $2::date
+       AND c.account_manager_id = $1
      GROUP BY fv.scheduled_date
      ORDER BY fv.scheduled_date DESC
      LIMIT 14`,
@@ -689,6 +706,51 @@ async function fetchIncompletePendingByDate(pool, { collectorId, beforeDate }) {
     scheduled_date: row.scheduled_date,
     count: Number(row.count) || 0,
     customer_ids: row.customer_ids || [],
+    handoff_from_cover: false,
+  }));
+}
+
+/**
+ * Unfinished Pendings left on a covering collector after coverage end_date —
+ * handed back to the permanent Primary for BM rebook (ownership never moved).
+ */
+export async function fetchExpiredCoverHandoffPending(pool, { primaryCollectorId, beforeDate }) {
+  const before = beforeDate || manilaDateString();
+  const result = await pool.query(
+    `SELECT fv.scheduled_date::text AS scheduled_date,
+            COUNT(*)::int AS count,
+            ARRAY_AGG(fv.customer_id ORDER BY fv.visit_id) AS customer_ids,
+            fv.user_id AS covering_collector_id,
+            COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), u.full_name, 'Collector')
+              AS covering_collector_name
+     FROM field_visits fv
+     JOIN customers c ON c.customer_id = fv.customer_id
+     JOIN users u ON u.id = fv.user_id
+     JOIN collector_book_coverage cbc
+       ON cbc.covering_collector_id = fv.user_id
+      AND cbc.primary_collector_id = $1
+      AND cbc.status = 'Active'
+      AND fv.scheduled_date >= cbc.start_date
+      AND fv.scheduled_date <= cbc.end_date
+      AND cbc.end_date < $2::date
+     WHERE c.account_manager_id = $1
+       AND fv.user_id <> $1
+       AND fv.visit_type = 'Collection'
+       AND fv.sales_invoice_id IS NULL
+       AND fv.status = 'Pending'
+       AND fv.scheduled_date < $2::date
+     GROUP BY fv.scheduled_date, fv.user_id, u.first_name, u.last_name, u.full_name
+     ORDER BY fv.scheduled_date DESC
+     LIMIT 14`,
+    [primaryCollectorId, before]
+  );
+  return result.rows.map((row) => ({
+    scheduled_date: row.scheduled_date,
+    count: Number(row.count) || 0,
+    customer_ids: row.customer_ids || [],
+    covering_collector_id: Number(row.covering_collector_id) || null,
+    covering_collector_name: row.covering_collector_name || null,
+    handoff_from_cover: true,
   }));
 }
 
@@ -1825,21 +1887,56 @@ export async function rebookIncompleteCollectionVisits(pool, {
   let fromSql = '';
   if (dateFilter?.length) {
     params.push(dateFilter);
-    fromSql = ` AND scheduled_date = ANY($${params.length}::date[])`;
+    fromSql = ` AND fv.scheduled_date = ANY($${params.length}::date[])`;
   }
 
-  const removedRes = await pool.query(
-    `DELETE FROM field_visits
-     WHERE user_id = $1
-       AND visit_type = 'Collection'
-       AND scheduled_date < $2::date
-       AND sales_invoice_id IS NULL
-       AND status = 'Pending'
+  // Own-book earlier Pendings on this collector.
+  const removedOwnRes = await pool.query(
+    `DELETE FROM field_visits fv
+     USING customers c
+     WHERE fv.customer_id = c.customer_id
+       AND fv.user_id = $1
+       AND c.account_manager_id = $1
+       AND fv.visit_type = 'Collection'
+       AND fv.scheduled_date < $2::date
+       AND fv.sales_invoice_id IS NULL
+       AND fv.status = 'Pending'
        ${fromSql}
-     RETURNING visit_id, customer_id, scheduled_date::text AS scheduled_date, status`,
+     RETURNING fv.visit_id, fv.customer_id, fv.scheduled_date::text AS scheduled_date, fv.status,
+               false AS handoff_from_cover`,
     params
   );
-  const removed = removedRes.rows;
+
+  // Expired-cover Pendings sitting on covering collectors → clear so primary can republish.
+  const handoffParams = [collectorId, date];
+  let handoffFromSql = '';
+  if (dateFilter?.length) {
+    handoffParams.push(dateFilter);
+    handoffFromSql = ` AND fv.scheduled_date = ANY($${handoffParams.length}::date[])`;
+  }
+  const removedHandoffRes = await pool.query(
+    `DELETE FROM field_visits fv
+     USING customers c, collector_book_coverage cbc
+     WHERE fv.customer_id = c.customer_id
+       AND c.account_manager_id = $1
+       AND fv.user_id <> $1
+       AND fv.visit_type = 'Collection'
+       AND fv.sales_invoice_id IS NULL
+       AND fv.status = 'Pending'
+       AND fv.scheduled_date < $2::date
+       AND cbc.covering_collector_id = fv.user_id
+       AND cbc.primary_collector_id = $1
+       AND cbc.status = 'Active'
+       AND fv.scheduled_date >= cbc.start_date
+       AND fv.scheduled_date <= cbc.end_date
+       AND cbc.end_date < $2::date
+       ${handoffFromSql}
+     RETURNING fv.visit_id, fv.customer_id, fv.scheduled_date::text AS scheduled_date, fv.status,
+               true AS handoff_from_cover`,
+    handoffParams
+  );
+
+  const removed = [...removedOwnRes.rows, ...removedHandoffRes.rows];
   const removedCustomerIds = [...new Set(removed.map((r) => Number(r.customer_id)).filter((n) => n > 0))];
 
   const { ranked, incompletePending } = await computeCollectorSawPriority(pool, {
@@ -1847,6 +1944,7 @@ export async function rebookIncompleteCollectionVisits(pool, {
     branchId,
     asOfDate: date,
     scheduledDate: date,
+    includeCoverage: true,
   });
 
   const removedSet = new Set(removedCustomerIds);
@@ -1871,6 +1969,7 @@ export async function rebookIncompleteCollectionVisits(pool, {
     candidateCustomerIds,
     stillBlocked,
     incompletePending: incompletePending || [],
+    handoffClearedCount: removedHandoffRes.rows.length,
   };
 }
 

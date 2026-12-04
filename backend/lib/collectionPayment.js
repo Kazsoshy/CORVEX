@@ -65,15 +65,48 @@ export function manilaNow() {
   };
 }
 
+/**
+ * Collector may open a customer only when:
+ * - same branch, and
+ * - they are the permanent Primary Collector, or
+ * - the customer is on their published Collection visit for today (cover/own route).
+ * Temporary cover does not grant unrestricted browse of another collector's book.
+ */
 export async function assertCollectorCustomerAccess(pool, user, customerId) {
   const result = await pool.query(
-    `SELECT customer_id, branch_id, first_name, last_name FROM customers WHERE customer_id = $1`,
+    `SELECT customer_id, branch_id, account_manager_id, first_name, last_name
+     FROM customers WHERE customer_id = $1`,
     [customerId]
   );
   if (!result.rows.length) return { ok: false, status: 404, message: 'Customer not found.' };
   const row = result.rows[0];
   if (user.branchId != null && row.branch_id !== user.branchId) {
     return { ok: false, status: 403, message: 'Customer is outside your branch.' };
+  }
+  if (Number(row.account_manager_id) === Number(user.id)) {
+    return { ok: true, row };
+  }
+
+  const todayRes = await pool.query(
+    `SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date::text AS today`
+  );
+  const today = todayRes.rows[0]?.today;
+  const visitRes = await pool.query(
+    `SELECT visit_id
+     FROM field_visits
+     WHERE customer_id = $1
+       AND user_id = $2
+       AND visit_type = 'Collection'
+       AND scheduled_date = $3::date
+     LIMIT 1`,
+    [customerId, user.id, today]
+  );
+  if (!visitRes.rows.length) {
+    return {
+      ok: false,
+      status: 403,
+      message: 'Customer is not in your permanent book and is not on your published route for today.',
+    };
   }
   return { ok: true, row };
 }
