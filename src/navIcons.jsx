@@ -691,6 +691,8 @@ const LABEL_ICON_KEY = {
   'Field Operations': 'route',
   'Routes & Schedules': 'route',
   'Field Activity Reports': 'log',
+  'Visit Outcomes': 'log',
+  'Visit Outcome': 'log',
   'Credit Investigation Approvals': 'queue',
   'Credit Reviews': 'queue',
   'Reports & Analytics': 'reports',

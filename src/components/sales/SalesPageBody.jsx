@@ -1498,7 +1498,7 @@ export function SalesPageBody({
           navigate={navigate}
           showToast={showToast}
           basePath="/sales/credit-history"
-          customerBasePath="/sales/customer-detail"
+          customerBasePath="/sales/customers"
           variant="sales"
         />
       );
@@ -1509,7 +1509,7 @@ export function SalesPageBody({
           navigate={navigate}
           showToast={showToast}
           basePath="/sales/credit-history"
-          customerBasePath="/sales/customer-detail"
+          customerBasePath="/sales/customers"
           variant="sales"
         />
       );

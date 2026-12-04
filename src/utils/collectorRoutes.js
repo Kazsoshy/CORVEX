@@ -4,10 +4,12 @@ const ROUTE_DEFINITIONS = [
   { pattern: /^\/collector\/route\/map$/, pageType: 'routeMap' },
   { pattern: /^\/collector\/route\/summary$/, pageType: 'routeList' },
   { pattern: /^\/collector\/route$/, pageType: 'routeList' },
+  { pattern: /^\/collector\/field-reports\/visit\/(\d+)$/, pageType: 'fieldActivityReportDetail', params: ['visitId'] },
   { pattern: /^\/collector\/field-reports\/(\d+)$/, pageType: 'fieldActivityReportDetail', params: ['reportId'] },
   { pattern: /^\/collector\/field-reports$/, pageType: 'fieldActivityReports' },
   { pattern: /^\/collector\/availability$/, pageType: 'availability' },
   { pattern: /^\/collector\/accounts$/, pageType: 'accounts' },
+  { pattern: /^\/collector\/customers\/(\d+)$/, pageType: 'accountDetail', params: ['accountId'] },
   { pattern: /^\/collector\/history$/, pageType: 'history' },
   { pattern: /^\/collector\/history\/([^/]+)$/, pageType: 'collectionPaymentDetail', params: ['paymentId'] },
   { pattern: /^\/collector\/receipts$/, pageType: 'receiptsRedirect' },
@@ -15,6 +17,7 @@ const ROUTE_DEFINITIONS = [
   { pattern: /^\/collector\/notifications$/, pageType: 'notifications' },
   { pattern: /^\/collector\/profile$/, pageType: 'profile' },
   { pattern: /^\/collector\/map\/(\d+)$/, pageType: 'customerMap', params: ['accountId'] },
+  // Legacy alias — keep so old bookmarks and in-flight links still resolve
   { pattern: /^\/collector\/account-detail\/(\d+)$/, pageType: 'accountDetail', params: ['accountId'] },
   { pattern: /^\/collector\/collection-log\/(\d+)$/, pageType: 'collectionLog', params: ['accountId'] },
   { pattern: /^\/collector\/receipt\/(\d+)$/, pageType: 'digitalReceipt', params: ['receiptId'] },
@@ -70,7 +73,7 @@ export function buildCollectorBreadcrumbs(pageType, params = {}, parentContext =
       ];
 
     case 'fieldActivityReports':
-      return [...crumbs, { label: 'Field Activity Reports', to: '/collector/field-reports' }];
+      return [...crumbs, { label: 'Visit Outcomes', to: '/collector/field-reports' }];
 
     case 'availability':
       return [...crumbs, { label: 'My Availability', to: '/collector/availability' }];
@@ -78,10 +81,16 @@ export function buildCollectorBreadcrumbs(pageType, params = {}, parentContext =
     case 'fieldActivityReportDetail':
       return [
         ...crumbs,
-        { label: 'Field Activity Reports', to: '/collector/field-reports' },
+        { label: 'Visit Outcomes', to: '/collector/field-reports' },
         {
-          label: params.reportId ? `Report #${params.reportId}` : 'Report Detail',
-          to: `/collector/field-reports/${params.reportId}`,
+          label: params.reportId
+            ? `Outcome #${params.reportId}`
+            : params.visitId
+              ? `Visit #${params.visitId}`
+              : 'Outcome Detail',
+          to: params.reportId
+            ? `/collector/field-reports/${params.reportId}`
+            : `/collector/field-reports/visit/${params.visitId}`,
         },
       ];
 
@@ -96,7 +105,7 @@ export function buildCollectorBreadcrumbs(pageType, params = {}, parentContext =
       return [
         ...crumbs,
         parentCrumb,
-        { label: accountLabel, to: `/collector/account-detail/${params.accountId}?from=${parentContext}` },
+        { label: accountLabel, to: `/collector/customers/${params.accountId}?from=${parentContext}` },
         { label: 'Map', to: `/collector/map/${params.accountId}?from=${parentContext}` },
       ];
     }
@@ -106,20 +115,20 @@ export function buildCollectorBreadcrumbs(pageType, params = {}, parentContext =
         parentContext === 'route'
           ? { label: "Today's Route", to: '/collector/route' }
           : { label: 'Customers', to: '/collector/accounts' };
-      return [...crumbs, parentCrumb, { label: accountLabel, to: `/collector/account-detail/${params.accountId}?from=${parentContext}` }];
+      return [...crumbs, parentCrumb, { label: accountLabel, to: `/collector/customers/${params.accountId}?from=${parentContext}` }];
     }
 
     case 'collectionLog':
       return [
         ...buildCollectorBreadcrumbs('accountDetail', params, parentContext).slice(0, -1),
-        { label: accountLabel, to: `/collector/account-detail/${params.accountId}?from=${parentContext}` },
+        { label: accountLabel, to: `/collector/customers/${params.accountId}?from=${parentContext}` },
         { label: 'Collection Log', to: `/collector/collection-log/${params.accountId}?from=${parentContext}` },
       ];
 
     case 'ciForm':
       return [
         ...buildCollectorBreadcrumbs('accountDetail', params, parentContext).slice(0, -1),
-        { label: accountLabel, to: `/collector/account-detail/${params.accountId}?from=${parentContext}` },
+        { label: accountLabel, to: `/collector/customers/${params.accountId}?from=${parentContext}` },
         { label: 'CI Form', to: `/collector/ci-form/${params.accountId}?from=${parentContext}` },
       ];
 
@@ -168,8 +177,8 @@ export function resolveCollectorPage(pathname, search = '') {
     routeList: "Today's Route",
     routeMap: 'Route Map View',
     routeSummary: 'Route Summary',
-    fieldActivityReports: 'Field Activity Reports',
-    fieldActivityReportDetail: 'Field Activity Report',
+    fieldActivityReports: 'Visit Outcomes',
+    fieldActivityReportDetail: 'Visit Outcome',
     availability: 'My Availability',
     accounts: 'Customers',
     accountDetail: 'Customer Detail',
@@ -202,7 +211,7 @@ export function isCollectorNavActive(fullPath, navTo) {
   if (navTo === '/collector/availability') return pathname === '/collector/availability';
   if (navTo === '/collector/accounts') {
     return pathname === '/collector/accounts'
-      || pathname.startsWith('/collector/account-detail/')
+      || pathname.startsWith('/collector/customers/')
       || pathname.startsWith('/collector/map/')
       || fullPath.includes('from=accounts');
   }

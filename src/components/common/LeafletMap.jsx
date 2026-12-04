@@ -15,22 +15,40 @@ L.Icon.Default.mergeOptions({
   shadowUrl: markerShadow,
 });
 
-function FitBounds({ bounds, padding = [36, 36] }) {
+const DEFAULT_FIT_PADDING = [36, 36];
+
+function boundsSignature(bounds) {
+  if (!Array.isArray(bounds) || !bounds.length) return '';
+  return bounds
+    .map((point) => {
+      const lat = Number(point?.[0]);
+      const lng = Number(point?.[1]);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return '';
+      return `${lat.toFixed(5)},${lng.toFixed(5)}`;
+    })
+    .join('|');
+}
+
+function FitBounds({ bounds, padding = DEFAULT_FIT_PADDING }) {
   const map = useMap();
+  const signature = boundsSignature(bounds);
   useEffect(() => {
-    if (!bounds?.length) return;
+    if (!bounds?.length || !signature) return;
     try {
       map.fitBounds(bounds, { padding });
     } catch {
       /* ignore invalid bounds */
     }
-  }, [bounds, map, padding]);
+    // signature captures actual coordinate changes; avoid ref-churn refits that drop overlays
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signature, map]);
   return null;
 }
 
-function Recenter({ center, zoom }) {
+function Recenter({ center, zoom, enabled = true }) {
   const map = useMap();
   useEffect(() => {
+    if (!enabled) return;
     if (!Array.isArray(center) || center.length < 2) return;
     const lat = Number(center[0]);
     const lng = Number(center[1]);
@@ -40,7 +58,7 @@ function Recenter({ center, zoom }) {
     } catch {
       /* map may be unmounted */
     }
-  }, [center, zoom, map]);
+  }, [center, zoom, map, enabled]);
   return null;
 }
 
@@ -214,7 +232,8 @@ export default function LeafletMap({
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
         <InvalidateSize revision={sizeRevision} />
-        <Recenter center={center} zoom={zoom} />
+        {/* When fitBounds is active, skip setView — fighting the two makes the road line flicker away. */}
+        <Recenter center={center} zoom={zoom} enabled={!fitBounds?.length} />
         {typeof onMapClick === 'function' ? <MapClickHandler onMapClick={onMapClick} /> : null}
         {fitBounds?.length ? <FitBounds bounds={fitBounds} /> : null}
 
@@ -289,22 +308,30 @@ export default function LeafletMap({
           </Marker>
         ))}
 
-        {polylines.map((line) => (
-          <Polyline
-            key={`${line.id}-${line.positions?.length || 0}`}
-            positions={line.positions}
-            pathOptions={{
-              color: line.color || '#1d4ed8',
-              weight: line.weight ?? 5,
-              opacity: line.opacity ?? 0.9,
-              dashArray: line.dashArray,
-              lineJoin: 'round',
-              lineCap: 'round',
-            }}
-          >
-            <OverlayPopup overlay={line} />
-          </Polyline>
-        ))}
+        {polylines.map((line) => {
+          const positions = Array.isArray(line.positions) ? line.positions.filter((point) => (
+            Array.isArray(point)
+            && Number.isFinite(Number(point[0]))
+            && Number.isFinite(Number(point[1]))
+          )) : [];
+          if (positions.length < 2) return null;
+          return (
+            <Polyline
+              key={line.id || boundsSignature(positions)}
+              positions={positions}
+              pathOptions={{
+                color: line.color || '#1d4ed8',
+                weight: line.weight ?? 5,
+                opacity: line.opacity ?? 0.9,
+                dashArray: line.dashArray,
+                lineJoin: 'round',
+                lineCap: 'round',
+              }}
+            >
+              <OverlayPopup overlay={line} />
+            </Polyline>
+          );
+        })}
       </MapContainer>
     </>
   );

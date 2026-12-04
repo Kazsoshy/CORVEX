@@ -634,7 +634,7 @@ export function CreditInvestigationDetailPage({
     || (isSalesView ? '/sales/credit-investigations' : `${opsBase}/ci-approvals`);
   const resolveCustomerPath = customerPath
     || ((id) => (isSalesView
-      ? `/sales/customer-detail/${id}?from=customers`
+      ? `/sales/customers/${id}?from=customers`
       : `${opsBase}/customers/${id}`));
   const resolvePaymentHistoryPath = paymentHistoryPath
     || ((id) => `${opsBase}/credit-history?customerId=${id}`);

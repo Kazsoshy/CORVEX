@@ -498,7 +498,7 @@ export function SalesCreditReviewDetailPage({ ciId, navigate, showToast }) {
       variant="sales"
       listPath="/sales/credit-investigations"
       fetchById={fetchSalesCreditInvestigationById}
-      customerPath={(id) => `/sales/customer-detail/${id}?from=customers`}
+      customerPath={(id) => `/sales/customers/${id}?from=customers`}
       autoOpenRevise={autoOpenRevise}
     />
   );
@@ -544,7 +544,7 @@ export function SalesCreditReviewRequestPage({
           <button
             className="button secondary"
             type="button"
-            onClick={() => navigate(`/sales/customer-detail/${customerId}?from=${parentContext || 'customers'}`)}
+            onClick={() => navigate(`/sales/customers/${customerId}?from=${parentContext || 'customers'}`)}
           >
             Cancel
           </button>
@@ -567,7 +567,7 @@ export function SalesCreditReviewRequestPage({
         }
         onClose={() => {
           setOpen(false);
-          navigate(`/sales/customer-detail/${customerId}?from=${parentContext || 'customers'}`);
+          navigate(`/sales/customers/${customerId}?from=${parentContext || 'customers'}`);
         }}
         showToast={showToast}
         onSubmitted={(newId) => {

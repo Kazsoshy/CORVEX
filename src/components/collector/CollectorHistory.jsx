@@ -427,7 +427,7 @@ export function CollectionPaymentDetailPage({ paymentId, navigate, showToast }) 
                   className="button ghost"
                   type="button"
                   style={{ padding: 0, height: 'auto' }}
-                  onClick={() => navigate(`/collector/account-detail/${payment.customer_id}?from=accounts`)}
+                  onClick={() => navigate(`/collector/customers/${payment.customer_id}?from=accounts`)}
                 >
                   {payment.customer_name || '—'}
                   {code !== '—' ? ` · ${code}` : ''}

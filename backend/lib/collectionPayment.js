@@ -3,6 +3,7 @@ import { AUDIT_STATUS, writeAuditLog } from './auditLog.js';
 import { markSpotCashCollectedForVisits } from './spotCashPayment.js';
 import { manilaDateString } from './sawCollection.js';
 import {
+  buildCollectionTermsPayload,
   buildEarlySettlementInfo,
   loadOpenInvoicesForCollectionTerms,
   selectPrimaryOpenInstallment,
@@ -10,6 +11,27 @@ import {
 
 function money(value) {
   return Math.round(Number(value) * 100) / 100;
+}
+
+/** Label only. Does not change allocation. Collected when the cash covers this period's amount due. */
+async function collectionVisitOutcomeLabel(client, customerId, amount, previousBalance, { earlySettlement = false } = {}) {
+  if (earlySettlement) return 'Collected';
+  const paid = money(amount);
+  const outstanding = money(previousBalance);
+  if (outstanding > 0 && paid + 0.009 >= outstanding) return 'Collected';
+  try {
+    const invoices = await loadOpenInvoicesForCollectionTerms(client, customerId);
+    const terms = buildCollectionTermsPayload({
+      invoices,
+      customerOutstanding: outstanding,
+      asOfDate: manilaDateString(),
+    });
+    const due = money(terms.amount_due_this_period);
+    if (due > 0 && paid + 0.009 >= due) return 'Collected';
+  } catch (err) {
+    console.warn('[collectionPayment] amount-due outcome label skipped:', err.message);
+  }
+  return 'Partial';
 }
 
 async function writePaymentAudit(client, userId, action, detail, ipAddress, extras = {}) {
@@ -129,7 +151,8 @@ export async function assertCollectorPublishedVisit(pool, user, customerId, visi
 
   if (visitId != null && Number.isFinite(Number(visitId))) {
     const byId = await pool.query(
-      `SELECT visit_id, customer_id, scheduled_date::text AS scheduled_date, status, visit_type
+      `SELECT visit_id, customer_id, scheduled_date::text AS scheduled_date, status, visit_type,
+              sales_invoice_id
        FROM field_visits
        WHERE visit_id = $1
          AND user_id = $2
@@ -150,7 +173,8 @@ export async function assertCollectorPublishedVisit(pool, user, customerId, visi
   }
 
   const byCustomer = await pool.query(
-    `SELECT visit_id, customer_id, scheduled_date::text AS scheduled_date, status, visit_type
+    `SELECT visit_id, customer_id, scheduled_date::text AS scheduled_date, status, visit_type,
+            sales_invoice_id
      FROM field_visits
      WHERE customer_id = $1
        AND user_id = $2
@@ -267,6 +291,39 @@ export async function applyCollectionPayment(client, user, body, ipAddress = '12
     body.visit_id ?? body.visitId ?? null
   );
   if (!visitGate.ok) throw new ApplyError(visitGate.message, visitGate.status);
+
+  // Spot Cash Cash pickup visits must be collected in full (Log a Sale same-day rule).
+  const spotVisitId = Number(visitGate.visit?.visit_id || body.visit_id || body.visitId);
+  if (Number.isFinite(spotVisitId) && spotVisitId > 0) {
+    const spotVisit = await client.query(
+      `SELECT fv.visit_id, fv.sales_invoice_id,
+              si.pay_type, si.spot_cash_settlement, si.total_amount
+       FROM field_visits fv
+       LEFT JOIN sales_invoices si ON si.sales_invoices_id = fv.sales_invoice_id
+       WHERE fv.visit_id = $1`,
+      [spotVisitId]
+    );
+    const spot = spotVisit.rows[0];
+    if (
+      spot?.sales_invoice_id
+      && String(spot.pay_type || '').toLowerCase() === 'full'
+      && spot.spot_cash_settlement === 'awaiting_pickup'
+    ) {
+      const invoiceDue = money(spot.total_amount);
+      const balCheck = await client.query(
+        `SELECT outstanding_balance FROM customer_activity WHERE customer_id = $1`,
+        [customerId]
+      );
+      const outstandingNow = money(balCheck.rows[0]?.outstanding_balance || 0);
+      const required = Math.min(invoiceDue > 0 ? invoiceDue : outstandingNow, outstandingNow);
+      if (required > 0 && Math.abs(amount - required) > 0.009) {
+        throw new ApplyError(
+          `Spot Cash must be collected in full today (₱${required.toFixed(2)}). Partial payment is not allowed — use No Payment to cancel the sale.`,
+          400
+        );
+      }
+    }
+  }
 
   // Prevent accidental rapid duplicate submissions for the same customer and amount
   const recentDup = await client.query(
@@ -702,12 +759,18 @@ async function applyConfirmedCollection(client, payment) {
   await recordAllocatedCredit(client, payment, previousBalance, amount);
   const paymentVisitId = Number(payment.visit_id);
   const hasPaymentVisit = Number.isFinite(paymentVisitId) && paymentVisitId > 0;
+  const visitOutcomeLabel = await collectionVisitOutcomeLabel(
+    client,
+    payment.customer_id,
+    amount,
+    previousBalance,
+  );
   let completedVisitIds = [];
   try {
     const completed = await client.query(
       `UPDATE field_visits
        SET status = 'Completed',
-           visit_outcome = 'Collected',
+           visit_outcome = $4,
            visited_at = COALESCE(visited_at, CURRENT_TIMESTAMP),
            updated_at = CURRENT_TIMESTAMP
        WHERE user_id = $1 AND customer_id = $2
@@ -718,7 +781,7 @@ async function applyConfirmedCollection(client, payment) {
            OR ($3::int IS NOT NULL AND visit_id = $3::int)
          )
        RETURNING visit_id`,
-      [payment.collector_id, payment.customer_id, hasPaymentVisit ? paymentVisitId : null]
+      [payment.collector_id, payment.customer_id, hasPaymentVisit ? paymentVisitId : null, visitOutcomeLabel]
     );
     completedVisitIds = completed.rows.map((r) => Number(r.visit_id));
   } catch {

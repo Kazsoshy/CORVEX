@@ -727,9 +727,77 @@ export function CollectorDispatchDetailPage({
     focusedCustomerId,
   ]);
 
+  const publishedPolylines = useMemo(() => {
+    const lines = Array.isArray(detail?.polylines) ? detail.polylines : [];
+    // Road geometry only — never draw straight stop-to-stop connectors on this map.
+    return lines.filter((line) => (
+      Array.isArray(line?.positions)
+      && line.positions.length >= 2
+      && line.id !== 'published-stop-connectors'
+    ));
+  }, [detail]);
+
+  const publishedCustomerIdsKey = useMemo(
+    () => publishedRoute
+      .map((row) => Number(row.customerId ?? row.customer_id))
+      .filter((id) => Number.isFinite(id) && id > 0)
+      .join(','),
+    [publishedRoute]
+  );
+
+  // If detail arrived without OSRM geometry, fetch the same road polyline used by Optimize/preview.
+  useEffect(() => {
+    if (!collectorId || !publishedCustomerIdsKey) return undefined;
+    if (selectedOrder.length) return undefined;
+    const existing = Array.isArray(detail?.polylines)
+      ? detail.polylines.find((line) => Array.isArray(line?.positions) && line.positions.length > publishedRoute.length + 2)
+      : null;
+    if (existing) return undefined;
+    if (detail?.roadProvider === 'osrm' || detail?.roadProvider === 'osrm-legs' || detail?.roadProvider === 'osrm-route-only') {
+      const hasLine = Array.isArray(detail?.polylines)
+        && detail.polylines.some((line) => Array.isArray(line?.positions) && line.positions.length >= 2);
+      if (hasLine) return undefined;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      const customerIds = publishedCustomerIdsKey.split(',').map(Number).filter(Boolean);
+      if (!customerIds.length) return;
+      setRouteGeometryBusy(true);
+      const res = await previewCollectorCollectionRoute(collectorId, {
+        scheduled_date: scheduledDate,
+        customer_ids: customerIds,
+        preserve_order: true,
+      });
+      if (cancelled) return;
+      setRouteGeometryBusy(false);
+      const positions = res.meta?.routePolyline || res.meta?.stats?.routePolyline || null;
+      if (!res.success || !Array.isArray(positions) || positions.length < 2) return;
+      setDetail((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          polylines: [{
+            id: 'published-road-route',
+            positions,
+            color: '#1d4ed8',
+            weight: 5,
+            opacity: 0.9,
+          }],
+          roadProvider: res.meta?.roadProvider || 'osrm',
+        };
+      });
+    }, 120);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [collectorId, scheduledDate, publishedCustomerIdsKey, selectedOrder.length]);
+
   const previewPolyline = useMemo(() => {
     const positions = previewMeta?.routePolyline || previewMeta?.stats?.routePolyline || null;
-    // Draw only real road geometry payloads — never synthesize straight segments.
     if (!Array.isArray(positions) || positions.length < 2) return null;
     return {
       id: 'preview-road-route',
@@ -741,21 +809,21 @@ export function CollectorDispatchDetailPage({
   }, [previewMeta]);
 
   const mapPolylines = useMemo(() => {
+    // Live preview wins; otherwise keep the published road line visible.
     if (previewPolyline) return [previewPolyline];
-    if (selectedOrder.length) return [];
-    if (hasPublished) return detail?.polylines || [];
+    if (publishedPolylines.length) return publishedPolylines;
     return [];
-  }, [previewPolyline, selectedOrder.length, hasPublished, detail]);
+  }, [previewPolyline, publishedPolylines]);
 
   const mapBounds = useMemo(() => {
     const pts = mapMarkers.map((m) => m.position);
-    if (previewPolyline?.positions?.length) {
-      previewPolyline.positions.forEach((p) => {
+    mapPolylines.forEach((line) => {
+      (line.positions || []).forEach((p) => {
         if (Array.isArray(p) && p.length >= 2) pts.push([p[0], p[1]]);
       });
-    }
+    });
     return pts;
-  }, [mapMarkers, previewPolyline]);
+  }, [mapMarkers, mapPolylines]);
   const mapCenter = mapMarkers[0]?.position || null;
   const selectedMissingCoords = selectedRows.filter((row) => !validLatLng(
     row.latitude ?? row.lat ?? row.customer_latitude,
@@ -847,23 +915,32 @@ export function CollectorDispatchDetailPage({
     }
     const routePolyline = meta.routePolyline || meta.stats?.routePolyline || null;
     const hasPolyline = Array.isArray(routePolyline) && routePolyline.length >= 2;
-    const geometryAvailable = hasPolyline || Boolean(
-      meta.geometryAvailable
-      ?? meta.stats?.geometryAvailable
-      ?? estimate?.geometryAvailable
-    );
-    setPreviewMeta({
-      ...meta,
-      routeEstimate: estimate
-        ? { ...estimate, geometryAvailable }
-        : null,
-      routePolyline: hasPolyline ? routePolyline : null,
-      geometryAvailable,
-      depot: meta.depot || meta.stats?.depot || null,
-      roadProvider: estimate?.roadProvider
-        || meta.roadProvider
-        || meta.stats?.roadProvider
-        || null,
+    setPreviewMeta((prev) => {
+      const keptPolyline = hasPolyline
+        ? routePolyline
+        : (Array.isArray(prev?.routePolyline) && prev.routePolyline.length >= 2
+          ? prev.routePolyline
+          : null);
+      const geometryAvailable = Boolean(keptPolyline)
+        || Boolean(
+          meta.geometryAvailable
+          ?? meta.stats?.geometryAvailable
+          ?? estimate?.geometryAvailable
+        );
+      return {
+        ...meta,
+        routeEstimate: estimate
+          ? { ...estimate, geometryAvailable }
+          : null,
+        routePolyline: keptPolyline,
+        geometryAvailable,
+        depot: meta.depot || meta.stats?.depot || null,
+        roadProvider: estimate?.roadProvider
+          || meta.roadProvider
+          || meta.stats?.roadProvider
+          || prev?.roadProvider
+          || null,
+      };
     });
   }
 
@@ -885,12 +962,15 @@ export function CollectorDispatchDetailPage({
       if (requestId !== previewRequestIdRef.current) return;
       setRouteGeometryBusy(false);
       if (!res.success) {
+        // Keep any previous preview / published line — do not blank the map on a transient OSRM miss.
         setPreviewMeta((prev) => (prev ? {
           ...prev,
-          geometryAvailable: false,
-          routePolyline: null,
+          geometryAvailable: Boolean(prev.routePolyline?.length >= 2),
           routeEstimate: prev.routeEstimate
-            ? { ...prev.routeEstimate, geometryAvailable: false }
+            ? {
+              ...prev.routeEstimate,
+              geometryAvailable: Boolean(prev.routePolyline?.length >= 2),
+            }
             : null,
         } : null));
         return;
@@ -2017,11 +2097,15 @@ export function CollectorDispatchDetailPage({
               </div>
               <p className="muted" style={{ marginTop: 8, marginBottom: 0, fontSize: '0.85rem' }}>
                 Numbered pins match Visit Order (not SAW Rank). Blue = own book, purple = covering, grey = unselected eligible.
-                {previewPolyline
-                  ? ' Blue line is the road-network route for the current sequence.'
-                  : selectedCount > 1
-                    ? ' Route line appears when road geometry is available.'
-                    : ''}
+                {routeGeometryBusy
+                  ? ' Loading road-network path…'
+                  : previewPolyline
+                    ? ' Blue line follows OpenStreetMap roads for the current sequence.'
+                    : publishedPolylines.length
+                      ? ' Blue line follows OpenStreetMap roads for the published visit order.'
+                      : selectedCount > 1 || hasPublished
+                        ? ' Road path appears when OSRM geometry is available (no straight-line substitute).'
+                        : ''}
                 {selectedMissingCoords > 0
                   ? ` ${selectedMissingCoords} selected stop(s) have no location (excluded from map/optimize).`
                   : ''}

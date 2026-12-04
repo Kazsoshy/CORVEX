@@ -523,7 +523,7 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
       navigate(returnTo);
       return;
     }
-    navigate(id ? `/sales/customer-detail/${id}?from=customers` : '/sales/customers');
+    navigate(id ? `/sales/customers/${id}?from=customers` : '/sales/customers');
   };
 
   const buildSaEditPatches = () => {
@@ -643,7 +643,7 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
         const existingId = result.data?.customer_id;
         showToast?.(result.message || 'Exact match in your branch — opening existing profile.', 'error');
         if (existingId) {
-          navigate(`/sales/customer-detail/${existingId}?from=customers`);
+          navigate(`/sales/customers/${existingId}?from=customers`);
         } else {
           navigate('/sales/customers');
         }

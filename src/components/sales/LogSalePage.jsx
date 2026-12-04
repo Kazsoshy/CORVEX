@@ -724,7 +724,7 @@ export function LogSalePage({
     clearLogSaleDraft();
     setDirty(false);
     if (customerId || form.customerId) {
-      navigate(`/sales/customer-detail/${customerId || form.customerId}`);
+      navigate(`/sales/customers/${customerId || form.customerId}`);
       return;
     }
     navigate('/sales/dashboard');
@@ -1035,7 +1035,7 @@ export function LogSalePage({
         onViewCustomer={form.customerId
           ? () => {
             setOverdueModalOpen(false);
-            navigate(`/sales/customer-detail/${form.customerId}`);
+            navigate(`/sales/customers/${form.customerId}`);
           }
           : undefined}
       />

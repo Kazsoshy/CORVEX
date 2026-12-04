@@ -58,6 +58,68 @@ export async function osrmDrivingRoute(waypointsLonLat) {
   };
 }
 
+function withTimeout(promise, ms, label) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(label || 'OSRM timeout')), ms)),
+  ]);
+}
+
+/**
+ * Road geometry through fixed waypoints. Retries the full route, then stitches
+ * pairwise OSRM legs so public-demo rate limits still yield a road-following path.
+ * Never invents straight-line connectors.
+ */
+export async function osrmDrivingRouteReliable(waypointsLonLat, { timeoutMs = 10000 } = {}) {
+  if (!waypointsLonLat || waypointsLonLat.length < 2) {
+    return { positions: [], distanceKm: 0, durationMin: 0, provider: 'none' };
+  }
+
+  try {
+    const route = await withTimeout(osrmDrivingRoute(waypointsLonLat), timeoutMs, 'OSRM route timeout');
+    if (route?.positions?.length >= 2) {
+      return { ...route, provider: 'osrm' };
+    }
+  } catch {
+    /* retry once, then pairwise */
+  }
+
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const route = await withTimeout(osrmDrivingRoute(waypointsLonLat), timeoutMs, 'OSRM route retry timeout');
+    if (route?.positions?.length >= 2) {
+      return { ...route, provider: 'osrm' };
+    }
+  } catch {
+    /* pairwise legs */
+  }
+
+  const positions = [];
+  let distKm = 0;
+  let durMin = 0;
+  for (let i = 0; i < waypointsLonLat.length - 1; i += 1) {
+    const leg = await withTimeout(
+      osrmDrivingRoute([waypointsLonLat[i], waypointsLonLat[i + 1]]),
+      Math.min(timeoutMs, 8000),
+      `OSRM leg ${i} timeout`
+    );
+    if (!leg?.positions?.length) {
+      throw new Error(`Empty OSRM geometry for leg ${i}`);
+    }
+    if (positions.length) positions.pop();
+    positions.push(...leg.positions);
+    distKm += Number(leg.distanceKm) || 0;
+    durMin += Number(leg.durationMin) || 0;
+  }
+
+  return {
+    positions,
+    distanceKm: round1(distKm),
+    durationMin: round1(durMin),
+    provider: 'osrm-legs',
+  };
+}
+
 /**
  * OSRM Trip — reorders intermediate stops to reduce driving time (travel objective).
  * First waypoint should be depot (branch); does not return to depot unless roundtrip.

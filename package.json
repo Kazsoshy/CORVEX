@@ -12,6 +12,7 @@
     "seed:operational-demo": "node backend/scripts/seed_operational_demo.js",
     "seed:secondary-branches": "node backend/scripts/seed_secondary_branches.js",
     "seed:cross-branch-customer": "node backend/scripts/seed_cross_branch_customer.js",
+    "seed:spot-cash-demo": "node backend/scripts/seed_spot_cash_demo.js",
     "seed:reset-passwords": "node backend/reset_passwords.js",
     "saw:csv": "node backend/scripts/run_saw_from_csv.js",
     "check:schema": "node scripts/check_schema.mjs",

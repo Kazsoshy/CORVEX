@@ -132,18 +132,31 @@ export function buildCollectionTermsPayload({
   const outstanding = money(customerOutstanding);
   const primary = selectPrimaryOpenInstallment(invoices);
 
+  const spotPickup = (invoices || []).find((row) => (
+    String(row.pay_type || '').toLowerCase() === 'full'
+    && String(row.spot_cash_settlement || '') === 'awaiting_pickup'
+  )) || null;
+
   if (!primary) {
+    const spotDue = spotPickup
+      ? money(spotPickup.invoice_balance ?? spotPickup.total_amount ?? outstanding)
+      : null;
     return {
       is_installment: false,
       pay_type: 'full',
+      is_spot_cash_pickup: Boolean(spotPickup),
       monthly_amount: null,
-      amount_due_this_period: outstanding > 0 ? outstanding : 0,
-      original_total: null,
+      amount_due_this_period: spotDue > 0
+        ? Math.min(spotDue, outstanding > 0 ? outstanding : spotDue)
+        : (outstanding > 0 ? outstanding : 0),
+      original_total: spotPickup
+        ? money(spotPickup.original_total_amount ?? spotPickup.total_amount)
+        : null,
       term_months: null,
-      sale_date: null,
+      sale_date: spotPickup?.invoices_date || null,
       first_due_date: null,
-      invoice_balance: null,
-      sales_invoices_id: null,
+      invoice_balance: spotDue,
+      sales_invoices_id: spotPickup?.sales_invoices_id ?? null,
       outstanding,
       early_settlement: {
         eligible: false,
@@ -173,6 +186,7 @@ export function buildCollectionTermsPayload({
   return {
     is_installment: true,
     pay_type: 'installment',
+    is_spot_cash_pickup: false,
     monthly_amount: monthlyAmount > 0 ? monthlyAmount : null,
     amount_due_this_period: periodDue,
     original_total: originalTotal > 0 ? originalTotal : null,
@@ -212,6 +226,7 @@ export async function loadOpenInvoicesForCollectionTerms(pool, customerId) {
   const result = await pool.query(
     `SELECT si.sales_invoices_id,
             si.pay_type,
+            si.spot_cash_settlement,
             si.monthly_amount,
             si.term_months,
             si.invoices_date::text AS invoices_date,

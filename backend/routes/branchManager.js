@@ -2083,8 +2083,48 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
         popup: `#${r.stopNumber} ${r.customerName} (${r.status})`,
       }));
 
-    // Ordered stop markers only — never invent road geometry from straight lines.
-    const polylines = [];
+    // Published route road line — OSRM only (full route, then pairwise legs). No straight connectors.
+    let polylines = [];
+    let roadProvider = null;
+    const orderedMapStops = publishedStops.filter(
+      (r) => Number.isFinite(r.lat) && Number.isFinite(r.lng) && !(r.lat === 0 && r.lng === 0)
+    );
+    if (orderedMapStops.length >= 1 && profile.branch_id != null) {
+      try {
+        const branchRes = await pool.query(
+          `SELECT latitude::float AS latitude, longitude::float AS longitude
+           FROM branches WHERE id = $1`,
+          [profile.branch_id]
+        );
+        const depotLat = Number(branchRes.rows[0]?.latitude);
+        const depotLon = Number(branchRes.rows[0]?.longitude);
+        const hasDepot = Number.isFinite(depotLat) && Number.isFinite(depotLon)
+          && !(depotLat === 0 && depotLon === 0);
+        const waypoints = [
+          ...(hasDepot ? [[depotLon, depotLat]] : []),
+          ...orderedMapStops.map((s) => [s.lng, s.lat]),
+        ];
+        if (waypoints.length >= 2) {
+          const { osrmDrivingRouteReliable } = await import('../lib/osrm.js');
+          const road = await osrmDrivingRouteReliable(waypoints, { timeoutMs: 12000 });
+          if (road?.positions?.length >= 2) {
+            polylines = [{
+              id: 'published-road-route',
+              positions: road.positions,
+              color: '#1d4ed8',
+              weight: 5,
+              opacity: 0.9,
+            }];
+            roadProvider = road.provider || 'osrm';
+          }
+        }
+      } catch (roadErr) {
+        console.warn(
+          '[Branch Manager] published route geometry unavailable:',
+          roadErr?.message || roadErr
+        );
+      }
+    }
 
     const territories = await listTerritoriesForCollector(pool, {
       collectorId,
@@ -2136,7 +2176,7 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
         })),
         mapMarkers,
         polylines,
-        roadProvider: null,
+        roadProvider,
         published: publishedStops.length > 0,
         candidateCount: null,
       },

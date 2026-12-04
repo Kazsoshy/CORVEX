@@ -16,7 +16,7 @@ export const collectorRole = {
       title: 'Field Work',
       items: [
         { label: "Today's Route", to: '/collector/route' },
-        { label: 'Field Activity Reports', to: '/collector/field-reports' },
+        { label: 'Visit Outcomes', to: '/collector/field-reports' },
         { label: 'My Availability', to: '/collector/availability' },
       ],
     },
@@ -39,7 +39,7 @@ export const collectorRole = {
   navPages: [
     { label: 'Dashboard', to: '/collector/dashboard' },
     { label: "Today's Route", to: '/collector/route' },
-    { label: 'Field Activity Reports', to: '/collector/field-reports' },
+    { label: 'Visit Outcomes', to: '/collector/field-reports' },
     { label: 'My Availability', to: '/collector/availability' },
     { label: 'Customers', to: '/collector/accounts' },
     { label: 'Collection History', to: '/collector/history' },

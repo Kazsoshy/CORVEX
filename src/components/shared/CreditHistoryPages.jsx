@@ -206,7 +206,7 @@ export function CreditHistoryListPage({
     : 'Monitor customer payment records and outstanding balances across your branch.';
 
   const resolvedCustomerBase = customerBasePath
-    || (isSales ? '/sales/customer-detail' : basePath.replace(/\/credit-history$/, '/customers'));
+    || (isSales ? '/sales/customers' : basePath.replace(/\/credit-history$/, '/customers'));
 
   const initial = useMemo(() => {
     const params = new URLSearchParams(location.search);
@@ -798,7 +798,7 @@ export function CreditHistoryDetailPage({
   const [voidBusy, setVoidBusy] = useState(false);
 
   const resolvedCustomerBase = customerBasePath
-    || (isSales ? '/sales/customer-detail' : basePath.replace(/\/credit-history$/, '/customers'));
+    || (isSales ? '/sales/customers' : basePath.replace(/\/credit-history$/, '/customers'));
   const listReturnPath = `${basePath}${location.search || ''}`;
   const invoiceBase = isSales
     ? '/sales/invoices'

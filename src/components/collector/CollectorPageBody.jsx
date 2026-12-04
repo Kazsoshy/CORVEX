@@ -20,6 +20,7 @@ import {
 } from '../../api/collectorService';
 import { GCashSpotCashPanel } from '../sales/logSale/GCashSpotCashPanel';
 import { AccountsPage, AccountDetailPage } from './CollectorCustomers';
+import { VisitOutcomeDrawer } from './VisitOutcomeDrawer';
 import {
   CollectionHistoryPage,
   CollectionPaymentDetailPage,
@@ -366,7 +367,7 @@ function DashboardPage({
                 <NavIcon name="route" /> Open Today&apos;s Route
               </button>
               <button className="button secondary" type="button" onClick={() => navigate('/collector/field-reports')}>
-                <NavIcon name="file-text" /> File Field Report
+                <NavIcon name="file-text" /> Visit Outcomes
               </button>
               <button className="button ghost" type="button" onClick={() => navigate('/collector/history')}>
                 <NavIcon name="history" /> Collection History
@@ -460,7 +461,7 @@ function DashboardPage({
                   <button
                     className="button"
                     type="button"
-                    onClick={() => navigate(`/collector/account-detail/${nextStop.customer_id}?from=route`)}
+                    onClick={() => navigate(`/collector/customers/${nextStop.customer_id}?from=route`)}
                   >
                     View Stop
                   </button>
@@ -544,9 +545,9 @@ function DashboardPage({
 
             <section className="panel content-panel relative overflow-hidden">
               <div className="list-section-header">
-                <h3 style={{ margin: 0 }}>Recent Field Reports</h3>
+                <h3 style={{ margin: 0 }}>Recent Visit Outcomes</h3>
                 <button className="button ghost" type="button" onClick={() => navigate('/collector/field-reports')}>
-                  View All Reports
+                  View all
                 </button>
               </div>
               {recentFieldReports.length ? (
@@ -563,10 +564,14 @@ function DashboardPage({
                     <tbody>
                       {recentFieldReports.map((item) => (
                         <tr
-                          key={item.report_id}
+                          key={item.report_id ?? `visit-${item.visit_id}`}
                           className="is-clickable"
                           style={{ cursor: 'pointer' }}
-                          onClick={() => navigate(`/collector/field-reports/${item.report_id}`)}
+                          onClick={() => navigate(
+                            item.report_id
+                              ? `/collector/field-reports/${item.report_id}`
+                              : `/collector/field-reports/visit/${item.visit_id}`
+                          )}
                         >
                           <td>
                             <strong>{item.customer_name || '—'}</strong>
@@ -584,9 +589,9 @@ function DashboardPage({
                 </div>
               ) : (
                 <EmptyState
-                  title="No field reports submitted yet."
-                  description="File a Field Activity Report when a visit needs documentation."
-                  actionLabel="File Field Report"
+                  title="No visit outcomes yet."
+                  description="Unpaid stops are recorded from Today's Route with No Payment."
+                  actionLabel="Visit Outcomes"
                   onAction={() => navigate('/collector/field-reports')}
                 />
               )}
@@ -625,6 +630,7 @@ function RoutePage({
   const [sawMeta, setSawMeta] = useState(null);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('All');
+  const [outcomeStop, setOutcomeStop] = useState(null);
   const routeDate = manilaDateInputValue();
 
   async function reloadRoute() {
@@ -711,6 +717,8 @@ function RoutePage({
         : '')
       + ` · ${formattedRouteDate}`
     : `No published stops · ${formattedRouteDate}`;
+  const resolvedStops = routeCounts.Completed;
+  const openStops = routeCounts.Pending;
 
   const routeToolbar = (
     <div className="flex flex-wrap gap-2 justify-end items-center" style={{ marginTop: 4, marginBottom: 4 }}>
@@ -734,6 +742,12 @@ function RoutePage({
   return (
     <div className="page">
       {routeToolbar}
+      {isPublished ? (
+        <p className="muted" style={{ margin: '0 0 8px' }}>
+          {resolvedStops} of {customers.length} stops resolved
+          {openStops > 0 ? ' · route stays open until every stop is Collect or No Payment' : ' · all stops resolved'}
+        </p>
+      ) : null}
       <section className="panel content-panel relative overflow-hidden">
         {isUnavailableToday ? (
           <EmptyState
@@ -823,6 +837,7 @@ function RoutePage({
                       <tr>
                         <th>Customer Name</th>
                         {coverStopCount > 0 ? <th>Book</th> : null}
+                        <th>Payment</th>
                         <th>Amount to collect</th>
                         <th>Visit reason</th>
                         <th>Visit Status</th>
@@ -837,6 +852,9 @@ function RoutePage({
                         const reasons = Array.isArray(stop.visitReasons) ? stop.visitReasons : [];
                         const dueNow = Number(stop.amountDueNow ?? stop.outstandingBalance) || 0;
                         const isInstallment = ['installment', 'monthly'].includes(String(stop.payType || '').toLowerCase());
+                        const paymentLabel = stop.isSpotCash
+                          ? 'Spot Cash'
+                          : (isInstallment ? 'Installment' : 'Balance due');
                         const actionItems = [
                           {
                             key: 'call',
@@ -848,29 +866,29 @@ function RoutePage({
                           {
                             key: 'view',
                             label: 'View customer',
-                            onSelect: () => navigate(`/collector/account-detail/${stop.id}?from=route`),
+                            onSelect: () => navigate(`/collector/customers/${stop.id}?from=route`),
                           },
-                          !isRouteStopCompleted(stop) && dueNow > 0 ? {
+                          !isRouteStopCompleted(stop) ? {
                             key: 'collect',
-                            label: 'Log Collection',
+                            label: 'Collect',
+                            disabled: dueNow <= 0,
+                            title: dueNow > 0 ? 'Log money received' : 'Nothing due on this stop',
                             onSelect: () => navigate(`/collector/collection-log/${stop.id}?from=route`),
                           } : null,
                           !isRouteStopCompleted(stop) ? {
-                            key: 'far',
-                            label: 'Field Activity Report',
-                            title: 'Record Promise to Pay, Follow-up, or other field activity',
-                            onSelect: () => {
-                              const params = new URLSearchParams({ from: 'route', customer: String(stop.id) });
-                              if (stop.visitId) params.set('visitId', String(stop.visitId));
-                              navigate(`/collector/field-reports?${params.toString()}`);
-                            },
+                            key: 'no-payment',
+                            label: stop.isSpotCash ? 'Cancel Spot Cash' : 'No Payment',
+                            title: stop.isSpotCash
+                              ? 'Spot Cash not paid in full — cancels the sale'
+                              : 'Record promise, not available, or refused',
+                            onSelect: () => setOutcomeStop(stop),
                           } : null,
                         ];
                         return (
                           <tr
                             key={stop.id}
                             className="clickable-row"
-                            onClick={() => navigate(`/collector/account-detail/${stop.id}?from=route`)}
+                            onClick={() => navigate(`/collector/customers/${stop.id}?from=route`)}
                           >
                             <td>
                               <div className="flex items-center gap-2">
@@ -915,13 +933,32 @@ function RoutePage({
                                 )}
                               </td>
                             ) : null}
+                            <td>
+                              <span className={
+                                stop.isSpotCash
+                                  ? 'status-text status-text-warning'
+                                  : (isInstallment ? 'status-text status-text-info' : 'status-text status-text-neutral')
+                              }
+                              >
+                                {paymentLabel}
+                              </span>
+                              {isInstallment && Number(stop.monthlyAmount) > 0 ? (
+                                <div className="muted" style={{ fontSize: '0.75rem', marginTop: 2 }}>
+                                  {formatCurrency(Number(stop.monthlyAmount))}/mo
+                                </div>
+                              ) : null}
+                            </td>
                             <td style={{ fontWeight: 600 }}>
                               {formatCurrency(dueNow)}
                               {isInstallment ? (
                                 <div className="muted" style={{ fontSize: '0.75rem', fontWeight: 400 }}>
                                   This period
                                 </div>
-                              ) : null}
+                              ) : (
+                                <div className="muted" style={{ fontSize: '0.75rem', fontWeight: 400 }}>
+                                  {stop.isSpotCash ? 'Spot Cash full amount' : 'Full balance'}
+                                </div>
+                              )}
                             </td>
                             <td>
                               {reasons.length ? reasons.join(' · ') : '—'}
@@ -959,6 +996,24 @@ function RoutePage({
           </>
         )}
       </section>
+      {outcomeStop ? (
+        <VisitOutcomeDrawer
+          stop={outcomeStop}
+          showToast={showToast}
+          onClose={() => setOutcomeStop(null)}
+          onSaved={async ({ reportId, visitId } = {}) => {
+            setOutcomeStop(null);
+            await reloadRoute();
+            if (reportId) {
+              navigate(`/collector/field-reports/${reportId}`);
+            } else if (visitId) {
+              navigate(`/collector/field-reports/visit/${visitId}`);
+            } else {
+              navigate('/collector/field-reports');
+            }
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -981,7 +1036,7 @@ function CustomerMapPage({
   const [roadLeg, setRoadLeg] = useState(null);
   const [loading, setLoading] = useState(true);
   const contextQuery = `?from=${parentContext}`;
-  const backTo = parentContext === 'route' ? '/collector/route/map' : `/collector/account-detail/${accountId}${contextQuery}`;
+  const backTo = parentContext === 'route' ? '/collector/route/map' : `/collector/customers/${accountId}${contextQuery}`;
   const isRouteNav = parentContext === 'route';
 
   useEffect(() => {
@@ -1073,7 +1128,7 @@ function CustomerMapPage({
       <div className="flex flex-wrap justify-end gap-2 mt-2">
         <button className="button ghost" type="button" onClick={() => navigate(backTo)}>Back</button>
         <button className="button secondary" type="button" onClick={() => navigate('/collector/route/map')}>Today&apos;s route map</button>
-        <button className="button" type="button" onClick={() => navigate(`/collector/account-detail/${accountId}${contextQuery}`)}>Customer details</button>
+        <button className="button" type="button" onClick={() => navigate(`/collector/customers/${accountId}${contextQuery}`)}>Customer details</button>
       </div>
     </div>;
 }
@@ -1181,6 +1236,17 @@ function CollectionLogPage({
             ...prev,
             amountCollected: prev.amountCollected || String(monthly),
           }));
+        } else if (termsRes.data.is_spot_cash_pickup) {
+          const due = Number(termsRes.data.amount_due_this_period)
+            || Number(termsRes.data.outstanding)
+            || 0;
+          if (due > 0) {
+            setFormData((prev) => ({
+              ...prev,
+              amountCollected: String(due),
+              settlementMode: 'remaining',
+            }));
+          }
         }
       } else {
         setTerms(null);
@@ -1238,12 +1304,14 @@ function CollectionLogPage({
 
   const outstanding = Number(account.outstandingBalance) || 0;
   const isInstallment = Boolean(terms?.is_installment);
+  const isSpotCashFull = Boolean(terms?.is_spot_cash_pickup) && outstanding > 0;
   const monthlyAmount = Number(terms?.monthly_amount) || 0;
   const amountDuePeriod = Number(terms?.amount_due_this_period) || (isInstallment ? 0 : outstanding);
   const early = terms?.early_settlement || {};
   const earlyEligible = Boolean(early.eligible)
     && Number(early.savings_amount) > 0
-    && Number(early.settle_amount) > 0;
+    && Number(early.settle_amount) > 0
+    && isInstallment;
   const earlySettleAmount = Number(early.settle_amount) || 0;
   const earlySavings = Number(early.savings_amount) || 0;
   const earlyClears = Number(early.clears_invoice_balance) || outstanding;
@@ -1261,9 +1329,11 @@ function CollectionLogPage({
     && enteredAmount > 0
     && enteredAmount < monthlyAmount
     && enteredAmount < outstanding;
+  const spotCashFullOk = !isSpotCashFull || Math.abs(enteredAmount - outstanding) <= 0.009;
   const amountValid = Number.isFinite(enteredAmount)
     && enteredAmount > 0
     && enteredAmount <= outstanding
+    && spotCashFullOk
     && /^\d+(\.\d{1,2})?$/.test(String(formData.amountCollected || '').trim());
   const gcashValid = !isGCash || (
     String(formData.gcashReference || '').trim().length >= 6
@@ -1326,6 +1396,8 @@ function CollectionLogPage({
       nextErrors.amountCollected = 'Use up to 2 decimal places.';
     } else if (isEarlyMode && Math.abs(amount - earlySettleAmount) > 0.009) {
       nextErrors.amountCollected = `First-month early settle must be exactly ${formatCurrency(earlySettleAmount)}.`;
+    } else if (isSpotCashFull && Math.abs(amount - outstanding) > 0.009) {
+      nextErrors.amountCollected = `Spot Cash must be collected in full (${formatCurrency(outstanding)}). Partial is not allowed — use No Payment to cancel the sale.`;
     }
 
     const method = String(formData.paymentMethod || '').trim();
@@ -1492,7 +1564,7 @@ function CollectionLogPage({
             <button
               className="button secondary"
               type="button"
-              onClick={() => navigate(`/collector/account-detail/${account.id}${contextQuery}`)}
+              onClick={() => navigate(`/collector/customers/${account.id}${contextQuery}`)}
             >
               Back to Customer Detail
             </button>
@@ -1588,10 +1660,29 @@ function CollectionLogPage({
               Accepted payment modes: Cash and GCash.
               {isInstallment
                 ? ' Collect this month’s installment, or pay the remaining balance in full.'
-                : ''}
+                : ' Spot Cash / pay-in-full stops must be collected in full today — partial payment is not allowed.'}
             </p>
           </div>
         </div>
+
+        {isSpotCashFull ? (
+          <div
+            className="mb-4"
+            style={{
+              padding: '14px 16px',
+              borderRadius: 10,
+              border: '1px solid #fcd34d',
+              background: '#fffbeb',
+            }}
+            role="status"
+          >
+            <div style={{ fontWeight: 700, marginBottom: 4 }}>Spot Cash — full amount only</div>
+            <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }}>
+              Collect {formatCurrency(outstanding)} today. If the customer will not pay in full, go back and use
+              {' '}Cancel Spot Cash / No Payment — that cancels the sale (same rule as Log a Sale same-day pickup).
+            </p>
+          </div>
+        ) : null}
 
         {isInstallment && amountDuePeriod > 0 ? (
           <div
@@ -1654,21 +1745,18 @@ function CollectionLogPage({
                     >
                       Settle in full — 1st month ({formatCurrency(earlySettleAmount)})
                     </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    className={
-                      formData.settlementMode === 'remaining' && !isEarlyMode
-                        ? 'button'
-                        : 'button ghost'
-                    }
-                    style={{ padding: '6px 12px', fontSize: '0.8rem' }}
-                    onClick={() => selectSettlement(isInstallment ? 'remaining' : 'remaining')}
-                  >
-                    {isInstallment
-                      ? `Pay remaining face balance (${formatCurrency(outstanding)})`
-                      : `Collect Full Balance (${formatCurrency(outstanding)})`}
-                  </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className={formData.settlementMode === 'remaining' ? 'button' : 'button ghost'}
+                      style={{ padding: '6px 12px', fontSize: '0.8rem' }}
+                      onClick={() => selectSettlement('remaining')}
+                    >
+                      {isInstallment
+                        ? `Pay remaining balance (${formatCurrency(outstanding)})`
+                        : `Collect Full Balance (${formatCurrency(outstanding)})`}
+                    </button>
+                  )}
                 </div>
               ) : null}
             </div>
@@ -1678,10 +1766,16 @@ function CollectionLogPage({
               inputMode="decimal"
               placeholder="Enter amount collected"
               value={formData.amountCollected}
-              disabled={isEarlyMode}
+              disabled={isEarlyMode || isSpotCashFull}
+              readOnly={isSpotCashFull}
               onChange={(e) => handleChange('amountCollected', e.target.value)}
             />
             {errors.amountCollected ? <p className="form-error">{errors.amountCollected}</p> : null}
+            {isSpotCashFull ? (
+              <p className="muted" style={{ marginTop: 6, fontSize: '0.82rem' }}>
+                Amount is locked to the full Spot Cash balance.
+              </p>
+            ) : null}
             {belowMonthly && !isEarlyMode ? (
               <p className="muted" style={{ marginTop: 6, fontSize: '0.82rem', color: 'var(--palette-warning, #b45309)' }}>
                 Below this month’s installment ({formatCurrency(monthlyAmount)}).
@@ -1694,8 +1788,8 @@ function CollectionLogPage({
               </p>
             ) : earlyEligible ? (
               <p className="muted" style={{ marginTop: 6, fontSize: '0.82rem' }}>
-                Still in the 1st-month window — choose “Settle in full — 1st month” to pay {formatCurrency(earlySettleAmount)}
-                {' '}instead of the face remaining {formatCurrency(outstanding)}.
+                1st-month window: pay the regular installment, or settle the whole account now for {formatCurrency(earlySettleAmount)}
+                {' '}(saves {formatCurrency(earlySavings)} vs face remaining {formatCurrency(outstanding)}).
               </p>
             ) : null}
           </div>
@@ -1820,7 +1914,7 @@ function CollectionLogPage({
             <button
               className="button secondary"
               type="button"
-              onClick={() => navigate(`/collector/account-detail/${account.id}${contextQuery}`)}
+              onClick={() => navigate(`/collector/customers/${account.id}${contextQuery}`)}
             >
               Cancel
             </button>
@@ -1924,7 +2018,7 @@ function CIFormPage({
 }) {
   const contextQuery = parentContext ? `?from=${parentContext}` : '';
   useEffect(() => {
-    navigate(accountId ? `/collector/account-detail/${accountId}${contextQuery}` : '/collector/route');
+    navigate(accountId ? `/collector/customers/${accountId}${contextQuery}` : '/collector/route');
   }, [accountId, contextQuery, navigate]);
   return <LoadingState message="Redirecting..." />;
 }
@@ -2278,7 +2372,13 @@ export function CollectorPageBody({
     case 'fieldActivityReports':
       return <FieldActivityReportsPage {...props} />;
     case 'fieldActivityReportDetail':
-      return <FieldActivityReportDetailPage reportId={page.params?.reportId} {...props} />;
+      return (
+        <FieldActivityReportDetailPage
+          reportId={page.params?.reportId}
+          visitId={page.params?.visitId}
+          {...props}
+        />
+      );
     case 'collectionPaymentDetail':
       return <CollectionPaymentDetailPage paymentId={page.params?.paymentId} {...props} />;
     case 'notifications':

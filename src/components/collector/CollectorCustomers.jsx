@@ -2,22 +2,26 @@ import { useEffect, useState } from 'react';
 import { fetchAccounts, fetchAccountById, flagCustomerForCreditReview } from '../../api/collectorService';
 import { getCurrentUser, getUserAssignedLocation } from '../../api/authService.js';
 import {
-  formatContactPersonName,
   formatCustomerDisplayId,
   formatCustomerFullName,
-  formatSecondaryContactName,
 } from '../../utils/customerDisplay';
 import { openExternalNavigation } from '../../utils/mapsNavigation';
-import { paymentStanding as sharedPaymentStanding } from '../../utils/customerStanding.js';
-import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
+import { formatCurrency } from '../../utils/formatters.js';
 import { useServerPagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePagination';
-import LeafletMap from '../common/LeafletMap';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
-import { DetailRowsTable } from '../shared/DetailRowsTable';
 import { Pagination } from '../shared/Pagination';
 import { StatusBadge } from '../StatusBadge';
 import { NavIcon } from '../../navIcons';
+import {
+  CustomerDetailShell,
+  OverviewPanel,
+  MoneyPanel,
+  ActivityPanel,
+  LocationPanel,
+  customerDetailPath,
+} from '../shared/customerDetail';
+import { CUSTOMER_DETAIL_ROLES } from '../../utils/customerDetailModel.js';
 
 function money(value) {
   return Math.round(Number(value || 0) * 100) / 100;
@@ -43,24 +47,6 @@ function areaOrAddress(customer) {
   if (barangay && city) return `${barangay}, ${city}`;
   if (city) return city;
   return address || '—';
-}
-
-function paymentStanding(customer) {
-  if (customer?.paymentStanding) return customer.paymentStanding;
-  return sharedPaymentStanding(customer);
-}
-
-function creditStatusLabel(customer) {
-  const outstanding = money(customer?.activity?.outstanding_balance ?? customer?.outstandingBalance ?? 0);
-  const hasCredit = Boolean(customer?.creditInfo);
-  const limit = money(customer?.creditInfo?.credit_limit || customer?.credit_limit || 0);
-  if (!hasCredit || limit <= 0) return 'No Credit';
-  if (outstanding > limit) return 'Over Limit';
-  return 'Has Limit';
-}
-
-function kycStatusLabel(customer) {
-  return customer?.id_verification_status || 'Unverified';
 }
 
 function daysOverdueValue(customer) {
@@ -201,7 +187,7 @@ export function AccountsPage({ navigate, showToast }) {
                   {customersData.map((customer) => {
                     const code = formatCustomerDisplayId(customer);
                     const canNavigate = hasValidCoords(customer) || Boolean(String(customer.address || '').trim());
-                    const detailPath = `/collector/account-detail/${customer.customer_id || customer.id}?from=accounts`;
+                    const detailPath = `/collector/customers/${customer.customer_id || customer.id}?from=accounts`;
                     return (
                       <tr
                         key={customer.customer_id || customer.id}
@@ -301,159 +287,58 @@ export function AccountDetailPage({
   }
 
   const outstanding = money(customer.activity?.outstanding_balance ?? customer.outstandingBalance ?? 0);
-  const hasCredit = Boolean(customer.creditInfo);
-  const creditLimit = money(customer.creditInfo?.credit_limit || customer.credit_limit || 0);
-  const remaining = hasCredit && creditLimit > 0 ? Math.max(0, creditLimit - outstanding) : null;
-  const standing = paymentStanding(customer);
-  const ownerName = formatCustomerFullName(customer) !== '—'
-    ? formatCustomerFullName(customer)
-    : (customer.customerName || '—');
-  const displayCode = formatCustomerDisplayId(customer);
-  const primaryContactName = formatContactPersonName(customer);
-  const secondaryName = formatSecondaryContactName(customer);
-  const pinOk = hasValidCoords(customer);
-  const agentName = customer.assigned_sales_agent_name || customer.account_manager_name || '—';
-  const sameOwner = customer.assigned_sales_agent_name
-    && customer.account_manager_name
-    && customer.assigned_sales_agent_name === customer.account_manager_name;
-  const overdueDays = daysOverdueValue(customer);
-  const oldestDue = customer.earliestDueDate || null;
-  const lastCollectionVisit = customer.lastFieldVisitDate || null;
-  const canNavigate = pinOk || Boolean(String(customer.address || '').trim());
-  const invoices = customer.recentSales || [];
-  const payments = customer.paymentHistory || [];
+  const customerId = customer.customer_id || customer.id;
+  const detailPath = (opts = {}) => customerDetailPath(
+    CUSTOMER_DETAIL_ROLES.collector,
+    customerId,
+    { from: parentContext, ...opts }
+  );
 
-  return (
-    <div className="page account-detail-page">
-      {!isFromRoute && onRouteToday ? (
-        <section className="panel content-panel" style={{ marginBottom: 12 }}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <strong>On Today&apos;s Route</strong>
-              <p className="muted" style={{ margin: '4px 0 0' }}>
-                This customer is assigned to your published route. Directory view stays read-only.
-              </p>
-            </div>
-            <button
-              className="button"
-              type="button"
-              onClick={() => navigate(`/collector/account-detail/${customer.customer_id || customer.id}?from=route`)}
-            >
-              Open Stop
-            </button>
-          </div>
-        </section>
-      ) : null}
-
-      {canCollect && customer.todayVisit ? (
-        <section className="panel content-panel" style={{ marginBottom: 12 }}>
-          <div className="panel-section-header">
-            <h3>Today&apos;s Visit</h3>
-            <p className="muted">Published route stop for this collector.</p>
-          </div>
-          <DetailRowsTable
-            rows={[
-              { label: 'Visit Status', value: <StatusBadge status={customer.todayVisit.status || 'Pending'} /> },
-              ...(customer.todayVisit.visit_outcome
-                ? [{ label: 'Visit Outcome', value: customer.todayVisit.visit_outcome }]
-                : []),
-              {
-                label: 'Scheduled',
-                value: customer.todayVisit.scheduled_date
-                  ? formatDisplayDate(customer.todayVisit.scheduled_date)
-                  : '—',
-              },
-            ]}
-          />
-        </section>
-      ) : null}
-
-      <section className="panel content-panel">
-        <div className="panel-section-header">
-          <h3>Profile</h3>
-        </div>
-        <DetailRowsTable
-          rows={[
-            { label: 'Full Name', value: ownerName },
-            { label: 'Customer Code', value: displayCode },
-            { label: 'Business / Mobile Phone', value: customer.contact_phone || customer.phone || '—' },
-            {
-              label: 'Alternate Contact',
-              value: primaryContactName !== '—'
-                ? `${primaryContactName} · ${customer.contact_person_phone || '—'} · ${customer.contact_person_relationship || '—'}`
-                : '—',
-            },
-            ...(secondaryName ? [{
-              label: 'Secondary Contact',
-              value: `${secondaryName} · ${customer.secondary_contact_phone || '—'} · ${customer.secondary_contact_relationship || '—'}`,
-            }] : []),
-            { label: 'Address', value: customer.address || '—' },
-            { label: 'Account Status', value: <StatusBadge status={customer.status || '—'} /> },
-            { label: 'ID / KYC Status', value: <StatusBadge status={kycStatusLabel(customer)} /> },
-            { label: 'Government ID', value: customer.id_type ? `${customer.id_type} · ${customer.id_number || '—'}` : '—' },
-            { label: 'Credit Status', value: <StatusBadge status={creditStatusLabel(customer)} /> },
-            { label: 'Branch', value: customer.branch_name || '—' },
-            { label: sameOwner ? 'Sales Agent' : 'Assigned Sales Agent', value: agentName },
-            ...(!sameOwner && customer.account_manager_name
-              ? [{ label: 'Account Manager', value: customer.account_manager_name }]
-              : []),
-          ]}
+  const flagContent = (
+    <div className="customer-detail-flag">
+      <div>
+        <h3 className="customer-detail-section__title">Flag for credit review</h3>
+        <p className="muted" style={{ margin: 0 }}>
+          Field observation only — does not create a formal CI or change the credit limit.
+        </p>
+      </div>
+      <div className="form-group">
+        <label htmlFor="ci-flag-reason">Reason</label>
+        <select
+          id="ci-flag-reason"
+          className="filter-select"
+          value={flagReason}
+          onChange={(e) => setFlagReason(e.target.value)}
+        >
+          <option value="">Select reason</option>
+          <option value="Customer frequently requests additional credit">Customer frequently requests additional credit</option>
+          <option value="Customer has payment difficulties">Customer has payment difficulties</option>
+          <option value="Customer reports a change in employment">Customer reports a change in employment</option>
+          <option value="Customer requests a higher credit limit">Customer requests a higher credit limit</option>
+          <option value="Possible account-risk concern">Possible account-risk concern</option>
+        </select>
+      </div>
+      <div className="form-group">
+        <label htmlFor="ci-flag-note">Supporting note</label>
+        <textarea
+          id="ci-flag-note"
+          className="filter-input"
+          rows={3}
+          value={flagNote}
+          onChange={(e) => setFlagNote(e.target.value)}
+          placeholder="Optional field observation"
         />
-        {customer.id_photo ? (
-          <div style={{ marginTop: 12 }}>
-            <p className="muted" style={{ marginBottom: 6 }}>ID Photo</p>
-            <a href={customer.id_photo} target="_blank" rel="noreferrer">
-              <img
-                src={customer.id_photo}
-                alt="Government ID"
-                style={{ maxWidth: 240, maxHeight: 160, borderRadius: 8, border: '1px solid #E2E8F0' }}
-              />
-            </a>
-          </div>
-        ) : null}
-      </section>
-
-      <section className="panel content-panel">
-        <div className="panel-section-header">
-          <h3>Flag for Credit Review</h3>
-          <p className="muted">
-            Field observation only — this does not create a formal credit investigation or change the credit limit.
-          </p>
-        </div>
-        <div className="form-group">
-          <label htmlFor="ci-flag-reason">Reason</label>
-          <select
-            id="ci-flag-reason"
-            className="filter-select"
-            value={flagReason}
-            onChange={(e) => setFlagReason(e.target.value)}
-          >
-            <option value="">Select reason</option>
-            <option value="Customer frequently requests additional credit">Customer frequently requests additional credit</option>
-            <option value="Customer has payment difficulties">Customer has payment difficulties</option>
-            <option value="Customer reports a change in employment">Customer reports a change in employment</option>
-            <option value="Customer requests a higher credit limit">Customer requests a higher credit limit</option>
-            <option value="Possible account-risk concern">Possible account-risk concern</option>
-          </select>
-        </div>
-        <div className="form-group">
-          <label htmlFor="ci-flag-note">Supporting note</label>
-          <textarea
-            id="ci-flag-note"
-            rows={2}
-            value={flagNote}
-            onChange={(e) => setFlagNote(e.target.value)}
-            placeholder="Optional field observation"
-          />
-        </div>
+      </div>
+      <div>
         <button
           className="button secondary"
           type="button"
+          style={{ minHeight: 44 }}
           disabled={flagging || !flagReason}
           onClick={async () => {
             setFlagging(true);
             const res = await flagCustomerForCreditReview({
-              customer_id: customer.customer_id || customer.id,
+              customer_id: customerId,
               reason: flagReason,
               observation: flagNote || null,
               note: flagNote || null,
@@ -470,193 +355,86 @@ export function AccountDetailPage({
         >
           {flagging ? 'Submitting…' : 'Submit Flag'}
         </button>
-      </section>
-
-      <section className="panel content-panel">
-        <div className="panel-section-header">
-          <h3>Money Status</h3>
-          <p className="muted">Check standing before visiting or logging a collection.</p>
-        </div>
-        <DetailRowsTable
-          rows={[
-            { label: 'Outstanding Balance', value: formatCurrency(outstanding) },
-            { label: 'Credit Limit', value: hasCredit && creditLimit > 0 ? formatCurrency(creditLimit) : 'No credit on file' },
-            { label: 'Remaining Credit', value: remaining == null ? '—' : formatCurrency(remaining) },
-            { label: 'Payment Standing', value: <StatusBadge status={standing} /> },
-            {
-              label: 'Last Payment / Sale',
-              value: [
-                customer.activity?.last_collection_date
-                  ? `Collected ${formatDisplayDate(customer.activity.last_collection_date)}`
-                  : null,
-                customer.activity?.last_sales_visit
-                  ? `Sold ${formatDisplayDate(customer.activity.last_sales_visit)}`
-                  : null,
-              ].filter(Boolean).join(' · ') || '—',
-            },
-            {
-              label: 'Open Invoices',
-              value: String(customer.unpaidInvoiceCount || invoices.length || 0),
-            },
-            { label: 'Days Overdue', value: String(overdueDays) },
-            {
-              label: 'Oldest Due Date',
-              value: oldestDue ? formatDisplayDate(oldestDue) : '—',
-            },
-            {
-              label: 'Last Collection Visit',
-              value: lastCollectionVisit ? formatDisplayDate(lastCollectionVisit) : '—',
-            },
-          ]}
-        />
-      </section>
-
-      <section className="panel content-panel">
-        <div className="panel-section-header">
-          <h3>Location</h3>
-          <p className="muted">{customer.address || 'No address on file.'}</p>
-        </div>
-        {pinOk ? (
-          <LeafletMap
-            center={[Number(customer.latitude), Number(customer.longitude)]}
-            zoom={15}
-            height={300}
-            markers={[{
-              id: customer.customer_id || customer.id,
-              position: [Number(customer.latitude), Number(customer.longitude)],
-              popup: `<strong>${ownerName}</strong><br/>${customer.address || ''}`,
-              color: '#0B2133',
-            }]}
-          />
-        ) : (
-          <EmptyState title="No location pin set." description="Ask Sales to drop a map pin on this customer record." />
-        )}
-        <div className="flex flex-wrap gap-2" style={{ marginTop: 12 }}>
-          <button
-            className="button secondary"
-            type="button"
-            disabled={!canNavigate}
-            onClick={() => handleCustomerNavigate(customer, showToast)}
-          >
-            Navigate
-          </button>
-        </div>
-      </section>
-
-      <section className="panel content-panel">
-        <div className="panel-section-header">
-          <h3>Recent Activity</h3>
-        </div>
-
-        <h4 className="subsection-title">Open / Recent Sales Invoices</h4>
-        <div className="table-shell" style={{ marginBottom: 16 }}>
-          <table className="corvex-table">
-            <thead>
-              <tr>
-                <th>Invoice</th>
-                <th>Date</th>
-                <th>Due Date</th>
-                <th>Amount</th>
-                <th>Balance</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {invoices.length ? invoices.map((sale) => (
-                <tr key={sale.sales_invoices_id || sale.invoice_number}>
-                  <td>{sale.invoice_number}</td>
-                  <td>{formatDisplayDate(sale.invoices_date)}</td>
-                  <td>{sale.due_date ? formatDisplayDate(sale.due_date) : '—'}</td>
-                  <td>{formatCurrency(sale.total_amount)}</td>
-                  <td>{formatCurrency(sale.balance != null ? sale.balance : sale.total_amount)}</td>
-                  <td><StatusBadge status={sale.status} /></td>
-                </tr>
-              )) : (
-                <tr>
-                  <td colSpan={6} style={{ textAlign: 'center', color: '#5F7385', padding: 16 }}>
-                    No open invoices
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        <h4 className="subsection-title">Payments / Collections</h4>
-        <div className="table-shell">
-          <table className="corvex-table">
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>Receipt #</th>
-                <th>Amount</th>
-                <th>Method</th>
-                <th>Collector</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {payments.length ? payments.map((payment) => (
-                <tr key={payment.payment_id || payment.receipt_number || payment.receipt}>
-                  <td>{formatDisplayDate(payment.payment_date || payment.date)}</td>
-                  <td>{payment.receipt_number || payment.receipt || '—'}</td>
-                  <td>{formatCurrency(Number(payment.amount))}</td>
-                  <td>{payment.payment_method || payment.method || '—'}</td>
-                  <td>{payment.collector_name || payment.collector || '—'}</td>
-                  <td><StatusBadge status={payment.payment_status || payment.status || 'Completed'} /></td>
-                </tr>
-              )) : (
-                <tr>
-                  <td colSpan={6} style={{ textAlign: 'center', color: '#5F7385', padding: 16 }}>
-                    No recent payments
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <div className="flex flex-wrap justify-end gap-2 mt-4">
-        <button className="button secondary" type="button" onClick={() => navigate(backTo)}>
-          {backLabel}
-        </button>
-        <button
-          className="button secondary"
-          type="button"
-          disabled={!canNavigate}
-          onClick={() => handleCustomerNavigate(customer, showToast)}
-        >
-          Navigate
-        </button>
-        {canCollect ? (
-          <>
-            <button
-              className="button secondary"
-              type="button"
-              onClick={() =>
-                navigate(
-                  `/collector/field-reports?customer=${customer.customer_id || customer.id}${
-                    customer.todayVisit?.visit_id ? `&visitId=${customer.todayVisit.visit_id}` : ''
-                  }&from=route`
-                )
-              }
-            >
-              File Field Report
-            </button>
-            <button
-              className="button"
-              type="button"
-              disabled={outstanding <= 0}
-              onClick={() =>
-                navigate(`/collector/collection-log/${customer.customer_id || customer.id}?from=route`)
-              }
-            >
-              Log Collection
-            </button>
-          </>
-        ) : null}
       </div>
     </div>
+  );
+
+  const routeBanner = !isFromRoute && onRouteToday ? (
+    <div className="flex flex-wrap items-center justify-between gap-2" style={{ marginBottom: 12 }}>
+      <div>
+        <strong>On Today&apos;s Route</strong>
+        <p className="muted" style={{ margin: '4px 0 0' }}>
+          Directory view is read-only for collect actions. Open the stop from Today&apos;s Route to log.
+        </p>
+      </div>
+      <button
+        className="button"
+        type="button"
+        style={{ minHeight: 44 }}
+        onClick={() => navigate(detailPath({ from: 'route' }))}
+      >
+        Open Stop
+      </button>
+    </div>
+  ) : null;
+
+  const primaryActions = [
+    {
+      key: 'navigate',
+      label: 'Navigate',
+      variant: 'secondary',
+      disabled: !(hasValidCoords(customer) || Boolean(String(customer.address || '').trim())),
+      onClick: () => handleCustomerNavigate(customer, showToast),
+    },
+    canCollect
+      ? {
+        key: 'collect',
+        label: outstanding > 0 ? 'Log Collection' : 'No Balance',
+        disabled: outstanding <= 0,
+        onClick: () => navigate(`/collector/collection-log/${customerId}?from=route`),
+      }
+      : null,
+  ].filter(Boolean);
+
+  return (
+    <CustomerDetailShell
+      role={CUSTOMER_DETAIL_ROLES.collector}
+      customer={customer}
+      backLabel={backLabel}
+      onBack={() => navigate(backTo)}
+      primaryActions={primaryActions}
+      banner={routeBanner}
+      footerExtra={canCollect ? (
+        <button
+          className="button ghost"
+          type="button"
+          style={{ minHeight: 44 }}
+          onClick={() => navigate(
+            `/collector/field-reports?customer=${customerId}${
+              customer.todayVisit?.visit_id ? `&visitId=${customer.todayVisit.visit_id}` : ''
+            }&from=route`
+          )}
+        >
+            Report an incident
+        </button>
+      ) : null}
+      overview={(
+        <OverviewPanel
+          role={CUSTOMER_DETAIL_ROLES.collector}
+          customer={customer}
+          todayVisit={canCollect ? customer.todayVisit : null}
+          flagContent={flagContent}
+        />
+      )}
+      money={<MoneyPanel role={CUSTOMER_DETAIL_ROLES.collector} customer={customer} />}
+      activity={<ActivityPanel role={CUSTOMER_DETAIL_ROLES.collector} customer={customer} />}
+      location={(
+        <LocationPanel
+          role={CUSTOMER_DETAIL_ROLES.collector}
+          customer={customer}
+          onNavigate={() => handleCustomerNavigate(customer, showToast)}
+        />
+      )}
+    />
   );
 }

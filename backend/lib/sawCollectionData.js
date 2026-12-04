@@ -7,7 +7,7 @@ import {
   manilaDateString,
   runSawPipeline,
 } from './sawCollection.js';
-import { osrmDrivingRoute, osrmDrivingTable } from './osrm.js';
+import { osrmDrivingRouteReliable, osrmDrivingTable } from './osrm.js';
 import {
   buildHaversineMatrix,
   optimizePriorityAwareRoute,
@@ -850,15 +850,16 @@ export async function computeOrgSawPriority(pool, { asOfDate } = {}) {
 /** Why this customer appears as a collection prospect (chips; no new tables). */
 export function buildVisitReasons(row = {}) {
   const reasons = [];
+  // Spot Cash first so the Payment / reason columns stay obvious on mixed routes.
+  if (row.is_spot_cash || row.sales_invoice_id != null || row.visit_type === 'SpotCash') {
+    reasons.push('Spot Cash');
+  }
   const days = Number(row.days_overdue);
   if (Number.isFinite(days) && days > 0) reasons.push('Overdue');
   else if (row.due_date != null || row.invoice_status) reasons.push('Due');
 
   if (row.has_promise_to_pay || row.far_promise_to_pay) reasons.push('Promise to Pay');
   if (row.has_follow_up || row.far_follow_up) reasons.push('Follow-up');
-  if (row.is_spot_cash || row.sales_invoice_id != null || row.visit_type === 'SpotCash') {
-    reasons.push('Spot Cash');
-  }
   // Dedupe while preserving order
   return [...new Set(reasons)];
 }
@@ -1117,6 +1118,8 @@ export function mapSawPriorityRow(row) {
     visit_outcome: row.visit_outcome ?? null,
     visit_remarks: row.visit_remarks ?? null,
     visited_at: row.visited_at ?? null,
+    sales_invoice_id: row.sales_invoice_id ?? null,
+    is_spot_cash: Boolean(row.is_spot_cash || row.sales_invoice_id),
   };
 }
 
@@ -1125,7 +1128,7 @@ export async function getCollectionAssignmentsForDate(pool, collectorId, schedul
   try {
     const result = await pool.query(
       `SELECT fv.visit_id, fv.customer_id, fv.status, fv.scheduled_date,
-              fv.visit_outcome, fv.visit_remarks, fv.visited_at
+              fv.visit_outcome, fv.visit_remarks, fv.visited_at, fv.sales_invoice_id
        FROM field_visits fv
        WHERE fv.user_id = $1
          AND fv.visit_type = 'Collection'
@@ -1157,7 +1160,8 @@ export function orderAssignedSawStops(scoredRows, extraRows, visitByCustomer) {
     const visit = visitByCustomer.get(Number(row.customer_id));
     const rank = row.rank == null || row.rank === '' ? null : Number(row.rank);
     const score = row.score == null || row.score === '' ? null : Number(row.score);
-    return {
+    const salesInvoiceId = visit?.sales_invoice_id ?? row.sales_invoice_id ?? null;
+    const merged = {
       ...row,
       rank: Number.isFinite(rank) ? rank : null,
       score: Number.isFinite(score) ? score : null,
@@ -1166,6 +1170,12 @@ export function orderAssignedSawStops(scoredRows, extraRows, visitByCustomer) {
       visit_outcome: visit?.visit_outcome ?? null,
       visit_remarks: visit?.visit_remarks ?? null,
       visited_at: visit?.visited_at ?? null,
+      sales_invoice_id: salesInvoiceId,
+      is_spot_cash: Boolean(row.is_spot_cash || salesInvoiceId),
+    };
+    return {
+      ...merged,
+      visit_reasons: buildVisitReasons(merged),
     };
   });
 
@@ -1202,7 +1212,23 @@ export async function computeAssignedSawRoute(pool, {
   }
 
   const assignedIds = new Set(assignments.map((a) => Number(a.customer_id)));
-  const visitByCustomer = new Map(assignments.map((a) => [Number(a.customer_id), a]));
+  // Prefer Spot Cash pickup visits (sales_invoice_id set) over general Collection stops
+  // when the same customer has both on the day — otherwise Payment falls back to "Balance due".
+  const visitByCustomer = new Map();
+  for (const assignment of assignments) {
+    const key = Number(assignment.customer_id);
+    const prev = visitByCustomer.get(key);
+    if (!prev) {
+      visitByCustomer.set(key, assignment);
+      continue;
+    }
+    const prevSpot = prev.sales_invoice_id != null;
+    const nextSpot = assignment.sales_invoice_id != null;
+    if (nextSpot && !prevSpot) visitByCustomer.set(key, assignment);
+    else if (nextSpot === prevSpot && Number(assignment.visit_id) > Number(prev.visit_id)) {
+      visitByCustomer.set(key, assignment);
+    }
+  }
 
   const { asOf, ranked, stats } = await computeCollectorSawPriority(pool, {
     collectorId,
@@ -1525,62 +1551,26 @@ export async function previewCollectionRoute(pool, {
         [depotLon, depotLat],
         ...orderedCoords.map((r) => [Number(r.cust_lon), Number(r.cust_lat)]),
       ];
-      const withTimeout = (promise, ms, label) => Promise.race([
-        promise,
-        new Promise((_, reject) => setTimeout(() => reject(new Error(label)), ms)),
-      ]);
-
-      let route = null;
       try {
-        route = await withTimeout(osrmDrivingRoute(routeWaypoints), 10000, 'OSRM route timeout');
-      } catch (err) {
-        try {
-          await new Promise((resolve) => setTimeout(resolve, 300));
-          route = await withTimeout(osrmDrivingRoute(routeWaypoints), 10000, 'OSRM route timeout');
-        } catch (retryErr) {
-          // Pairwise legs still use road geometry (not straight lines) when the
-          // multi-waypoint call is rejected by the public router.
-          try {
-            const positions = [];
-            let distKm = 0;
-            let durMin = 0;
-            for (let i = 0; i < routeWaypoints.length - 1; i += 1) {
-              const leg = await withTimeout(
-                osrmDrivingRoute([routeWaypoints[i], routeWaypoints[i + 1]]),
-                8000,
-                'OSRM leg timeout'
-              );
-              if (!leg?.positions?.length) {
-                throw new Error(`Empty geometry for leg ${i}`);
-              }
-              if (positions.length) positions.pop();
-              positions.push(...leg.positions);
-              distKm += Number(leg.distanceKm) || 0;
-              durMin += Number(leg.durationMin) || 0;
-            }
-            route = {
-              positions,
-              distanceKm: Math.round(distKm * 10) / 10,
-              durationMin: Math.round(durMin * 10) / 10,
-            };
-          } catch (legErr) {
-            console.warn(
-              '[previewCollectionRoute] OSRM route geometry unavailable:',
-              legErr?.message || retryErr?.message || err?.message || 'unknown'
-            );
+        const route = await osrmDrivingRouteReliable(routeWaypoints, { timeoutMs: 12000 });
+        if (route?.positions?.length >= 2) {
+          routePolyline = route.positions;
+          driveDistanceKm = route.distanceKm;
+          driveDurationMin = route.durationMin;
+          geometryAvailable = true;
+          if (roadProvider === 'haversine-fallback' || String(roadProvider).startsWith('manual-order')) {
+            roadProvider = route.provider === 'osrm-legs' ? 'osrm-route-only' : 'osrm-route-only';
+          } else if (roadProvider !== 'osrm') {
+            roadProvider = 'osrm-route-only';
+          } else if (route.provider === 'osrm-legs') {
+            roadProvider = 'osrm-route-only';
           }
         }
-      }
-      if (route?.positions?.length >= 2) {
-        routePolyline = route.positions;
-        driveDistanceKm = route.distanceKm;
-        driveDurationMin = route.durationMin;
-        geometryAvailable = true;
-        if (roadProvider === 'haversine-fallback' || roadProvider.startsWith('manual-order')) {
-          roadProvider = 'osrm-route-only';
-        } else if (roadProvider !== 'osrm') {
-          roadProvider = 'osrm-route-only';
-        }
+      } catch (err) {
+        console.warn(
+          '[previewCollectionRoute] OSRM route geometry unavailable:',
+          err?.message || 'unknown'
+        );
       }
     }
   }

@@ -261,6 +261,7 @@ export function mapSawRowToRouteStop(row, visitByCustomer = new Map()) {
         visit_outcome: row.visit_outcome,
         visit_remarks: row.visit_remarks,
         visited_at: row.visited_at,
+        sales_invoice_id: row.sales_invoice_id ?? row.salesInvoiceId ?? null,
       }
     : null);
   const visitDone = visit?.status === 'Completed' || row.visit_status === 'Completed';
@@ -274,6 +275,17 @@ export function mapSawRowToRouteStop(row, visitByCustomer = new Map()) {
   const monthlyAmount = row.monthly_amount != null || row.monthlyAmount != null
     ? Number(row.monthly_amount ?? row.monthlyAmount)
     : null;
+  const visitReasons = Array.isArray(row.visit_reasons)
+    ? row.visit_reasons
+    : (Array.isArray(row.visitReasons) ? row.visitReasons : []);
+  const salesInvoiceId = row.sales_invoice_id ?? row.salesInvoiceId
+    ?? visit?.sales_invoice_id ?? null;
+  const isSpotCash = Boolean(
+    salesInvoiceId
+    || row.is_spot_cash
+    || row.isSpotCash
+    || visitReasons.includes('Spot Cash')
+  );
   const delinquencyStatus = outstandingBalance > 0 && daysOverdue > 0
     ? 'Overdue'
     : (outstandingBalance > 0 ? 'Current' : 'Paid');
@@ -292,6 +304,8 @@ export function mapSawRowToRouteStop(row, visitByCustomer = new Map()) {
     amountDueNow,
     payType,
     monthlyAmount: Number.isFinite(monthlyAmount) ? monthlyAmount : null,
+    salesInvoiceId: salesInvoiceId != null ? Number(salesInvoiceId) : null,
+    isSpotCash,
     daysOverdue,
     distanceKm: Number(row.distance_km) || 0,
     sawScore: row.score == null || row.score === '' ? null : Number(row.score),
@@ -315,9 +329,7 @@ export function mapSawRowToRouteStop(row, visitByCustomer = new Map()) {
     longitude: row.longitude,
     invoiceStatus: row.invoice_status,
     dueDate: row.due_date,
-    visitReasons: Array.isArray(row.visit_reasons)
-      ? row.visit_reasons
-      : (Array.isArray(row.visitReasons) ? row.visitReasons : []),
+    visitReasons,
     bookStatus: row.book_status || row.bookStatus || null,
     accountManagerId: row.account_manager_id ?? row.accountManagerId ?? null,
     accountManagerName: row.account_manager_name || row.accountManagerName || null,
@@ -358,6 +370,20 @@ export async function fetchFieldActivityReportById(reportId) {
       success: false,
       data: null,
       message: error.response?.data?.message || 'Failed to load report.',
+    };
+  }
+}
+
+export async function fetchFieldActivityReportByVisit(visitId) {
+  try {
+    const response = await apiClient.get(`/collector/field-reports/visit/${visitId}`);
+    return response.data;
+  } catch (error) {
+    console.error('Failed to fetch visit outcome:', error);
+    return {
+      success: false,
+      data: null,
+      message: error.response?.data?.message || 'Failed to load visit outcome.',
     };
   }
 }

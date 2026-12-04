@@ -828,7 +828,7 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
                     <tr
                       key={customer.customer_id}
                       className="clickable-row"
-                      onClick={() => navigate(`/sales/customer-detail/${customer.customer_id}?from=schedule`)}
+                      onClick={() => navigate(`/sales/customers/${customer.customer_id}?from=schedule`)}
                     >
                       <td>
                         <strong>{customer.customer_name || '—'}</strong>
@@ -853,7 +853,7 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
                         <button
                           className="button ghost"
                           type="button"
-                          onClick={() => navigate(`/sales/customer-detail/${customer.customer_id}?from=schedule`)}
+                          onClick={() => navigate(`/sales/customers/${customer.customer_id}?from=schedule`)}
                         >
                           Open
                         </button>
@@ -1032,7 +1032,7 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
                           <tr
                             key={customer.customer_id}
                             className="clickable-row"
-                            onClick={() => navigate(`/sales/customer-detail/${customer.customer_id}?from=schedule`)}
+                            onClick={() => navigate(`/sales/customers/${customer.customer_id}?from=schedule`)}
                           >
                             <td>{customer.customer_name || '—'}</td>
                             <td>{customer.contact_phone || '—'}</td>

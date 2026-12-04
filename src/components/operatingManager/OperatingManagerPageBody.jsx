@@ -24,6 +24,14 @@ import { fetchCustomers, fetchCustomerById } from '../../api/salesService';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
+import {
+  CustomerDetailShell,
+  OverviewPanel,
+  MoneyPanel,
+  ActivityPanel,
+  LocationPanel,
+} from '../shared/customerDetail';
+import { CUSTOMER_DETAIL_ROLES } from '../../utils/customerDetailModel.js';
 import { ChartDrilldownModal } from '../shared/ChartDrilldownModal.jsx';
 import { useChartDrilldown } from '../../hooks/useChartDrilldown.js';
 import { NavIcon } from '../../navIcons';
@@ -1375,80 +1383,42 @@ function CustomerDetailPage({
       setLoading(true);
       const result = await fetchCustomerById(customerId);
       if (result.success) setCustomer(result.data);
+      else setCustomer(null);
       setLoading(false);
     }
     load();
   }, [customerId]);
-  if (loading) return <LoadingState message="Loading customer details..." />;
-  if (!customer) return <EmptyState title="Customer not found" actionLabel="Back" onAction={() => navigate('/operating-manager/customers')} />;
-  const name = `${customer.first_name} ${customer.last_name}`;
-  return <div className="page">
-      <section className="panel dashboard-greeting">
-        <div className="dashboard-greeting-main">
-          <p className="dashboard-eyebrow"><StatusBadge status={customer.status} /></p>
-          <h2>{name}</h2>
-          <p className="muted">{customer.branch_name} Branch · {customer.address}</p>
-        </div>
-      </section>
 
-      <StatsGrid stats={[{
-      label: 'Branch',
-      value: customer.branch_name || '—'
-    }, {
-      label: 'Contact Phone',
-      value: formatPhone(customer.contact_phone)
-    }, {
-      label: 'Contact Person',
-      value: `${customer.contact_person_fname} ${customer.contact_person_lname}`
-    }]} />
+  if (loading || !customer) {
+    return (
+      <CustomerDetailShell
+        role={CUSTOMER_DETAIL_ROLES.operating_manager}
+        customer={customer}
+        loading={loading}
+        notFound={!loading && !customer}
+        backLabel="Back to Customer Records"
+        onBack={() => navigate('/operating-manager/customers')}
+      />
+    );
+  }
 
-      <div className="grid two-up">
-        <section className="panel content-panel">
-          <div className="panel-section-header"><h3>Account Information</h3></div>
-          <DetailRowsTable rows={[
-            { label: 'Name', value: name },
-            { label: 'Middle Name', value: formatMiddleNameDisplay(customer.middle_name) },
-            { label: 'Address', value: customer.address || '—' },
-            { label: 'Contact Phone', value: formatPhone(customer.contact_phone) },
-            { label: 'Contact Person', value: [customer.contact_person_fname, customer.contact_person_lname].filter(Boolean).join(' ') || '—' },
-            { label: 'Contact Person Middle Name', value: formatMiddleNameDisplay(customer.contact_person_mname) },
-            { label: 'Contact Person Phone', value: customer.contact_person_phone || '—' },
-            { label: 'Status', value: <StatusBadge status={customer.status} /> },
-          ]} />
-        </section>
-
-        {customer.activity && <section className="panel content-panel">
-            <div className="panel-section-header"><h3>Account Activity</h3></div>
-            <DetailRowsTable
-              fieldHeader="Activity"
-              detailsHeader="Details"
-              rows={[
-                { label: 'Outstanding Balance', value: formatCurrency(Number(customer.activity.outstanding_balance || 0)) },
-                { label: 'Purchase Volume', value: formatCurrency(Number(customer.activity.purchase_volume || 0)) },
-                { label: 'Last Collection', value: customer.activity.last_collection_date ? formatDisplayDate(customer.activity.last_collection_date) : '—' },
-                { label: 'Last Sales Visit', value: customer.activity.last_sales_visit ? formatDisplayDate(customer.activity.last_sales_visit) : '—' },
-              ]}
-            />
-          </section>}
-      </div>
-
-      {customer.creditInfo && <section className="panel content-panel">
-          <div className="panel-section-header"><h3>Credit Information</h3></div>
-          <DetailRowsTable rows={[
-            { label: 'Credit Limit', value: formatCurrency(Number(customer.creditInfo.credit_limit || 0)) },
-            { label: 'Monthly Income', value: formatCurrency(Number(customer.creditInfo.monthly_income || 0)) },
-            { label: 'Credit Score', value: customer.creditInfo.credit_score || '—' },
-            { label: 'Employment Status', value: customer.creditInfo.employment_status || '—' },
-            { label: 'Approved Date', value: customer.creditInfo.approved_date ? formatDisplayDate(customer.creditInfo.approved_date) : '—' },
-          ]} />
-        </section>}
-
-      <PageToolbar actions={[{
-      label: 'Back to Customer Records',
-      to: '/operating-manager/customers',
-      variant: 'ghost'
-    }]} onAction={a => navigate(a.to)} />
-    </div>;
+  return (
+    <CustomerDetailShell
+      role={CUSTOMER_DETAIL_ROLES.operating_manager}
+      customer={customer}
+      backLabel="Back to Customer Records"
+      onBack={() => navigate('/operating-manager/customers')}
+      overview={(
+        <OverviewPanel
+          role={CUSTOMER_DETAIL_ROLES.operating_manager}
+          customer={customer}
+        />
+      )}
+      money={<MoneyPanel role={CUSTOMER_DETAIL_ROLES.operating_manager} customer={customer} />}
+      activity={<ActivityPanel role={CUSTOMER_DETAIL_ROLES.operating_manager} customer={customer} />}
+      location={<LocationPanel role={CUSTOMER_DETAIL_ROLES.operating_manager} customer={customer} />}
+    />
+  );
 }
 function ProfilePage({
   showToast

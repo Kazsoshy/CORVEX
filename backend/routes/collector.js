@@ -48,8 +48,6 @@ async function rejectIfConfirmedUnavailable(pool, { collectorId, branchId, workD
 const router = express.Router();
 
 const COLLECTOR_NORMAL_ACTIVITIES = [
-  'Collection',
-  'Partial Collection',
   'Promise to Pay',
   'Customer Not Available',
   'Follow-up',
@@ -658,6 +656,8 @@ router.post('/field-visits/outcome', async (req, res) => {
   const scheduledDate = parseScheduledDate(req.body.scheduled_date) || manilaDateString();
   const outcome = String(req.body.outcome || '').trim();
   const remarks = req.body.remarks != null ? String(req.body.remarks).trim() : '';
+  const { cancelSpotCashSaleForUnpaidVisit } = await import('../lib/spotCashPayment.js');
+  const { publishStockAlerts } = await import('../lib/operationalNotifications.js');
 
   const leaveGate = await rejectIfConfirmedUnavailable(pool, {
     collectorId: userId,
@@ -748,6 +748,24 @@ router.post('/field-visits/outcome', async (req, res) => {
       });
     }
 
+    // Spot Cash Cash pickup: unpaid close cancels the sale (same-day settle-or-gone).
+    let cancelledSale = null;
+    if (visitRow.sales_invoice_id && outcome === 'Rescheduled') {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        success: false,
+        message: 'Spot Cash pickups cannot be rescheduled. Collect in full today or cancel the sale with No Payment.',
+      });
+    }
+    const unpaidSpotOutcomes = new Set(['No Payment', 'Customer Unavailable', 'Other']);
+    if (visitRow.sales_invoice_id && unpaidSpotOutcomes.has(outcome)) {
+      cancelledSale = await cancelSpotCashSaleForUnpaidVisit(client, {
+        visitId: visitRow.visit_id,
+        actorUserId: userId,
+        reason: remarks || `${outcome} on Spot Cash pickup day — sale cancelled.`,
+      });
+    }
+
     const updated = await client.query(
       `UPDATE field_visits
        SET status = 'Completed',
@@ -791,18 +809,36 @@ router.post('/field-visits/outcome', async (req, res) => {
     }
 
     await client.query('COMMIT');
+    if (cancelledSale?.stockAlerts?.length) {
+      try {
+        await publishStockAlerts(pool, cancelledSale.stockAlerts);
+      } catch (alertErr) {
+        console.warn('[Collector] spot cash cancel stock alerts:', alertErr.message);
+      }
+    }
     return res.status(200).json({
       success: true,
-      message: rebooked
-        ? `Visit marked Completed (Rescheduled). New Pending stop created for ${rescheduleDateRaw}.`
-        : `Visit marked Completed (${outcome}).`,
+      message: cancelledSale?.invoiceNumber
+        ? `Spot Cash sale ${cancelledSale.invoiceNumber} cancelled — not collected in full today.`
+        : (rebooked
+          ? `Visit marked Completed (Rescheduled). New Pending stop created for ${rescheduleDateRaw}.`
+          : `Visit marked Completed (${outcome}).`),
       data: {
         ...updated.rows[0],
         rebooked_visit: rebooked,
+        cancelled_sale: cancelledSale
+          ? {
+            invoice_id: cancelledSale.invoiceId,
+            invoice_number: cancelledSale.invoiceNumber,
+          }
+          : null,
       },
     });
   } catch (error) {
     try { await client.query('ROLLBACK'); } catch { /* ignore */ }
+    if (error?.name === 'ApplyError') {
+      return res.status(error.status || 400).json({ success: false, message: error.message });
+    }
     console.error('[Collector] POST /field-visits/outcome error:', error);
     return res.status(500).json({ success: false, message: 'Failed to record visit outcome.' });
   } finally {
@@ -819,7 +855,8 @@ router.get('/field-reports', async (req, res) => {
 
   try {
     const result = await pool.query(
-      `SELECT ${COLLECTOR_FAR_SELECT}
+      `SELECT ${COLLECTOR_FAR_SELECT},
+              'report'::text AS source_type
        FROM field_activity_reports far
        LEFT JOIN field_visits fv ON fv.visit_id = far.visit_id
        LEFT JOIN customers c ON c.customer_id = COALESCE(far.customer_id, fv.customer_id)
@@ -830,7 +867,53 @@ router.get('/field-reports', async (req, res) => {
       [userId]
     );
 
-    return res.status(200).json({ success: true, data: result.rows, count: result.rows.length });
+    // Closed unpaid stops with no FAR yet still belong on Visit Outcomes
+    // (keeps Today's Route ↔ history connected when only visit_outcome was set).
+    const orphans = await pool.query(
+      `SELECT
+         NULL::int AS report_id,
+         fv.visit_id,
+         fv.customer_id,
+         CASE
+           WHEN fv.visit_outcome = 'Customer Unavailable' THEN 'Customer Not Available'
+           WHEN fv.visit_outcome = 'No Payment' THEN 'No Payment'
+           ELSE COALESCE(fv.visit_outcome, 'No Payment')
+         END AS activity_type,
+         NULL::text AS severity,
+         fv.visit_remarks AS remarks,
+         'Synced'::text AS sync_status,
+         NULL::text AS photo,
+         COALESCE(fv.visited_at, fv.updated_at, fv.created_at) AS created_at,
+         fv.scheduled_date,
+         fv.visit_type,
+         fv.status AS visit_status,
+         fv.visit_outcome,
+         COALESCE(NULLIF(CONCAT_WS(' ', c.first_name, c.last_name), ''), 'Customer') AS customer_name,
+         COALESCE(NULLIF(CONCAT_WS(' ', u.first_name, u.last_name), ''), 'Collector') AS collector_name,
+         'visit'::text AS source_type
+       FROM field_visits fv
+       LEFT JOIN customers c ON c.customer_id = fv.customer_id
+       LEFT JOIN users u ON u.id = fv.user_id
+       WHERE fv.user_id = $1
+         AND fv.visit_type = 'Collection'
+         AND fv.status = 'Completed'
+         AND fv.visit_outcome IN ('No Payment', 'Customer Unavailable')
+         AND NOT EXISTS (
+           SELECT 1 FROM field_activity_reports far
+           WHERE far.visit_id = fv.visit_id
+         )
+       ORDER BY COALESCE(fv.visited_at, fv.updated_at, fv.created_at) DESC
+       LIMIT 100`,
+      [userId]
+    );
+
+    const merged = [...result.rows, ...orphans.rows].sort((a, b) => {
+      const aTime = new Date(a.created_at || 0).getTime();
+      const bTime = new Date(b.created_at || 0).getTime();
+      return bTime - aTime;
+    }).slice(0, 100);
+
+    return res.status(200).json({ success: true, data: merged, count: merged.length });
   } catch (error) {
     console.error('[Collector] GET /field-reports error:', error);
     return res.status(500).json({ success: false, message: 'Failed to fetch field activity reports.' });
@@ -838,6 +921,80 @@ router.get('/field-reports', async (req, res) => {
 });
 
 // ──────────────────────────────────────────────────────────────────────────────
+// GET /api/collector/field-reports/visit/:visitId
+// Prefer linked FAR; otherwise return closed unpaid visit as a visit-outcome row.
+// ──────────────────────────────────────────────────────────────────────────────
+router.get('/field-reports/visit/:visitId', async (req, res) => {
+  const pool = req.app.locals.pool;
+  const userId = req.currentUser.id;
+  const visitId = Number(req.params.visitId);
+
+  if (!Number.isFinite(visitId) || visitId <= 0) {
+    return res.status(400).json({ success: false, message: 'Invalid visit id.' });
+  }
+
+  try {
+    const report = await pool.query(
+      `SELECT ${COLLECTOR_FAR_SELECT},
+              'report'::text AS source_type
+       FROM field_activity_reports far
+       LEFT JOIN field_visits fv ON fv.visit_id = far.visit_id
+       LEFT JOIN customers c ON c.customer_id = COALESCE(far.customer_id, fv.customer_id)
+       LEFT JOIN users u ON u.id = far.user_id
+       WHERE far.visit_id = $1 AND far.user_id = $2
+       ORDER BY far.created_at DESC
+       LIMIT 1`,
+      [visitId, userId]
+    );
+
+    if (report.rows.length) {
+      return res.status(200).json({ success: true, data: report.rows[0] });
+    }
+
+    const visit = await pool.query(
+      `SELECT
+         NULL::int AS report_id,
+         fv.visit_id,
+         fv.customer_id,
+         CASE
+           WHEN fv.visit_outcome = 'Customer Unavailable' THEN 'Customer Not Available'
+           WHEN fv.visit_outcome = 'No Payment' THEN 'No Payment'
+           ELSE COALESCE(fv.visit_outcome, 'No Payment')
+         END AS activity_type,
+         NULL::text AS severity,
+         fv.visit_remarks AS remarks,
+         'Synced'::text AS sync_status,
+         NULL::text AS photo,
+         COALESCE(fv.visited_at, fv.updated_at, fv.created_at) AS created_at,
+         fv.scheduled_date,
+         fv.visit_type,
+         fv.status AS visit_status,
+         fv.visit_outcome,
+         COALESCE(NULLIF(CONCAT_WS(' ', c.first_name, c.last_name), ''), 'Customer') AS customer_name,
+         COALESCE(NULLIF(CONCAT_WS(' ', u.first_name, u.last_name), ''), 'Collector') AS collector_name,
+         'visit'::text AS source_type
+       FROM field_visits fv
+       LEFT JOIN customers c ON c.customer_id = fv.customer_id
+       LEFT JOIN users u ON u.id = fv.user_id
+       WHERE fv.visit_id = $1
+         AND fv.user_id = $2
+         AND fv.visit_type = 'Collection'
+         AND fv.status = 'Completed'
+         AND fv.visit_outcome IN ('No Payment', 'Customer Unavailable')`,
+      [visitId, userId]
+    );
+
+    if (!visit.rows.length) {
+      return res.status(404).json({ success: false, message: 'Visit outcome not found.' });
+    }
+
+    return res.status(200).json({ success: true, data: visit.rows[0] });
+  } catch (error) {
+    console.error('[Collector] GET /field-reports/visit/:visitId error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to fetch visit outcome.' });
+  }
+});
+
 // GET /api/collector/field-reports/:id
 // ──────────────────────────────────────────────────────────────────────────────
 router.get('/field-reports/:id', async (req, res) => {
@@ -851,7 +1008,8 @@ router.get('/field-reports/:id', async (req, res) => {
 
   try {
     const result = await pool.query(
-      `SELECT ${COLLECTOR_FAR_SELECT}
+      `SELECT ${COLLECTOR_FAR_SELECT},
+              'report'::text AS source_type
        FROM field_activity_reports far
        LEFT JOIN field_visits fv ON fv.visit_id = far.visit_id
        LEFT JOIN customers c ON c.customer_id = COALESCE(far.customer_id, fv.customer_id)
@@ -918,21 +1076,22 @@ router.post('/field-reports', async (req, res) => {
     });
   }
 
-  if (!photoValue) {
+  const photoOptional = activity === 'Promise to Pay';
+  if (!photoOptional && !photoValue) {
     return res.status(400).json({
       success: false,
       message: 'photo is required.',
     });
   }
 
-  if (!photoValue.startsWith('data:image/')) {
+  if (photoValue && !photoValue.startsWith('data:image/')) {
     return res.status(400).json({
       success: false,
       message: 'photo must be a valid image upload.',
     });
   }
 
-  if (photoValue.length > 900_000) {
+  if (photoValue && photoValue.length > 900_000) {
     return res.status(400).json({
       success: false,
       message: 'photo is too large. Use a smaller image.',
@@ -999,7 +1158,9 @@ router.post('/field-reports', async (req, res) => {
 
     return res.status(201).json({
       success: true,
-      message: 'Field activity report submitted successfully. Your Branch Manager can now review this report.',
+      message: incident
+        ? 'Incident recorded. Your Branch Manager can review escalations from Visit Outcomes.'
+        : 'Visit outcome recorded. Stop closed — no Branch Manager approval required.',
       data: report,
     });
   } catch (error) {
