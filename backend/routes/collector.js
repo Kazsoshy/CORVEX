@@ -17,6 +17,10 @@ import {
   assertCollectorPublishedVisit,
   manilaNow,
 } from '../lib/collectionPayment.js';
+import {
+  buildCollectionTermsPayload,
+  loadOpenInvoicesForCollectionTerms,
+} from '../lib/collectionInstallmentTerms.js';
 import { AUDIT_STATUS, writeAuditFromReq } from '../lib/auditLog.js';
 import {
   parseCoverageDate,
@@ -1413,6 +1417,85 @@ router.get('/payment-methods', async (req, res) => {
   } catch (error) {
     console.error('[Collector] GET /payment-methods error:', error);
     return res.status(500).json({ success: false, message: 'Failed to load payment methods.' });
+  }
+});
+
+// GET /api/collector/branch-payment-settings — read-only GCash QR for collector's own branch
+router.get('/branch-payment-settings', async (req, res) => {
+  const pool = req.app.locals.pool;
+  const branchId = req.currentUser?.branchId;
+  try {
+    if (branchId == null) {
+      return res.status(400).json({ success: false, message: 'No branch assigned.' });
+    }
+    const result = await pool.query(
+      `SELECT id AS branch_id,
+              name AS branch_name,
+              gcash_account_name,
+              gcash_mobile,
+              gcash_qr_image
+       FROM branches
+       WHERE id = $1`,
+      [branchId]
+    );
+    if (!result.rows.length) {
+      return res.status(404).json({ success: false, message: 'Branch not found.' });
+    }
+    const row = result.rows[0];
+    return res.status(200).json({
+      success: true,
+      data: {
+        ...row,
+        configured: Boolean(String(row.gcash_qr_image || '').trim()),
+      },
+    });
+  } catch (error) {
+    console.error('[Collector] GET /branch-payment-settings error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load branch payment settings.',
+    });
+  }
+});
+
+// GET /api/collector/customers/:id/collection-terms — installment + early-settlement info
+router.get('/customers/:id/collection-terms', async (req, res) => {
+  const pool = req.app.locals.pool;
+  const user = req.currentUser;
+  const customerId = Number(req.params.id);
+  try {
+    if (!Number.isFinite(customerId)) {
+      return res.status(400).json({ success: false, message: 'Invalid customer id.' });
+    }
+    const access = await assertCollectorCustomerAccess(pool, user, customerId);
+    if (!access.ok) {
+      return res.status(access.status).json({ success: false, message: access.message });
+    }
+
+    const [activityRes, invoices] = await Promise.all([
+      pool.query(
+        `SELECT COALESCE(outstanding_balance, 0)::float AS outstanding_balance
+         FROM customer_activity
+         WHERE customer_id = $1`,
+        [customerId]
+      ),
+      loadOpenInvoicesForCollectionTerms(pool, customerId),
+    ]);
+
+    const outstanding = Number(activityRes.rows[0]?.outstanding_balance || 0);
+    const data = buildCollectionTermsPayload({
+      invoices,
+      customerOutstanding: outstanding,
+      asOfDate: manilaDateString(),
+    });
+
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    console.error('[Collector] GET /customers/:id/collection-terms error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load collection terms.',
+    });
   }
 });
 

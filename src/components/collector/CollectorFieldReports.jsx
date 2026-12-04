@@ -86,6 +86,8 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
     activity_type: '',
     severity: '',
     remarks: '',
+    promise_date: '',
+    followup_reason: '',
     photo: '',
     photoName: '',
   });
@@ -131,6 +133,18 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [preVisitId, preCustomerId]);
 
+  function composeRemarks() {
+    return [
+      form.activity_type === 'Promise to Pay' && form.promise_date
+        ? `Promised pay date: ${form.promise_date}`
+        : null,
+      form.activity_type === 'Follow-up' && String(form.followup_reason || '').trim()
+        ? `Follow-up reason: ${String(form.followup_reason).trim()}`
+        : null,
+      form.remarks.trim(),
+    ].filter(Boolean).join('\n');
+  }
+
   async function keepReportOnDevice() {
     const visit = visits.find((row) => String(row.visit_id) === String(form.visit_id));
     await saveOfflineRecord({
@@ -139,7 +153,7 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
         visit_id: Number(form.visit_id),
         activity_type: form.activity_type,
         severity: isIncidentActivity(form.activity_type) ? form.severity : undefined,
-        remarks: form.remarks.trim(),
+        remarks: composeRemarks(),
         photo: form.photo,
         customer_name: visit?.customer_name || '',
         visit_status: visit?.status || '',
@@ -156,6 +170,8 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
       activity_type: '',
       severity: '',
       remarks: '',
+      promise_date: '',
+      followup_reason: '',
       photo: '',
       photoName: '',
     });
@@ -171,6 +187,12 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
     if (!form.activity_type) nextErrors.activity_type = 'Select an activity / outcome.';
     if (isIncidentActivity(form.activity_type) && !form.severity) {
       nextErrors.severity = 'Select a severity for incident/issue activities.';
+    }
+    if (form.activity_type === 'Promise to Pay' && !form.promise_date) {
+      nextErrors.promise_date = 'Enter the promised payment date.';
+    }
+    if (form.activity_type === 'Follow-up' && !String(form.followup_reason || '').trim()) {
+      nextErrors.followup_reason = 'Enter why a follow-up is needed (e.g. customer unavailable).';
     }
     if (!form.remarks.trim()) nextErrors.remarks = 'Remarks are required.';
     if (form.remarks.trim().length > 4000) nextErrors.remarks = 'Remarks must be 4000 characters or fewer.';
@@ -188,7 +210,7 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
       visit_id: Number(form.visit_id),
       activity_type: form.activity_type,
       severity: isIncidentActivity(form.activity_type) ? form.severity : undefined,
-      remarks: form.remarks.trim(),
+      remarks: composeRemarks(),
       photo: form.photo,
     });
     setSubmitting(false);
@@ -204,6 +226,8 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
         activity_type: '',
         severity: '',
         remarks: '',
+        promise_date: '',
+        followup_reason: '',
         photo: '',
         photoName: '',
       });
@@ -280,6 +304,8 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
                     ...p,
                     activity_type: nextType,
                     severity: isIncidentActivity(nextType) ? p.severity : '',
+                    promise_date: nextType === 'Promise to Pay' ? p.promise_date : '',
+                    followup_reason: nextType === 'Follow-up' ? p.followup_reason : '',
                   }));
                 }}
               >
@@ -319,6 +345,34 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
                 ))}
               </select>
               {errors.severity ? <p className="form-error">{errors.severity}</p> : null}
+            </div>
+          ) : null}
+
+          {form.activity_type === 'Promise to Pay' ? (
+            <div className="form-group field-report-block">
+              <label>Promised pay date<span className="required">*</span></label>
+              <input
+                type="date"
+                className="input"
+                value={form.promise_date}
+                min={today}
+                onChange={(e) => setForm((p) => ({ ...p, promise_date: e.target.value }))}
+              />
+              {errors.promise_date ? <p className="form-error">{errors.promise_date}</p> : null}
+            </div>
+          ) : null}
+
+          {form.activity_type === 'Follow-up' ? (
+            <div className="form-group field-report-block">
+              <label>Follow-up reason<span className="required">*</span></label>
+              <input
+                type="text"
+                className="input"
+                value={form.followup_reason}
+                onChange={(e) => setForm((p) => ({ ...p, followup_reason: e.target.value }))}
+                placeholder="e.g. Customer unavailable, needs callback, disputed balance"
+              />
+              {errors.followup_reason ? <p className="form-error">{errors.followup_reason}</p> : null}
             </div>
           ) : null}
 

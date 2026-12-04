@@ -1,7 +1,8 @@
 import { Pagination } from '../shared/Pagination';
 import { StatsGrid, Stats } from '../shared/StatsGrid';
 import { usePagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePagination';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import { formatCurrency, formatDisplayDate, formatDisplayDateTime, formatPaymentTimestamp, formatPhone } from '../../utils/formatters.js';
 import {
@@ -10,12 +11,14 @@ import {
   mapSawRowToRouteStop,
   fetchCollectorDashboard,
   fetchCollectorPaymentMethods,
+  fetchCollectorCollectionTerms,
+  fetchCollectorBranchPaymentSettings,
   submitCollectionPayment,
-  submitFieldVisitOutcome,
   fetchMyUnavailability,
   submitMyUnavailability,
   cancelMyUnavailability,
 } from '../../api/collectorService';
+import { GCashSpotCashPanel } from '../sales/logSale/GCashSpotCashPanel';
 import { AccountsPage, AccountDetailPage } from './CollectorCustomers';
 import {
   CollectionHistoryPage,
@@ -50,6 +53,93 @@ import CollectionRouteMap from './CollectionRouteMap';
 import { FieldActivityReportsPage, FieldActivityReportDetailPage } from './CollectorFieldReports';
 import { fetchDrivingRoute, fetchRouteDepot } from '../../api/routingService';
 import { StatusBadge } from '../StatusBadge';
+
+/** Compact ⋮ menu for Today's Route row actions (portal so it escapes table overflow). */
+function RouteRowActionsMenu({ label = 'Available actions', items = [] }) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState(null);
+  const buttonRef = useRef(null);
+  const menuRef = useRef(null);
+
+  useLayoutEffect(() => {
+    if (!open || !buttonRef.current) return;
+    const rect = buttonRef.current.getBoundingClientRect();
+    const menuHeight = menuRef.current?.offsetHeight || 0;
+    const fitsBelow = rect.bottom + menuHeight + 8 < window.innerHeight;
+    setPos({
+      top: fitsBelow ? rect.bottom + 4 : Math.max(8, rect.top - menuHeight - 4),
+      right: Math.max(8, window.innerWidth - rect.right),
+    });
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const close = (event) => {
+      if (menuRef.current?.contains(event.target) || buttonRef.current?.contains(event.target)) return;
+      setOpen(false);
+    };
+    const onKey = (event) => { if (event.key === 'Escape') setOpen(false); };
+    const onScroll = () => setOpen(false);
+    document.addEventListener('mousedown', close);
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', onScroll);
+    return () => {
+      document.removeEventListener('mousedown', close);
+      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', onScroll);
+    };
+  }, [open]);
+
+  const visible = items.filter(Boolean);
+  if (!visible.length) return null;
+
+  return (
+    <>
+      <button
+        ref={buttonRef}
+        type="button"
+        className="button ghost user-row-menu-trigger"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={label}
+        onClick={(event) => { event.stopPropagation(); setOpen((v) => !v); }}
+      >
+        ⋮
+      </button>
+      {open ? createPortal(
+        <div
+          ref={menuRef}
+          role="menu"
+          className="panel user-row-menu"
+          style={{ top: pos?.top ?? -9999, right: pos?.right ?? 0 }}
+          onClick={(event) => event.stopPropagation()}
+        >
+          {visible.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              role="menuitem"
+              className="button ghost user-row-menu-item"
+              disabled={item.disabled}
+              title={item.title}
+              onClick={() => {
+                if (item.disabled) return;
+                setOpen(false);
+                item.onSelect();
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>,
+        document.body
+      ) : null}
+    </>
+  );
+}
+
 function FormPanel({
   title,
   fields,
@@ -535,11 +625,6 @@ function RoutePage({
   const [sawMeta, setSawMeta] = useState(null);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('All');
-  const [outcomeStop, setOutcomeStop] = useState(null);
-  const [outcomeValue, setOutcomeValue] = useState('No Payment');
-  const [rescheduleDate, setRescheduleDate] = useState('');
-  const [outcomeRemarks, setOutcomeRemarks] = useState('');
-  const [outcomeBusy, setOutcomeBusy] = useState(false);
   const routeDate = manilaDateInputValue();
 
   async function reloadRoute() {
@@ -569,39 +654,6 @@ function RoutePage({
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [routeDate, showToast]);
-
-  async function submitOutcome() {
-    if (!outcomeStop || outcomeBusy) return;
-    if (outcomeValue === 'Other' && !String(outcomeRemarks || '').trim()) {
-      showToast?.('Remarks are required for Other.', 'error');
-      return;
-    }
-                if (outcomeValue === 'Rescheduled') {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(rescheduleDate) || !(rescheduleDate > routeDate)) {
-        showToast?.('Choose a reschedule date after today\'s work date.', 'error');
-        return;
-      }
-    }
-    setOutcomeBusy(true);
-    const res = await submitFieldVisitOutcome({
-      visit_id: outcomeStop.visitId || outcomeStop.visit_id,
-      customer_id: outcomeStop.id || outcomeStop.customer_id,
-      scheduled_date: routeDate,
-      outcome: outcomeValue,
-      remarks: outcomeRemarks || undefined,
-      reschedule_date: outcomeValue === 'Rescheduled' ? rescheduleDate : undefined,
-    });
-    setOutcomeBusy(false);
-    if (res.success) {
-      showToast?.(res.message || 'Visit outcome recorded.', 'success');
-      setOutcomeStop(null);
-      setOutcomeRemarks('');
-      setRescheduleDate('');
-      await reloadRoute();
-    } else {
-      showToast?.(res.message || 'Could not record outcome.', 'error');
-    }
-  }
 
   const filteredStops = useMemo(() => {
     if (filter === 'All') return customers;
@@ -681,26 +733,6 @@ function RoutePage({
 
   return (
     <div className="page">
-      <StatsGrid
-        stats={[
-          {
-            label: "Today's Stops",
-            value: String(isUnavailableToday ? 0 : customers.length),
-          },
-          {
-            label: 'Completed Visits',
-            value: String(isUnavailableToday ? 0 : routeCounts.Completed),
-          },
-          {
-            label: 'Remaining Stops',
-            value: String(isUnavailableToday ? 0 : routeCounts.Pending),
-          },
-          {
-            label: 'Total Collected Today',
-            value: formatCurrency(sawMeta?.amountCollectedToday || 0),
-          },
-        ]}
-      />
       {routeToolbar}
       <section className="panel content-panel relative overflow-hidden">
         {isUnavailableToday ? (
@@ -790,11 +822,11 @@ function RoutePage({
                     <thead>
                       <tr>
                         <th>Customer Name</th>
-                        <th>Book</th>
-                        <th>Outstanding Balance</th>
+                        {coverStopCount > 0 ? <th>Book</th> : null}
+                        <th>Amount to collect</th>
                         <th>Visit reason</th>
                         <th>Visit Status</th>
-                        <th>Available Actions</th>
+                        <th>Actions</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -803,9 +835,37 @@ function RoutePage({
                         const callable = hasCallablePhone(stop.phone);
                         const seqNum = stop.routeSequence ?? stop.routeIndex ?? index + 1;
                         const reasons = Array.isArray(stop.visitReasons) ? stop.visitReasons : [];
-                        const bookLabel = stop.isCoverStop
-                          ? (stop.accountManagerName ? `Cover: ${stop.accountManagerName}` : 'Cover book')
-                          : 'Own book';
+                        const dueNow = Number(stop.amountDueNow ?? stop.outstandingBalance) || 0;
+                        const isInstallment = ['installment', 'monthly'].includes(String(stop.payType || '').toLowerCase());
+                        const actionItems = [
+                          {
+                            key: 'call',
+                            label: 'Call',
+                            disabled: !callable,
+                            title: callable ? `Call ${stop.customerName}` : 'No valid phone number on file',
+                            onSelect: () => collectorCall(stop, showToast),
+                          },
+                          {
+                            key: 'view',
+                            label: 'View customer',
+                            onSelect: () => navigate(`/collector/account-detail/${stop.id}?from=route`),
+                          },
+                          !isRouteStopCompleted(stop) && dueNow > 0 ? {
+                            key: 'collect',
+                            label: 'Log Collection',
+                            onSelect: () => navigate(`/collector/collection-log/${stop.id}?from=route`),
+                          } : null,
+                          !isRouteStopCompleted(stop) ? {
+                            key: 'far',
+                            label: 'Field Activity Report',
+                            title: 'Record Promise to Pay, Follow-up, or other field activity',
+                            onSelect: () => {
+                              const params = new URLSearchParams({ from: 'route', customer: String(stop.id) });
+                              if (stop.visitId) params.set('visitId', String(stop.visitId));
+                              navigate(`/collector/field-reports?${params.toString()}`);
+                            },
+                          } : null,
+                        ];
                         return (
                           <tr
                             key={stop.id}
@@ -839,82 +899,48 @@ function RoutePage({
                                 </div>
                               </div>
                             </td>
-                            <td>
-                              <StatusBadge status={stop.isCoverStop ? 'Coverage' : 'Own Book'} />
-                              <div className="muted" style={{ fontSize: '0.75rem', marginTop: 2 }}>
-                                {bookLabel}
-                              </div>
-                            </td>
+                            {coverStopCount > 0 ? (
+                              <td>
+                                {stop.isCoverStop ? (
+                                  <>
+                                    <span className="status-text status-text-info">Coverage</span>
+                                    {stop.accountManagerName ? (
+                                      <div className="muted" style={{ fontSize: '0.75rem', marginTop: 2 }}>
+                                        {stop.accountManagerName}
+                                      </div>
+                                    ) : null}
+                                  </>
+                                ) : (
+                                  <span className="muted">—</span>
+                                )}
+                              </td>
+                            ) : null}
                             <td style={{ fontWeight: 600 }}>
-                              {formatCurrency(stop.outstandingBalance || 0)}
+                              {formatCurrency(dueNow)}
+                              {isInstallment ? (
+                                <div className="muted" style={{ fontSize: '0.75rem', fontWeight: 400 }}>
+                                  This period
+                                </div>
+                              ) : null}
                             </td>
                             <td>
-                              {reasons.length ? (
-                                <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 4 }}>
-                                  {reasons.map((tag) => (
-                                    <StatusBadge key={tag} status={tag} />
-                                  ))}
-                                </span>
-                              ) : '—'}
+                              {reasons.length ? reasons.join(' · ') : '—'}
                             </td>
                             <td>
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <StatusBadge status={visitStatus} />
-                                {visitStatus === 'Completed' && stop.visitOutcome && stop.visitOutcome !== 'Collected' ? (
-                                  <span className="muted" style={{ fontSize: '0.78rem' }}>
-                                    · {stop.visitOutcome}
-                                  </span>
-                                ) : null}
-                              </div>
+                              <span className={visitStatus === 'Completed' ? 'status-text status-text-success' : 'status-text status-text-warning'}>
+                                {visitStatus}
+                              </span>
+                              {visitStatus === 'Completed' && stop.visitOutcome && stop.visitOutcome !== 'Collected' ? (
+                                <div className="muted" style={{ fontSize: '0.78rem' }}>
+                                  {stop.visitOutcome}
+                                </div>
+                              ) : null}
                             </td>
                             <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <button
-                                  className="button ghost"
-                                  type="button"
-                                  style={{ padding: '4px 10px', fontSize: '0.8rem' }}
-                                  disabled={!callable}
-                                  title={callable ? `Call ${stop.customerName}` : 'No valid phone number on file'}
-                                  onClick={() => collectorCall(stop, showToast)}
-                                >
-                                  Call
-                                </button>
-                                <button
-                                  className="icon-action-button"
-                                  type="button"
-                                  title="View Customer Details"
-                                  onClick={() => navigate(`/collector/account-detail/${stop.id}?from=route`)}
-                                >
-                                  <NavIcon name="view" />
-                                </button>
-                                {!isRouteStopCompleted(stop) && (stop.outstandingBalance || 0) > 0 ? (
-                                  <button
-                                    className="button"
-                                    type="button"
-                                    style={{ padding: '4px 10px', fontSize: '0.8rem' }}
-                                    title="Log Collection"
-                                    onClick={() => navigate(`/collector/collection-log/${stop.id}?from=route`)}
-                                  >
-                                    Log Collection
-                                  </button>
-                                ) : null}
-                                {!isRouteStopCompleted(stop) ? (
-                                  <button
-                                    className="button secondary"
-                                    type="button"
-                                    style={{ padding: '4px 10px', fontSize: '0.8rem' }}
-                                    title="Record visit outcome without a payment"
-                                    onClick={() => {
-                                      setOutcomeStop(stop);
-                                      setOutcomeValue('No Payment');
-                                      setOutcomeRemarks('');
-                                      setRescheduleDate('');
-                                    }}
-                                  >
-                                    Outcome
-                                  </button>
-                                ) : null}
-                              </div>
+                              <RouteRowActionsMenu
+                                label={`Actions for ${stop.customerName}`}
+                                items={actionItems}
+                              />
                             </td>
                           </tr>
                         );
@@ -933,65 +959,6 @@ function RoutePage({
           </>
         )}
       </section>
-
-      <ConfirmModal
-        open={Boolean(outcomeStop)}
-        title="Record visit outcome"
-        description={
-          outcomeStop
-            ? `Mark ${outcomeStop.customerName || 'this stop'} Completed without logging a payment. Rescheduled creates a new Pending stop on the date you choose.`
-            : ''
-        }
-        details={outcomeStop ? [
-          { label: 'Customer', value: outcomeStop.customerName || '—' },
-          { label: 'Work date', value: formatDisplayDate(routeDate) },
-        ] : []}
-        confirmLabel={outcomeBusy ? 'Saving…' : 'Save outcome'}
-        busy={outcomeBusy}
-        onConfirm={submitOutcome}
-        onCancel={() => !outcomeBusy && setOutcomeStop(null)}
-      >
-        <div className="flex flex-col gap-2" style={{ marginTop: 12 }}>
-          <label className="flex flex-col gap-1 text-sm">
-            Outcome
-            <select
-              className="filter-select"
-              value={outcomeValue}
-              onChange={(e) => setOutcomeValue(e.target.value)}
-              disabled={outcomeBusy}
-            >
-              <option value="No Payment">No Payment</option>
-              <option value="Customer Unavailable">Customer Unavailable</option>
-              <option value="Rescheduled">Rescheduled</option>
-              <option value="Other">Other</option>
-            </select>
-          </label>
-          {outcomeValue === 'Rescheduled' ? (
-            <label className="flex flex-col gap-1 text-sm">
-              Reschedule date
-              <input
-                type="date"
-                className="input"
-                min={routeDate}
-                value={rescheduleDate}
-                onChange={(e) => setRescheduleDate(e.target.value)}
-                disabled={outcomeBusy}
-              />
-            </label>
-          ) : null}
-          <label className="flex flex-col gap-1 text-sm">
-            Remarks{outcomeValue === 'Other' ? ' *' : ''}
-            <textarea
-              className="input"
-              rows={2}
-              value={outcomeRemarks}
-              onChange={(e) => setOutcomeRemarks(e.target.value)}
-              disabled={outcomeBusy}
-              placeholder={outcomeValue === 'Rescheduled' ? 'Optional note for the new visit' : 'Optional'}
-            />
-          </label>
-        </div>
-      </ConfirmModal>
     </div>
   );
 }
@@ -1122,6 +1089,22 @@ function formatManilaDateTimeDisplay(dateObj = new Date()) {
   }).format(dateObj);
 }
 
+function normalizeCollectionAmountInput(raw) {
+  const cleaned = String(raw ?? '').replace(/[^\d.]/g, '');
+  if (!cleaned) return '';
+  const parts = cleaned.split('.');
+  const whole = parts[0] || '';
+  const fraction = parts.slice(1).join('').slice(0, 2);
+  return parts.length > 1 ? `${whole}.${fraction}` : whole;
+}
+
+function daysOverdueTone(days) {
+  const n = Number(days) || 0;
+  if (n <= 0) return { label: 'On time', color: 'var(--text-muted, #64748b)' };
+  if (n >= 30) return { label: `${n} days`, color: 'var(--palette-danger, #b91c1c)' };
+  return { label: `${n} days`, color: 'var(--palette-warning, #b45309)' };
+}
+
 function CollectionLogPage({
   accountId,
   parentContext,
@@ -1130,10 +1113,17 @@ function CollectionLogPage({
 }) {
   const [account, setAccount] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [terms, setTerms] = useState(null);
+  const [termsError, setTermsError] = useState('');
+  const [gcashSettings, setGcashSettings] = useState(null);
+  const [gcashSettingsLoading, setGcashSettingsLoading] = useState(false);
+  const [gcashSettingsError, setGcashSettingsError] = useState('');
   const [formData, setFormData] = useState({
     amountCollected: '',
     paymentMethod: 'Cash',
     gcashReference: '',
+    gcashPaymentProof: '',
     notes: '',
     generateReceipt: true,
   });
@@ -1144,6 +1134,7 @@ function CollectionLogPage({
   const [paymentMethods, setPaymentMethods] = useState(['Cash', 'GCash']);
   const [devicePayments, setDevicePayments] = useState([]);
   const [collectionTimeDisplay] = useState(() => formatManilaDateTimeDisplay(new Date()));
+  const amountInputRef = useRef(null);
   const contextQuery = `?from=${parentContext}`;
 
   async function refreshDevicePayments() {
@@ -1152,26 +1143,69 @@ function CollectionLogPage({
   }
 
   useEffect(() => {
+    let cancelled = false;
     async function load() {
       setLoading(true);
-      const [acctRes, methodsRes] = await Promise.all([
+      setLoadError('');
+      setTermsError('');
+      setGcashSettingsError('');
+      setGcashSettingsLoading(true);
+      const [acctRes, methodsRes, termsRes, gcashRes] = await Promise.all([
         fetchAccountById(accountId),
         fetchCollectorPaymentMethods(),
+        fetchCollectorCollectionTerms(accountId),
+        fetchCollectorBranchPaymentSettings(),
       ]);
-      if (acctRes.success) {
+      if (cancelled) return;
+
+      if (acctRes.success && acctRes.data) {
         setAccount(acctRes.data);
+      } else {
+        setAccount(null);
+        setLoadError('Customer account could not be loaded.');
       }
+
       if (methodsRes.success && methodsRes.data?.length) {
         const allowed = methodsRes.data
           .map((m) => m.method_name)
           .filter((name) => ['cash', 'gcash'].includes(String(name || '').toLowerCase()));
         if (allowed.length) setPaymentMethods(allowed);
       }
+
+      if (termsRes.success && termsRes.data) {
+        setTerms(termsRes.data);
+        const monthly = Number(termsRes.data.amount_due_this_period);
+        if (termsRes.data.is_installment && Number.isFinite(monthly) && monthly > 0) {
+          setFormData((prev) => ({
+            ...prev,
+            amountCollected: prev.amountCollected || String(monthly),
+          }));
+        }
+      } else {
+        setTerms(null);
+        setTermsError(termsRes.message || 'Could not load installment terms.');
+      }
+
+      if (gcashRes.success && gcashRes.data) {
+        setGcashSettings(gcashRes.data);
+      } else {
+        setGcashSettings(null);
+        setGcashSettingsError(gcashRes.message || 'Branch GCash settings unavailable.');
+      }
+      setGcashSettingsLoading(false);
       await refreshDevicePayments();
       setLoading(false);
     }
     load();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accountId]);
+
+  useEffect(() => {
+    if (!loading && account && amountInputRef.current) {
+      amountInputRef.current.focus();
+    }
+  }, [loading, account]);
 
   if (loading) return <LoadingState message="Loading customer account..." />;
   if (!account) {
@@ -1180,6 +1214,7 @@ function CollectionLogPage({
         <DeviceQueue rows={devicePayments} />
         <EmptyState
           title="Customer not found"
+          description={loadError || 'This customer account could not be loaded.'}
           actionLabel="Back to Route"
           onAction={() => navigate(parentContext === 'route' ? '/collector/route' : '/collector/accounts')}
         />
@@ -1201,18 +1236,40 @@ function CollectionLogPage({
   }
 
   const outstanding = Number(account.outstandingBalance) || 0;
+  const isInstallment = Boolean(terms?.is_installment);
+  const monthlyAmount = Number(terms?.monthly_amount) || 0;
+  const amountDuePeriod = Number(terms?.amount_due_this_period) || (isInstallment ? 0 : outstanding);
+  const early = terms?.early_settlement || {};
+  const earlyEligible = Boolean(early.eligible) && Number(early.savings_amount) > 0;
   const enteredAmount = Number(formData.amountCollected) || 0;
   const remainingBalance = Math.max(0, Math.round((outstanding - enteredAmount) * 100) / 100);
   const isGCash = String(formData.paymentMethod).toLowerCase() === 'gcash';
+  const gcashReady = Boolean(gcashSettings?.configured && gcashSettings?.gcash_qr_image);
+  const overdueTone = daysOverdueTone(account.daysOverdue);
+  const belowMonthly = isInstallment
+    && monthlyAmount > 0
+    && enteredAmount > 0
+    && enteredAmount < monthlyAmount
+    && enteredAmount < outstanding;
+  const amountValid = Number.isFinite(enteredAmount)
+    && enteredAmount > 0
+    && enteredAmount <= outstanding
+    && /^\d+(\.\d{1,2})?$/.test(String(formData.amountCollected || '').trim());
+  const gcashValid = !isGCash || (
+    String(formData.gcashReference || '').trim().length >= 6
+    && gcashReady
+  );
+  const canSubmit = outstanding > 0 && amountValid && gcashValid && !submitting;
 
   const handleChange = (name, value) => {
     setFormData((prev) => ({
       ...prev,
-      [name]: value,
+      [name]: name === 'amountCollected' ? normalizeCollectionAmountInput(value) : value,
     }));
     setErrors((prev) => ({
       ...prev,
       [name]: undefined,
+      ...(name === 'paymentMethod' ? { gcashReference: undefined, gcashPaymentProof: undefined } : {}),
     }));
   };
 
@@ -1225,6 +1282,8 @@ function CollectionLogPage({
       nextErrors.amountCollected = 'This customer has no outstanding balance to collect.';
     } else if (amount > outstanding) {
       nextErrors.amountCollected = `Amount collected cannot exceed the outstanding balance (${formatCurrency(outstanding)}).`;
+    } else if (!/^\d+(\.\d{1,2})?$/.test(String(formData.amountCollected || '').trim())) {
+      nextErrors.amountCollected = 'Use up to 2 decimal places.';
     }
 
     const method = String(formData.paymentMethod || '').trim();
@@ -1233,6 +1292,9 @@ function CollectionLogPage({
     }
 
     if (method === 'GCash') {
+      if (!gcashReady) {
+        nextErrors.paymentMethod = gcashSettingsError || 'Branch GCash QR is not configured. Use Cash or ask your Branch Manager.';
+      }
       const ref = String(formData.gcashReference || '').trim();
       if (!ref || ref.length < 6) {
         nextErrors.gcashReference = 'Enter a valid GCash reference number (at least 6 characters).';
@@ -1270,6 +1332,9 @@ function CollectionLogPage({
       amount,
       payment_method: formData.paymentMethod,
       reference_number: isGCash ? String(formData.gcashReference).trim() : null,
+      payment_proof_image: isGCash && formData.gcashPaymentProof
+        ? formData.gcashPaymentProof
+        : null,
       notes: formData.notes ? String(formData.notes).trim() : null,
       generate_receipt: formData.generateReceipt,
       expected_balance: outstanding,
@@ -1289,6 +1354,7 @@ function CollectionLogPage({
         ...prev,
         amountCollected: '',
         gcashReference: '',
+        gcashPaymentProof: '',
         notes: '',
       }));
       await refreshDevicePayments();
@@ -1430,9 +1496,43 @@ function CollectionLogPage({
               label: 'Outstanding Balance',
               value: <strong style={{ fontSize: '1.05rem' }}>{formatCurrency(outstanding)}</strong>,
             },
-            { label: 'Days Overdue', value: `${account.daysOverdue || 0} days` },
+            {
+              label: 'Days Overdue',
+              value: (
+                <strong style={{ color: overdueTone.color }}>
+                  {overdueTone.label}
+                </strong>
+              ),
+            },
+            ...(isInstallment && monthlyAmount > 0
+              ? [{ label: 'Monthly Installment', value: <strong>{formatCurrency(monthlyAmount)}</strong> }]
+              : []),
+            ...(isInstallment
+              ? [{
+                label: 'Amount Due This Period',
+                value: <strong>{formatCurrency(amountDuePeriod)}</strong>,
+              }]
+              : []),
+            ...(earlyEligible
+              ? [{
+                label: 'Early Settlement',
+                value: (
+                  <span>
+                    Pay in full within the 1st month and save up to {formatCurrency(early.savings_amount)}.
+                    <span className="muted" style={{ display: 'block', fontSize: '0.78rem', marginTop: 2 }}>
+                      Informational — savings apply only when settled per policy (not auto-applied on this payment).
+                    </span>
+                  </span>
+                ),
+              }]
+              : []),
           ]}
         />
+        {termsError ? (
+          <p className="muted" style={{ marginTop: 10, fontSize: '0.85rem' }}>
+            Installment terms unavailable: {termsError} Showing outstanding-balance collection only.
+          </p>
+        ) : null}
       </section>
 
       <section className="panel form-panel content-panel">
@@ -1441,37 +1541,93 @@ function CollectionLogPage({
             <h3>Collection Details</h3>
             <p className="muted" style={{ marginTop: 4 }}>
               Accepted payment modes: Cash and GCash.
+              {isInstallment
+                ? ' Collect this month’s installment, or pay the remaining balance in full.'
+                : ''}
             </p>
           </div>
         </div>
 
+        {isInstallment && amountDuePeriod > 0 ? (
+          <div
+            className="mb-4"
+            style={{
+              padding: '14px 16px',
+              borderRadius: 10,
+              border: '1px solid var(--surface-3)',
+              background: 'var(--surface-2)',
+            }}
+            role="status"
+          >
+            <div className="muted" style={{ fontSize: '0.78rem', marginBottom: 2 }}>
+              Amount to collect this month
+            </div>
+            <div style={{ fontSize: '1.35rem', fontWeight: 800, color: 'var(--palette-navy)' }}>
+              {formatCurrency(amountDuePeriod)}
+            </div>
+            {monthlyAmount > 0 && monthlyAmount !== amountDuePeriod ? (
+              <div className="muted" style={{ fontSize: '0.82rem', marginTop: 4 }}>
+                Monthly installment {formatCurrency(monthlyAmount)} · capped by outstanding
+              </div>
+            ) : monthlyAmount > 0 ? (
+              <div className="muted" style={{ fontSize: '0.82rem', marginTop: 4 }}>
+                Monthly installment on this account
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
         <form onSubmit={handleRequestSubmit}>
           <div className="form-group">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
               <label>
                 Amount Collected<span className="required">*</span>
               </label>
               {outstanding > 0 ? (
-                <button
-                  type="button"
-                  className="button ghost"
-                  style={{ padding: '2px 8px', fontSize: '0.78rem' }}
-                  onClick={() => handleChange('amountCollected', String(outstanding))}
-                >
-                  Collect Full Balance ({formatCurrency(outstanding)})
-                </button>
+                <div className="flex flex-wrap gap-2 justify-end">
+                  {isInstallment && amountDuePeriod > 0 ? (
+                    <button
+                      type="button"
+                      className="button secondary"
+                      style={{ padding: '4px 10px', fontSize: '0.78rem' }}
+                      onClick={() => handleChange('amountCollected', String(amountDuePeriod))}
+                    >
+                      Collect This Month ({formatCurrency(amountDuePeriod)})
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className={isInstallment ? 'button ghost' : 'button secondary'}
+                    style={{ padding: '4px 10px', fontSize: '0.78rem' }}
+                    onClick={() => handleChange('amountCollected', String(outstanding))}
+                  >
+                    {isInstallment
+                      ? `Pay Remaining Balance (${formatCurrency(outstanding)})`
+                      : `Collect Full Balance (${formatCurrency(outstanding)})`}
+                  </button>
+                </div>
               ) : null}
             </div>
             <input
-              type="number"
-              min="0.01"
-              max={outstanding}
-              step="0.01"
+              ref={amountInputRef}
+              type="text"
+              inputMode="decimal"
               placeholder="Enter amount collected"
               value={formData.amountCollected}
               onChange={(e) => handleChange('amountCollected', e.target.value)}
             />
             {errors.amountCollected ? <p className="form-error">{errors.amountCollected}</p> : null}
+            {belowMonthly ? (
+              <p className="muted" style={{ marginTop: 6, fontSize: '0.82rem', color: 'var(--palette-warning, #b45309)' }}>
+                Below this month’s installment ({formatCurrency(monthlyAmount)}).
+              </p>
+            ) : null}
+            {earlyEligible ? (
+              <p className="muted" style={{ marginTop: 6, fontSize: '0.82rem' }}>
+                Settling in full within the first month can save up to {formatCurrency(early.savings_amount)}.
+                Savings apply only when settled per policy — this payment still posts the amount entered.
+              </p>
+            ) : null}
           </div>
 
           <div
@@ -1495,6 +1651,13 @@ function CollectionLogPage({
               <div className="muted" style={{ fontSize: '0.78rem' }}>Remaining Balance</div>
               <div style={{ fontWeight: 700 }}>{formatCurrency(remainingBalance)}</div>
             </div>
+            {isInstallment ? (
+              <div className="md:col-span-3">
+                <div className="muted" style={{ fontSize: '0.78rem' }}>
+                  This period due: {formatCurrency(amountDuePeriod)}
+                </div>
+              </div>
+            ) : null}
           </div>
 
           <div className="field-report-filter-row">
@@ -1521,17 +1684,37 @@ function CollectionLogPage({
           </div>
 
           {isGCash ? (
-            <div className="form-group" style={{ marginTop: 14 }}>
-              <label>
-                GCash Reference Number<span className="required">*</span>
-              </label>
-              <input
-                type="text"
-                placeholder="Enter GCash transaction reference number"
-                value={formData.gcashReference}
-                onChange={(e) => handleChange('gcashReference', e.target.value)}
-              />
-              {errors.gcashReference ? <p className="form-error">{errors.gcashReference}</p> : null}
+            <div style={{ marginTop: 14 }}>
+              {gcashSettingsLoading ? (
+                <p className="muted">Loading branch GCash details…</p>
+              ) : gcashReady ? (
+                <GCashSpotCashPanel
+                  settings={gcashSettings}
+                  loading={false}
+                  amountDue={enteredAmount > 0 ? enteredAmount : amountDuePeriod}
+                  reference={formData.gcashReference}
+                  paymentProof={formData.gcashPaymentProof}
+                  disabled={submitting}
+                  error={errors.gcashReference}
+                  proofError={errors.gcashPaymentProof}
+                  onReferenceChange={(value) => handleChange('gcashReference', value)}
+                  onPaymentProofChange={(value, proofErr) => {
+                    handleChange('gcashPaymentProof', value || '');
+                    setErrors((prev) => ({
+                      ...prev,
+                      gcashPaymentProof: proofErr || undefined,
+                    }));
+                  }}
+                />
+              ) : (
+                <div className="log-sale-gcash-panel log-sale-gcash-panel--empty" role="alert">
+                  <strong>GCash unavailable for this branch</strong>
+                  <p className="muted" style={{ margin: '6px 0 0' }}>
+                    {gcashSettingsError
+                      || 'Ask your Branch Manager to upload the branch GCash QR under Settings. Use Cash until then.'}
+                  </p>
+                </div>
+              )}
             </div>
           ) : null}
 
@@ -1567,7 +1750,7 @@ function CollectionLogPage({
             <button
               className="button"
               type="submit"
-              disabled={submitting || outstanding <= 0}
+              disabled={!canSubmit}
             >
               {submitting ? 'Saving…' : 'Review & Save Collection'}
             </button>
@@ -1593,6 +1776,9 @@ function CollectionLogPage({
                 { label: 'Customer', value: account.customerName },
                 { label: 'Account Reference', value: account.accountNumber },
                 { label: 'Outstanding Balance', value: formatCurrency(outstanding) },
+                ...(isInstallment
+                  ? [{ label: 'Monthly Due', value: formatCurrency(amountDuePeriod) }]
+                  : []),
                 {
                   label: 'Amount Collected',
                   value: <strong>{formatCurrency(enteredAmount)}</strong>,
@@ -1608,6 +1794,22 @@ function CollectionLogPage({
                 { label: 'Date & Time', value: collectionTimeDisplay },
               ]}
             />
+            {isGCash && formData.gcashPaymentProof ? (
+              <div style={{ marginTop: 12 }}>
+                <div className="muted" style={{ fontSize: '0.78rem', marginBottom: 6 }}>GCash proof</div>
+                <img
+                  src={formData.gcashPaymentProof}
+                  alt="GCash payment proof"
+                  style={{
+                    maxWidth: '100%',
+                    maxHeight: 160,
+                    borderRadius: 8,
+                    border: '1px solid var(--surface-3)',
+                    objectFit: 'cover',
+                  }}
+                />
+              </div>
+            ) : null}
             <div className="modal-actions" style={{ marginTop: 16 }}>
               <button
                 className="button secondary"

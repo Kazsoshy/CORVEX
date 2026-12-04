@@ -266,6 +266,14 @@ export function mapSawRowToRouteStop(row, visitByCustomer = new Map()) {
   const visitDone = visit?.status === 'Completed' || row.visit_status === 'Completed';
   const daysOverdue = Number(row.days_overdue) || 0;
   const outstandingBalance = Number(row.outstanding_balance) || 0;
+  const amountDueRaw = Number(row.amount_due_now ?? row.amountDueNow);
+  const amountDueNow = Number.isFinite(amountDueRaw) && amountDueRaw > 0
+    ? amountDueRaw
+    : outstandingBalance;
+  const payType = String(row.pay_type || row.payType || 'full').trim().toLowerCase();
+  const monthlyAmount = row.monthly_amount != null || row.monthlyAmount != null
+    ? Number(row.monthly_amount ?? row.monthlyAmount)
+    : null;
   const delinquencyStatus = outstandingBalance > 0 && daysOverdue > 0
     ? 'Overdue'
     : (outstandingBalance > 0 ? 'Current' : 'Paid');
@@ -281,6 +289,9 @@ export function mapSawRowToRouteStop(row, visitByCustomer = new Map()) {
     address: row.address || '—',
     phone: row.phone || row.contact_phone || '—',
     outstandingBalance,
+    amountDueNow,
+    payType,
+    monthlyAmount: Number.isFinite(monthlyAmount) ? monthlyAmount : null,
     daysOverdue,
     distanceKm: Number(row.distance_km) || 0,
     sawScore: row.score == null || row.score === '' ? null : Number(row.score),
@@ -409,6 +420,26 @@ export async function cancelMyUnavailability(id) {
       success: false,
       message: error.response?.data?.message || 'Failed to cancel unavailability.',
     };
+  }
+}
+
+export async function fetchCollectorCollectionTerms(customerId) {
+  try {
+    const response = await apiClient.get(`/collector/customers/${customerId}/collection-terms`);
+    return response.data;
+  } catch (error) {
+    console.error('Failed to fetch collection terms:', error);
+    return { success: false, data: null, message: error.response?.data?.message || 'Failed to load collection terms.' };
+  }
+}
+
+export async function fetchCollectorBranchPaymentSettings() {
+  try {
+    const response = await apiClient.get('/collector/branch-payment-settings');
+    return response.data;
+  } catch (error) {
+    console.error('Failed to fetch collector branch payment settings:', error);
+    return { success: false, data: null, message: error.response?.data?.message || 'Failed to load GCash settings.' };
   }
 }
 

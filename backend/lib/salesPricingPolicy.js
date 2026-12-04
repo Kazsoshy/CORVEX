@@ -101,7 +101,7 @@ export function calculateSalesPricing({ total, arrangement, invoiceDate, firstDu
   };
 }
 
-function addCalendarMonths(isoDate, months) {
+export function addCalendarMonths(isoDate, months) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(isoDate || ''))) return null;
   const [year, month, day] = isoDate.split('-').map(Number);
   const target = new Date(Date.UTC(year, month - 1 + months, 1));

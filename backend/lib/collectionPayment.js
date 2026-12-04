@@ -231,6 +231,9 @@ export async function applyCollectionPayment(client, user, body, ipAddress = '12
   }
 
   const rawRef = String(body.reference_number ?? body.gcash_reference ?? '').trim();
+  const rawProof = String(
+    body.payment_proof_image ?? body.gcash_payment_proof ?? body.paymentProof ?? ''
+  ).trim();
   if (canonicalMethod === 'GCash') {
     if (!rawRef || rawRef.length < 6) {
       throw new ApplyError('A valid GCash reference number (at least 6 characters) is required.', 400);
@@ -246,6 +249,7 @@ export async function applyCollectionPayment(client, user, body, ipAddress = '12
       throw new ApplyError('This GCash reference number has already been recorded.', 409);
     }
   }
+  const paymentProofImage = canonicalMethod === 'GCash' && rawProof ? rawProof : null;
 
   const access = await assertCollectorCustomerAccess(client, user, customerId);
   if (!access.ok) throw new ApplyError(access.message, access.status);
@@ -307,9 +311,11 @@ export async function applyCollectionPayment(client, user, body, ipAddress = '12
   const paymentInsert = await client.query(
     `INSERT INTO collection_payment (
        receipt_number, customer_id, collector_id, branch_id, amount,
-       payment_method_id, payment_date, payment_time, status, notes, reference_number
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7::date, $8::time, 'Completed', $9, $10)
-     RETURNING collectionpayment_id, receipt_number, amount, payment_date::text AS payment_date, payment_time::text AS payment_time, status, reference_number, notes`,
+       payment_method_id, payment_date, payment_time, status, notes, reference_number,
+       payment_proof_image
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7::date, $8::time, 'Completed', $9, $10, $11)
+     RETURNING collectionpayment_id, receipt_number, amount, payment_date::text AS payment_date, payment_time::text AS payment_time, status, reference_number, notes,
+               CASE WHEN payment_proof_image IS NOT NULL AND BTRIM(payment_proof_image) <> '' THEN TRUE ELSE FALSE END AS has_payment_proof`,
     [
       receiptNumber,
       customerId,
@@ -321,6 +327,7 @@ export async function applyCollectionPayment(client, user, body, ipAddress = '12
       time,
       combinedNotes,
       canonicalMethod === 'GCash' ? rawRef : null,
+      paymentProofImage,
     ]
   );
   const payment = paymentInsert.rows[0];
