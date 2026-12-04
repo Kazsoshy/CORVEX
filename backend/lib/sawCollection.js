@@ -139,8 +139,9 @@ export function runSawPipeline(eligibleRows, { asOfDate } = {}) {
     ),
   }));
 
-  // Final gate: SAW only ranks accounts that are already past due.
-  const kept = withFeatures.filter((r) => r.distance_km > 0 && Number(r.days_overdue) > 0);
+  // Final gate: due today + overdue (due_date <= asOf). Future dues already filtered out.
+  const kept = withFeatures.filter((r) => r.distance_km > 0 && Number(r.days_overdue) >= 0
+    && dueDateOnOrBefore(r.due_date, asOf));
   const scored = computeSawScores(kept);
   const meta = new Map(kept.map((k) => [Number(k.customer_id), k]));
 
@@ -152,8 +153,7 @@ export function runSawPipeline(eligibleRows, { asOfDate } = {}) {
 }
 
 /**
- * SAW operates only after the invoice deadline has started (strictly overdue).
- * due_date < work date  ⇒  days_overdue > 0. Due-today and future dues are excluded.
+ * Strictly before work date (overdue only). Kept for callers that need days_overdue > 0.
  */
 export function dueDateStrictlyBefore(dueDate, asOfDate) {
   const due = toDateOnlyString(dueDate);
@@ -162,9 +162,15 @@ export function dueDateStrictlyBefore(dueDate, asOfDate) {
   return due < asOf;
 }
 
-/** @deprecated Use dueDateStrictlyBefore — kept as alias for older imports. */
+/**
+ * SAW dispatch eligibility: due today or overdue (due_date <= work date).
+ * Future dues (due after work date) are excluded. Scoring still uses 40/30/30 SAW.
+ */
 export function dueDateOnOrBefore(dueDate, asOfDate) {
-  return dueDateStrictlyBefore(dueDate, asOfDate);
+  const due = toDateOnlyString(dueDate);
+  const asOf = toDateOnlyString(asOfDate);
+  if (!due || !asOf) return false;
+  return due <= asOf;
 }
 
 function isSawEligibleRow(row, { requireCollectorId, asOfDate } = {}) {
@@ -176,9 +182,9 @@ function isSawEligibleRow(row, { requireCollectorId, asOfDate } = {}) {
   const inv = String(row.invoice_status || row.invoices_status || '');
   if (!['Unpaid', 'Partial'].includes(inv)) return false;
   if (!row.due_date) return false;
-  if (asOfDate && !dueDateStrictlyBefore(row.due_date, asOfDate)) return false;
-  // Belt-and-suspenders: never rank due-today / not-yet-due even if days were precomputed.
-  if (Number.isFinite(Number(row.days_overdue)) && Number(row.days_overdue) <= 0) return false;
+  if (asOfDate && !dueDateOnOrBefore(row.due_date, asOfDate)) return false;
+  // Exclude precomputed future dues if days_overdue was set oddly; due-today (0) is allowed.
+  if (Number.isFinite(Number(row.days_overdue)) && Number(row.days_overdue) < 0) return false;
   if (row.cust_lat == null || row.cust_lon == null) return false;
   if (row.branch_lat == null || row.branch_lon == null) return false;
   return true;

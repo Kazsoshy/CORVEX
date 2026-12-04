@@ -18,7 +18,28 @@ import {
   manilaNow,
 } from '../lib/collectionPayment.js';
 import { AUDIT_STATUS, writeAuditFromReq } from '../lib/auditLog.js';
-import { parseCoverageDate } from '../lib/collectorCoverage.js';
+import {
+  parseCoverageDate,
+  loadCollectorDutyStatus,
+  loadActiveCoversForCoveringCollector,
+} from '../lib/collectorCoverage.js';
+
+async function rejectIfConfirmedUnavailable(pool, { collectorId, branchId, workDate }) {
+  const duty = await loadCollectorDutyStatus(pool, {
+    collectorId,
+    branchId,
+    workDate,
+  });
+  if (!duty.unavailable) return { blocked: false, duty };
+  const cover = duty.coveringCollectorName
+    ? ` Temporary cover: ${duty.coveringCollectorName}.`
+    : ' Temporary cover has not been assigned yet.';
+  return {
+    blocked: true,
+    duty,
+    message: `You are confirmed unavailable for ${duty.scheduledDate}.${cover} Field collection actions are disabled for you on this date.`,
+  };
+}
 
 const router = express.Router();
 
@@ -145,6 +166,31 @@ router.get('/saw-priority', async (req, res) => {
     const amountCollectedToday = Number(todayCollectedRes.rows[0]?.total || 0);
     const collectionsCountToday = Number(todayCollectedRes.rows[0]?.count || 0);
 
+    const duty = await loadCollectorDutyStatus(pool, {
+      collectorId: userId,
+      branchId,
+      workDate: scheduledDate,
+    });
+    const coveringForRows = await loadActiveCoversForCoveringCollector(pool, {
+      coveringCollectorId: userId,
+      workDate: scheduledDate,
+    });
+    const coveringFor = coveringForRows.map((row) => ({
+      coverage_id: row.coverage_id,
+      primary_collector_id: Number(row.primary_collector_id),
+      primary_collector_name: row.primary_collector_name,
+      start_date: row.start_date,
+      end_date: row.end_date,
+      notes: row.notes || null,
+    }));
+    const effectivePublished = duty.unavailable ? false : published;
+    const ownStopCount = effectivePublished
+      ? ranked.filter((r) => String(r.book_status || '') !== 'coverage').length
+      : 0;
+    const coverStopCount = effectivePublished
+      ? ranked.filter((r) => String(r.book_status || '') === 'coverage').length
+      : 0;
+
     const persisted = Boolean(persist && ranked.length && scheduledDate === manilaDateString());
     if (persisted) {
       await persistSawResults(pool, ranked);
@@ -152,17 +198,29 @@ router.get('/saw-priority', async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      data: ranked.map(mapSawPriorityRow),
+      // When confirmed unavailable, do not present published stops as an active work list.
+      data: duty.unavailable ? [] : ranked.map(mapSawPriorityRow),
       meta: {
         asOf,
         stats,
         persisted,
         assignmentMode,
-        published,
-        listSource,
+        published: effectivePublished,
+        listSource: duty.unavailable ? 'unavailable' : listSource,
         scheduledDate,
         amountCollectedToday,
         collectionsCountToday,
+        unavailable: duty.unavailable,
+        unavailability: duty.unavailability,
+        coveredBy: duty.coveredBy,
+        coveringCollectorId: duty.coveringCollectorId,
+        coveringCollectorName: duty.coveringCollectorName,
+        coveringFor,
+        coveringPrimaryNames: coveringFor.map((r) => r.primary_collector_name).filter(Boolean),
+        needsCoverRoute: !duty.unavailable && coveringFor.length > 0 && !effectivePublished,
+        ownStopCount,
+        coverStopCount,
+        suppressedStopCount: duty.unavailable ? ranked.length : 0,
       },
     });
   } catch (error) {
@@ -587,6 +645,15 @@ router.post('/field-visits/outcome', async (req, res) => {
   const outcome = String(req.body.outcome || '').trim();
   const remarks = req.body.remarks != null ? String(req.body.remarks).trim() : '';
 
+  const leaveGate = await rejectIfConfirmedUnavailable(pool, {
+    collectorId: userId,
+    branchId: req.currentUser.branchId,
+    workDate: scheduledDate,
+  });
+  if (leaveGate.blocked) {
+    return res.status(409).json({ success: false, message: leaveGate.message });
+  }
+
   if (!VALID_VISIT_OUTCOMES.has(outcome)) {
     return res.status(400).json({
       success: false,
@@ -600,31 +667,50 @@ router.post('/field-visits/outcome', async (req, res) => {
     });
   }
 
+  const rescheduleDateRaw = req.body.reschedule_date != null
+    ? String(req.body.reschedule_date).trim().slice(0, 10)
+    : '';
+  if (outcome === 'Rescheduled') {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(rescheduleDateRaw)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Choose a reschedule date (YYYY-MM-DD) after this visit\'s scheduled date.',
+      });
+    }
+  }
+
+  const client = await pool.connect();
   try {
+    await client.query('BEGIN');
     let visitRow = null;
     if (Number.isFinite(visitId) && visitId > 0) {
-      const r = await pool.query(
-        `SELECT visit_id, customer_id, status, visit_outcome, scheduled_date::text AS scheduled_date
+      const r = await client.query(
+        `SELECT visit_id, customer_id, status, visit_outcome, scheduled_date::text AS scheduled_date,
+                sales_invoice_id
          FROM field_visits
          WHERE visit_id = $1 AND user_id = $2
-         LIMIT 1`,
+         LIMIT 1
+         FOR UPDATE`,
         [visitId, userId]
       );
       visitRow = r.rows[0] || null;
     } else if (Number.isFinite(customerId) && customerId > 0) {
-      const r = await pool.query(
-        `SELECT visit_id, customer_id, status, visit_outcome, scheduled_date::text AS scheduled_date
+      const r = await client.query(
+        `SELECT visit_id, customer_id, status, visit_outcome, scheduled_date::text AS scheduled_date,
+                sales_invoice_id
          FROM field_visits
          WHERE user_id = $1 AND customer_id = $2 AND visit_type = 'Collection'
            AND scheduled_date = $3::date
          ORDER BY visit_id DESC
-         LIMIT 1`,
+         LIMIT 1
+         FOR UPDATE`,
         [userId, customerId, scheduledDate]
       );
       visitRow = r.rows[0] || null;
     }
 
     if (!visitRow) {
+      await client.query('ROLLBACK');
       return res.status(404).json({
         success: false,
         message: 'Assigned visit not found for this customer on the selected route date.',
@@ -632,13 +718,23 @@ router.post('/field-visits/outcome', async (req, res) => {
     }
 
     if (visitRow.status === 'Completed' && visitRow.visit_outcome) {
+      await client.query('ROLLBACK');
       return res.status(409).json({
         success: false,
         message: `This visit is already marked Completed (${visitRow.visit_outcome}).`,
       });
     }
 
-    const updated = await pool.query(
+    const visitScheduled = String(visitRow.scheduled_date || scheduledDate).slice(0, 10);
+    if (outcome === 'Rescheduled' && !(rescheduleDateRaw > visitScheduled)) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        success: false,
+        message: 'Reschedule date must be after this visit\'s scheduled date.',
+      });
+    }
+
+    const updated = await client.query(
       `UPDATE field_visits
        SET status = 'Completed',
            visit_outcome = $2,
@@ -650,14 +746,53 @@ router.post('/field-visits/outcome', async (req, res) => {
       [visitRow.visit_id, outcome, remarks || null]
     );
 
+    let rebooked = null;
+    if (outcome === 'Rescheduled') {
+      const conflict = await client.query(
+        `SELECT visit_id, user_id, status
+         FROM field_visits
+         WHERE customer_id = $1
+           AND visit_type = 'Collection'
+           AND scheduled_date = $2::date
+           AND sales_invoice_id IS NULL
+           AND status IN ('Pending', 'Completed')
+         LIMIT 1`,
+        [visitRow.customer_id, rescheduleDateRaw]
+      );
+      if (conflict.rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          success: false,
+          message: `Cannot reschedule — this customer already has a Collection visit on ${rescheduleDateRaw}.`,
+          data: { completed: updated.rows[0], conflict: conflict.rows[0] },
+        });
+      }
+      const ins = await client.query(
+        `INSERT INTO field_visits (customer_id, user_id, visit_type, scheduled_date, status, sales_invoice_id)
+         VALUES ($1, $2, 'Collection', $3::date, 'Pending', NULL)
+         RETURNING visit_id, customer_id, scheduled_date::text AS scheduled_date, status`,
+        [visitRow.customer_id, userId, rescheduleDateRaw]
+      );
+      rebooked = ins.rows[0];
+    }
+
+    await client.query('COMMIT');
     return res.status(200).json({
       success: true,
-      message: `Visit marked Completed (${outcome}).`,
-      data: updated.rows[0],
+      message: rebooked
+        ? `Visit marked Completed (Rescheduled). New Pending stop created for ${rescheduleDateRaw}.`
+        : `Visit marked Completed (${outcome}).`,
+      data: {
+        ...updated.rows[0],
+        rebooked_visit: rebooked,
+      },
     });
   } catch (error) {
+    try { await client.query('ROLLBACK'); } catch { /* ignore */ }
     console.error('[Collector] POST /field-visits/outcome error:', error);
     return res.status(500).json({ success: false, message: 'Failed to record visit outcome.' });
+  } finally {
+    client.release();
   }
 });
 
@@ -1164,15 +1299,33 @@ router.get('/dashboard', async (req, res) => {
       ),
     ]);
 
+    const duty = await loadCollectorDutyStatus(pool, {
+      collectorId: userId,
+      branchId,
+      workDate: date,
+    });
+    const coveringForRows = await loadActiveCoversForCoveringCollector(pool, {
+      coveringCollectorId: userId,
+      workDate: date,
+    });
+    const coveringFor = coveringForRows.map((row) => ({
+      coverage_id: row.coverage_id,
+      primary_collector_id: Number(row.primary_collector_id),
+      primary_collector_name: row.primary_collector_name,
+    }));
+
     const visitRow = visits.rows[0] || { total: 0, completed: 0, remaining: 0 };
-    const routeTotal = Number(visitRow.total || 0);
-    const routeCompleted = Number(visitRow.completed || 0);
-    const routeRemaining = Number(visitRow.remaining || Math.max(0, routeTotal - routeCompleted));
+    const rawRouteTotal = Number(visitRow.total || 0);
+    const routeTotal = duty.unavailable ? 0 : rawRouteTotal;
+    const routeCompleted = duty.unavailable ? 0 : Number(visitRow.completed || 0);
+    const routeRemaining = duty.unavailable
+      ? 0
+      : Number(visitRow.remaining || Math.max(0, rawRouteTotal - routeCompleted));
     const routeProgress = routeTotal > 0 ? Math.round((routeCompleted / routeTotal) * 100) : 0;
     const routePublished = routeTotal > 0;
 
     let nextStop = null;
-    if (nextStopRes.rows[0]) {
+    if (!duty.unavailable && nextStopRes.rows[0]) {
       const row = nextStopRes.rows[0];
       const outstanding = Number(row.outstanding_balance) || 0;
       let daysOverdue = 0;
@@ -1208,8 +1361,15 @@ router.get('/dashboard', async (req, res) => {
           routeStopsCompleted: routeCompleted,
           routeStopsRemaining: routeRemaining,
           routeProgressPercent: routeProgress,
-          unsuccessfulVisitsToday: Number(issueVisits.rows[0]?.count || 0),
+          unsuccessfulVisitsToday: duty.unavailable ? 0 : Number(issueVisits.rows[0]?.count || 0),
           branchId,
+          unavailable: duty.unavailable,
+          coveringCollectorId: duty.coveringCollectorId,
+          coveringCollectorName: duty.coveringCollectorName,
+          coveringFor,
+          coveringPrimaryNames: coveringFor.map((r) => r.primary_collector_name).filter(Boolean),
+          needsCoverRoute: !duty.unavailable && coveringFor.length > 0 && !routePublished,
+          suppressedStopCount: duty.unavailable ? rawRouteTotal : 0,
         },
         nextStop,
         recentCollections: recentPayments.rows,
@@ -1263,6 +1423,15 @@ router.post('/payments', async (req, res) => {
   const access = await assertCollectorCustomerAccess(pool, user, customerId);
   if (!access.ok) {
     return res.status(access.status).json({ success: false, message: access.message });
+  }
+
+  const leaveGate = await rejectIfConfirmedUnavailable(pool, {
+    collectorId: user.id,
+    branchId: user.branchId,
+    workDate: manilaDateString(),
+  });
+  if (leaveGate.blocked) {
+    return res.status(409).json({ success: false, message: leaveGate.message });
   }
 
   const visitGate = await assertCollectorPublishedVisit(

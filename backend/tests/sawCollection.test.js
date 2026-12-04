@@ -117,10 +117,10 @@ describe('CORVEX SAW Collection Decision Engine', () => {
     });
   });
 
-  describe('dueDateStrictlyBefore / eligibility', () => {
-    it('includes only invoices past due (due_date < work date); excludes due-today and future', () => {
+  describe('dueDateOnOrBefore / eligibility', () => {
+    it('includes due today and overdue (due_date <= work date); excludes future dues', () => {
       assert.equal(dueDateOnOrBefore('2026-12-14', '2026-11-30'), false);
-      assert.equal(dueDateOnOrBefore('2026-11-30', '2026-11-30'), false);
+      assert.equal(dueDateOnOrBefore('2026-11-30', '2026-11-30'), true);
       assert.equal(dueDateOnOrBefore('2026-11-01', '2026-11-30'), true);
       const rows = [{
         customer_id: 1,
@@ -137,7 +137,7 @@ describe('CORVEX SAW Collection Decision Engine', () => {
       assert.equal(filterEligibleRows(rows, 4, { asOfDate: '2026-11-30' }).length, 0);
       assert.equal(
         filterEligibleRows([{ ...rows[0], due_date: '2026-11-30' }], 4, { asOfDate: '2026-11-30' }).length,
-        0
+        1
       );
       assert.equal(
         filterEligibleRows([{ ...rows[0], due_date: '2026-11-29' }], 4, { asOfDate: '2026-11-30' }).length,

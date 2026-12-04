@@ -177,9 +177,22 @@ function DashboardPage({
   const routeProgress = routePublished ? Number(summary.routeProgressPercent || 0) : 0;
   const collectionsToday = Number(summary.collectionsToday || 0);
   const unsuccessfulToday = Number(summary.unsuccessfulVisitsToday || 0);
+  const isUnavailableToday = Boolean(summary.unavailable);
+  const coveringName = summary.coveringCollectorName || null;
+  const coveringPrimaryNames = Array.isArray(summary.coveringPrimaryNames)
+    ? summary.coveringPrimaryNames
+    : [];
+  const coveringLabel = coveringPrimaryNames.length ? coveringPrimaryNames.join(', ') : null;
+  const needsCoverRoute = Boolean(summary.needsCoverRoute);
 
   let greetingSub = 'Check your notifications and collection history while you wait for a published route.';
-  if (routePublished && routeRemaining > 0) {
+  if (isUnavailableToday && coveringName) {
+    greetingSub = `You are confirmed unavailable today. ${coveringName} is your temporary cover and handles today's collection work.`;
+  } else if (isUnavailableToday) {
+    greetingSub = 'You are confirmed unavailable today. Temporary cover has not been assigned yet — do not work a collection route.';
+  } else if (needsCoverRoute && coveringLabel) {
+    greetingSub = `You are covering ${coveringLabel}, but no route has been published to you yet. Wait for your Branch Manager to Confirm & Publish.`;
+  } else if (routePublished && routeRemaining > 0) {
     greetingSub = `You have ${routeRemaining} assigned stop${routeRemaining === 1 ? '' : 's'} remaining today. Let's get started.`;
   } else if (routePublished && routeRemaining === 0) {
     greetingSub = 'All assigned visits completed. Review collections or file any remaining field reports.';
@@ -275,7 +288,13 @@ function DashboardPage({
             <div className="list-section-header">
               <div>
                 <h3 style={{ margin: 0 }}>Today&apos;s Route Progress</h3>
-                {routePublished ? (
+                {isUnavailableToday ? (
+                  <p className="list-section-subtitle muted" style={{ margin: '4px 0 0' }}>
+                    {coveringName
+                      ? `Covered by ${coveringName} while you are unavailable.`
+                      : 'Confirmed unavailable — waiting for temporary cover.'}
+                  </p>
+                ) : routePublished ? (
                   <p className="list-section-subtitle muted" style={{ margin: '4px 0 0' }}>
                     {routeCompleted} of {routeTotal} stops completed · {routeRemaining} remaining
                   </p>
@@ -285,7 +304,25 @@ function DashboardPage({
                 View Today&apos;s Route
               </button>
             </div>
-            {routePublished ? (
+            {isUnavailableToday ? (
+              <EmptyState
+                title={coveringName ? 'You are covered today' : 'You are confirmed unavailable'}
+                description={
+                  coveringName
+                    ? `${coveringName} handles today's collection work. Your Primary Collector ownership is unchanged.`
+                    : 'Ask your Branch Manager to assign temporary cover. Do not work a collection route while unavailable.'
+                }
+                actionLabel="My Availability"
+                onAction={() => navigate('/collector/availability')}
+              />
+            ) : needsCoverRoute ? (
+              <EmptyState
+                title={coveringLabel ? `Covering ${coveringLabel}` : 'Temporary cover active'}
+                description="Cover is assigned, but today's route has not been published to you yet. Open Today's Route after your Branch Manager confirms & publishes."
+                actionLabel="Open Today's Route"
+                onAction={() => navigate('/collector/route')}
+              />
+            ) : routePublished ? (
               <>
                 <div
                   className="progress-bar"
@@ -309,7 +346,7 @@ function DashboardPage({
             )}
           </section>
 
-          {routePublished ? (
+          {routePublished && !isUnavailableToday ? (
             <section className="panel content-panel">
               <div className="list-section-header">
                 <h3 style={{ margin: 0 }}>Today&apos;s Next Stop</h3>
@@ -498,30 +535,73 @@ function RoutePage({
   const [sawMeta, setSawMeta] = useState(null);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('All');
+  const [outcomeStop, setOutcomeStop] = useState(null);
+  const [outcomeValue, setOutcomeValue] = useState('No Payment');
+  const [rescheduleDate, setRescheduleDate] = useState('');
+  const [outcomeRemarks, setOutcomeRemarks] = useState('');
+  const [outcomeBusy, setOutcomeBusy] = useState(false);
   const routeDate = manilaDateInputValue();
+
+  async function reloadRoute() {
+    const sawRes = await fetchSawPriority({ date: routeDate });
+    const meta = sawRes.meta || null;
+    setSawMeta(meta);
+    let stops = [];
+    if (sawRes.success && meta?.published && (sawRes.data || []).length) {
+      stops = sawRes.data.map((row) => mapSawRowToRouteStop(row));
+    }
+    setCustomers(stops);
+    return sawRes;
+  }
 
   useEffect(() => {
     let cancelled = false;
     async function load() {
       setLoading(true);
-      const sawRes = await fetchSawPriority({ date: routeDate });
+      const sawRes = await reloadRoute();
       if (cancelled) return;
-      const meta = sawRes.meta || null;
-      setSawMeta(meta);
-      let stops = [];
-      if (sawRes.success && meta?.published && (sawRes.data || []).length) {
-        stops = sawRes.data.map((row) => mapSawRowToRouteStop(row));
-      } else if (!sawRes.success && showToast) {
+      if (!sawRes.success && showToast) {
         showToast(sawRes.message || 'Unable to load today\'s route.', 'error');
       }
-      if (!cancelled) {
-        setCustomers(stops);
-        setLoading(false);
-      }
+      if (!cancelled) setLoading(false);
     }
     load();
     return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [routeDate, showToast]);
+
+  async function submitOutcome() {
+    if (!outcomeStop || outcomeBusy) return;
+    if (outcomeValue === 'Other' && !String(outcomeRemarks || '').trim()) {
+      showToast?.('Remarks are required for Other.', 'error');
+      return;
+    }
+                if (outcomeValue === 'Rescheduled') {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(rescheduleDate) || !(rescheduleDate > routeDate)) {
+        showToast?.('Choose a reschedule date after today\'s work date.', 'error');
+        return;
+      }
+    }
+    setOutcomeBusy(true);
+    const res = await submitFieldVisitOutcome({
+      visit_id: outcomeStop.visitId || outcomeStop.visit_id,
+      customer_id: outcomeStop.id || outcomeStop.customer_id,
+      scheduled_date: routeDate,
+      outcome: outcomeValue,
+      remarks: outcomeRemarks || undefined,
+      reschedule_date: outcomeValue === 'Rescheduled' ? rescheduleDate : undefined,
+    });
+    setOutcomeBusy(false);
+    if (res.success) {
+      showToast?.(res.message || 'Visit outcome recorded.', 'success');
+      setOutcomeStop(null);
+      setOutcomeRemarks('');
+      setRescheduleDate('');
+      await reloadRoute();
+    } else {
+      showToast?.(res.message || 'Could not record outcome.', 'error');
+    }
+  }
 
   const filteredStops = useMemo(() => {
     if (filter === 'All') return customers;
@@ -557,9 +637,28 @@ function RoutePage({
   const pagination_filteredStops = usePagination(filteredStops, { resetKey: filter });
   const paginated_filteredStops = pagination_filteredStops.paginatedData;
 
+  const isUnavailableToday = Boolean(sawMeta?.unavailable);
+  const coveringName = sawMeta?.coveringCollectorName || null;
+  const coveringFor = Array.isArray(sawMeta?.coveringFor) ? sawMeta.coveringFor : [];
+  const coveringPrimaryNames = Array.isArray(sawMeta?.coveringPrimaryNames) && sawMeta.coveringPrimaryNames.length
+    ? sawMeta.coveringPrimaryNames
+    : coveringFor.map((row) => row.primary_collector_name).filter(Boolean);
+  const coveringLabel = coveringPrimaryNames.length
+    ? coveringPrimaryNames.join(', ')
+    : null;
+  const needsCoverRoute = Boolean(sawMeta?.needsCoverRoute);
+  const ownStopCount = Number(sawMeta?.ownStopCount) || customers.filter((s) => !s.isCoverStop).length;
+  const coverStopCount = Number(sawMeta?.coverStopCount) || customers.filter((s) => s.isCoverStop).length;
+  const suppressedStops = Number(sawMeta?.suppressedStopCount) || 0;
   const isPublished = Boolean(sawMeta?.published && customers.length > 0);
   const formattedRouteDate = formatLongRouteDate(sawMeta?.scheduledDate || routeDate);
-  const routeSubtitle = `Today's assigned customers · ${customers.length} stop${customers.length === 1 ? '' : 's'} · ${formattedRouteDate}`;
+  const routeSubtitle = isPublished
+    ? `Today's assigned customers · ${customers.length} stop${customers.length === 1 ? '' : 's'}`
+      + (ownStopCount || coverStopCount
+        ? ` · Own book ${ownStopCount} · Cover ${coverStopCount}`
+        : '')
+      + ` · ${formattedRouteDate}`
+    : `No published stops · ${formattedRouteDate}`;
 
   const routeToolbar = (
     <div className="flex flex-wrap gap-2 justify-end items-center" style={{ marginTop: 4, marginBottom: 4 }}>
@@ -569,6 +668,8 @@ function RoutePage({
           className={a.variant === 'secondary' ? 'button secondary whitespace-nowrap' : 'button whitespace-nowrap'}
           type="button"
           onClick={() => navigate(a.to)}
+          disabled={isUnavailableToday}
+          title={isUnavailableToday ? 'Route actions are paused while you are confirmed unavailable.' : undefined}
         >
           {a.label}
         </button>
@@ -584,15 +685,15 @@ function RoutePage({
         stats={[
           {
             label: "Today's Stops",
-            value: String(customers.length),
+            value: String(isUnavailableToday ? 0 : customers.length),
           },
           {
             label: 'Completed Visits',
-            value: String(routeCounts.Completed),
+            value: String(isUnavailableToday ? 0 : routeCounts.Completed),
           },
           {
             label: 'Remaining Stops',
-            value: String(routeCounts.Pending),
+            value: String(isUnavailableToday ? 0 : routeCounts.Pending),
           },
           {
             label: 'Total Collected Today',
@@ -602,7 +703,34 @@ function RoutePage({
       />
       {routeToolbar}
       <section className="panel content-panel relative overflow-hidden">
-        {!isPublished ? (
+        {isUnavailableToday ? (
+          <EmptyState
+            title={coveringName ? 'You are covered today' : 'You are confirmed unavailable'}
+            description={
+              coveringName
+                ? `${coveringName} is your temporary cover for ${formattedRouteDate} and handles today's collection work. Your Primary Collector ownership is unchanged.`
+                  + (suppressedStops
+                    ? ` Any route previously published to you for this date is paused (${suppressedStops} stop${suppressedStops === 1 ? '' : 's'}).`
+                    : '')
+                : `Your unavailability for ${formattedRouteDate} is confirmed. Temporary cover has not been assigned yet — do not work today's route. Ask your Branch Manager to assign cover and publish their route.`
+                  + (suppressedStops
+                    ? ` (${suppressedStops} stop${suppressedStops === 1 ? '' : 's'} previously published to you are paused.)`
+                    : '')
+            }
+            actionLabel="My Availability"
+            onAction={() => navigate('/collector/availability')}
+          />
+        ) : needsCoverRoute ? (
+          <EmptyState
+            title={coveringLabel ? `Covering ${coveringLabel}` : 'Temporary cover active'}
+            description={
+              `You are assigned as temporary cover`
+              + (coveringLabel ? ` for ${coveringLabel}` : '')
+              + `, but your Branch Manager has not published today's collection route to you yet. `
+              + `Cover does not move stops automatically — wait for Confirm & Publish on your dispatch, then Own book and Cover stops will appear here labeled separately.`
+            }
+          />
+        ) : !isPublished ? (
           <EmptyState
             title="Waiting for Today's Route"
             description="Your collection route has not been published yet. Please wait for your assigned stops."
@@ -633,6 +761,11 @@ function RoutePage({
               <div>
                 <h3>Customer List for Today</h3>
                 <p className="muted" style={{ marginTop: 4 }}>{routeSubtitle}</p>
+                {coveringLabel ? (
+                  <p className="muted" style={{ marginTop: 4, fontSize: '0.85rem' }}>
+                    Temporary cover active for {coveringLabel}. Cover stops are labeled in the list; Primary Collector ownership is unchanged.
+                  </p>
+                ) : null}
               </div>
               <div className="inline-toolbar">
                 <div className="segmented-control">
@@ -656,6 +789,7 @@ function RoutePage({
                     <thead>
                       <tr>
                         <th>Customer Name</th>
+                        <th>Book</th>
                         <th>Outstanding Balance</th>
                         <th>Visit reason</th>
                         <th>Visit Status</th>
@@ -668,6 +802,9 @@ function RoutePage({
                         const callable = hasCallablePhone(stop.phone);
                         const seqNum = stop.routeSequence ?? stop.routeIndex ?? index + 1;
                         const reasons = Array.isArray(stop.visitReasons) ? stop.visitReasons : [];
+                        const bookLabel = stop.isCoverStop
+                          ? (stop.accountManagerName ? `Cover: ${stop.accountManagerName}` : 'Cover book')
+                          : 'Own book';
                         return (
                           <tr
                             key={stop.id}
@@ -699,6 +836,12 @@ function RoutePage({
                                     </div>
                                   ) : null}
                                 </div>
+                              </div>
+                            </td>
+                            <td>
+                              <StatusBadge status={stop.isCoverStop ? 'Coverage' : 'Own Book'} />
+                              <div className="muted" style={{ fontSize: '0.75rem', marginTop: 2 }}>
+                                {bookLabel}
                               </div>
                             </td>
                             <td style={{ fontWeight: 600 }}>
@@ -754,6 +897,22 @@ function RoutePage({
                                     Log Collection
                                   </button>
                                 ) : null}
+                                {!isRouteStopCompleted(stop) ? (
+                                  <button
+                                    className="button secondary"
+                                    type="button"
+                                    style={{ padding: '4px 10px', fontSize: '0.8rem' }}
+                                    title="Record visit outcome without a payment"
+                                    onClick={() => {
+                                      setOutcomeStop(stop);
+                                      setOutcomeValue('No Payment');
+                                      setOutcomeRemarks('');
+                                      setRescheduleDate('');
+                                    }}
+                                  >
+                                    Outcome
+                                  </button>
+                                ) : null}
                               </div>
                             </td>
                           </tr>
@@ -773,6 +932,65 @@ function RoutePage({
           </>
         )}
       </section>
+
+      <ConfirmModal
+        open={Boolean(outcomeStop)}
+        title="Record visit outcome"
+        description={
+          outcomeStop
+            ? `Mark ${outcomeStop.customerName || 'this stop'} Completed without logging a payment. Rescheduled creates a new Pending stop on the date you choose.`
+            : ''
+        }
+        details={outcomeStop ? [
+          { label: 'Customer', value: outcomeStop.customerName || '—' },
+          { label: 'Work date', value: formatDisplayDate(routeDate) },
+        ] : []}
+        confirmLabel={outcomeBusy ? 'Saving…' : 'Save outcome'}
+        busy={outcomeBusy}
+        onConfirm={submitOutcome}
+        onCancel={() => !outcomeBusy && setOutcomeStop(null)}
+      >
+        <div className="flex flex-col gap-2" style={{ marginTop: 12 }}>
+          <label className="flex flex-col gap-1 text-sm">
+            Outcome
+            <select
+              className="filter-select"
+              value={outcomeValue}
+              onChange={(e) => setOutcomeValue(e.target.value)}
+              disabled={outcomeBusy}
+            >
+              <option value="No Payment">No Payment</option>
+              <option value="Customer Unavailable">Customer Unavailable</option>
+              <option value="Rescheduled">Rescheduled</option>
+              <option value="Other">Other</option>
+            </select>
+          </label>
+          {outcomeValue === 'Rescheduled' ? (
+            <label className="flex flex-col gap-1 text-sm">
+              Reschedule date
+              <input
+                type="date"
+                className="input"
+                min={routeDate}
+                value={rescheduleDate}
+                onChange={(e) => setRescheduleDate(e.target.value)}
+                disabled={outcomeBusy}
+              />
+            </label>
+          ) : null}
+          <label className="flex flex-col gap-1 text-sm">
+            Remarks{outcomeValue === 'Other' ? ' *' : ''}
+            <textarea
+              className="input"
+              rows={2}
+              value={outcomeRemarks}
+              onChange={(e) => setOutcomeRemarks(e.target.value)}
+              disabled={outcomeBusy}
+              placeholder={outcomeValue === 'Rescheduled' ? 'Optional note for the new visit' : 'Optional'}
+            />
+          </label>
+        </div>
+      </ConfirmModal>
     </div>
   );
 }

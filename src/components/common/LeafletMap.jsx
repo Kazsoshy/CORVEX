@@ -96,27 +96,32 @@ function OverlayPopup({ overlay }) {
   );
 }
 
-// A custom DivIcon creator for more modern looking markers if needed
-export const createCustomIcon = (color = brand, label = '') => {
+// A custom DivIcon creator for numbered / status markers
+export const createCustomIcon = (color = brand, label = '', options = {}) => {
+  const selected = Boolean(options.selected);
+  const size = Number(options.size) || (selected ? 32 : (label ? 28 : 22));
+  const border = selected ? '3px solid #fbbf24' : '3px solid white';
+  const fontSize = size >= 30 ? '12px' : '11px';
   return L.divIcon({
     className: 'custom-leaflet-marker',
     html: `<div style="
       background-color: ${color};
-      width: 24px;
-      height: 24px;
+      width: ${size}px;
+      height: ${size}px;
       border-radius: 50%;
-      border: 3px solid white;
-      box-shadow: 0 2px 4px rgba(0,0,0,0.3);
+      border: ${border};
+      box-shadow: 0 2px 6px rgba(0,0,0,0.35);
       display: flex;
       align-items: center;
       justify-content: center;
       color: white;
-      font-size: 10px;
-      font-weight: bold;
-    ">${label}</div>`,
-    iconSize: [24, 24],
-    iconAnchor: [12, 12],
-    popupAnchor: [0, -12],
+      font-size: ${fontSize};
+      font-weight: 700;
+      line-height: 1;
+    ">${label || ''}</div>`,
+    iconSize: [size, size],
+    iconAnchor: [size / 2, size / 2],
+    popupAnchor: [0, -size / 2],
   });
 };
 
@@ -267,7 +272,12 @@ export default function LeafletMap({
                   }
                 : {}),
             }}
-            icon={marker.icon || (marker.color ? createCustomIcon(marker.color, marker.label) : new L.Icon.Default())}
+            icon={marker.icon || (marker.color
+              ? createCustomIcon(marker.color, marker.label, {
+                selected: Boolean(marker.selected),
+                size: marker.iconSize,
+              })
+              : new L.Icon.Default())}
           >
             {(marker.popupContent || marker.popup) && (
               <Popup>
@@ -281,12 +291,16 @@ export default function LeafletMap({
 
         {polylines.map((line) => (
           <Polyline
-            key={line.id}
+            key={`${line.id}-${line.positions?.length || 0}`}
             positions={line.positions}
-            color={line.color || brand}
-            weight={line.weight ?? 3}
-            opacity={line.opacity ?? 0.7}
-            dashArray={line.dashArray}
+            pathOptions={{
+              color: line.color || '#1d4ed8',
+              weight: line.weight ?? 5,
+              opacity: line.opacity ?? 0.9,
+              dashArray: line.dashArray,
+              lineJoin: 'round',
+              lineCap: 'round',
+            }}
           >
             <OverlayPopup overlay={line} />
           </Polyline>

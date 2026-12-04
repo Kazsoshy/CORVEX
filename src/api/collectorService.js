@@ -307,6 +307,10 @@ export function mapSawRowToRouteStop(row, visitByCustomer = new Map()) {
     visitReasons: Array.isArray(row.visit_reasons)
       ? row.visit_reasons
       : (Array.isArray(row.visitReasons) ? row.visitReasons : []),
+    bookStatus: row.book_status || row.bookStatus || null,
+    accountManagerId: row.account_manager_id ?? row.accountManagerId ?? null,
+    accountManagerName: row.account_manager_name || row.accountManagerName || null,
+    isCoverStop: String(row.book_status || row.bookStatus || '') === 'coverage',
   };
 }
 

@@ -253,8 +253,8 @@ export function SawResultsPage({
   }
 
   const sorted = useMemo(() => {
-    // SAW only ranks past-due accounts (days_overdue > 0).
-    let rows = results.filter((r) => Number(r.days_overdue) > 0);
+    // SAW includes due today (0) and overdue; drop only invalid negative days.
+    let rows = results.filter((r) => Number(r.days_overdue) >= 0);
     if (scoreBand === 'high') rows = rows.filter((r) => Number(r.score) >= 0.75);
     else if (scoreBand === 'mid') rows = rows.filter((r) => Number(r.score) >= 0.45 && Number(r.score) < 0.75);
     else if (scoreBand === 'low') rows = rows.filter((r) => Number(r.score) < 0.45);

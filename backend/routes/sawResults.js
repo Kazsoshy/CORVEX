@@ -29,7 +29,8 @@ router.get('/', requireRole(SAW_READ_ROLES), async (req, res) => {
     const isBm = actor?.roleSlug === 'branch_manager';
     const { search, branch_id: branchId, page = 1, limit = 100 } = req.query;
 
-    const conditions = ['COALESCE(sr.days_overdue, 0) > 0'];
+    // Persist may include due-today (days_overdue = 0); exclude only negative/null junk.
+    const conditions = ['COALESCE(sr.days_overdue, 0) >= 0'];
     const params = [];
     let pIdx = 1;
 
@@ -73,7 +74,7 @@ router.get('/', requireRole(SAW_READ_ROLES), async (req, res) => {
          FROM branches b
          LEFT JOIN customers c ON c.branch_id = b.id
          LEFT JOIN saw_results sr ON sr.customer_id = c.customer_id
-           AND COALESCE(sr.days_overdue, 0) > 0
+           AND COALESCE(sr.days_overdue, 0) >= 0
          WHERE b.id = $1
          GROUP BY b.id, b.name
          ORDER BY ranked_count DESC, b.name`
@@ -86,7 +87,7 @@ router.get('/', requireRole(SAW_READ_ROLES), async (req, res) => {
          FROM branches b
          LEFT JOIN customers c ON c.branch_id = b.id
          LEFT JOIN saw_results sr ON sr.customer_id = c.customer_id
-           AND COALESCE(sr.days_overdue, 0) > 0
+           AND COALESCE(sr.days_overdue, 0) >= 0
          WHERE COALESCE(b.status, 'Active') = 'Active'
          GROUP BY b.id, b.name
          ORDER BY ranked_count DESC, b.name`;
