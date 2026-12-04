@@ -111,6 +111,7 @@ const MIGRATIONS = [
   { file: '096_collector_unavailability_coverage.sql', label: '096_collector_unavailability_coverage.sql' },
   { file: '097_collector_unavailability_reject.sql', label: '097_collector_unavailability_reject.sql' },
   { file: '098_bm_user_management_permissions.sql', label: '098_bm_user_management_permissions.sql' },
+  { file: '100_collection_early_settlement.sql', label: '100_collection_early_settlement.sql' },
 ];
 
 async function ensureMigrationsTable() {

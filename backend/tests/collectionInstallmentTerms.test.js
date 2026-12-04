@@ -51,8 +51,9 @@ test('early settlement eligible inside first-month window (7-mo / 25%)', () => {
   assert.equal(info.window_label, 'Within 1 month');
   assert.equal(info.rate, 0.25);
   assert.equal(info.savings_amount, 4770);
+  assert.equal(info.settle_amount, 14310);
   assert.equal(info.window_ends_on, '2026-12-04');
-  assert.equal(info.informational, true);
+  assert.equal(info.can_apply, true);
 });
 
 test('early settlement ineligible outside first-month window', () => {
@@ -128,7 +129,16 @@ test('buildCollectionTermsPayload for installment customer', () => {
   assert.equal(payload.amount_due_this_period, 2725.71);
   assert.equal(payload.early_settlement.eligible, true);
   assert.ok(payload.early_settlement.savings_amount > 0);
+  assert.ok(payload.early_settlement.settle_amount > 0);
+  assert.equal(
+    moneySum(payload.early_settlement.settle_amount, payload.early_settlement.savings_amount),
+    19080
+  );
 });
+
+function moneySum(a, b) {
+  return Math.round((Number(a) + Number(b)) * 100) / 100;
+}
 
 test('buildCollectionTermsPayload skips installment UI for spot cash only', () => {
   const payload = buildCollectionTermsPayload({

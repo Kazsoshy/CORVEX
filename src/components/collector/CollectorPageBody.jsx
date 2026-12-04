@@ -1126,6 +1126,7 @@ function CollectionLogPage({
     gcashPaymentProof: '',
     notes: '',
     generateReceipt: true,
+    settlementMode: 'monthly', // monthly | remaining | early_first_month
   });
   const [errors, setErrors] = useState({});
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -1240,9 +1241,18 @@ function CollectionLogPage({
   const monthlyAmount = Number(terms?.monthly_amount) || 0;
   const amountDuePeriod = Number(terms?.amount_due_this_period) || (isInstallment ? 0 : outstanding);
   const early = terms?.early_settlement || {};
-  const earlyEligible = Boolean(early.eligible) && Number(early.savings_amount) > 0;
+  const earlyEligible = Boolean(early.eligible)
+    && Number(early.savings_amount) > 0
+    && Number(early.settle_amount) > 0;
+  const earlySettleAmount = Number(early.settle_amount) || 0;
+  const earlySavings = Number(early.savings_amount) || 0;
+  const earlyClears = Number(early.clears_invoice_balance) || outstanding;
+  const isEarlyMode = formData.settlementMode === 'early_first_month' && earlyEligible;
   const enteredAmount = Number(formData.amountCollected) || 0;
-  const remainingBalance = Math.max(0, Math.round((outstanding - enteredAmount) * 100) / 100);
+  const remainingBalance = Math.max(
+    0,
+    Math.round((outstanding - (isEarlyMode ? earlyClears : enteredAmount)) * 100) / 100
+  );
   const isGCash = String(formData.paymentMethod).toLowerCase() === 'gcash';
   const gcashReady = Boolean(gcashSettings?.configured && gcashSettings?.gcash_qr_image);
   const overdueTone = daysOverdueTone(account.daysOverdue);
@@ -1265,12 +1275,42 @@ function CollectionLogPage({
     setFormData((prev) => ({
       ...prev,
       [name]: name === 'amountCollected' ? normalizeCollectionAmountInput(value) : value,
+      ...(name === 'amountCollected' && prev.settlementMode === 'early_first_month'
+        ? { settlementMode: 'monthly' }
+        : {}),
     }));
     setErrors((prev) => ({
       ...prev,
       [name]: undefined,
       ...(name === 'paymentMethod' ? { gcashReference: undefined, gcashPaymentProof: undefined } : {}),
     }));
+  };
+
+  const selectSettlement = (mode) => {
+    if (mode === 'early_first_month' && earlyEligible) {
+      setFormData((prev) => ({
+        ...prev,
+        settlementMode: 'early_first_month',
+        amountCollected: String(earlySettleAmount),
+      }));
+      setErrors((prev) => ({ ...prev, amountCollected: undefined }));
+      return;
+    }
+    if (mode === 'remaining') {
+      setFormData((prev) => ({
+        ...prev,
+        settlementMode: 'remaining',
+        amountCollected: String(outstanding),
+      }));
+      setErrors((prev) => ({ ...prev, amountCollected: undefined }));
+      return;
+    }
+    setFormData((prev) => ({
+      ...prev,
+      settlementMode: 'monthly',
+      amountCollected: String(amountDuePeriod > 0 ? amountDuePeriod : ''),
+    }));
+    setErrors((prev) => ({ ...prev, amountCollected: undefined }));
   };
 
   const validateForm = () => {
@@ -1284,6 +1324,8 @@ function CollectionLogPage({
       nextErrors.amountCollected = `Amount collected cannot exceed the outstanding balance (${formatCurrency(outstanding)}).`;
     } else if (!/^\d+(\.\d{1,2})?$/.test(String(formData.amountCollected || '').trim())) {
       nextErrors.amountCollected = 'Use up to 2 decimal places.';
+    } else if (isEarlyMode && Math.abs(amount - earlySettleAmount) > 0.009) {
+      nextErrors.amountCollected = `First-month early settle must be exactly ${formatCurrency(earlySettleAmount)}.`;
     }
 
     const method = String(formData.paymentMethod || '').trim();
@@ -1339,6 +1381,8 @@ function CollectionLogPage({
       generate_receipt: formData.generateReceipt,
       expected_balance: outstanding,
       customer_name: account.customerName || '',
+      early_settlement: Boolean(isEarlyMode),
+      settlement_mode: isEarlyMode ? 'early_first_month' : formData.settlementMode,
     };
 
     const keepLocal = async () => {
@@ -1515,12 +1559,13 @@ function CollectionLogPage({
               : []),
             ...(earlyEligible
               ? [{
-                label: 'Early Settlement',
+                label: '1st-month full settle',
                 value: (
                   <span>
-                    Pay in full within the 1st month and save up to {formatCurrency(early.savings_amount)}.
+                    Pay <strong>{formatCurrency(earlySettleAmount)}</strong> this month to clear this installment
+                    {' '}(save {formatCurrency(earlySavings)}).
                     <span className="muted" style={{ display: 'block', fontSize: '0.78rem', marginTop: 2 }}>
-                      Informational — savings apply only when settled per policy (not auto-applied on this payment).
+                      Window ends {early.window_ends_on || 'soon'}. Use the “Settle in full — 1st month” button below.
                     </span>
                   </span>
                 ),
@@ -1560,18 +1605,22 @@ function CollectionLogPage({
             role="status"
           >
             <div className="muted" style={{ fontSize: '0.78rem', marginBottom: 2 }}>
-              Amount to collect this month
+              {isEarlyMode ? 'Cash to pay for 1st-month full settle' : 'Amount to collect this month'}
             </div>
             <div style={{ fontSize: '1.35rem', fontWeight: 800, color: 'var(--palette-navy)' }}>
-              {formatCurrency(amountDuePeriod)}
+              {formatCurrency(isEarlyMode ? earlySettleAmount : amountDuePeriod)}
             </div>
-            {monthlyAmount > 0 && monthlyAmount !== amountDuePeriod ? (
+            {isEarlyMode ? (
+              <div className="muted" style={{ fontSize: '0.82rem', marginTop: 4 }}>
+                Clears {formatCurrency(earlyClears)} · policy savings {formatCurrency(earlySavings)} written off
+              </div>
+            ) : monthlyAmount > 0 && monthlyAmount !== amountDuePeriod ? (
               <div className="muted" style={{ fontSize: '0.82rem', marginTop: 4 }}>
                 Monthly installment {formatCurrency(monthlyAmount)} · capped by outstanding
               </div>
             ) : monthlyAmount > 0 ? (
               <div className="muted" style={{ fontSize: '0.82rem', marginTop: 4 }}>
-                Monthly installment on this account
+                Regular monthly installment
               </div>
             ) : null}
           </div>
@@ -1579,30 +1628,45 @@ function CollectionLogPage({
 
         <form onSubmit={handleRequestSubmit}>
           <div className="form-group">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div className="flex flex-col gap-2">
               <label>
                 Amount Collected<span className="required">*</span>
               </label>
               {outstanding > 0 ? (
-                <div className="flex flex-wrap gap-2 justify-end">
+                <div className="flex flex-wrap gap-2">
                   {isInstallment && amountDuePeriod > 0 ? (
                     <button
                       type="button"
-                      className="button secondary"
-                      style={{ padding: '4px 10px', fontSize: '0.78rem' }}
-                      onClick={() => handleChange('amountCollected', String(amountDuePeriod))}
+                      className={formData.settlementMode === 'monthly' ? 'button' : 'button secondary'}
+                      style={{ padding: '6px 12px', fontSize: '0.8rem' }}
+                      onClick={() => selectSettlement('monthly')}
                     >
-                      Collect This Month ({formatCurrency(amountDuePeriod)})
+                      Collect this month ({formatCurrency(amountDuePeriod)})
+                    </button>
+                  ) : null}
+                  {earlyEligible ? (
+                    <button
+                      type="button"
+                      className={isEarlyMode ? 'button' : 'button secondary'}
+                      style={{ padding: '6px 12px', fontSize: '0.8rem' }}
+                      onClick={() => selectSettlement('early_first_month')}
+                      title={`Pay ${formatCurrency(earlySettleAmount)} now; write off ${formatCurrency(earlySavings)}`}
+                    >
+                      Settle in full — 1st month ({formatCurrency(earlySettleAmount)})
                     </button>
                   ) : null}
                   <button
                     type="button"
-                    className={isInstallment ? 'button ghost' : 'button secondary'}
-                    style={{ padding: '4px 10px', fontSize: '0.78rem' }}
-                    onClick={() => handleChange('amountCollected', String(outstanding))}
+                    className={
+                      formData.settlementMode === 'remaining' && !isEarlyMode
+                        ? 'button'
+                        : 'button ghost'
+                    }
+                    style={{ padding: '6px 12px', fontSize: '0.8rem' }}
+                    onClick={() => selectSettlement(isInstallment ? 'remaining' : 'remaining')}
                   >
                     {isInstallment
-                      ? `Pay Remaining Balance (${formatCurrency(outstanding)})`
+                      ? `Pay remaining face balance (${formatCurrency(outstanding)})`
                       : `Collect Full Balance (${formatCurrency(outstanding)})`}
                   </button>
                 </div>
@@ -1614,18 +1678,24 @@ function CollectionLogPage({
               inputMode="decimal"
               placeholder="Enter amount collected"
               value={formData.amountCollected}
+              disabled={isEarlyMode}
               onChange={(e) => handleChange('amountCollected', e.target.value)}
             />
             {errors.amountCollected ? <p className="form-error">{errors.amountCollected}</p> : null}
-            {belowMonthly ? (
+            {belowMonthly && !isEarlyMode ? (
               <p className="muted" style={{ marginTop: 6, fontSize: '0.82rem', color: 'var(--palette-warning, #b45309)' }}>
                 Below this month’s installment ({formatCurrency(monthlyAmount)}).
               </p>
             ) : null}
-            {earlyEligible ? (
+            {isEarlyMode ? (
               <p className="muted" style={{ marginTop: 6, fontSize: '0.82rem' }}>
-                Settling in full within the first month can save up to {formatCurrency(early.savings_amount)}.
-                Savings apply only when settled per policy — this payment still posts the amount entered.
+                First-month early settlement selected: customer pays {formatCurrency(earlySettleAmount)};
+                {' '}{formatCurrency(earlySavings)} is written off and this installment clears.
+              </p>
+            ) : earlyEligible ? (
+              <p className="muted" style={{ marginTop: 6, fontSize: '0.82rem' }}>
+                Still in the 1st-month window — choose “Settle in full — 1st month” to pay {formatCurrency(earlySettleAmount)}
+                {' '}instead of the face remaining {formatCurrency(outstanding)}.
               </p>
             ) : null}
           </div>
@@ -1651,7 +1721,14 @@ function CollectionLogPage({
               <div className="muted" style={{ fontSize: '0.78rem' }}>Remaining Balance</div>
               <div style={{ fontWeight: 700 }}>{formatCurrency(remainingBalance)}</div>
             </div>
-            {isInstallment ? (
+            {isEarlyMode ? (
+              <div className="md:col-span-3">
+                <div className="muted" style={{ fontSize: '0.78rem' }}>
+                  After early settle: cash {formatCurrency(earlySettleAmount)} + discount {formatCurrency(earlySavings)}
+                  {' '}clears {formatCurrency(earlyClears)}
+                </div>
+              </div>
+            ) : isInstallment ? (
               <div className="md:col-span-3">
                 <div className="muted" style={{ fontSize: '0.78rem' }}>
                   This period due: {formatCurrency(amountDuePeriod)}
@@ -1779,10 +1856,16 @@ function CollectionLogPage({
                 ...(isInstallment
                   ? [{ label: 'Monthly Due', value: formatCurrency(amountDuePeriod) }]
                   : []),
-                {
-                  label: 'Amount Collected',
-                  value: <strong>{formatCurrency(enteredAmount)}</strong>,
-                },
+                ...(isEarlyMode
+                  ? [
+                    { label: 'Settlement', value: '1st-month early settle' },
+                    { label: 'Cash to collect', value: <strong>{formatCurrency(earlySettleAmount)}</strong> },
+                    { label: 'Policy savings (write-off)', value: formatCurrency(earlySavings) },
+                  ]
+                  : [{
+                    label: 'Amount Collected',
+                    value: <strong>{formatCurrency(enteredAmount)}</strong>,
+                  }]),
                 { label: 'Payment Method', value: formData.paymentMethod },
                 ...(isGCash
                   ? [{ label: 'GCash Reference', value: formData.gcashReference.trim() }]

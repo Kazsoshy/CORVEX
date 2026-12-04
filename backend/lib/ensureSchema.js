@@ -730,6 +730,8 @@ export async function ensureSchema(client) {
 
     ALTER TABLE collection_payment ADD COLUMN IF NOT EXISTS reference_number VARCHAR(100);
     ALTER TABLE collection_payment ADD COLUMN IF NOT EXISTS payment_proof_image TEXT;
+    ALTER TABLE collection_payment ADD COLUMN IF NOT EXISTS early_settlement_discount DECIMAL(12,2);
+    ALTER TABLE collection_payment ADD COLUMN IF NOT EXISTS early_settlement_invoice_id INTEGER;
   `);
 
   // General Collection: one visit per customer per day (sales_invoice_id IS NULL).

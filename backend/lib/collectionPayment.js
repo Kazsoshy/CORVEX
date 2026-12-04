@@ -1,6 +1,12 @@
 import { ApplyError, SyncConflict } from './syncErrors.js';
 import { AUDIT_STATUS, writeAuditLog } from './auditLog.js';
 import { markSpotCashCollectedForVisits } from './spotCashPayment.js';
+import { manilaDateString } from './sawCollection.js';
+import {
+  buildEarlySettlementInfo,
+  loadOpenInvoicesForCollectionTerms,
+  selectPrimaryOpenInstallment,
+} from './collectionInstallmentTerms.js';
 
 function money(value) {
   return Math.round(Number(value) * 100) / 100;
@@ -298,10 +304,57 @@ export async function applyCollectionPayment(client, user, body, ipAddress = '12
     throw new SyncConflict(`Amount exceeds outstanding balance (${previousBalance}).`);
   }
 
+  const wantEarlySettlement = body.early_settlement === true
+    || String(body.settlement_mode || '').trim().toLowerCase() === 'early_first_month';
+
+  let earlyPlan = null;
+  if (wantEarlySettlement) {
+    const invoices = await loadOpenInvoicesForCollectionTerms(client, customerId);
+    const primary = selectPrimaryOpenInstallment(invoices);
+    if (!primary) {
+      throw new ApplyError('Early settlement requires an open installment invoice.', 400);
+    }
+    const originalTotal = money(
+      primary.original_total_amount ?? primary.final_obligation ?? primary.total_amount
+    );
+    const invoiceBalance = money(primary.invoice_balance ?? primary.balance);
+    const early = buildEarlySettlementInfo({
+      originalTotal,
+      termMonths: primary.term_months,
+      saleDate: primary.invoices_date || primary.sale_date,
+      invoiceBalance,
+      asOfDate: manilaDateString(),
+    });
+    if (!early.eligible || !early.can_apply) {
+      throw new ApplyError(
+        'First-month early settlement is not available for this account right now.',
+        409
+      );
+    }
+    if (Math.abs(amount - money(early.settle_amount)) > 0.009) {
+      throw new ApplyError(
+        `Early settlement cash amount must be PHP ${money(early.settle_amount).toFixed(2)} (save PHP ${money(early.savings_amount).toFixed(2)}).`,
+        400
+      );
+    }
+    earlyPlan = {
+      invoiceId: Number(primary.sales_invoices_id),
+      settleAmount: money(early.settle_amount),
+      savingsAmount: money(early.savings_amount),
+      clearsBalance: money(early.clears_invoice_balance),
+      discountedObligation: money(early.discounted_obligation),
+      rate: Number(early.rate) || 0,
+      originalTotal,
+    };
+  }
+
   const paymentMethodId = await resolvePaymentMethodId(client, canonicalMethod);
   const receiptNumber = await nextReceiptNumber(client);
   const { date, time } = manilaNow();
   const combinedNotes = [
+    earlyPlan
+      ? `Early settlement (1st month): paid PHP ${earlyPlan.settleAmount.toFixed(2)}, discount PHP ${earlyPlan.savingsAmount.toFixed(2)}`
+      : null,
     canonicalMethod === 'GCash' && rawRef ? `GCash Ref: ${rawRef}` : null,
     rawNotes || null,
   ]
@@ -312,9 +365,10 @@ export async function applyCollectionPayment(client, user, body, ipAddress = '12
     `INSERT INTO collection_payment (
        receipt_number, customer_id, collector_id, branch_id, amount,
        payment_method_id, payment_date, payment_time, status, notes, reference_number,
-       payment_proof_image
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7::date, $8::time, 'Completed', $9, $10, $11)
+       payment_proof_image, early_settlement_discount, early_settlement_invoice_id
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7::date, $8::time, 'Completed', $9, $10, $11, $12, $13)
      RETURNING collectionpayment_id, receipt_number, amount, payment_date::text AS payment_date, payment_time::text AS payment_time, status, reference_number, notes,
+               early_settlement_discount, early_settlement_invoice_id,
                CASE WHEN payment_proof_image IS NOT NULL AND BTRIM(payment_proof_image) <> '' THEN TRUE ELSE FALSE END AS has_payment_proof`,
     [
       receiptNumber,
@@ -328,17 +382,26 @@ export async function applyCollectionPayment(client, user, body, ipAddress = '12
       combinedNotes,
       canonicalMethod === 'GCash' ? rawRef : null,
       paymentProofImage,
+      earlyPlan ? earlyPlan.savingsAmount : null,
+      earlyPlan ? earlyPlan.invoiceId : null,
     ]
   );
   const payment = paymentInsert.rows[0];
   const collectionId = payment.collectionpayment_id;
 
-  const balances = await applyConfirmedCollection(client, {
-    ...payment,
-    customer_id: customerId,
-    collector_id: user.id,
-    visit_id: visitGate.visit?.visit_id ?? null,
-  });
+  const balances = earlyPlan
+    ? await applyEarlySettlementCollection(client, {
+      ...payment,
+      customer_id: customerId,
+      collector_id: user.id,
+      visit_id: visitGate.visit?.visit_id ?? null,
+    }, earlyPlan, user.id)
+    : await applyConfirmedCollection(client, {
+      ...payment,
+      customer_id: customerId,
+      collector_id: user.id,
+      visit_id: visitGate.visit?.visit_id ?? null,
+    });
 
   let receiptsId = null;
   if (generateReceipt) {
@@ -354,8 +417,13 @@ export async function applyCollectionPayment(client, user, body, ipAddress = '12
   await writePaymentAudit(
     client,
     user.id,
-    'Collection recorded',
-    paymentAuditDetail(payment, `Balance updated to PHP ${balances.remainingBalance.toFixed(2)}.`),
+    earlyPlan ? 'Early settlement collection recorded' : 'Collection recorded',
+    paymentAuditDetail(
+      payment,
+      earlyPlan
+        ? `Early settle cash PHP ${earlyPlan.settleAmount.toFixed(2)}, discount PHP ${earlyPlan.savingsAmount.toFixed(2)}. Balance updated to PHP ${balances.remainingBalance.toFixed(2)}.`
+        : `Balance updated to PHP ${balances.remainingBalance.toFixed(2)}.`
+    ),
     ipAddress,
     { paymentId: collectionId, branchId: user.branchId }
   );
@@ -365,6 +433,8 @@ export async function applyCollectionPayment(client, user, body, ipAddress = '12
     payment: {
       ...payment,
       payment_method: canonicalMethod,
+      early_settlement: Boolean(earlyPlan),
+      early_settlement_discount: earlyPlan ? earlyPlan.savingsAmount : null,
     },
     customerId,
     receiptsId,
@@ -448,6 +518,157 @@ async function recordAllocatedCredit(client, payment, previousBalance, amount) {
     );
     running = remaining;
   }
+}
+
+/**
+ * Phase 2: cash settle_amount + write off savings against the installment invoice.
+ * Collection totals stay cash-only; discount is audited on sales_invoice_adjustments.
+ */
+async function applyEarlySettlementCollection(client, payment, earlyPlan, authorizedBy) {
+  const settleAmount = money(earlyPlan.settleAmount);
+  const savingsAmount = money(earlyPlan.savingsAmount);
+  const clearsBalance = money(earlyPlan.clearsBalance);
+  const discountedObligation = money(earlyPlan.discountedObligation);
+
+  const balRow = await client.query(
+    `SELECT outstanding_balance FROM customer_activity WHERE customer_id = $1 FOR UPDATE`,
+    [payment.customer_id]
+  );
+  const previousBalance = money(balRow.rows[0]?.outstanding_balance || 0);
+  if (previousBalance <= 0) {
+    throw new ApplyError('Customer has no outstanding balance to collect.', 409);
+  }
+  if (clearsBalance > previousBalance + 0.009) {
+    throw new SyncConflict(
+      `Early settlement clear amount exceeds outstanding balance (${previousBalance}).`
+    );
+  }
+
+  const inv = await client.query(
+    `SELECT sales_invoices_id, final_obligation, total_amount, original_total_amount, discount_amount
+     FROM sales_invoices
+     WHERE sales_invoices_id = $1
+       AND customer_id = $2
+     FOR UPDATE`,
+    [earlyPlan.invoiceId, payment.customer_id]
+  );
+  if (!inv.rows.length) {
+    throw new ApplyError('Early settlement invoice was not found.', 404);
+  }
+
+  await client.query(
+    `INSERT INTO sales_invoice_adjustments (
+       invoice_id, adjustment_type, original_total_amount, discount_rate, discount_amount,
+       resulting_obligation, reason, authorized_by
+     ) VALUES ($1, 'early_settlement_within_1_month', $2, $3, $4, $5, $6, $7)`,
+    [
+      earlyPlan.invoiceId,
+      earlyPlan.originalTotal,
+      earlyPlan.rate,
+      savingsAmount,
+      discountedObligation,
+      `First-month early settlement on collection ${payment.receipt_number}: customer paid PHP ${settleAmount.toFixed(2)}; write-off PHP ${savingsAmount.toFixed(2)}.`,
+      authorizedBy || null,
+    ]
+  );
+
+  await client.query(
+    `UPDATE sales_invoices
+     SET final_obligation = $2,
+         discount_rate = GREATEST(COALESCE(discount_rate, 0), $3),
+         discount_amount = COALESCE(discount_amount, 0) + $4,
+         original_total_amount = COALESCE(original_total_amount, $5)
+     WHERE sales_invoices_id = $1`,
+    [
+      earlyPlan.invoiceId,
+      discountedObligation,
+      earlyPlan.rate,
+      savingsAmount,
+      earlyPlan.originalTotal,
+    ]
+  );
+
+  const remainingBalance = Math.max(0, money(previousBalance - clearsBalance));
+  if (balRow.rows.length) {
+    await client.query(
+      `UPDATE customer_activity
+       SET outstanding_balance = $1, last_collection_date = $2::date, updated_at = NOW()
+       WHERE customer_id = $3`,
+      [remainingBalance, payment.payment_date, payment.customer_id]
+    );
+  } else {
+    await client.query(
+      `INSERT INTO customer_activity (customer_id, outstanding_balance, purchase_volume, last_collection_date)
+       VALUES ($1, $2, 0, $3::date)`,
+      [payment.customer_id, remainingBalance, payment.payment_date]
+    );
+  }
+
+  // Cash allocation only (discount is on adjustments). Clears invoice vs reduced final_obligation.
+  await client.query(
+    `INSERT INTO credit_history (
+       customer_id, sales_id, collection_id, previous_balance, payment_amount,
+       remaining_balance, payment_status, transaction_date
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date)`,
+    [
+      payment.customer_id,
+      earlyPlan.invoiceId,
+      payment.collectionpayment_id,
+      previousBalance,
+      settleAmount,
+      remainingBalance,
+      remainingBalance === 0 ? 'Paid' : 'Partial',
+      payment.payment_date,
+    ]
+  );
+
+  const paymentVisitId = Number(payment.visit_id);
+  const hasPaymentVisit = Number.isFinite(paymentVisitId) && paymentVisitId > 0;
+  let completedVisitIds = [];
+  try {
+    const completed = await client.query(
+      `UPDATE field_visits
+       SET status = 'Completed',
+           visit_outcome = 'Collected',
+           visited_at = COALESCE(visited_at, CURRENT_TIMESTAMP),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE user_id = $1 AND customer_id = $2
+         AND scheduled_date <= CURRENT_DATE
+         AND (status <> 'Completed' OR visit_outcome IS DISTINCT FROM 'Collected')
+         AND (
+           sales_invoice_id IS NULL
+           OR ($3::int IS NOT NULL AND visit_id = $3::int)
+         )
+       RETURNING visit_id`,
+      [payment.collector_id, payment.customer_id, hasPaymentVisit ? paymentVisitId : null]
+    );
+    completedVisitIds = completed.rows.map((r) => Number(r.visit_id));
+  } catch {
+    const completed = await client.query(
+      `UPDATE field_visits
+       SET status = 'Completed'
+       WHERE user_id = $1 AND customer_id = $2
+         AND scheduled_date <= CURRENT_DATE
+         AND status <> 'Completed'
+         AND (
+           sales_invoice_id IS NULL
+           OR ($3::int IS NOT NULL AND visit_id = $3::int)
+         )
+       RETURNING visit_id`,
+      [payment.collector_id, payment.customer_id, hasPaymentVisit ? paymentVisitId : null]
+    );
+    completedVisitIds = completed.rows.map((r) => Number(r.visit_id));
+  }
+  if (hasPaymentVisit && !completedVisitIds.includes(paymentVisitId)) {
+    completedVisitIds.push(paymentVisitId);
+  }
+  try {
+    await markSpotCashCollectedForVisits(client, completedVisitIds, payment.payment_date);
+  } catch (spotErr) {
+    console.warn('[collectionPayment] spot cash collected mark skipped:', spotErr.message);
+  }
+
+  return { previousBalance, remainingBalance, earlySettlement: earlyPlan };
 }
 
 async function applyConfirmedCollection(client, payment) {

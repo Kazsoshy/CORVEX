@@ -1,10 +1,11 @@
 /**
- * Collection Log installment terms + Phase-1 early-settlement info.
+ * Collection Log installment terms + early-settlement (Phase 2 apply-capable).
  * Rates/windows come only from salesPricingPolicy helpers — no frontend duplication.
  *
  * Eligibility (industry-aligned for BH ladder wording "Within 1 month"):
  * Manila calendar date asOf is on/before sale_date + 1 calendar month.
- * Savings shown are informational only; collection POST still posts face amount.
+ * settle_amount = cash the customer pays; savings_amount is written off on POST
+ * when early_settlement=true.
  */
 
 import {
@@ -54,8 +55,11 @@ export function buildEarlySettlementInfo({
     rate: null,
     rate_percent: null,
     savings_amount: 0,
+    settle_amount: 0,
+    discounted_obligation: null,
+    clears_invoice_balance: 0,
     window_ends_on: null,
-    informational: true,
+    can_apply: false,
   };
 
   if (!term || original <= 0 || balance <= 0 || !sale || !asOf) return empty;
@@ -79,7 +83,7 @@ export function buildEarlySettlementInfo({
   const amountIfSettleEarly = money(Math.max(0, discountedObligation - alreadyPaid));
   const realisticSavings = money(Math.max(0, balance - amountIfSettleEarly));
 
-  if (realisticSavings <= 0) return empty;
+  if (realisticSavings <= 0 || amountIfSettleEarly <= 0) return empty;
 
   return {
     eligible: true,
@@ -87,8 +91,11 @@ export function buildEarlySettlementInfo({
     rate,
     rate_percent: firstMonth.ratePercent ?? rate * 100,
     savings_amount: realisticSavings,
+    settle_amount: amountIfSettleEarly,
+    discounted_obligation: discountedObligation,
+    clears_invoice_balance: balance,
     window_ends_on: windowEndsOn,
-    informational: true,
+    can_apply: true,
   };
 }
 
@@ -144,8 +151,11 @@ export function buildCollectionTermsPayload({
         rate: null,
         rate_percent: null,
         savings_amount: 0,
+        settle_amount: 0,
+        discounted_obligation: null,
+        clears_invoice_balance: 0,
         window_ends_on: null,
-        informational: true,
+        can_apply: false,
       },
     };
   }
