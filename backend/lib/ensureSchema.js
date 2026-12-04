@@ -940,12 +940,16 @@ export async function ensureSchema(client) {
       created_at              TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at              TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+    ALTER TABLE collector_book_coverage
+      ADD COLUMN IF NOT EXISTS zone_id INTEGER REFERENCES territories(territory_id) ON DELETE SET NULL;
     CREATE INDEX IF NOT EXISTS idx_collector_book_coverage_primary_dates
       ON collector_book_coverage (primary_collector_id, start_date, end_date);
     CREATE INDEX IF NOT EXISTS idx_collector_book_coverage_covering_dates
       ON collector_book_coverage (covering_collector_id, start_date, end_date);
     CREATE INDEX IF NOT EXISTS idx_collector_book_coverage_branch_status
       ON collector_book_coverage (branch_id, status);
+    CREATE INDEX IF NOT EXISTS idx_collector_book_coverage_zone
+      ON collector_book_coverage (primary_collector_id, zone_id, start_date, end_date);
   `);
 
   try {
