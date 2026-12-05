@@ -2,6 +2,12 @@ import { createElement } from 'react';
 import { formatCurrency } from './formatters.js';
 import { mapSeries, palette } from '../theme/palette.js';
 import { paymentStanding, standingFilterMatches } from './customerStanding.js';
+import {
+  ROUTE_MAP_LEGEND_ITEMS,
+  resolveRouteMapPinKind,
+  routeMapCompletionSummary,
+  routeMapPinColor,
+} from './routeMapPins.js';
 
 /** @deprecated Use MAP_MODES — kept so older imports do not crash during rollout. */
 export const LAYER_OPTIONS = [
@@ -215,7 +221,25 @@ function accountPopupContent(account, { navigate, opsBase } = {}) {
 }
 
 function visitPopup(visit) {
-  return `${visit.customerName} · ${visit.visitType} · ${visit.status}`;
+  const summary = routeMapCompletionSummary({
+    status: visit.status === 'Missed' ? 'Pending' : visit.status,
+    visitOutcome: visit.visitOutcome,
+    visitRemarks: visit.visitRemarks,
+  });
+  const statusLabel = summary
+    || (visit.status === 'Missed' ? 'Not completed (past due)' : visit.status);
+  return `${visit.customerName} · ${visit.visitType} · ${statusLabel}`;
+}
+
+function visitPinColor(visit) {
+  if (visit.status === 'Missed') {
+    return routeMapPinColor(resolveRouteMapPinKind({ status: 'Pending' }));
+  }
+  return routeMapPinColor(resolveRouteMapPinKind({
+    status: visit.status,
+    visitOutcome: visit.visitOutcome,
+    visitRemarks: visit.visitRemarks,
+  }));
 }
 
 /**
@@ -329,8 +353,7 @@ export function buildBranchLeafletView({
         });
         bounds.push([area.lat, area.lng]);
       });
-      legend.push({ color: '#0B2133', label: 'Canvass area pin' });
-      legend.push({ color: '#2A9B6A', label: 'Completed area' });
+      // Canvass pins stay on the map for sales filters; detailed canvass legends live on Sales Dispatch.
     }
 
     if (showCollectorRoutes) {
@@ -343,26 +366,41 @@ export function buildBranchLeafletView({
       });
       const roadByCollector = new Map(visibleRoads.map((road) => [String(road.collectorId), road]));
       const drawnRoadIds = new Set();
+      const visitByCustomerStaff = new Map();
+      visits.forEach((visit) => {
+        if (visit.roleSlug === 'sales_staff' || visit.visitType === 'Sales') return;
+        visitByCustomerStaff.set(`${visit.staffId}:${visit.customerId}`, visit);
+      });
 
-      function drawPlannedRoad(road, color) {
+      function drawPlannedRoad(road, lineColor) {
         const distance = road.distanceKm != null ? `${road.distanceKm} km` : null;
         polylines.push({
           id: `planned-road-${road.collectorId}`,
           positions: road.positions,
-          color,
+          color: lineColor,
           weight: 5,
           opacity: 0.9,
-          popup: [road.collectorName, 'Planned collection route', `${road.stops?.length || 0} stops`, distance, road.scheduledDate]
+          popup: [road.collectorName, 'Collection route', `${road.stops?.length || 0} stops`, distance, road.scheduledDate]
             .filter(Boolean)
             .join(' · '),
         });
         (road.stops || []).forEach((stop) => {
+          const linked = visitByCustomerStaff.get(`${road.collectorId}:${stop.customerId}`);
+          const pinVisit = linked || {
+            status: 'Pending',
+            visitOutcome: null,
+            visitRemarks: null,
+            customerName: stop.customerName,
+            visitType: 'Collection',
+          };
           markers.push({
             id: `planned-stop-${road.collectorId}-${stop.customerId}`,
             position: [Number(stop.lat), Number(stop.lng)],
             label: stop.rank == null ? '•' : String(stop.rank),
-            color,
-            popup: `${stop.customerName || 'Customer'} · Stop ${stop.rank ?? '—'}`,
+            color: visitPinColor(pinVisit),
+            popup: linked
+              ? `${road.collectorName} · ${visitPopup(linked)}`
+              : `${stop.customerName || 'Customer'} · Stop ${stop.rank ?? '—'}`,
           });
           bounds.push([Number(stop.lat), Number(stop.lng)]);
         });
@@ -383,24 +421,19 @@ export function buildBranchLeafletView({
           if (dateCmp) return dateCmp;
           return Number(a.visitId) - Number(b.visitId);
         });
-        const color = staffColor(collectorIndex.get(key) ?? Number(key) % STAFF_COLORS.length);
+        const lineColor = staffColor(collectorIndex.get(key) ?? Number(key) % STAFF_COLORS.length);
         const staffName = ordered[0]?.staffName || `Staff #${key}`;
         const road = roadByCollector.get(key);
         if (road) {
-          drawPlannedRoad(road, color);
+          drawPlannedRoad(road, lineColor);
           return;
         }
         ordered.forEach((stop, index) => {
-          const stopColor = stop.status === 'Missed'
-            ? '#dc2626'
-            : stop.status === 'Completed'
-              ? '#2A9B6A'
-              : color;
           markers.push({
             id: `stop-${stop.visitId}`,
             position: [stop.lat, stop.lng],
             label: String(index + 1),
-            color: stopColor,
+            color: visitPinColor(stop),
             popup: `${staffName} · ${visitPopup(stop)}`,
           });
           bounds.push([stop.lat, stop.lng]);
@@ -412,9 +445,10 @@ export function buildBranchLeafletView({
         drawPlannedRoad(road, staffColor(collectorIndex.get(key) ?? 0));
       });
 
-      legend.push({ color: '#153450', label: 'Planned collection route' });
-      legend.push({ color: '#2A9B6A', label: 'Completed stop' });
-      legend.push({ color: '#dc2626', label: 'Missed stop' });
+      // Match Collector Dispatch pin legend (not the old Completed/Missed/Planned labels).
+      ROUTE_MAP_LEGEND_ITEMS.forEach((item) => {
+        legend.push({ color: item.color, label: item.label, key: item.key });
+      });
     }
   }
 
@@ -523,6 +557,12 @@ export function buildBranchLeafletView({
     };
   });
 
+  const legendVariant = resolvedMode === 'customers'
+    ? 'standing'
+    : resolvedMode === 'coverage'
+      ? 'coverage'
+      : (legend.some((item) => item.key === 'pending' || item.key === 'collected') ? 'routePins' : 'none');
+
   return {
     mode: resolvedMode,
     markers,
@@ -530,6 +570,7 @@ export function buildBranchLeafletView({
     circles,
     polygons,
     legend,
+    legendVariant,
     bounds,
     tableRows: accounts.map((account) => ({
       ...account,

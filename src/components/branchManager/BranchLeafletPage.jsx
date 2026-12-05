@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import LeafletMap from '../common/LeafletMap';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
+import { RouteMapLegend } from '../shared/RouteMapLegend';
 import { getBranchMap, getSawMapRoads } from '../../api/branchManagerService.js';
 import { getCurrentUser } from '../../api/authService.js';
 import {
@@ -335,7 +336,7 @@ export function BranchLeafletPage({
           ) : null}
         </div>
 
-        {view.legend.length ? (
+        {view.legendVariant === 'routePins' ? null : view.legend.length ? (
           <div className="map-legend">
             {view.legend.map((item) => (
               <span key={item.label} className="map-legend-item">
@@ -346,7 +347,7 @@ export function BranchLeafletPage({
           </div>
         ) : null}
 
-        <div style={{ marginTop: 16 }}>
+        <div style={{ marginTop: 16, position: 'relative', zIndex: 0, overflow: 'hidden', borderRadius: 12 }}>
           <LeafletMap
             center={focusCustomerId
               ? (view.markers.find((m) => String(m.id) === `acct-${focusCustomerId}`)?.position || mapCenter)
@@ -354,12 +355,21 @@ export function BranchLeafletPage({
             zoom={focusCustomerId ? 15 : 12}
             height={560}
             fitBounds={!focusCustomerId && view.bounds.length ? view.bounds : null}
+            showFullscreen
             markers={view.markers}
             polylines={view.polylines}
             circles={view.circles}
             polygons={view.polygons}
           />
         </div>
+
+        {view.legendVariant === 'routePins' ? (
+          <RouteMapLegend
+            note={view.polylines.length
+              ? 'Numbered pins follow visit order. Colored pins match visit outcomes. Route lines are planned road paths — not live GPS.'
+              : 'Numbered pins follow visit order. Colored pins match visit outcomes (same legend as Collector Dispatch).'}
+          />
+        ) : null}
 
         {view.emptyMessage ? (
           <div style={{ marginTop: 12 }}>

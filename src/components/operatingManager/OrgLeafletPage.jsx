@@ -4,6 +4,7 @@ import { Pagination } from '../shared/Pagination';
 import { usePagination } from '../../hooks/usePagination';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
+import { RouteMapLegend } from '../shared/RouteMapLegend';
 import { StatusBadge } from '../StatusBadge';
 import { NavIcon } from '../../navIcons';
 import { getBranchMap, getSawMapRoads } from '../../api/branchManagerService.js';
@@ -258,7 +259,7 @@ export function OrgLeafletPage({
           ))}
         </div>
 
-        {view.legend.length ? (
+        {view.legendVariant === 'routePins' ? null : view.legend.length ? (
           <div className="map-legend">
             {view.legend.map((item) => (
               <span key={item.label} className="map-legend-item">
@@ -271,21 +272,28 @@ export function OrgLeafletPage({
 
         {mode === 'routes' && sawRoads.length ? (
           <p className="text-ink/70" style={{ margin: '0 0 10px', fontSize: '0.85rem' }}>
-            {sawRoads.length} planned collection route{sawRoads.length === 1 ? '' : 's'} for {formatDisplayDate(sawRoadDate)}. Routes are planned schedules, not live GPS.
+            {sawRoads.length} collection route{sawRoads.length === 1 ? '' : 's'} for {formatDisplayDate(sawRoadDate)}. Org-wide view — planned schedules, not live GPS.
           </p>
         ) : null}
-        <div className="org-leaflet-map-shell">
+        <div className="org-leaflet-map-shell" style={{ position: 'relative', zIndex: 0, overflow: 'hidden', borderRadius: 12 }}>
           <LeafletMap
             center={mapCenter}
             zoom={branchId === 'all' ? 8 : 12}
             height={580}
             fitBounds={view.bounds.length ? view.bounds : null}
+            showFullscreen
             markers={view.markers}
             polylines={view.polylines}
             circles={view.circles}
             polygons={view.polygons}
           />
         </div>
+
+        {view.legendVariant === 'routePins' ? (
+          <RouteMapLegend
+            note="Org-wide field map uses the same visit-outcome pin colors as Collector Dispatch. Route lines are planned paths, not live tracking."
+          />
+        ) : null}
 
         {!view.markers.length && !view.circles.length && !view.polygons.length && !view.polylines.length ? (
           <p className="text-ink/70" style={{ marginTop: 12, fontSize: '0.85rem' }}>
