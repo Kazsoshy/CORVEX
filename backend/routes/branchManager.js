@@ -1385,10 +1385,11 @@ router.get('/staff/collectors/:id/saw-priority', requireAuth, async (req, res) =
       scheduledDate,
     });
 
-    const { listBmNeedsDecision, listBmWaitingFollowUp } = await import('../lib/collectionFollowUp.js');
+    const { listBmNeedsDecision, listBmWaitingFollowUp, repairOpenFollowUpConsistency } = await import('../lib/collectionFollowUp.js');
+    await repairOpenFollowUpConsistency(pool, { asOfDate: scheduledDate });
     const [needsDecision, waitingFollowUp] = await Promise.all([
       listBmNeedsDecision(pool, { branchId, limit: 100 }),
-      listBmWaitingFollowUp(pool, { branchId, limit: 100 }),
+      listBmWaitingFollowUp(pool, { branchId, limit: 100, asOfDate: scheduledDate }),
     ]);
 
     const assignments = await getCollectionAssignmentsForDate(pool, collectorId, scheduledDate);
@@ -1448,10 +1449,13 @@ router.get('/collection-follow-up/waiting', requireAuth, async (req, res) => {
   try {
     const pool = req.app.locals.pool;
     const { branchScoped: isBranchScoped, bid } = scopeUser(req.currentUser);
-    const { listBmWaitingFollowUp } = await import('../lib/collectionFollowUp.js');
+    const { listBmWaitingFollowUp, repairOpenFollowUpConsistency } = await import('../lib/collectionFollowUp.js');
+    const asOfDate = String(req.query.as_of || req.query.date || '').slice(0, 10) || null;
+    await repairOpenFollowUpConsistency(pool, { asOfDate: asOfDate || undefined });
     const rows = await listBmWaitingFollowUp(pool, {
       branchId: isBranchScoped ? bid : null,
       limit: Math.min(200, Math.max(1, Number(req.query.limit) || 100)),
+      asOfDate,
     });
     return res.status(200).json({ success: true, data: rows, count: rows.length });
   } catch (err) {
@@ -2483,10 +2487,11 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
       pool.query(
         `SELECT fv.visit_id, fv.status, fv.visit_outcome, fv.scheduled_date,
                 fv.sales_invoice_id,
+                fv.dispatch_snapshot_json,
                 c.customer_id, c.customer_code, c.address,
                 c.latitude, c.longitude, c.account_manager_id,
                 t.territory_name,
-                COALESCE(ca.outstanding_balance, 0)::float AS outstanding_balance,
+                COALESCE(ca.outstanding_balance, 0)::float AS current_outstanding_balance,
                 COALESCE(NULLIF(TRIM(CONCAT_WS(' ', c.first_name, c.last_name)), ''), 'Customer') AS customer_name,
                 COALESCE(NULLIF(TRIM(CONCAT_WS(' ', am.first_name, am.last_name)), ''), am.full_name) AS account_manager_name,
                 (
@@ -2536,48 +2541,34 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
     ]);
     const unavailable = Boolean(unavailRes.rows[0]);
 
-    const publishedCustomerIds = publishedRes.rows.map((r) => Number(r.customer_id)).filter(Boolean);
-    let farFlags = new Map();
-    if (publishedCustomerIds.length) {
-      const farAny = await pool.query(
-        `SELECT far.customer_id,
-                BOOL_OR(far.activity_type = 'Promise to Pay') AS has_promise_to_pay,
-                BOOL_OR(far.activity_type = 'Follow-up') AS has_follow_up,
-                (
-                  ARRAY_AGG(far.remarks ORDER BY far.created_at DESC)
-                  FILTER (WHERE far.activity_type = 'Promise to Pay' AND NULLIF(TRIM(far.remarks), '') IS NOT NULL)
-                )[1] AS ptp_remark,
-                (
-                  ARRAY_AGG(far.remarks ORDER BY far.created_at DESC)
-                  FILTER (WHERE far.activity_type = 'Follow-up' AND NULLIF(TRIM(far.remarks), '') IS NOT NULL)
-                )[1] AS followup_remark
-         FROM field_activity_reports far
-         WHERE far.customer_id = ANY($1::int[])
-           AND far.activity_type IN ('Promise to Pay', 'Follow-up')
-           AND COALESCE(far.is_superseded, false) = false
-         GROUP BY far.customer_id`,
-        [publishedCustomerIds]
-      );
-      farFlags = new Map(
-        farAny.rows.map((row) => [Number(row.customer_id), {
-          has_promise_to_pay: Boolean(row.has_promise_to_pay),
-          has_follow_up: Boolean(row.has_follow_up),
-          ptp_remark: row.ptp_remark || null,
-          followup_remark: row.followup_remark || null,
-        }])
-      );
-    }
-
     const publishedStops = publishedRes.rows.map((row, idx) => {
-      const daysOverdue = daysOverdueFromDueDate(scheduledDate, row.due_date);
-      const flags = farFlags.get(Number(row.customer_id)) || {};
-      const visitReasons = buildVisitReasons({
-        days_overdue: daysOverdue,
-        due_date: row.due_date,
-        invoice_status: row.due_date ? 'Unpaid' : null,
-        sales_invoice_id: row.sales_invoice_id,
-        ...flags,
-      });
+      const snap = row.dispatch_snapshot_json && typeof row.dispatch_snapshot_json === 'object'
+        ? row.dispatch_snapshot_json
+        : (typeof row.dispatch_snapshot_json === 'string'
+          ? (() => { try { return JSON.parse(row.dispatch_snapshot_json); } catch { return {}; } })()
+          : {});
+      const hasSnap = snap && (
+        Array.isArray(snap.visit_reasons)
+        || snap.outstanding_balance != null
+        || snap.due_date
+      );
+      const dueDate = hasSnap && snap.due_date ? snap.due_date : row.due_date;
+      const daysOverdue = hasSnap && snap.days_overdue != null
+        ? Number(snap.days_overdue)
+        : daysOverdueFromDueDate(scheduledDate, dueDate);
+      // Pre-visit reason/balance from publish snapshot. Do not recompute live follow-up
+      // chips onto Completed Route (those are post-visit outcomes).
+      const visitReasons = hasSnap && Array.isArray(snap.visit_reasons) && snap.visit_reasons.length
+        ? snap.visit_reasons
+        : buildVisitReasons({
+          days_overdue: daysOverdue,
+          due_date: dueDate,
+          invoice_status: dueDate ? 'Unpaid' : null,
+          sales_invoice_id: row.sales_invoice_id,
+        });
+      const outstandingBalance = hasSnap && snap.outstanding_balance != null
+        ? Number(snap.outstanding_balance)
+        : Number(row.current_outstanding_balance) || 0;
       return {
         stopNumber: idx + 1,
         visitId: row.visit_id,
@@ -2587,14 +2578,16 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
         customerName: row.customer_name,
         address: row.address,
         territoryName: row.territory_name || null,
-        outstandingBalance: Number(row.outstanding_balance) || 0,
-        dueDate: row.due_date || null,
+        outstandingBalance,
+        currentOutstandingBalance: Number(row.current_outstanding_balance) || 0,
+        dueDate: dueDate || null,
         daysOverdue,
-        ptp_remark: flags.ptp_remark || null,
-        followup_remark: flags.followup_remark || null,
+        follow_up_chip: hasSnap ? (snap.follow_up_chip || null) : null,
+        follow_up_reason: hasSnap ? (snap.follow_up_reason || null) : null,
         status: row.status || 'Pending',
         visitOutcome: row.visit_outcome || null,
         visitReasons,
+        dispatchSnapshot: hasSnap ? snap : null,
         scheduledDate,
         accountManagerId: row.account_manager_id != null ? Number(row.account_manager_id) : null,
         accountManagerName: row.account_manager_name || null,

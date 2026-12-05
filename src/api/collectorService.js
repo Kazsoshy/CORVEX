@@ -289,9 +289,11 @@ export function mapSawRowToRouteStop(row, visitByCustomer = new Map()) {
   const delinquencyStatus = outstandingBalance > 0 && daysOverdue > 0
     ? 'Overdue'
     : (outstandingBalance > 0 ? 'Current' : 'Paid');
+  // Prefer published route_sequence (matches BM stop #). Do not fall back to SAW rank —
+  // that reordered Collector vs BM lists.
   const routeSequence = Number.isFinite(Number(row.route_sequence))
     ? Number(row.route_sequence)
-    : (Number.isFinite(Number(row.rank)) ? Number(row.rank) : null);
+    : (Number.isFinite(Number(row.routeIndex)) ? Number(row.routeIndex) : null);
 
   return {
     id,

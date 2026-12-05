@@ -258,6 +258,7 @@ const OPERATION_TITLES = {
   auditLog: 'Audit Log',
   customers: 'Customers',
   customerDetail: 'Customer Detail',
+  // Management label; field portals call the same records Visit Outcomes.
   fieldActivityReports: 'Field Activity Reports',
   fieldActivityReportDetail: 'Field Activity Report',
   fieldOperations: 'Field Operations',

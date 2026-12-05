@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   nextPaymentDueDate,
+  nextInstallmentDueAfterPayment,
   normalizePaymentDueDay,
   ordinalDueDayLabel,
 } from '../lib/paymentDueDay.js';
@@ -35,4 +36,13 @@ test('ordinalDueDayLabel', () => {
   assert.equal(ordinalDueDayLabel(3), '3rd');
   assert.equal(ordinalDueDayLabel(15), '15th');
   assert.equal(ordinalDueDayLabel(21), '21st');
+});
+
+test('nextInstallmentDueAfterPayment rolls to next cycle after pay date', () => {
+  // Paid Dec 5 with due day 6 → Dec 6
+  assert.equal(nextInstallmentDueAfterPayment('2026-12-05', 6), '2026-12-06');
+  // Paid on due day → next month
+  assert.equal(nextInstallmentDueAfterPayment('2026-12-06', 6), '2027-01-06');
+  // Paid Dec 5 with due day 3 → Jan 3
+  assert.equal(nextInstallmentDueAfterPayment('2026-12-05', 3), '2027-01-03');
 });

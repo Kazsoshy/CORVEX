@@ -441,7 +441,7 @@ router.get('/', async (req, res) => {
             WHERE si.customer_id = c.customer_id
               AND si.status IN ('Confirmed', 'Pending Review')
               AND si.due_date IS NOT NULL
-              AND COALESCE(ip.paid, 0) < si.total_amount
+              AND COALESCE(ip.paid, 0) < COALESCE(si.final_obligation, si.total_amount)
           ) AS "earliestDueDate",
           (${OVERDUE_CUSTOMER_SQL}) AS "hasOverdueInvoice",
           CASE
@@ -463,7 +463,7 @@ router.get('/', async (req, res) => {
                       AND si.status IN ('Confirmed', 'Pending Review')
                       AND si.due_date IS NOT NULL
                       AND si.due_date < (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date
-                      AND COALESCE(ip.paid, 0) < si.total_amount
+                      AND COALESCE(ip.paid, 0) < COALESCE(si.final_obligation, si.total_amount)
                   )
                 )
               ),
@@ -1256,12 +1256,62 @@ router.get('/:id', async (req, res) => {
                   si.invoices_date::text AS invoices_date,
                   si.due_date::text AS due_date,
                   si.pay_type,
+                  si.payment_arrangement,
+                  si.term_months,
                   si.monthly_amount,
+                  si.first_due_date::text AS first_due_date,
                   si.discount_rate,
                   si.discount_amount,
+                  si.original_total_amount,
                   si.final_obligation,
+                  si.purchase_bracket,
                   si.original_maturity_date::text AS original_maturity_date,
-                  GREATEST(0, si.total_amount - COALESCE(ip.paid, 0))::float AS balance
+                  -- Use final_obligation so early-settlement write-downs match remaining balance.
+                  GREATEST(
+                    0,
+                    COALESCE(si.final_obligation, si.total_amount) - COALESCE(ip.paid, 0)
+                  )::float AS balance,
+                  EXISTS (
+                    SELECT 1
+                    FROM sales_invoice_adjustments sia
+                    WHERE sia.invoice_id = si.sales_invoices_id
+                      AND sia.adjustment_type ILIKE 'early_settlement%'
+                  ) AS early_settled,
+                  COALESCE(
+                    (
+                      SELECT json_agg(
+                        json_build_object(
+                          'installment_number', inst.installment_number,
+                          'due_date', inst.due_date::text,
+                          'scheduled_amount', inst.scheduled_amount,
+                          'paid_amount', inst.paid_amount,
+                          'status', inst.status
+                        )
+                        ORDER BY inst.installment_number
+                      )
+                      FROM sales_invoice_installments inst
+                      WHERE inst.invoice_id = si.sales_invoices_id
+                    ),
+                    '[]'::json
+                  ) AS installment_schedule,
+                  COALESCE(
+                    (
+                      SELECT json_agg(
+                        json_build_object(
+                          'product_id', p.id,
+                          'product_name', p.name,
+                          'quantity', sii.quantity,
+                          'unit_price', sii.unit_price,
+                          'line_total', sii.line_total
+                        )
+                        ORDER BY sii.sales_invoices_items_id
+                      )
+                      FROM sales_invoice_items sii
+                      JOIN products p ON p.id = sii.product_id
+                      WHERE sii.invoices_id = si.sales_invoices_id
+                    ),
+                    '[]'::json
+                  ) AS items
            FROM sales_invoices si
            LEFT JOIN (
              SELECT sales_id, COALESCE(SUM(payment_amount), 0) AS paid
@@ -1282,7 +1332,7 @@ router.get('/:id', async (req, res) => {
            ) ip ON ip.sales_id = si.sales_invoices_id
            WHERE si.customer_id = $1
              AND si.status IN ('Pending Review', 'Confirmed')
-             AND COALESCE(ip.paid, 0) < si.total_amount`,
+             AND COALESCE(ip.paid, 0) < COALESCE(si.final_obligation, si.total_amount)`,
           [req.params.id]
         ),
         pool.query(
@@ -1299,7 +1349,7 @@ router.get('/:id', async (req, res) => {
                AND si.status IN ('Confirmed', 'Pending Review')
                AND si.due_date IS NOT NULL
                AND si.due_date < (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date
-               AND COALESCE(paid.paid, 0) < si.total_amount
+               AND COALESCE(paid.paid, 0) < COALESCE(si.final_obligation, si.total_amount)
            ) AS has_overdue`,
           [req.params.id]
         ),
@@ -1313,7 +1363,7 @@ router.get('/:id', async (req, res) => {
            WHERE si.customer_id = $1
              AND si.status IN ('Pending Review', 'Confirmed')
              AND si.due_date IS NOT NULL
-             AND COALESCE(ip.paid, 0) < si.total_amount`,
+             AND COALESCE(ip.paid, 0) < COALESCE(si.final_obligation, si.total_amount)`,
           [req.params.id]
         ),
         pool.query(

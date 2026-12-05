@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   fetchFieldActivityReports,
   submitFieldActivityReport,
@@ -8,8 +8,6 @@ import { formatCurrency } from '../../utils/formatters.js';
 
 /** Temporary until branch setting ptp_max_days_ahead (Step 3). */
 const PTP_MAX_DAYS_AHEAD = 7;
-/** Display-only warn. Does not block submit. */
-const GPS_WARN_METERS = 500;
 
 const INSTALLMENT_CARDS = [
   { id: 'promise_to_pay', label: 'Promise to Pay' },
@@ -44,26 +42,6 @@ function money(value) {
   return Math.round(Number(value || 0) * 100) / 100;
 }
 
-function distanceMeters(aLat, aLng, bLat, bLng) {
-  const R = 6371000;
-  const toRad = (deg) => (deg * Math.PI) / 180;
-  const dLat = toRad(bLat - aLat);
-  const dLng = toRad(bLng - aLng);
-  const s = Math.sin(dLat / 2) ** 2
-    + Math.cos(toRad(aLat)) * Math.cos(toRad(bLat)) * Math.sin(dLng / 2) ** 2;
-  return 2 * R * Math.asin(Math.min(1, Math.sqrt(s)));
-}
-
-function suggestedNextAttempt() {
-  const hour = Number(new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Manila',
-    hour: '2-digit',
-    hourCycle: 'h23',
-  }).format(new Date()));
-  const when = hour < 12 ? 'afternoon' : 'morning';
-  return `Next day, ${when}`;
-}
-
 function readPhotoFile(file) {
   return new Promise((resolve, reject) => {
     if (!file) {
@@ -96,6 +74,8 @@ function isSpotCashStop(stop) {
 export function VisitOutcomeDrawer({ stop, onClose, onSaved, showToast }) {
   const spotCash = isSpotCashStop(stop);
   const isInstallmentPay = ['installment', 'monthly'].includes(String(stop?.payType || '').toLowerCase());
+  const stopAlreadyClosed = String(stop?.status || stop?.visitStatus || '') === 'Completed';
+  const closedOutcome = String(stop?.visitOutcome || stop?.visit_outcome || '').trim() || 'Completed';
   const cards = spotCash
     ? SPOT_CASH_CARDS
     : (isInstallmentPay
@@ -107,8 +87,6 @@ export function VisitOutcomeDrawer({ stop, onClose, onSaved, showToast }) {
   const [remarks, setRemarks] = useState('');
   const [photo, setPhoto] = useState('');
   const [photoName, setPhotoName] = useState('');
-  const [gps, setGps] = useState(null);
-  const [gpsNote, setGpsNote] = useState('');
   const [counts, setCounts] = useState({ notAvailable: 0, promises: 0 });
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -122,7 +100,6 @@ export function VisitOutcomeDrawer({ stop, onClose, onSaved, showToast }) {
   /** PTP amount = monthly installment only (never treat overdue full-balance as “monthly”). */
   const promisedAmount = monthlyAmount > 0 ? monthlyAmount : 0;
   const daysOverdue = Number(stop?.daysOverdue) || 0;
-  const nextAttempt = useMemo(() => suggestedNextAttempt(), []);
 
   useEffect(() => {
     let cancelled = false;
@@ -143,38 +120,6 @@ export function VisitOutcomeDrawer({ stop, onClose, onSaved, showToast }) {
     loadCounts();
     return () => { cancelled = true; };
   }, [stop?.id]);
-
-  useEffect(() => {
-    if (!navigator.geolocation) {
-      setGpsNote('Location is unavailable on this device.');
-      return undefined;
-    }
-    const watch = navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setGps({
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          at: new Date().toISOString(),
-        });
-        setGpsNote('');
-      },
-      () => setGpsNote('Location permission was denied. You can still submit.'),
-      { enableHighAccuracy: true, timeout: 8000, maximumAge: 15000 },
-    );
-    return () => {
-      if (typeof watch === 'number' && navigator.geolocation.clearWatch) {
-        navigator.geolocation.clearWatch(watch);
-      }
-    };
-  }, []);
-
-  const farFromCustomer = useMemo(() => {
-    if (!gps) return false;
-    const lat = Number(stop?.latitude);
-    const lng = Number(stop?.longitude);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) return false;
-    return distanceMeters(gps.lat, gps.lng, lat, lng) > GPS_WARN_METERS;
-  }, [gps, stop?.latitude, stop?.longitude]);
 
   async function onPhoto(file) {
     setError('');
@@ -209,6 +154,10 @@ export function VisitOutcomeDrawer({ stop, onClose, onSaved, showToast }) {
 
   async function submit() {
     if (saving) return;
+    if (stopAlreadyClosed) {
+      setError(`Stop closed · ${closedOutcome}. No Payment is not available.`);
+      return;
+    }
     const problem = validate();
     if (problem) {
       setError(problem);
@@ -229,17 +178,11 @@ export function VisitOutcomeDrawer({ stop, onClose, onSaved, showToast }) {
       : card === 'not_available'
         ? 'Customer Unavailable'
         : 'No Payment';
-    const capturedAt = gps?.at || new Date().toISOString();
     const reasonLabel = REFUSAL_REASONS.find((row) => row.id === refusalReason)?.label || refusalReason;
     const remarksText = [
       spotCash ? 'Spot Cash pickup — unpaid close cancels the sale.' : null,
       card === 'promise_to_pay' ? `Promised pay date: ${promiseDate}` : null,
       card === 'promise_to_pay' ? `Promised amount (monthly): ${promisedAmount.toFixed(2)}` : null,
-      card === 'not_available' && gps
-        ? `GPS: ${gps.lat.toFixed(6)}, ${gps.lng.toFixed(6)}`
-        : null,
-      card === 'not_available' ? `Captured at: ${capturedAt}` : null,
-      card === 'not_available' ? `Suggested next attempt: ${nextAttempt}` : null,
       card === 'refused' ? `Refusal reason: ${reasonLabel}` : null,
       String(remarks).trim(),
     ].filter(Boolean).join('\n');
@@ -251,6 +194,9 @@ export function VisitOutcomeDrawer({ stop, onClose, onSaved, showToast }) {
       activity_type: activity,
       severity: card === 'refused' ? 'Medium' : undefined,
       remarks: remarksText,
+      promise_date: card === 'promise_to_pay' ? promiseDate : undefined,
+      promised_amount: card === 'promise_to_pay' ? promisedAmount : undefined,
+      refusal_reason_id: card === 'refused' ? refusalReason : undefined,
     };
     // Promise to Pay: photo is optional — omit empty string so API does not reject it.
     if (photo) reportPayload.photo = photo;
@@ -277,10 +223,15 @@ export function VisitOutcomeDrawer({ stop, onClose, onSaved, showToast }) {
     }
 
     const cancelledNo = outcomeRes.data?.cancelled_sale?.invoice_number;
+    const followToast = reportRes.data?.follow_up_toast
+      || (String(reportRes.message || '').includes('Next visit:')
+        || String(reportRes.message || '').includes('Sent to Branch Manager')
+        ? reportRes.message
+        : null);
     showToast?.(
       cancelledNo
         ? `Spot Cash sale ${cancelledNo} cancelled — not collected in full today.`
-        : (outcomeRes.message || 'Visit outcome recorded. Stop closed.'),
+        : (followToast || outcomeRes.message || 'Visit outcome recorded. Stop closed.'),
       'success'
     );
     onSaved?.({
@@ -315,166 +266,176 @@ export function VisitOutcomeDrawer({ stop, onClose, onSaved, showToast }) {
           </button>
         </div>
 
-        <dl className="customer-detail-profile-grid" style={{ marginBottom: 12 }}>
-          <div className="customer-detail-profile-grid__item">
-            <dt>Customer</dt>
-            <dd>{stop?.customerName || 'Customer'}</dd>
-          </div>
-          <div className="customer-detail-profile-grid__item">
-            <dt>Balance</dt>
-            <dd>{formatCurrency(outstanding)}</dd>
-          </div>
-          {!spotCash && isInstallmentPay && promisedAmount > 0 ? (
-            <div className="customer-detail-profile-grid__item">
-              <dt>Monthly due</dt>
-              <dd>{formatCurrency(promisedAmount)}</dd>
-            </div>
-          ) : null}
-          <div className="customer-detail-profile-grid__item">
-            <dt>Days overdue</dt>
-            <dd>{daysOverdue > 0 ? `${daysOverdue}` : 'On time'}</dd>
-          </div>
-          {!spotCash ? (
-            <>
-              <div className="customer-detail-profile-grid__item">
-                <dt>Not available</dt>
-                <dd>{counts.notAvailable} recorded</dd>
-              </div>
-              <div className="customer-detail-profile-grid__item">
-                <dt>Promises</dt>
-                <dd>{counts.promises} recorded</dd>
-              </div>
-            </>
-          ) : null}
-        </dl>
-
-        <div className="visit-outcome-cards" role="group" aria-label="Visit outcome">
-          {cards.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={card === item.id ? 'visit-outcome-card active' : 'visit-outcome-card'}
-              aria-pressed={card === item.id}
-              onClick={() => {
-                setCard(item.id);
-                setError('');
-              }}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-
-        {card === 'promise_to_pay' ? (
-          <div className="visit-outcome-fields">
-            <label className="form-group">
-              <span>Promise date</span>
-              <input
-                type="date"
-                className="filter-input"
-                value={promiseDate}
-                min={today}
-                max={maxPromise}
-                onChange={(e) => setPromiseDate(e.target.value)}
-              />
-            </label>
-            <p className="muted" style={{ margin: '0 0 8px' }}>
-              Promised amount uses this month&apos;s installment:{' '}
-              <strong>{formatCurrency(promisedAmount)}</strong>
+        {stopAlreadyClosed ? (
+          <div role="status" style={{ padding: '12px 14px', borderRadius: 8, border: '1px solid #86efac', background: '#f0fdf4' }}>
+            <strong>Stop closed · {closedOutcome}</strong>
+            <p className="muted" style={{ margin: '6px 0 0' }}>
+              No Payment is not available for a completed stop.
             </p>
+            <button className="button" type="button" style={{ marginTop: 12, minHeight: 44 }} onClick={onClose}>
+              Back
+            </button>
           </div>
         ) : null}
 
-        {card === 'not_available' ? (
-          <p className="muted">
-            {spotCash
-              ? 'Sale will be cancelled if you submit. Suggested next attempt does not keep Spot Cash open.'
-              : `Suggested next attempt: ${nextAttempt}. Time and GPS are captured when the device allows it.`}
-          </p>
-        ) : null}
+        {!stopAlreadyClosed ? (
+          <>
+            <dl className="customer-detail-profile-grid" style={{ marginBottom: 12 }}>
+              <div className="customer-detail-profile-grid__item">
+                <dt>Customer</dt>
+                <dd>{stop?.customerName || 'Customer'}</dd>
+              </div>
+              <div className="customer-detail-profile-grid__item">
+                <dt>Balance</dt>
+                <dd>{formatCurrency(outstanding)}</dd>
+              </div>
+              {!spotCash && isInstallmentPay && promisedAmount > 0 ? (
+                <div className="customer-detail-profile-grid__item">
+                  <dt>Monthly due</dt>
+                  <dd>{formatCurrency(promisedAmount)}</dd>
+                </div>
+              ) : null}
+              <div className="customer-detail-profile-grid__item">
+                <dt>Days overdue</dt>
+                <dd>{daysOverdue > 0 ? `${daysOverdue}` : 'On time'}</dd>
+              </div>
+              {!spotCash ? (
+                <>
+                  <div className="customer-detail-profile-grid__item">
+                    <dt>Not available</dt>
+                    <dd>{counts.notAvailable} recorded</dd>
+                  </div>
+                  <div className="customer-detail-profile-grid__item">
+                    <dt>Promises</dt>
+                    <dd>{counts.promises} recorded</dd>
+                  </div>
+                </>
+              ) : null}
+            </dl>
 
-        {card === 'refused' ? (
-          <label className="form-group">
-            <span>Reason</span>
-            <select
-              className="filter-select"
-              value={refusalReason}
-              onChange={(e) => setRefusalReason(e.target.value)}
-            >
-              <option value="">Select reason</option>
-              {REFUSAL_REASONS.map((reason) => (
-                <option key={reason.id} value={reason.id}>{reason.label}</option>
+            <div className="visit-outcome-cards" role="group" aria-label="Visit outcome">
+              {cards.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={card === item.id ? 'visit-outcome-card active' : 'visit-outcome-card'}
+                  aria-pressed={card === item.id}
+                  onClick={() => {
+                    setCard(item.id);
+                    setError('');
+                  }}
+                >
+                  {item.label}
+                </button>
               ))}
-            </select>
-          </label>
-        ) : null}
-
-        {card ? (
-          <label className="form-group">
-            <span>Remarks</span>
-            <textarea
-              className="filter-input"
-              rows={3}
-              value={remarks}
-              onChange={(e) => setRemarks(e.target.value)}
-              placeholder="What happened at the stop"
-            />
-          </label>
-        ) : null}
-
-        {card ? (
-          <div className="form-group">
-            <span>
-              Photo
-              {card === 'promise_to_pay' ? ' (optional)' : ' *'}
-            </span>
-            <div className="flex flex-wrap gap-2" style={{ marginTop: 6 }}>
-              <label className="button secondary" style={{ minHeight: 44 }}>
-                Take photo
-                <input
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  hidden
-                  onChange={(e) => onPhoto(e.target.files?.[0])}
-                />
-              </label>
-              <label className="button ghost" style={{ minHeight: 44 }}>
-                Upload photo
-                <input
-                  type="file"
-                  accept="image/*"
-                  hidden
-                  onChange={(e) => onPhoto(e.target.files?.[0])}
-                />
-              </label>
             </div>
-            {photoName ? <p className="muted" style={{ marginBottom: 0 }}>Selected: {photoName}</p> : null}
-            {photo ? (
-              <img src={photo} alt="Visit evidence" style={{ marginTop: 8, maxWidth: '100%', maxHeight: 160, borderRadius: 8 }} />
+
+            {card === 'promise_to_pay' ? (
+              <div className="visit-outcome-fields">
+                <label className="form-group">
+                  <span>Promise date</span>
+                  <input
+                    type="date"
+                    className="filter-input"
+                    value={promiseDate}
+                    min={today}
+                    max={maxPromise}
+                    onChange={(e) => setPromiseDate(e.target.value)}
+                  />
+                </label>
+                <p className="muted" style={{ margin: '0 0 8px' }}>
+                  Promised amount uses this month&apos;s installment:{' '}
+                  <strong>{formatCurrency(promisedAmount)}</strong>
+                </p>
+              </div>
             ) : null}
-          </div>
-        ) : null}
 
-        {gpsNote ? <p className="muted">{gpsNote}</p> : null}
-        {farFromCustomer ? (
-          <p className="form-error" role="status">
-            You appear far from this customer&apos;s address. You can still submit.
-          </p>
-        ) : null}
-        {error ? <p className="form-error" role="alert">{error}</p> : null}
+            {card === 'not_available' ? (
+              <p className="muted">
+                {spotCash
+                  ? 'Sale will be cancelled if you submit. Spot Cash does not stay open for a retry.'
+                  : 'A storefront photo is required. The next visit date is set automatically for retry.'}
+              </p>
+            ) : null}
 
-        <button
-          className="button"
-          type="button"
-          style={{ minHeight: 44, width: '100%', marginTop: 8 }}
-          disabled={saving || !card}
-          onClick={submit}
-        >
-          {saving
-            ? 'Saving…'
-            : (spotCash ? 'Submit and cancel Spot Cash sale' : 'Submit and close stop')}
-        </button>
+            {card === 'refused' ? (
+              <label className="form-group">
+                <span>Reason</span>
+                <select
+                  className="filter-select"
+                  value={refusalReason}
+                  onChange={(e) => setRefusalReason(e.target.value)}
+                >
+                  <option value="">Select reason</option>
+                  {REFUSAL_REASONS.map((reason) => (
+                    <option key={reason.id} value={reason.id}>{reason.label}</option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+
+            {card ? (
+              <label className="form-group">
+                <span>Remarks</span>
+                <textarea
+                  className="filter-input"
+                  rows={3}
+                  value={remarks}
+                  onChange={(e) => setRemarks(e.target.value)}
+                  placeholder="What happened at the stop"
+                />
+              </label>
+            ) : null}
+
+            {card ? (
+              <div className="form-group">
+                <span>
+                  Photo
+                  {card === 'promise_to_pay' ? ' (optional)' : ' *'}
+                </span>
+                <div className="flex flex-wrap gap-2" style={{ marginTop: 6 }}>
+                  <label className="button secondary" style={{ minHeight: 44 }}>
+                    Take photo
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      hidden
+                      onChange={(e) => onPhoto(e.target.files?.[0])}
+                    />
+                  </label>
+                  <label className="button ghost" style={{ minHeight: 44 }}>
+                    Upload photo
+                    <input
+                      type="file"
+                      accept="image/*"
+                      hidden
+                      onChange={(e) => onPhoto(e.target.files?.[0])}
+                    />
+                  </label>
+                </div>
+                {photoName ? <p className="muted" style={{ marginBottom: 0 }}>Selected: {photoName}</p> : null}
+                {photo ? (
+                  <img src={photo} alt="Visit evidence" style={{ marginTop: 8, maxWidth: '100%', maxHeight: 160, borderRadius: 8 }} />
+                ) : null}
+              </div>
+            ) : null}
+
+            {error ? <p className="form-error" role="alert">{error}</p> : null}
+
+            <button
+              className="button"
+              type="button"
+              style={{ minHeight: 44, width: '100%', marginTop: 8 }}
+              disabled={saving || !card}
+              onClick={submit}
+            >
+              {saving
+                ? 'Saving…'
+                : (spotCash ? 'Submit and cancel Spot Cash sale' : 'Submit and close stop')}
+            </button>
+          </>
+        ) : null}
       </div>
     </div>
   );

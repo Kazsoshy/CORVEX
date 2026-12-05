@@ -1,5 +1,12 @@
 import { applyCollectionPayment } from './collectionPayment.js';
-import { clearOverdueDedup, notifyInvoicePendingReview, notifyOverdueAccounts, publishStockAlerts } from './operationalNotifications.js';
+import {
+  clearOverdueDedup,
+  notifyInvoicePendingReview,
+  notifyOverdueAccounts,
+  notifyRouteCompletedIfDone,
+  publishStockAlerts,
+} from './operationalNotifications.js';
+import { manilaDateString } from './sawCollection.js';
 import { applySalesInvoice } from './salesInvoiceWrite.js';
 import { createCreditReview } from './creditReview.js';
 import { SyncConflict } from './syncErrors.js';
@@ -468,11 +475,19 @@ async function applyRecord(client, user, tableName, payload) {
   throw new Error('This record type is not accepted by the sync queue.');
 }
 
-async function afterCommit(pool, applied) {
+async function afterCommit(pool, applied, user = null) {
   if (!applied) return;
   if (applied.kind === 'payment') {
     if (applied.remainingBalance === 0) await clearOverdueDedup(pool, applied.customerId);
     await notifyOverdueAccounts(pool);
+    if (user?.id) {
+      await notifyRouteCompletedIfDone(pool, {
+        collectorId: user.id,
+        branchId: user.branchId,
+        scheduledDate: manilaDateString(),
+        collectorName: user.fullName || user.name || null,
+      });
+    }
   }
   if (applied.kind === 'invoice') {
     await publishStockAlerts(pool, applied.stockAlerts);
@@ -516,7 +531,7 @@ async function acceptOne(pool, user, deviceId, record) {
     await finishSynced(client, claim.queueId, deviceId, applied.summary);
     await client.query('COMMIT');
     try {
-      await afterCommit(pool, applied);
+      await afterCommit(pool, applied, user);
     } catch (notifyError) {
       console.error('[Sync] post-commit notice failed:', notifyError.message);
     }

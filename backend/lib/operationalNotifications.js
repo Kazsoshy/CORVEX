@@ -534,6 +534,221 @@ export const notifyOmBranchUserChange = guard('bm user change', async (pool, {
   })));
 });
 
+/**
+ * Day summary for a collector's published Collection route on one Manila date.
+ * Used by dashboard + route-complete notifications (FR-16 / FR-39).
+ */
+export async function loadCollectorRouteDaySummary(pool, { collectorId, scheduledDate }) {
+  const date = scheduledDate || manilaDateString();
+  const id = Number(collectorId);
+  if (!Number.isFinite(id) || id <= 0) {
+    return {
+      scheduledDate: date,
+      routePublished: false,
+      routeComplete: false,
+      stopsTotal: 0,
+      stopsCompleted: 0,
+      stopsRemaining: 0,
+      collectionsCount: 0,
+      amountCollected: 0,
+      paidCollected: 0,
+      earlySettled: 0,
+      partial: 0,
+      promiseToPay: 0,
+      noCash: 0,
+    };
+  }
+
+  const [visits, payments] = await Promise.all([
+    pool.query(
+      `SELECT
+         COUNT(*)::int AS total,
+         COUNT(*) FILTER (WHERE status = 'Completed')::int AS completed,
+         COUNT(*) FILTER (WHERE status IS DISTINCT FROM 'Completed')::int AS remaining,
+         COUNT(*) FILTER (
+           WHERE status = 'Completed'
+             AND LOWER(COALESCE(visit_outcome, '')) IN ('collected', 'paid')
+         )::int AS paid_collected,
+         COUNT(*) FILTER (
+           WHERE status = 'Completed'
+             AND (
+               LOWER(COALESCE(visit_outcome, '')) = 'early settlement'
+               OR LOWER(COALESCE(visit_outcome, '')) = 'settled in full'
+             )
+         )::int AS early_settled,
+         COUNT(*) FILTER (
+           WHERE status = 'Completed'
+             AND LOWER(COALESCE(visit_outcome, '')) LIKE '%partial%'
+         )::int AS partial,
+         COUNT(*) FILTER (
+           WHERE status = 'Completed'
+             AND (
+               LOWER(COALESCE(visit_outcome, '')) LIKE '%promise%'
+             )
+         )::int AS promise_to_pay,
+         COUNT(*) FILTER (
+           WHERE status = 'Completed'
+             AND (
+               LOWER(COALESCE(visit_outcome, '')) IN (
+                 'no payment', 'customer unavailable', 'customer not available',
+                 'rescheduled', 'other'
+               )
+               OR LOWER(COALESCE(visit_outcome, '')) LIKE '%refus%'
+             )
+         )::int AS no_cash
+       FROM field_visits
+       WHERE user_id = $1
+         AND visit_type = 'Collection'
+         AND scheduled_date = $2::date`,
+      [id, date]
+    ),
+    pool.query(
+      `SELECT COUNT(*)::int AS count, COALESCE(SUM(amount), 0)::float AS total
+       FROM collection_payment
+       WHERE collector_id = $1
+         AND payment_date = $2::date
+         AND status = 'Completed'`,
+      [id, date]
+    ),
+  ]);
+
+  const v = visits.rows[0] || {};
+  const p = payments.rows[0] || {};
+  const stopsTotal = Number(v.total) || 0;
+  const stopsCompleted = Number(v.completed) || 0;
+  const stopsRemaining = Number(v.remaining) || Math.max(0, stopsTotal - stopsCompleted);
+  const routePublished = stopsTotal > 0;
+  const routeComplete = routePublished && stopsRemaining === 0;
+
+  return {
+    scheduledDate: date,
+    routePublished,
+    routeComplete,
+    stopsTotal,
+    stopsCompleted,
+    stopsRemaining,
+    collectionsCount: Number(p.count) || 0,
+    amountCollected: Number(p.total) || 0,
+    paidCollected: Number(v.paid_collected) || 0,
+    earlySettled: Number(v.early_settled) || 0,
+    partial: Number(v.partial) || 0,
+    promiseToPay: Number(v.promise_to_pay) || 0,
+    noCash: Number(v.no_cash) || 0,
+  };
+}
+
+export function buildRouteCompleteNotificationCopy({
+  scheduledDate,
+  stopsTotal,
+  amountCollected,
+  collectionsCount,
+  collectorName = null,
+}) {
+  const dateLabel = scheduledDate || manilaDateString();
+  const pesos = Number(amountCollected) || 0;
+  const money = `₱${pesos.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const stops = Number(stopsTotal) || 0;
+  const payments = Number(collectionsCount) || 0;
+  const who = String(collectorName || '').trim() || 'Collector';
+
+  return {
+    collectorTitle: "Today's route complete",
+    collectorMessage:
+      `You finished all ${stops} assigned stop${stops === 1 ? '' : 's'} for ${dateLabel}. `
+      + `${payments} collection${payments === 1 ? '' : 's'} recorded · ${money} collected. `
+      + 'Review Collection History and Visit Outcomes, then you are done for today.',
+    bmTitle: 'Collector route complete',
+    bmMessage:
+      `${who} finished today's collection route (${dateLabel}): `
+      + `${stops} stop${stops === 1 ? '' : 's'} · ${payments} payment${payments === 1 ? '' : 's'} · ${money} collected.`,
+  };
+}
+
+/**
+ * When a collector's last Collection stop for the day closes, notify the collector
+ * and branch managers once (FR-39 operational update). Safe to call after every stop.
+ */
+export const notifyRouteCompletedIfDone = guard('route complete', async (pool, {
+  collectorId,
+  branchId,
+  scheduledDate,
+  collectorName = null,
+} = {}) => {
+  const id = Number(collectorId);
+  const date = scheduledDate || manilaDateString();
+  if (!Number.isFinite(id) || id <= 0 || !date) return;
+
+  const summary = await loadCollectorRouteDaySummary(pool, {
+    collectorId: id,
+    scheduledDate: date,
+  });
+  if (!summary.routeComplete) return;
+
+  const dedupKey = `route-complete:${id}:${date}`;
+  const fresh = await claimDedup(pool, dedupKey);
+  if (!fresh) return;
+
+  let displayName = collectorName;
+  if (!displayName) {
+    const nameRes = await pool.query(
+      `SELECT COALESCE(
+         NULLIF(TRIM(full_name), ''),
+         NULLIF(TRIM(CONCAT_WS(' ', first_name, last_name)), ''),
+         'Collector'
+       ) AS display_name,
+       branch_id
+       FROM users WHERE id = $1`,
+      [id]
+    );
+    displayName = nameRes.rows[0]?.display_name || 'Collector';
+    if (branchId == null && nameRes.rows[0]?.branch_id != null) {
+      branchId = nameRes.rows[0].branch_id;
+    }
+  }
+
+  const copy = buildRouteCompleteNotificationCopy({
+    scheduledDate: date,
+    stopsTotal: summary.stopsTotal,
+    amountCollected: summary.amountCollected,
+    collectionsCount: summary.collectionsCount,
+    collectorName: displayName,
+  });
+
+  await insertUserNotification(pool, {
+    userId: id,
+    title: copy.collectorTitle,
+    message: copy.collectorMessage,
+    category: 'Schedule',
+    relatedEntity: 'field_visit',
+    relatedId: `${id}:${date}`,
+  });
+
+  const bid = Number(branchId);
+  if (!Number.isFinite(bid) || bid <= 0) return;
+
+  const managers = await pool.query(
+    `SELECT u.id
+     FROM users u
+     JOIN roles r ON r.role_id = u.role_id
+     WHERE u.status = 'Active'
+       AND r.slug = 'branch_manager'
+       AND u.branch_id = $1`,
+    [bid]
+  );
+  await Promise.all(
+    managers.rows.map((row) =>
+      insertUserNotification(pool, {
+        userId: row.id,
+        title: copy.bmTitle,
+        message: copy.bmMessage,
+        category: 'Schedule',
+        relatedEntity: 'field_visit',
+        relatedId: `${id}:${date}`,
+      })
+    )
+  );
+});
+
 export function startOperationalNotificationSweep(pool) {
   let running = false;
   const run = async () => {

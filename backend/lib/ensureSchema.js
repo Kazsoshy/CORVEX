@@ -773,6 +773,7 @@ export async function ensureSchema(client) {
     ALTER TABLE field_visits ADD COLUMN IF NOT EXISTS visit_outcome VARCHAR(40);
     ALTER TABLE field_visits ADD COLUMN IF NOT EXISTS visit_remarks TEXT;
     ALTER TABLE field_visits ADD COLUMN IF NOT EXISTS visited_at TIMESTAMP;
+    ALTER TABLE field_visits ADD COLUMN IF NOT EXISTS dispatch_snapshot_json JSONB NOT NULL DEFAULT '{}'::jsonb;
 
     ALTER TABLE collection_payment ADD COLUMN IF NOT EXISTS reference_number VARCHAR(100);
     ALTER TABLE collection_payment ADD COLUMN IF NOT EXISTS payment_proof_image TEXT;

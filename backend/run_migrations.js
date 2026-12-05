@@ -116,6 +116,7 @@ const MIGRATIONS = [
   { file: '102_collection_follow_up.sql', label: '102_collection_follow_up.sql' },
   { file: '103_unavailability_evidence.sql', label: '103_unavailability_evidence.sql' },
   { file: '104_field_outcome_bm_review.sql', label: '104_field_outcome_bm_review.sql' },
+  { file: '105_field_visit_dispatch_snapshot.sql', label: '105_field_visit_dispatch_snapshot.sql' },
 ];
 
 async function ensureMigrationsTable() {

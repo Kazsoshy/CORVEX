@@ -1,5 +1,4 @@
 import { Pagination } from '../shared/Pagination';
-import { StatsGrid, Stats } from '../shared/StatsGrid';
 import { usePagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePagination';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -27,7 +26,7 @@ import {
   DigitalReceiptPage,
   ReceiptsRedirectPage,
 } from './CollectorHistory';
-import { fetchNotifications, resolveNotificationTargetForRole } from '../../api/notificationService.js';
+import { resolveNotificationTargetForRole } from '../../api/notificationService.js';
 import { getCurrentUser } from '../../api/authService.js';
 import { isBrowserOnline } from '../../offline/connection.js';
 import { saveOfflineRecord } from '../../offline/db.js';
@@ -48,13 +47,16 @@ import { LoadingState } from '../shared/LoadingState';
 import { ConfirmModal } from '../shared/ConfirmModal';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
 import { AccountProfilePanel } from '../shared/AccountProfilePanel';
+import { RowActionMenu } from '../shared/RowActionMenu';
 import { NavIcon } from '../../navIcons';
 import LeafletMap from '../common/LeafletMap';
 import CollectionRouteMap from './CollectionRouteMap';
+import CollectorDayCompletePanel from './CollectorDayCompletePanel';
 import { FieldActivityReportsPage, FieldActivityReportDetailPage } from './CollectorFieldReports';
 import { fetchDrivingRoute, fetchRouteDepot } from '../../api/routingService';
 import { routeMapCompletionSummary } from '../../utils/routeMapPins.js';
 import { StatusBadge } from '../StatusBadge';
+import { visitOutcomeChip } from '../../utils/fieldActivityReports.js';
 
 /** Compact ⋮ menu for Today's Route row actions (portal so it escapes table overflow). */
 function RouteRowActionsMenu({ label = 'Available actions', items = [] }) {
@@ -218,7 +220,6 @@ function DashboardPage({
   const todayIso = manilaDateInputValue();
   const todayLabel = formatDisplayDate(todayIso);
   const [dashboard, setDashboard] = useState(null);
-  const [unreadCount, setUnreadCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [offlinePending, setOfflinePending] = useState(0);
@@ -229,9 +230,8 @@ function DashboardPage({
     async function load() {
       setLoading(true);
       setLoadError('');
-      const [dashRes, notifRes, pendingPayments, pendingReports] = await Promise.all([
+      const [dashRes, pendingPayments, pendingReports] = await Promise.all([
         fetchCollectorDashboard(),
-        fetchNotifications(),
         loadWaiting('collection_payment').catch(() => []),
         loadWaiting('field_activity_reports').catch(() => []),
       ]);
@@ -241,10 +241,6 @@ function DashboardPage({
         setDashboard(null);
         setLoadError(dashRes.message || 'Failed to load dashboard.');
         if (showToast) showToast(dashRes.message || 'Failed to load dashboard.', 'error');
-      }
-      if (notifRes.success) {
-        const rows = notifRes.data || [];
-        setUnreadCount(rows.filter((n) => n.status !== 'Read' && !n.read).length);
       }
       setOfflinePending((pendingPayments?.length || 0) + (pendingReports?.length || 0));
       setLoading(false);
@@ -267,7 +263,13 @@ function DashboardPage({
       : Math.max(0, routeTotal - routeCompleted)
   );
   const routeProgress = routePublished ? Number(summary.routeProgressPercent || 0) : 0;
+  const routeFullyComplete = Boolean(
+    summary.routeComplete
+    || dashboard?.daySummary?.routeComplete
+    || (routePublished && routeRemaining === 0 && routeTotal > 0)
+  );
   const collectionsToday = Number(summary.collectionsToday || 0);
+  const amountCollectedToday = Number(summary.amountCollectedToday || 0);
   const unsuccessfulToday = Number(summary.unsuccessfulVisitsToday || 0);
   const isUnavailableToday = Boolean(summary.unavailable);
   const coveringName = summary.coveringCollectorName || null;
@@ -277,22 +279,45 @@ function DashboardPage({
   const coveringLabel = coveringPrimaryNames.length ? coveringPrimaryNames.join(', ') : null;
   const needsCoverRoute = Boolean(summary.needsCoverRoute);
 
-  let greetingSub = 'Check your notifications and collection history while you wait for a published route.';
+  let greetingSub = 'Waiting for today\'s route.';
   if (isUnavailableToday && coveringName) {
-    greetingSub = `You are confirmed unavailable today. ${coveringName} is your temporary cover and handles today's collection work.`;
+    greetingSub = `Unavailable today · covered by ${coveringName}.`;
   } else if (isUnavailableToday) {
-    greetingSub = 'You are confirmed unavailable today. Temporary cover has not been assigned yet — do not work a collection route.';
+    greetingSub = 'Unavailable today · temporary cover not assigned yet.';
   } else if (needsCoverRoute && coveringLabel) {
-    greetingSub = `You are covering ${coveringLabel}. Wait for BM to Confirm & Publish — you only work published stops; ownership stays with the Primary.`;
+    greetingSub = `Covering ${coveringLabel} · waiting for Confirm & Publish.`;
+  } else if (routeFullyComplete) {
+    greetingSub = 'Today\'s Route is finished.';
   } else if (routePublished && routeRemaining > 0) {
-    greetingSub = `You have ${routeRemaining} assigned stop${routeRemaining === 1 ? '' : 's'} remaining today. Let's get started.`;
-  } else if (routePublished && routeRemaining === 0) {
-    greetingSub = 'All assigned visits completed. Review collections or file any remaining field reports.';
+    greetingSub = `${routeRemaining} stop${routeRemaining === 1 ? '' : 's'} left on Today’s Route.`;
   } else if (!routePublished) {
-    greetingSub = 'No collection route has been published for today yet.';
+    greetingSub = 'No route published for today yet.';
   }
 
-  if (loading) return <LoadingState message="Loading dashboard..." />;
+  const heroState = isUnavailableToday
+    ? 'unavailable'
+    : needsCoverRoute
+      ? 'cover_wait'
+      : routeFullyComplete
+        ? 'finished'
+        : routePublished
+          ? 'in_progress'
+          : 'no_route';
+
+  if (loading) {
+    return (
+      <div className="page collector-dashboard">
+        <section className="panel dashboard-greeting" aria-busy="true">
+          <div className="dashboard-greeting-main">
+            <p className="dashboard-eyebrow">{greetingForNow()}</p>
+            <h2>{agentName}</h2>
+            <p className="muted">{todayLabel}</p>
+          </div>
+        </section>
+        <LoadingState message="Loading dashboard..." />
+      </div>
+    );
+  }
 
   return (
     <div className="page collector-dashboard">
@@ -310,9 +335,9 @@ function DashboardPage({
       <section className="panel dashboard-greeting">
         <div className="dashboard-greeting-main">
           <p className="dashboard-eyebrow">{greetingForNow()}</p>
-          <h2>{agentName}!</h2>
-          <p className="muted">{todayLabel}</p>
-          <p className="muted" style={{ marginTop: 4 }}>{greetingSub}</p>
+          <h2>{agentName}</h2>
+          <p className="muted" style={{ margin: '4px 0 0' }}>{todayLabel}</p>
+          <p style={{ margin: '8px 0 0', fontSize: '1rem', color: 'var(--text)' }}>{greetingSub}</p>
         </div>
       </section>
 
@@ -325,160 +350,279 @@ function DashboardPage({
         />
       ) : (
         <>
-          <StatsGrid
-            stats={[
-              {
-                label: `${collectionsToday} collection${collectionsToday === 1 ? '' : 's'} today`,
-                value: formatCurrency(summary.amountCollectedToday ?? 0),
-                title: 'Collected Today',
-                icon: 'philippine-peso',
-                onClick: () => navigate('/collector/history'),
-              },
-              {
-                label: routePublished ? `${routeProgress}% completed` : 'No route assigned',
-                value: routePublished ? `${routeCompleted} / ${routeTotal}` : '—',
-                title: 'Route Completion',
-                icon: 'route',
-                onClick: () => navigate('/collector/route'),
-              },
-              {
-                label: !routePublished
-                  ? 'No route assigned today'
-                  : routeRemaining === 0
-                    ? 'All stops completed'
-                    : 'Continue your assigned route',
-                value: !routePublished ? '—' : String(routeRemaining),
-                title: 'Remaining Stops',
-                icon: 'map-pin',
-                onClick: () => navigate('/collector/route'),
-              },
-              {
-                label: 'Unsuccessful or issue outcomes',
-                value: String(unsuccessfulToday),
-                title: 'Unsuccessful / Issue Visits Today',
-                icon: 'alert-triangle',
-                onClick: () => navigate('/collector/field-reports'),
-              },
-            ]}
-          />
+          <section
+            className="panel content-panel collector-dash-hero"
+            style={heroState === 'finished' ? {
+              borderColor: '#86efac',
+              background: 'linear-gradient(180deg, #f0fdf4 0%, var(--surface) 48%)',
+            } : undefined}
+            aria-live="polite"
+          >
+            {heroState === 'unavailable' ? (
+              <>
+                <h3 style={{ margin: 0 }}>
+                  {coveringName ? 'You are covered today' : 'You are confirmed unavailable'}
+                </h3>
+                <p className="muted" style={{ margin: '8px 0 0', maxWidth: 560 }}>
+                  {coveringName
+                    ? `${coveringName} handles Today’s Route. Your Primary Collector ownership is unchanged.`
+                    : 'Ask your Branch Manager to assign temporary cover. Do not work a collection route while unavailable.'}
+                </p>
+                <button
+                  className="button"
+                  type="button"
+                  style={{ marginTop: 16, minHeight: 44 }}
+                  onClick={() => navigate('/collector/availability')}
+                >
+                  My Availability
+                </button>
+                <div className="dashboard-actions collector-action-strip" style={{ marginTop: 12 }}>
+                  <button className="button ghost" type="button" style={{ minHeight: 44 }} onClick={() => navigate('/collector/history')}>
+                    Collection History
+                  </button>
+                  <button className="button ghost" type="button" style={{ minHeight: 44 }} onClick={() => navigate('/collector/field-reports')}>
+                    Visit Outcomes
+                  </button>
+                </div>
+              </>
+            ) : null}
 
-          <section className="panel content-panel collector-dash-actions">
-            <div className="dashboard-actions collector-action-strip">
-              <button className="button" type="button" onClick={() => navigate('/collector/route')}>
-                <NavIcon name="route" /> Open Today&apos;s Route
-              </button>
-              <button className="button secondary" type="button" onClick={() => navigate('/collector/field-reports')}>
-                <NavIcon name="file-text" /> Visit Outcomes
-              </button>
-              <button className="button ghost" type="button" onClick={() => navigate('/collector/history')}>
-                <NavIcon name="history" /> Collection History
-              </button>
-            </div>
+            {heroState === 'cover_wait' ? (
+              <>
+                <h3 style={{ margin: 0 }}>
+                  {coveringLabel ? `Covering ${coveringLabel}` : 'Temporary cover active'}
+                </h3>
+                <p className="muted" style={{ margin: '8px 0 0', maxWidth: 560 }}>
+                  Cover is assigned, but Today&apos;s Route has not been published to you yet.
+                  You only see Branch Manager–published stops after Confirm &amp; Publish.
+                </p>
+                <button
+                  className="button"
+                  type="button"
+                  style={{ marginTop: 16, minHeight: 44 }}
+                  onClick={() => navigate('/collector/route')}
+                >
+                  Open Today&apos;s Route
+                </button>
+                <div className="dashboard-actions collector-action-strip" style={{ marginTop: 12 }}>
+                  <button className="button ghost" type="button" style={{ minHeight: 44 }} onClick={() => navigate('/collector/history')}>
+                    Collection History
+                  </button>
+                  <button className="button ghost" type="button" style={{ minHeight: 44 }} onClick={() => navigate('/collector/field-reports')}>
+                    Visit Outcomes
+                  </button>
+                </div>
+              </>
+            ) : null}
+
+            {heroState === 'no_route' ? (
+              <>
+                <h3 style={{ margin: 0 }}>No route yet</h3>
+                <p className="muted" style={{ margin: '8px 0 0', maxWidth: 560 }}>
+                  Your Branch Manager has not published today&apos;s route.
+                </p>
+                <div className="dashboard-actions collector-action-strip" style={{ marginTop: 16 }}>
+                  <button
+                    className="button secondary"
+                    type="button"
+                    style={{ minHeight: 44 }}
+                    onClick={() => navigate('/collector/history')}
+                  >
+                    <NavIcon name="history" /> Collection History
+                  </button>
+                  <button
+                    className="button ghost"
+                    type="button"
+                    style={{ minHeight: 44 }}
+                    onClick={() => navigate('/collector/field-reports')}
+                  >
+                    <NavIcon name="file-text" /> Visit Outcomes
+                  </button>
+                </div>
+              </>
+            ) : null}
+
+            {heroState === 'in_progress' ? (
+              <>
+                {nextStop ? (
+                  <>
+                    <p className="dashboard-eyebrow" style={{ margin: 0 }}>Next stop</p>
+                    <h3 style={{ margin: '4px 0 0' }}>{nextStop.customer_name || 'Customer'}</h3>
+                    {nextStop.customer_code ? (
+                      <p className="muted" style={{ margin: '4px 0 0' }}>{nextStop.customer_code}</p>
+                    ) : null}
+                    <p style={{ margin: '10px 0 0', fontSize: '1.05rem', fontWeight: 600 }}>
+                      {formatCurrency(nextStop.outstanding_balance || 0)}
+                      {nextStop.days_overdue > 0
+                        ? ` · ${nextStop.days_overdue} day${nextStop.days_overdue === 1 ? '' : 's'} overdue`
+                        : ''}
+                    </p>
+                    {nextStop.address ? (
+                      <p className="muted" style={{ margin: '6px 0 0' }}>{nextStop.address}</p>
+                    ) : null}
+                  </>
+                ) : (
+                  <>
+                    <h3 style={{ margin: 0 }}>Today&apos;s Route</h3>
+                    <p className="muted" style={{ margin: '8px 0 0' }}>
+                      {routeRemaining} stop{routeRemaining === 1 ? '' : 's'} remaining.
+                    </p>
+                  </>
+                )}
+                <button
+                  className="button"
+                  type="button"
+                  style={{ marginTop: 16, minHeight: 44, width: '100%', maxWidth: 320 }}
+                  onClick={() => navigate('/collector/route')}
+                >
+                  Continue route
+                </button>
+                <div className="dashboard-actions collector-action-strip" style={{ marginTop: 12 }}>
+                  <button
+                    className="button ghost"
+                    type="button"
+                    style={{ minHeight: 44 }}
+                    onClick={() => navigate('/collector/history')}
+                  >
+                    Collection History
+                  </button>
+                  <button
+                    className="button ghost"
+                    type="button"
+                    style={{ minHeight: 44 }}
+                    onClick={() => navigate('/collector/field-reports')}
+                  >
+                    Visit Outcomes
+                  </button>
+                </div>
+              </>
+            ) : null}
+
+            {heroState === 'finished' ? (
+              <>
+                <p className="dashboard-eyebrow" style={{ margin: 0, color: '#15803d' }}>Day complete</p>
+                <h3 style={{ margin: '4px 0 0' }}>
+                  {routeCompleted} of {routeTotal} stops closed
+                </h3>
+                <p style={{ margin: '10px 0 0', fontSize: '1.15rem', fontWeight: 700 }}>
+                  {formatCurrency(amountCollectedToday)}
+                  <span className="muted" style={{ marginLeft: 8, fontWeight: 500, fontSize: '0.95rem' }}>
+                    {collectionsToday} payment{collectionsToday === 1 ? '' : 's'}
+                  </span>
+                </p>
+                <div className="dashboard-actions collector-action-strip" style={{ marginTop: 16 }}>
+                  <button
+                    className="button"
+                    type="button"
+                    style={{ minHeight: 44 }}
+                    onClick={() => navigate('/collector/route')}
+                  >
+                    <NavIcon name="route" /> View Completed Route
+                  </button>
+                  <button
+                    className="button secondary"
+                    type="button"
+                    style={{ minHeight: 44 }}
+                    onClick={() => navigate('/collector/history')}
+                  >
+                    <NavIcon name="history" /> Collection History
+                  </button>
+                  <button
+                    className="button ghost"
+                    type="button"
+                    style={{ minHeight: 44 }}
+                    onClick={() => navigate('/collector/field-reports')}
+                  >
+                    <NavIcon name="file-text" /> Visit Outcomes
+                  </button>
+                </div>
+              </>
+            ) : null}
           </section>
 
-          <section className="panel content-panel visit-progress-panel">
-            <div className="list-section-header">
-              <div>
-                <h3 style={{ margin: 0 }}>Today&apos;s Route Progress</h3>
-                {isUnavailableToday ? (
-                  <p className="list-section-subtitle muted" style={{ margin: '4px 0 0' }}>
-                    {coveringName
-                      ? `Covered by ${coveringName} while you are unavailable.`
-                      : 'Confirmed unavailable — waiting for temporary cover.'}
-                  </p>
-                ) : routePublished ? (
-                  <p className="list-section-subtitle muted" style={{ margin: '4px 0 0' }}>
-                    {routeCompleted} of {routeTotal} stops completed · {routeRemaining} remaining
-                  </p>
-                ) : null}
-              </div>
-              <button className="button secondary" type="button" onClick={() => navigate('/collector/route')}>
-                View Today&apos;s Route
-              </button>
-            </div>
-            {isUnavailableToday ? (
-              <EmptyState
-                title={coveringName ? 'You are covered today' : 'You are confirmed unavailable'}
-                description={
-                  coveringName
-                    ? `${coveringName} handles today's collection work. Your Primary Collector ownership is unchanged.`
-                    : 'Ask your Branch Manager to assign temporary cover. Do not work a collection route while unavailable.'
+          <section className="stats-grid collector-dash-kpis" aria-label="Today summary">
+            <article
+              className="stat-card is-clickable"
+              role="button"
+              tabIndex={0}
+              title="Collection History"
+              onClick={() => navigate('/collector/history')}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  navigate('/collector/history');
                 }
-                actionLabel="My Availability"
-                onAction={() => navigate('/collector/availability')}
-              />
-            ) : needsCoverRoute ? (
-              <EmptyState
-                title={coveringLabel ? `Covering ${coveringLabel}` : 'Temporary cover active'}
-                description="Cover is assigned, but today's route has not been published to you yet. You will only see BM-published stops (not the Primary's full book). Open Today's Route after Confirm & Publish."
-                actionLabel="Open Today's Route"
-                onAction={() => navigate('/collector/route')}
-              />
-            ) : routePublished ? (
-              <>
+              }}
+            >
+              <div className="stat-card-icon" aria-hidden="true"><NavIcon name="philippine-peso" /></div>
+              <strong className="stat-value">{formatCurrency(amountCollectedToday)}</strong>
+              <span className="stat-label">
+                Collected today · {collectionsToday} payment{collectionsToday === 1 ? '' : 's'}
+              </span>
+            </article>
+
+            <article
+              className="stat-card is-clickable collector-dash-kpi-stops"
+              role="button"
+              tabIndex={0}
+              title="Today's Route"
+              onClick={() => navigate('/collector/route')}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  navigate('/collector/route');
+                }
+              }}
+            >
+              <div className="stat-card-icon" aria-hidden="true"><NavIcon name="route" /></div>
+              <strong className="stat-value">
+                {routePublished ? `${routeCompleted} of ${routeTotal}` : '—'}
+              </strong>
+              <span className="stat-label">Stops done</span>
+              {routePublished ? (
                 <div
-                  className="progress-bar"
+                  className="progress-bar collector-dash-kpi-progress"
                   role="progressbar"
                   aria-valuenow={routeProgress}
                   aria-valuemin={0}
                   aria-valuemax={100}
-                  aria-label={`${routeProgress}% of today's route completed`}
+                  aria-label={`${routeProgress}% of Today's Route completed`}
                 >
                   <div className="progress-fill" style={{ width: `${routeProgress}%` }} />
                 </div>
-                <p className="muted progress-caption">{routeProgress}% completed</p>
-              </>
-            ) : (
-              <EmptyState
-                title="No route assigned today"
-                description="Your Branch Manager has not published your collection route yet. Check again later or review your collection history."
-                actionLabel="Open Route Page"
-                onAction={() => navigate('/collector/route')}
-              />
-            )}
-          </section>
+              ) : null}
+            </article>
 
-          {routePublished && !isUnavailableToday ? (
-            <section className="panel content-panel">
-              <div className="list-section-header">
-                <h3 style={{ margin: 0 }}>Today&apos;s Next Stop</h3>
-              </div>
-              {nextStop ? (
-                <div className="collector-next-stop">
-                  <div>
-                    <strong>{nextStop.customer_name}</strong>
-                    {nextStop.customer_code ? (
-                      <span className="muted"> · {nextStop.customer_code}</span>
-                    ) : null}
-                    <p className="muted" style={{ margin: '4px 0 0' }}>
-                      {formatCurrency(nextStop.outstanding_balance || 0)}
-                      {nextStop.days_overdue > 0 ? ` · ${nextStop.days_overdue} day${nextStop.days_overdue === 1 ? '' : 's'} overdue` : ''}
-                      {nextStop.address ? ` · ${nextStop.address}` : ''}
-                    </p>
-                    <p className="muted" style={{ margin: '2px 0 0' }}>
-                      Visit status: {nextStop.status || 'Pending'}
-                    </p>
-                  </div>
-                  <button
-                    className="button"
-                    type="button"
-                    onClick={() => navigate(`/collector/customers/${nextStop.customer_id}?from=route`)}
-                  >
-                    View Stop
-                  </button>
-                </div>
-              ) : (
-                <p className="muted" style={{ margin: 0 }}>All assigned visits completed.</p>
-              )}
-            </section>
-          ) : null}
+            <article
+              className="stat-card is-clickable"
+              role="button"
+              tabIndex={0}
+              title="Visit Outcomes"
+              onClick={() => navigate('/collector/field-reports')}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  navigate('/collector/field-reports');
+                }
+              }}
+            >
+              <div className="stat-card-icon" aria-hidden="true"><NavIcon name="alert-triangle" /></div>
+              <strong className="stat-value">{String(unsuccessfulToday)}</strong>
+              <span className="stat-label">Issues</span>
+            </article>
+          </section>
 
           <div className="dashboard-widgets grid two-up">
             <section className="panel content-panel relative overflow-hidden">
               <div className="list-section-header">
                 <h3 style={{ margin: 0 }}>Recent Collections</h3>
-                <button className="button ghost" type="button" onClick={() => navigate('/collector/history')}>
-                  View All Collections
+                <button
+                  className="button ghost"
+                  type="button"
+                  style={{ minHeight: 44 }}
+                  onClick={() => navigate('/collector/history')}
+                >
+                  View all
                 </button>
               </div>
               {recentCollections.length ? (
@@ -487,48 +631,41 @@ function DashboardPage({
                     <thead>
                       <tr>
                         <th>Customer</th>
-                        <th>Receipt</th>
-                        <th>Method</th>
                         <th>Amount</th>
                         <th>Status</th>
-                        <th>Date &amp; Time</th>
+                        <th>Actions</th>
                       </tr>
                     </thead>
                     <tbody>
                       {recentCollections.map((item) => (
-                        <tr
-                          key={item.collectionpayment_id}
-                          className="is-clickable"
-                          style={{ cursor: 'pointer' }}
-                          onClick={() => navigate(`/collector/history/${item.collectionpayment_id}`)}
-                        >
+                        <tr key={item.collectionpayment_id}>
                           <td>
                             <strong>{item.customer_name || '—'}</strong>
-                            {item.customer_code ? (
-                              <div className="muted" style={{ fontSize: '0.8rem' }}>{item.customer_code}</div>
-                            ) : null}
+                            <div className="muted" style={{ fontSize: '0.85rem' }}>
+                              {formatPaymentTimestamp(item.payment_date, item.payment_time)}
+                            </div>
                           </td>
-                          <td>
-                            {item.receipts_id && item.receipt_number ? (
-                              <button
-                                type="button"
-                                className="button ghost"
-                                style={{ padding: '2px 6px', fontFamily: 'monospace' }}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  navigate(`/collector/receipts/${item.receipts_id}`);
-                                }}
-                              >
-                                {item.receipt_number}
-                              </button>
-                            ) : (
-                              <span className="muted">{item.receipt_number || '—'}</span>
-                            )}
-                          </td>
-                          <td>{item.payment_method || '—'}</td>
                           <td style={{ fontWeight: 600 }}>{formatCurrency(Number(item.amount))}</td>
                           <td><StatusBadge status={item.status} /></td>
-                          <td>{formatPaymentTimestamp(item.payment_date, item.payment_time)}</td>
+                          <td className="table-actions" onClick={(e) => e.stopPropagation()}>
+                            <RowActionMenu
+                              label={`Actions for ${item.customer_name || 'collection'}`}
+                              items={[
+                                {
+                                  key: 'view',
+                                  label: 'View payment',
+                                  onSelect: () => navigate(`/collector/history/${item.collectionpayment_id}`),
+                                },
+                                item.receipts_id
+                                  ? {
+                                    key: 'receipt',
+                                    label: 'Open receipt',
+                                    onSelect: () => navigate(`/collector/receipts/${item.receipts_id}`),
+                                  }
+                                  : null,
+                              ]}
+                            />
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -536,10 +673,12 @@ function DashboardPage({
                 </div>
               ) : (
                 <EmptyState
-                  title="No collections recorded yet."
-                  description="Open Today's Route to begin collecting from assigned stops."
-                  actionLabel="Open Today's Route"
-                  onAction={() => navigate('/collector/route')}
+                  title="No collections yet"
+                  description={
+                    routeFullyComplete
+                      ? 'No payments were recorded on Today’s Route today.'
+                      : 'Payments from Today’s Route show up here.'
+                  }
                 />
               )}
             </section>
@@ -547,7 +686,12 @@ function DashboardPage({
             <section className="panel content-panel relative overflow-hidden">
               <div className="list-section-header">
                 <h3 style={{ margin: 0 }}>Recent Visit Outcomes</h3>
-                <button className="button ghost" type="button" onClick={() => navigate('/collector/field-reports')}>
+                <button
+                  className="button ghost"
+                  type="button"
+                  style={{ minHeight: 44 }}
+                  onClick={() => navigate('/collector/field-reports')}
+                >
                   View all
                 </button>
               </div>
@@ -557,43 +701,55 @@ function DashboardPage({
                     <thead>
                       <tr>
                         <th>Customer</th>
-                        <th>Activity</th>
-                        <th>Severity</th>
-                        <th>Submitted</th>
+                        <th>Outcome</th>
+                        <th>Actions</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {recentFieldReports.map((item) => (
-                        <tr
-                          key={item.report_id ?? `visit-${item.visit_id}`}
-                          className="is-clickable"
-                          style={{ cursor: 'pointer' }}
-                          onClick={() => navigate(
-                            item.report_id
-                              ? `/collector/field-reports/${item.report_id}`
-                              : `/collector/field-reports/visit/${item.visit_id}`
-                          )}
-                        >
-                          <td>
-                            <strong>{item.customer_name || '—'}</strong>
-                            {item.customer_code ? (
-                              <div className="muted" style={{ fontSize: '0.8rem' }}>{item.customer_code}</div>
-                            ) : null}
-                          </td>
-                          <td>{item.activity_type || '—'}</td>
-                          <td>{item.severity ? <StatusBadge status={item.severity} /> : <span className="muted">—</span>}</td>
-                          <td>{formatDisplayDateTime(item.created_at)}</td>
-                        </tr>
-                      ))}
+                      {recentFieldReports.map((item) => {
+                        const detailPath = item.report_id
+                          ? `/collector/field-reports/${item.report_id}`
+                          : `/collector/field-reports/visit/${item.visit_id}`;
+                        return (
+                          <tr key={item.report_id ?? `visit-${item.visit_id}`}>
+                            <td>
+                              <strong>{item.customer_name || '—'}</strong>
+                              <div className="muted" style={{ fontSize: '0.85rem' }}>
+                                {formatDisplayDateTime(item.created_at)}
+                              </div>
+                            </td>
+                            <td>
+                              <StatusBadge status={visitOutcomeChip(item.activity_type || item.visit_outcome)} />
+                            </td>
+                            <td className="table-actions" onClick={(e) => e.stopPropagation()}>
+                              <RowActionMenu
+                                label={`Actions for ${item.customer_name || 'outcome'}`}
+                                items={[
+                                  {
+                                    key: 'view',
+                                    label: 'View',
+                                    onSelect: () => navigate(detailPath),
+                                  },
+                                  item.customer_id
+                                    ? {
+                                      key: 'customer',
+                                      label: 'Open customer',
+                                      onSelect: () => navigate(`/collector/customers/${item.customer_id}?from=route`),
+                                    }
+                                    : null,
+                                ]}
+                              />
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
               ) : (
                 <EmptyState
-                  title="No visit outcomes yet."
-                  description="Unpaid stops are recorded from Today's Route with No Payment."
-                  actionLabel="Visit Outcomes"
-                  onAction={() => navigate('/collector/field-reports')}
+                  title="No visit outcomes yet"
+                  description="Unpaid stops from Today’s Route with No Payment appear here."
                 />
               )}
             </section>
@@ -603,6 +759,52 @@ function DashboardPage({
     </div>
   );
 }
+function buildLocalRouteDaySummary(stops = [], scheduledDate = null) {
+  const list = Array.isArray(stops) ? stops : [];
+  const completed = list.filter(isRouteStopCompleted);
+  const outcomeOf = (s) => String(s.visitOutcome || s.visit_outcome || '').toLowerCase();
+  let paidCollected = 0;
+  let earlySettled = 0;
+  let partial = 0;
+  let promiseToPay = 0;
+  let noCash = 0;
+  for (const stop of completed) {
+    const o = outcomeOf(stop);
+    if (o.includes('early') || o.includes('settled in full')) earlySettled += 1;
+    else if (o.includes('partial')) partial += 1;
+    else if (o.includes('promise')) promiseToPay += 1;
+    else if (
+      o.includes('unavailable')
+      || o.includes('not available')
+      || o.includes('refus')
+      || o === 'no payment'
+      || o === 'rescheduled'
+      || o === 'other'
+    ) {
+      noCash += 1;
+    } else if (o.includes('collected') || o === 'paid' || !o) {
+      paidCollected += 1;
+    } else {
+      noCash += 1;
+    }
+  }
+  return {
+    scheduledDate,
+    routePublished: list.length > 0,
+    routeComplete: list.length > 0 && completed.length === list.length,
+    stopsTotal: list.length,
+    stopsCompleted: completed.length,
+    stopsRemaining: Math.max(0, list.length - completed.length),
+    collectionsCount: null,
+    amountCollected: null,
+    paidCollected,
+    earlySettled,
+    partial,
+    promiseToPay,
+    noCash,
+  };
+}
+
 function isRouteStopCompleted(stop) {
   return stop.status === 'Completed' || stop.visitStatus === 'Completed';
 }
@@ -632,6 +834,8 @@ function RoutePage({
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('All');
   const [outcomeStop, setOutcomeStop] = useState(null);
+  const [daySummary, setDaySummary] = useState(null);
+  const [offlinePending, setOfflinePending] = useState(0);
   const routeDate = manilaDateInputValue();
 
   async function reloadRoute() {
@@ -640,7 +844,10 @@ function RoutePage({
     setSawMeta(meta);
     let stops = [];
     if (sawRes.success && meta?.published && (sawRes.data || []).length) {
-      stops = sawRes.data.map((row) => mapSawRowToRouteStop(row));
+      stops = sawRes.data
+        .map((row) => mapSawRowToRouteStop(row))
+        .sort((a, b) => (Number(a.routeSequence) || 0) - (Number(b.routeSequence) || 0)
+          || String(a.id).localeCompare(String(b.id)));
     }
     setCustomers(stops);
     return sawRes;
@@ -661,6 +868,37 @@ function RoutePage({
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [routeDate, showToast]);
+
+  useEffect(() => {
+    const pending = customers.filter((s) => !isRouteStopCompleted(s)).length;
+    if (!customers.length || pending > 0) {
+      setDaySummary(null);
+      return undefined;
+    }
+    let cancelled = false;
+    const local = buildLocalRouteDaySummary(customers, sawMeta?.scheduledDate || routeDate);
+    setDaySummary(local);
+    (async () => {
+      const [dashRes, pendingPayments, pendingReports] = await Promise.all([
+        fetchCollectorDashboard(),
+        loadWaiting('collection_payment').catch(() => []),
+        loadWaiting('field_activity_reports').catch(() => []),
+      ]);
+      if (cancelled) return;
+      setOfflinePending((pendingPayments?.length || 0) + (pendingReports?.length || 0));
+      if (dashRes.success && dashRes.data?.daySummary) {
+        setDaySummary(dashRes.data.daySummary);
+      } else if (dashRes.success && dashRes.data?.summary) {
+        const s = dashRes.data.summary;
+        setDaySummary({
+          ...local,
+          collectionsCount: Number(s.collectionsToday) || 0,
+          amountCollected: Number(s.amountCollectedToday) || 0,
+        });
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [customers, sawMeta?.scheduledDate, routeDate]);
 
   const filteredStops = useMemo(() => {
     if (filter === 'All') return customers;
@@ -711,15 +949,9 @@ function RoutePage({
   const suppressedStops = Number(sawMeta?.suppressedStopCount) || 0;
   const isPublished = Boolean(sawMeta?.published && customers.length > 0);
   const formattedRouteDate = formatLongRouteDate(sawMeta?.scheduledDate || routeDate);
-  const routeSubtitle = isPublished
-    ? `Today's assigned customers · ${customers.length} stop${customers.length === 1 ? '' : 's'}`
-      + (ownStopCount || coverStopCount
-        ? ` · Own book ${ownStopCount} · Cover ${coverStopCount}`
-        : '')
-      + ` · ${formattedRouteDate}`
-    : `No published stops · ${formattedRouteDate}`;
   const resolvedStops = routeCounts.Completed;
   const openStops = routeCounts.Pending;
+  const routeFullyComplete = isPublished && openStops === 0 && customers.length > 0;
 
   const routeToolbar = (
     <div className="flex flex-wrap gap-2 justify-end items-center" style={{ marginTop: 4, marginBottom: 4 }}>
@@ -779,6 +1011,16 @@ function RoutePage({
           />
         ) : isMapView ? (
           <>
+            {routeFullyComplete ? (
+              <div style={{ marginBottom: 14 }}>
+                <CollectorDayCompletePanel
+                  daySummary={daySummary || buildLocalRouteDaySummary(customers, sawMeta?.scheduledDate || routeDate)}
+                  offlinePending={offlinePending}
+                  navigate={navigate}
+                  compact
+                />
+              </div>
+            ) : null}
             <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-2">
               <div>
                 <h3>Route Map View</h3>
@@ -799,10 +1041,19 @@ function RoutePage({
           </>
         ) : (
           <>
-            <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4">
+            {routeFullyComplete ? (
+              <div style={{ marginBottom: 14 }}>
+                <CollectorDayCompletePanel
+                  daySummary={daySummary || buildLocalRouteDaySummary(customers, sawMeta?.scheduledDate || routeDate)}
+                  offlinePending={offlinePending}
+                  navigate={navigate}
+                  showRouteListHint
+                />
+              </div>
+            ) : null}
+            <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center">
               <div>
-                <h3>Customer List for Today</h3>
-                <p className="muted" style={{ marginTop: 4 }}>{routeSubtitle}</p>
+                <h3>{routeFullyComplete ? 'Completed stops (review)' : 'Customer List for Today'}</h3>
                 {coveringLabel ? (
                   <p className="muted" style={{ marginTop: 4, fontSize: '0.85rem' }}>
                     Temporary cover active for {coveringLabel}. Cover stops are labeled in the list; Primary Collector ownership is unchanged.
@@ -842,16 +1093,21 @@ function RoutePage({
                     <tbody>
                       {paginated_filteredStops.map((stop, index) => {
                         const visitStatus = isRouteStopCompleted(stop) ? 'Completed' : 'Pending';
+                        const isInstallment = ['installment', 'monthly'].includes(String(stop.payType || '').toLowerCase());
                         const completionSummary = routeMapCompletionSummary({
                           status: visitStatus,
                           visitOutcome: stop.visitOutcome,
                           visitRemarks: stop.visitRemarks,
+                          earlySettlement: Boolean(stop.earlySettlement || stop.early_settlement),
+                          payType: stop.payType,
+                          isSpotCash: stop.isSpotCash,
+                          outstandingBalance: stop.outstandingBalance,
                         });
+                        const statusLabel = completionSummary || visitStatus;
                         const callable = hasCallablePhone(stop.phone);
                         const seqNum = stop.routeSequence ?? stop.routeIndex ?? index + 1;
                         const reasons = Array.isArray(stop.visitReasons) ? stop.visitReasons : [];
                         const dueNow = Number(stop.amountDueNow ?? stop.outstandingBalance) || 0;
-                        const isInstallment = ['installment', 'monthly'].includes(String(stop.payType || '').toLowerCase());
                         const paymentLabel = stop.isSpotCash
                           ? 'Spot Cash'
                           : (isInstallment ? 'Installment' : 'Balance due');
@@ -960,13 +1216,8 @@ function RoutePage({
                             </td>
                             <td>
                               <span className={visitStatus === 'Completed' ? 'status-text status-text-success' : 'status-text status-text-warning'}>
-                                {visitStatus}
+                                {statusLabel}
                               </span>
-                              {completionSummary ? (
-                                <div className="muted" style={{ fontSize: '0.78rem' }}>
-                                  {completionSummary}
-                                </div>
-                              ) : null}
                             </td>
                             <td className="table-actions" onClick={(e) => e.stopPropagation()}>
                               <RouteRowActionsMenu
@@ -998,7 +1249,20 @@ function RoutePage({
           onClose={() => setOutcomeStop(null)}
           onSaved={async ({ reportId, visitId } = {}) => {
             setOutcomeStop(null);
-            await reloadRoute();
+            const sawRes = await reloadRoute();
+            const stops = (sawRes?.success && sawRes.meta?.published)
+              ? (sawRes.data || []).map((row) => mapSawRowToRouteStop(row))
+              : [];
+            const pendingLeft = stops.filter((s) => !isRouteStopCompleted(s)).length;
+            const dayDone = stops.length > 0 && pendingLeft === 0;
+            if (dayDone) {
+              showToast?.(
+                "Today's route is complete. Review History and Outcomes — Branch Manager was notified.",
+                'success'
+              );
+              navigate('/collector/route');
+              return;
+            }
             if (reportId) {
               navigate(`/collector/field-reports/${reportId}`);
             } else if (visitId) {
@@ -1226,23 +1490,16 @@ function CollectionLogPage({
 
       if (termsRes.success && termsRes.data) {
         setTerms(termsRes.data);
-        const monthly = Number(termsRes.data.amount_due_this_period);
-        if (termsRes.data.is_installment && Number.isFinite(monthly) && monthly > 0) {
+        // Do not auto-fill Amount Collected — collector enters it (or picks a settlement card).
+        if (termsRes.data.is_spot_cash_pickup) {
+          // GCash is taken at Log a Sale; collector Spot Cash pickup is Cash only.
           setFormData((prev) => ({
             ...prev,
-            amountCollected: prev.amountCollected || String(monthly),
+            settlementMode: 'remaining',
+            paymentMethod: 'Cash',
+            gcashReference: '',
+            gcashPaymentProof: '',
           }));
-        } else if (termsRes.data.is_spot_cash_pickup) {
-          const due = Number(termsRes.data.amount_due_this_period)
-            || Number(termsRes.data.outstanding)
-            || 0;
-          if (due > 0) {
-            setFormData((prev) => ({
-              ...prev,
-              amountCollected: String(due),
-              settlementMode: 'remaining',
-            }));
-          }
         }
       } else {
         setTerms(null);
@@ -1292,6 +1549,20 @@ function CollectionLogPage({
     );
   }
 
+  if (String(account.todayVisit?.status || '') === 'Completed') {
+    const closedOutcome = String(account.todayVisit?.visit_outcome || '').trim() || 'Completed';
+    return (
+      <div className="page">
+        <EmptyState
+          title={`Stop closed · ${closedOutcome}`}
+          description="This visit is already completed. Collect / Log Collection are not available. Review Visit Outcomes or return to Today's Route."
+          actionLabel="Back to Route"
+          onAction={() => navigate('/collector/route')}
+        />
+      </div>
+    );
+  }
+
   const outstanding = Number(account.outstandingBalance) || 0;
   const isInstallment = Boolean(terms?.is_installment);
   const isSpotCashFull = Boolean(terms?.is_spot_cash_pickup) && outstanding > 0;
@@ -1315,7 +1586,10 @@ function CollectionLogPage({
     0,
     Math.round((outstanding - (isEarlyMode ? earlyClears : enteredAmount)) * 100) / 100
   );
-  const isGCash = String(formData.paymentMethod).toLowerCase() === 'gcash';
+  const availablePaymentMethods = isSpotCashFull
+    ? ['Cash']
+    : paymentMethods;
+  const isGCash = !isSpotCashFull && String(formData.paymentMethod).toLowerCase() === 'gcash';
   const gcashReady = Boolean(gcashSettings?.configured && gcashSettings?.gcash_qr_image);
   const overdueTone = daysOverdueTone(account.daysOverdue);
   const spotCashFullOk = !isSpotCashFull || Math.abs(enteredAmount - outstanding) <= 0.009;
@@ -1414,12 +1688,14 @@ function CollectionLogPage({
       }
     }
 
-    const method = String(formData.paymentMethod || '').trim();
-    if (!['Cash', 'GCash'].includes(method)) {
+    const method = isSpotCashFull ? 'Cash' : String(formData.paymentMethod || '').trim();
+    if (isSpotCashFull) {
+      if (method !== 'Cash') {
+        nextErrors.paymentMethod = 'Spot Cash pickup is Cash only. GCash is collected during Log a Sale.';
+      }
+    } else if (!['Cash', 'GCash'].includes(method)) {
       nextErrors.paymentMethod = 'Select Cash or GCash.';
-    }
-
-    if (method === 'GCash') {
+    } else if (method === 'GCash') {
       if (!gcashReady) {
         nextErrors.paymentMethod = gcashSettingsError || 'Branch GCash QR is not configured. Use Cash or ask your Branch Manager.';
       }
@@ -1458,7 +1734,7 @@ function CollectionLogPage({
       customer_id: Number(account.id || account.customer_id),
       visit_id: Number(visitId),
       amount,
-      payment_method: formData.paymentMethod,
+      payment_method: isSpotCashFull ? 'Cash' : formData.paymentMethod,
       reference_number: isGCash ? String(formData.gcashReference).trim() : null,
       payment_proof_image: isGCash && formData.gcashPaymentProof
         ? formData.gcashPaymentProof
@@ -1536,6 +1812,19 @@ function CollectionLogPage({
       payment_date: saved.payment_date,
       payment_time: saved.payment_time,
     });
+
+    // Soft signal when this payment closed the last published stop.
+    try {
+      const dashRes = await fetchCollectorDashboard();
+      if (dashRes.success && dashRes.data?.summary?.routeComplete) {
+        showToast(
+          "Today's route is complete. Review History — Branch Manager was notified.",
+          'success'
+        );
+      }
+    } catch {
+      /* non-blocking */
+    }
   };
 
   if (recordedPayment) {
@@ -1583,30 +1872,41 @@ function CollectionLogPage({
             ]}
           />
           <div className="flex flex-wrap justify-end gap-2 mt-4">
-            <button
-              className="button secondary"
-              type="button"
-              onClick={() => navigate(`/collector/customers/${account.id}${contextQuery}`)}
-            >
-              Back to Customer Detail
-            </button>
             {recordedPayment.receipts_id ? (
               <button
-                className="button secondary"
+                className="button"
                 type="button"
                 onClick={() => navigate(`/collector/receipts/${recordedPayment.receipts_id}`)}
               >
                 Open Official Receipt
               </button>
-            ) : null}
+            ) : (
+              <button
+                className="button"
+                type="button"
+                onClick={() => navigate(`/collector/history/${recordedPayment.collectionpayment_id}`)}
+              >
+                View in Collection History
+              </button>
+            )}
             <button
-              className="button"
+              className="button secondary"
               type="button"
               onClick={() => navigate('/collector/route')}
             >
               Return to Today&apos;s Route
             </button>
+            <button
+              className="button ghost"
+              type="button"
+              onClick={() => navigate(`/collector/customers/${account.id}${contextQuery}`)}
+            >
+              Customer Detail
+            </button>
           </div>
+          <p className="muted" style={{ marginTop: 12, fontSize: '0.82rem' }}>
+            Continue the route until every stop is closed. When the last stop is done, your dashboard shows a day summary and Branch Manager is notified.
+          </p>
         </section>
       </div>
     );
@@ -1660,10 +1960,12 @@ function CollectionLogPage({
           <div>
             <h3>Collection Details</h3>
             <p className="muted" style={{ marginTop: 4 }}>
-              Accepted payment modes: Cash and GCash.
-              {isInstallment
+              {isSpotCashFull
+                ? 'Spot Cash pickup is Cash only (GCash is taken during Log a Sale). Must be collected in full today — partial payment is not allowed.'
+                : 'Accepted payment modes: Cash and GCash.'}
+              {isInstallment || isSpotCashFull
                 ? null
-                : ' Spot Cash / pay-in-full stops must be collected in full today — partial payment is not allowed.'}
+                : ' Pay-in-full stops must be collected in full today — partial payment is not allowed.'}
             </p>
           </div>
         </div>
@@ -1764,19 +2066,21 @@ function CollectionLogPage({
             ) : null}
 
             {isSpotCashFull ? (
-              <>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={formData.amountCollected}
-                  disabled
-                  readOnly
-                  aria-label="Amount collected"
-                />
-                <p className="muted" style={{ marginTop: 6, fontSize: '0.82rem' }}>
-                  Amount is locked to the full Spot Cash balance.
-                </p>
-              </>
+              <div className="collection-settlement-cards" role="radiogroup" aria-label="Settlement option">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={formData.settlementMode === 'remaining' && Math.abs(enteredAmount - outstanding) <= 0.009}
+                  className={`collection-settlement-card${formData.settlementMode === 'remaining' && Math.abs(enteredAmount - outstanding) <= 0.009 ? ' active' : ''}`}
+                  onClick={() => selectSettlement('remaining')}
+                >
+                  <p className="collection-settlement-card__title">Collect Spot Cash</p>
+                  <p className="collection-settlement-card__amount">{formatCurrency(outstanding)}</p>
+                  <p className="collection-settlement-card__hint">
+                    Full amount only · Remaining after: {formatCurrency(0)}
+                  </p>
+                </button>
+              </div>
             ) : null}
             {errors.amountCollected ? <p className="form-error">{errors.amountCollected}</p> : null}
           </div>
@@ -1811,13 +2115,19 @@ function CollectionLogPage({
               </label>
               <select
                 className="filter-select"
-                value={formData.paymentMethod}
+                value={isSpotCashFull ? 'Cash' : formData.paymentMethod}
                 onChange={(e) => handleChange('paymentMethod', e.target.value)}
+                disabled={isSpotCashFull}
               >
-                {paymentMethods.map((opt) => (
+                {availablePaymentMethods.map((opt) => (
                   <option key={opt} value={opt}>{opt}</option>
                 ))}
               </select>
+              {isSpotCashFull ? (
+                <p className="muted" style={{ marginTop: 6, fontSize: '0.82rem' }}>
+                  GCash was already available at Log a Sale — collector pickup defaults to Cash.
+                </p>
+              ) : null}
               {errors.paymentMethod ? <p className="form-error">{errors.paymentMethod}</p> : null}
             </div>
 
@@ -2058,17 +2368,56 @@ function ProfilePage({
     settings={<SettingsPage embedded showToast={showToast} />}
   />;
 }
+const UNAVAIL_REASON_TYPES = [
+  { id: 'Leave', label: 'Leave' },
+  { id: 'Medical', label: 'Medical' },
+  { id: 'Training', label: 'Training' },
+  { id: 'Personal', label: 'Personal' },
+  { id: 'Other', label: 'Other' },
+];
+
+function readUnavailEvidenceFile(file) {
+  return new Promise((resolve, reject) => {
+    if (!file) {
+      resolve('');
+      return;
+    }
+    if (!file.type.startsWith('image/')) {
+      reject(new Error('Please choose an image.'));
+      return;
+    }
+    if (file.size > 700_000) {
+      reject(new Error('Image must be 700 KB or smaller.'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(new Error('Could not read that photo.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function emptyUnavailForm() {
+  const today = manilaDateInputValue();
+  return {
+    start_date: today,
+    end_date: today,
+    reason_type: '',
+    notes: '',
+    evidence_photo: '',
+    evidence_name: '',
+  };
+}
+
 function AvailabilityPage({ showToast }) {
   const [unavailability, setUnavailability] = useState([]);
   const [loading, setLoading] = useState(true);
   const [unavailBusy, setUnavailBusy] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
   const [submitOpen, setSubmitOpen] = useState(false);
   const [cancelRow, setCancelRow] = useState(null);
-  const [unavailForm, setUnavailForm] = useState({
-    start_date: manilaDateInputValue(),
-    end_date: manilaDateInputValue(),
-    reason: '',
-  });
+  const [formError, setFormError] = useState('');
+  const [unavailForm, setUnavailForm] = useState(emptyUnavailForm);
 
   const refreshUnavailability = async () => {
     const res = await fetchMyUnavailability();
@@ -2089,22 +2438,62 @@ function AvailabilityPage({ showToast }) {
     return () => { cancelled = true; };
   }, [showToast]);
 
+  const composedReason = () => {
+    const type = String(unavailForm.reason_type || '').trim();
+    const notes = String(unavailForm.notes || '').trim();
+    if (!type) return notes;
+    return notes ? `${type} — ${notes}` : type;
+  };
+
+  const openCreateModal = () => {
+    setUnavailForm(emptyUnavailForm());
+    setFormError('');
+    setCreateOpen(true);
+  };
+
+  const closeCreateModal = () => {
+    if (unavailBusy) return;
+    setCreateOpen(false);
+    setSubmitOpen(false);
+    setFormError('');
+  };
+
+  const onEvidenceFile = async (file) => {
+    setFormError('');
+    try {
+      const data = await readUnavailEvidenceFile(file);
+      setUnavailForm((p) => ({
+        ...p,
+        evidence_photo: data,
+        evidence_name: file?.name || 'Evidence',
+      }));
+    } catch (err) {
+      setUnavailForm((p) => ({ ...p, evidence_photo: '', evidence_name: '' }));
+      setFormError(err.message || 'Could not use that photo.');
+    }
+  };
+
   const openSubmitConfirm = (e) => {
-    e.preventDefault();
+    e?.preventDefault?.();
+    setFormError('');
     if (!unavailForm.start_date) {
-      showToast?.('Select a start date.', 'error');
+      setFormError('Select a start date.');
       return;
     }
     if (!(unavailForm.end_date || unavailForm.start_date)) {
-      showToast?.('Select an end date.', 'error');
+      setFormError('Select an end date.');
       return;
     }
-    if (!String(unavailForm.reason || '').trim()) {
-      showToast?.('Enter a reason for your request.', 'error');
+    if (!String(unavailForm.reason_type || '').trim()) {
+      setFormError('Choose a reason type.');
       return;
     }
     if ((unavailForm.end_date || unavailForm.start_date) < unavailForm.start_date) {
-      showToast?.('End date must be on or after the start date.', 'error');
+      setFormError('End date must be on or after the start date.');
+      return;
+    }
+    if (!unavailForm.evidence_photo) {
+      setFormError('Attach supporting evidence (leave slip, medical note, or similar).');
       return;
     }
     setSubmitOpen(true);
@@ -2115,17 +2504,15 @@ function AvailabilityPage({ showToast }) {
     const res = await submitMyUnavailability({
       start_date: unavailForm.start_date,
       end_date: unavailForm.end_date || unavailForm.start_date,
-      reason: String(unavailForm.reason || '').trim(),
+      reason: composedReason(),
+      evidence_photo: unavailForm.evidence_photo,
     });
     setUnavailBusy(false);
     if (res.success) {
       showToast?.(res.message || 'Unavailability submitted.', 'success');
       setSubmitOpen(false);
-      setUnavailForm({
-        start_date: manilaDateInputValue(),
-        end_date: manilaDateInputValue(),
-        reason: '',
-      });
+      setCreateOpen(false);
+      setUnavailForm(emptyUnavailForm());
       await refreshUnavailability();
     } else {
       showToast?.(res.message || 'Could not submit unavailability.', 'error');
@@ -2152,7 +2539,7 @@ function AvailabilityPage({ showToast }) {
 
   return (
     <div className="page">
-      <section className="panel content-panel mb-4">
+      <section className="panel content-panel">
         <div className="list-section-header">
           <div>
             <h3 style={{ margin: 0 }}>My Availability</h3>
@@ -2161,53 +2548,14 @@ function AvailabilityPage({ showToast }) {
               and can assign temporary cover for your book. This does not change Primary Collector ownership.
             </p>
           </div>
-        </div>
-
-        <form onSubmit={openSubmitConfirm} className="flex flex-wrap gap-3 items-end">
-          <label className="flex flex-col gap-1 text-sm">
-            From
-            <input
-              type="date"
-              className="input"
-              value={unavailForm.start_date}
-              onChange={(e) => setUnavailForm((p) => ({ ...p, start_date: e.target.value }))}
-              required
-            />
-          </label>
-          <label className="flex flex-col gap-1 text-sm">
-            To
-            <input
-              type="date"
-              className="input"
-              value={unavailForm.end_date}
-              onChange={(e) => setUnavailForm((p) => ({ ...p, end_date: e.target.value }))}
-              required
-            />
-          </label>
-          <label className="flex flex-col gap-1 text-sm" style={{ minWidth: 240, flex: 1 }}>
-            Reason
-            <input
-              className="input"
-              value={unavailForm.reason}
-              onChange={(e) => setUnavailForm((p) => ({ ...p, reason: e.target.value }))}
-              placeholder="e.g. Leave, medical, training"
-              required
-            />
-          </label>
-          <button className="button" type="submit" disabled={unavailBusy}>
-            Review &amp; submit
+          <button
+            className="button"
+            type="button"
+            style={{ minHeight: 44 }}
+            onClick={openCreateModal}
+          >
+            Create request
           </button>
-        </form>
-      </section>
-
-      <section className="panel content-panel">
-        <div className="list-section-header">
-          <div>
-            <h3 style={{ margin: 0 }}>Request history</h3>
-            <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
-              Open requests and recent decisions (including rejections).
-            </p>
-          </div>
         </div>
 
         {unavailability.length ? (
@@ -2218,6 +2566,7 @@ function AvailabilityPage({ showToast }) {
                   <th>From</th>
                   <th>To</th>
                   <th>Reason</th>
+                  <th>Evidence</th>
                   <th>Status</th>
                   <th>BM notes</th>
                   <th>Actions</th>
@@ -2229,6 +2578,17 @@ function AvailabilityPage({ showToast }) {
                     <td>{formatDisplayDate(row.start_date)}</td>
                     <td>{formatDisplayDate(row.end_date)}</td>
                     <td>{row.reason || '—'}</td>
+                    <td>
+                      {row.evidence_photo ? (
+                        <a href={row.evidence_photo} target="_blank" rel="noreferrer">
+                          <img
+                            src={row.evidence_photo}
+                            alt="Evidence"
+                            style={{ width: 44, height: 44, objectFit: 'cover', borderRadius: 6, border: '1px solid #E2E8F0' }}
+                          />
+                        </a>
+                      ) : (row.has_evidence ? 'Attached' : '—')}
+                    </td>
                     <td><StatusBadge status={row.status} /></td>
                     <td>
                       {row.status === 'Rejected' && row.review_notes
@@ -2240,6 +2600,7 @@ function AvailabilityPage({ showToast }) {
                         <button
                           className="button ghost"
                           type="button"
+                          style={{ minHeight: 44 }}
                           disabled={unavailBusy}
                           onClick={() => setCancelRow(row)}
                         >
@@ -2257,25 +2618,179 @@ function AvailabilityPage({ showToast }) {
         ) : (
           <EmptyState
             title="No unavailability requests yet"
-            description="Submit dates above when you will not be available for collection work."
+            description="Use Create request when you will not be available for collection work."
+            actionLabel="Create request"
+            onAction={openCreateModal}
           />
         )}
       </section>
 
+      {createOpen ? (
+        <div
+          className="modal-overlay modal-overlay--elevated"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="unavail-create-title"
+          onClick={closeCreateModal}
+        >
+          <div
+            className="modal-content"
+            style={{ maxWidth: 560, width: 'min(560px, 94vw)', maxHeight: '90vh', overflow: 'auto' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header" style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
+              <div>
+                <h3 id="unavail-create-title" style={{ margin: 0 }}>Create request</h3>
+                <p className="muted" style={{ margin: '6px 0 0' }}>
+                  Your Branch Manager reviews dates and evidence before confirming cover.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="button ghost"
+                aria-label="Close"
+                style={{ minHeight: 44, minWidth: 44 }}
+                disabled={unavailBusy}
+                onClick={closeCreateModal}
+              >
+                ×
+              </button>
+            </div>
+
+            <form onSubmit={openSubmitConfirm} className="flex flex-col gap-3" style={{ marginTop: 12 }}>
+              <div className="flex flex-wrap gap-3">
+                <label className="flex flex-col gap-1 text-sm" style={{ flex: 1, minWidth: 140 }}>
+                  From
+                  <input
+                    type="date"
+                    className="input"
+                    value={unavailForm.start_date}
+                    min={manilaDateInputValue()}
+                    onChange={(e) => setUnavailForm((p) => ({ ...p, start_date: e.target.value }))}
+                    required
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-sm" style={{ flex: 1, minWidth: 140 }}>
+                  To
+                  <input
+                    type="date"
+                    className="input"
+                    value={unavailForm.end_date}
+                    min={unavailForm.start_date || manilaDateInputValue()}
+                    onChange={(e) => setUnavailForm((p) => ({ ...p, end_date: e.target.value }))}
+                    required
+                  />
+                </label>
+              </div>
+
+              <label className="flex flex-col gap-1 text-sm">
+                Reason type
+                <select
+                  className="filter-select"
+                  value={unavailForm.reason_type}
+                  onChange={(e) => setUnavailForm((p) => ({ ...p, reason_type: e.target.value }))}
+                  required
+                >
+                  <option value="">Select reason</option>
+                  {UNAVAIL_REASON_TYPES.map((item) => (
+                    <option key={item.id} value={item.id}>{item.label}</option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-1 text-sm">
+                Notes (optional)
+                <textarea
+                  className="input"
+                  rows={3}
+                  value={unavailForm.notes}
+                  onChange={(e) => setUnavailForm((p) => ({ ...p, notes: e.target.value }))}
+                  placeholder="Short details for your Branch Manager"
+                />
+              </label>
+
+              <div className="form-group" style={{ margin: 0 }}>
+                <span className="text-sm">Supporting evidence<span className="required">*</span></span>
+                <p className="muted" style={{ margin: '4px 0 8px', fontSize: '0.85rem' }}>
+                  Upload a leave slip, medical note, training notice, or similar photo (max 700 KB).
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <label className="button secondary" style={{ minHeight: 44 }}>
+                    Take photo
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      hidden
+                      onChange={(e) => onEvidenceFile(e.target.files?.[0])}
+                    />
+                  </label>
+                  <label className="button ghost" style={{ minHeight: 44 }}>
+                    Upload photo
+                    <input
+                      type="file"
+                      accept="image/*"
+                      hidden
+                      onChange={(e) => onEvidenceFile(e.target.files?.[0])}
+                    />
+                  </label>
+                </div>
+                {unavailForm.evidence_name ? (
+                  <p className="muted" style={{ marginBottom: 0 }}>Selected: {unavailForm.evidence_name}</p>
+                ) : null}
+                {unavailForm.evidence_photo ? (
+                  <img
+                    src={unavailForm.evidence_photo}
+                    alt="Evidence preview"
+                    style={{ marginTop: 8, maxWidth: '100%', maxHeight: 160, borderRadius: 8, border: '1px solid #E2E8F0' }}
+                  />
+                ) : null}
+              </div>
+
+              {formError ? <p className="form-error" role="alert">{formError}</p> : null}
+
+              <div className="flex flex-wrap justify-end gap-2" style={{ marginTop: 8 }}>
+                <button
+                  className="button secondary"
+                  type="button"
+                  style={{ minHeight: 44 }}
+                  disabled={unavailBusy}
+                  onClick={closeCreateModal}
+                >
+                  Cancel
+                </button>
+                <button className="button" type="submit" style={{ minHeight: 44 }} disabled={unavailBusy}>
+                  Review &amp; submit
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+
       <ConfirmModal
         open={submitOpen}
         title="Submit unavailability request"
-        description="Your Branch Manager will review this request before it takes effect."
+        description="Your Branch Manager will review dates and evidence before this takes effect."
         details={[
           { label: 'From', value: formatDisplayDate(unavailForm.start_date) },
           { label: 'To', value: formatDisplayDate(endDate) },
-          { label: 'Reason', value: String(unavailForm.reason || '').trim() || '—', fullWidth: true },
+          { label: 'Reason', value: composedReason() || '—', fullWidth: true },
+          { label: 'Evidence', value: unavailForm.evidence_name || (unavailForm.evidence_photo ? 'Attached' : '—') },
         ]}
         confirmLabel="Submit request"
         busy={unavailBusy}
         onConfirm={submitUnavailability}
         onCancel={() => !unavailBusy && setSubmitOpen(false)}
-      />
+      >
+        {unavailForm.evidence_photo ? (
+          <img
+            src={unavailForm.evidence_photo}
+            alt="Evidence"
+            style={{ width: '100%', maxHeight: 160, objectFit: 'contain', borderRadius: 8, border: '1px solid #E2E8F0', marginBottom: 8 }}
+          />
+        ) : null}
+      </ConfirmModal>
 
       <ConfirmModal
         open={Boolean(cancelRow)}

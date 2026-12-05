@@ -184,7 +184,7 @@ export function isOpenCollectionFollowUp(report = {}) {
 }
 
 /**
- * Status shown on BM FAR + Needs decision — aligned with dispatch follow-up state.
+ * Status shown on BM FAR Needs decision / Waiting desk — aligned with follow-up state.
  */
 export function collectionFollowUpDeskStatus(report = {}) {
   const reason = String(report.follow_up_reason || '').toLowerCase();

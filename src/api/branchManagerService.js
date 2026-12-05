@@ -433,6 +433,38 @@ export async function reopenFieldActivityReportEdit(reportId, body = {}) {
   }
 }
 
+export async function getCollectionFollowUpNeedsDecision(params = {}) {
+  try {
+    const response = await apiClient.get('/branch-manager/collection-follow-up/needs-decision', {
+      params,
+    });
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to load Needs decision list.',
+      data: [],
+      count: 0,
+    };
+  }
+}
+
+export async function getCollectionFollowUpWaiting(params = {}) {
+  try {
+    const response = await apiClient.get('/branch-manager/collection-follow-up/waiting', {
+      params,
+    });
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to load Waiting follow-up list.',
+      data: [],
+      count: 0,
+    };
+  }
+}
+
 export async function acknowledgeCollectionFollowUp(reportId) {
   try {
     const response = await apiClient.post(

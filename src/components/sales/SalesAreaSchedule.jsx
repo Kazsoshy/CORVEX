@@ -674,7 +674,7 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
                   className="button"
                   type="button"
                   disabled={updating || !canComplete}
-                  title={!canComplete ? 'Submit your Field Activity Report before completing this assignment.' : undefined}
+                  title={!canComplete ? 'Submit your visit outcome before completing this assignment.' : undefined}
                   onClick={() => setDoneOpen(true)}
                 >
                   Mark Done
@@ -694,7 +694,7 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
                   type="button"
                   onClick={() => navigate(farHref)}
                 >
-                  {farSubmitted ? 'View / Edit FAR' : 'Submit FAR'}
+                  {farSubmitted ? 'View / Edit outcome' : 'Submit outcome'}
                 </button>
               </>
             ) : null}
@@ -704,19 +704,19 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
                 type="button"
                 onClick={() => navigate(`/sales/field-reports/${canonicalFar.report_id}`)}
               >
-                View FAR
+                View outcome
               </button>
             ) : null}
           </div>
         </div>
         {canOperate && !farSubmitted ? (
           <p className="muted" style={{ marginTop: 8 }}>
-            Submit your Field Activity Report before completing this assignment. Sales and new customers are optional.
+            Submit your visit outcome before completing this assignment. Sales and new customers are optional.
           </p>
         ) : null}
         {farSubmitted ? (
           <p className="muted" style={{ marginTop: 8 }}>
-            Field Activity Report submitted{canonicalFar?.activity_type ? ` · ${canonicalFar.activity_type}` : ''}.
+            Visit outcome submitted{canonicalFar?.activity_type ? ` · ${canonicalFar.activity_type}` : ''}.
           </p>
         ) : null}
 
@@ -757,7 +757,7 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
               },
               {
                 label: 'Progress',
-                value: `${outcomes.sales_logged || 0} sales · ${outcomes.new_customers || 0} new customers · FAR ${farSubmitted ? 'submitted' : 'not submitted'}`,
+                value: `${outcomes.sales_logged || 0} sales · ${outcomes.new_customers || 0} new customers · Outcome ${farSubmitted ? 'submitted' : 'not submitted'}`,
               },
               assignment.closure_notes
                 ? { label: 'Closeout notes', value: assignment.closure_notes }
@@ -784,7 +784,7 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
                 type="button"
                 onClick={() => navigate(`/sales/field-reports?assignmentId=${assignment.assignment_id}`)}
               >
-                Field Activity Reports
+                Visit Outcomes
               </button>
             </div>
           ) : null}
@@ -972,14 +972,14 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
           <div className="panel-section-header">
             <h3>Field Activities</h3>
             <p className="muted">
-              Sales, new customers, FARs, and credit reviews recorded during this coverage window.
+              Sales, new customers, visit outcomes, and credit reviews recorded during this coverage window.
             </p>
           </div>
 
           {!salesRows.length && !customerRows.length && !reportRows.length && !ciRows.length ? (
             <EmptyState
               title="No outcomes yet"
-              description="Log sales, register customers, or submit FARs while the assignment is In Progress."
+              description="Log sales, register customers, or submit visit outcomes while the assignment is In Progress."
             />
           ) : (
             <>
@@ -1047,7 +1047,7 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
 
               {activeReports.length || supersededReports.length ? (
                 <>
-                  <h4 className="subsection-title" style={{ marginTop: 16 }}>Field Activity Report</h4>
+                  <h4 className="subsection-title" style={{ marginTop: 16 }}>Visit Outcome</h4>
                   <div className="corvex-table-wrapper">
                     <table className="corvex-table">
                       <thead>
@@ -1153,7 +1153,7 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
           <div className="modal-content" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
             <h3>Mark assignment Done</h3>
             <p className="muted">
-              This closes the assigned area. Your Field Activity Report remains the record of overall outcome.
+              This closes the assigned area. Your visit outcome remains the record of overall result.
               Sales and new customers are optional and are not required for completion.
             </p>  
             <div className="flex justify-end gap-2 mt-4">

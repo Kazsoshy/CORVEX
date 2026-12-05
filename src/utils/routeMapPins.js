@@ -77,16 +77,41 @@ export function routeMapPinColor(kind, { selected = false } = {}) {
   return ROUTE_MAP_PIN[kind] || ROUTE_MAP_PIN.pending;
 }
 
+function isInstallmentStop(stopOrFields = {}) {
+  const payType = String(stopOrFields.payType || stopOrFields.pay_type || '').trim().toLowerCase();
+  if (payType === 'installment' || payType === 'monthly') return true;
+  if (stopOrFields.isSpotCash || stopOrFields.is_spot_cash) return false;
+  if (payType === 'full' || payType === 'spot_cash') return false;
+  return false;
+}
+
+function accountBalanceClosed(stopOrFields = {}) {
+  const raw = stopOrFields.outstandingBalance ?? stopOrFields.outstanding_balance;
+  if (raw == null || raw === '') return false;
+  const bal = Number(raw);
+  return Number.isFinite(bal) && bal <= 0.009;
+}
+
 /**
- * Plain-language line under Visit Status (status badge already says Completed).
+ * Visit Status wording after a stop is done (replaces a bare "Completed" label).
+ * - Installment period paid → "Paid in full"
+ * - Full remaining / Spot Cash / early settle → "Settled in full"
  * Returns null when the stop is still pending.
  */
 export function routeMapCompletionSummary(stopOrFields = {}) {
   const kind = resolveRouteMapPinKind(stopOrFields);
   if (kind === 'pending') return null;
-  if (kind === 'collected') return 'Paid in full';
-  if (kind === 'earlySettlement') return 'Settled in full (early discount)';
-  if (kind === 'partial') return 'Paid partial';
+  const installment = isInstallmentStop(stopOrFields);
+  // Early settle is the Collection Log "Settle in full" path — always Settled.
+  if (kind === 'earlySettlement') {
+    return 'Settled in full (early discount)';
+  }
+  if (kind === 'collected') {
+    // Paying off the remaining balance (even on an installment account) is settlement.
+    if (installment && !accountBalanceClosed(stopOrFields)) return 'Paid in full';
+    return 'Settled in full';
+  }
+  if (kind === 'partial') return installment ? 'Paid partial' : 'Partial settlement';
   if (kind === 'promiseToPay') return 'Promise to pay';
   if (kind === 'noCash') {
     const outcome = String(stopOrFields.visitOutcome || '').trim().toLowerCase();
@@ -103,7 +128,7 @@ export function routeMapCompletionSummary(stopOrFields = {}) {
 /** Legend rows shown under Collector / BM route maps. */
 export const ROUTE_MAP_LEGEND_ITEMS = [
   { key: 'pending', color: ROUTE_MAP_PIN.pending, label: 'Not completed' },
-  { key: 'collected', color: ROUTE_MAP_PIN.collected, label: 'Collected · Paid in full' },
+  { key: 'collected', color: ROUTE_MAP_PIN.collected, label: 'Paid in full (installment) / Settled in full' },
   { key: 'earlySettlement', color: ROUTE_MAP_PIN.earlySettlement, label: 'Settled in full (early discount)' },
   { key: 'partial', color: ROUTE_MAP_PIN.partial, label: 'Paid partial' },
   { key: 'promiseToPay', color: ROUTE_MAP_PIN.promiseToPay, label: 'Promise to pay' },

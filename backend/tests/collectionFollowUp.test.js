@@ -120,6 +120,19 @@ test('loadSawExcludedCustomerIds keeps future PTP/retry and open BM holds out of
   assert.equal(excluded.has(12), false);
 });
 
+test('loadSawExcludedCustomerIds uses only latest open follow-up (ignores stale null-date PTP)', async () => {
+  const pool = {
+    query: async (sql) => {
+      assert.match(String(sql), /DISTINCT ON \(customer_id\)/);
+      // Latest Faith PTP is due today → not excluded by query result
+      return { rows: [{ customer_id: 26 }] }; // only Rico retry still future/null
+    },
+  };
+  const excluded = await loadSawExcludedCustomerIds(pool, [41, 26], '2026-12-09');
+  assert.equal(excluded.has(41), false);
+  assert.equal(excluded.has(26), true);
+});
+
 test('FOLLOW_UP status constants cover kept / broken / resolved', () => {
   assert.equal(FOLLOW_UP_STATUS.KEPT, 'kept');
   assert.equal(FOLLOW_UP_STATUS.BROKEN, 'broken');

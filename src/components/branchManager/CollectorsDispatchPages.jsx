@@ -23,6 +23,7 @@ import {
   getSpotCashPickups,
 } from '../../api/branchManagerService.js';
 import { SpotCashPickupsPanel } from './SpotCashPickupsPanel.jsx';
+import { MissedSpotCashPanel } from './MissedSpotCashPanel.jsx';
 
 function manilaDateInputValue() {
   return new Intl.DateTimeFormat('en-CA', {
@@ -590,6 +591,20 @@ function BookCoveragePanel({
                             <div className="muted" style={{ marginTop: 2, color: 'var(--text-secondary)' }}>
                               {row.reason || 'No reason given'}
                             </div>
+                            {row.evidence_photo ? (
+                              <div style={{ marginTop: 8 }}>
+                                <a href={row.evidence_photo} target="_blank" rel="noreferrer" className="muted" style={{ fontSize: '0.85rem' }}>
+                                  View evidence
+                                </a>
+                                <div>
+                                  <img
+                                    src={row.evidence_photo}
+                                    alt="Request evidence"
+                                    style={{ marginTop: 6, maxWidth: 160, maxHeight: 100, objectFit: 'cover', borderRadius: 6, border: '1px solid var(--border, #E2E8F0)' }}
+                                  />
+                                </div>
+                              </div>
+                            ) : null}
                             <StageIndicator current={stage} />
                             <div className="flex flex-wrap gap-2 items-center" style={{ marginTop: 10 }}>
                               {row.status === 'Requested' ? (
@@ -1526,6 +1541,13 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
           showToast={showToast}
           navigate={navigate}
           opsBase={opsBase}
+          dispatchDate={dispatchDate}
+          onChanged={refreshSpotCashCount}
+        />
+      ) : null}
+      {!orgScope ? (
+        <MissedSpotCashPanel
+          showToast={showToast}
           dispatchDate={dispatchDate}
           onChanged={refreshSpotCashCount}
         />

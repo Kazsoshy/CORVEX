@@ -3,6 +3,11 @@ import { AUDIT_STATUS, writeAuditLog } from './auditLog.js';
 import { markSpotCashCollectedForVisits } from './spotCashPayment.js';
 import { manilaDateString } from './sawCollection.js';
 import {
+  nextInstallmentDueAfterPayment,
+  normalizePaymentDueDay,
+} from './paymentDueDay.js';
+import {
+  amountDueThisPeriod,
   buildCollectionTermsPayload,
   buildEarlySettlementInfo,
   loadOpenInvoicesForCollectionTerms,
@@ -152,7 +157,7 @@ export async function assertCollectorPublishedVisit(pool, user, customerId, visi
   if (visitId != null && Number.isFinite(Number(visitId))) {
     const byId = await pool.query(
       `SELECT visit_id, customer_id, scheduled_date::text AS scheduled_date, status, visit_type,
-              sales_invoice_id
+              sales_invoice_id, visit_outcome
        FROM field_visits
        WHERE visit_id = $1
          AND user_id = $2
@@ -169,12 +174,21 @@ export async function assertCollectorPublishedVisit(pool, user, customerId, visi
     if (String(visit.scheduled_date).slice(0, 10) !== String(today).slice(0, 10)) {
       return { ok: false, status: 403, message: 'Collections are only allowed for today\'s published route stops.' };
     }
+    if (String(visit.status || '') === 'Completed') {
+      return {
+        ok: false,
+        status: 409,
+        message: visit.visit_outcome
+          ? `This stop is already closed (${visit.visit_outcome}). Collection is not allowed.`
+          : 'This stop is already closed. Collection is not allowed.',
+      };
+    }
     return { ok: true, visit };
   }
 
   const byCustomer = await pool.query(
     `SELECT visit_id, customer_id, scheduled_date::text AS scheduled_date, status, visit_type,
-            sales_invoice_id
+            sales_invoice_id, visit_outcome
      FROM field_visits
      WHERE customer_id = $1
        AND user_id = $2
@@ -191,7 +205,17 @@ export async function assertCollectorPublishedVisit(pool, user, customerId, visi
       message: 'This customer is not on your published route for today.',
     };
   }
-  return { ok: true, visit: byCustomer.rows[0] };
+  const visit = byCustomer.rows[0];
+  if (String(visit.status || '') === 'Completed') {
+    return {
+      ok: false,
+      status: 409,
+      message: visit.visit_outcome
+        ? `This stop is already closed (${visit.visit_outcome}). Collection is not allowed.`
+        : 'This stop is already closed. Collection is not allowed.',
+    };
+  }
+  return { ok: true, visit };
 }
 
 async function nextReceiptNumber(client) {
@@ -309,6 +333,13 @@ export async function applyCollectionPayment(client, user, body, ipAddress = '12
       && String(spot.pay_type || '').toLowerCase() === 'full'
       && spot.spot_cash_settlement === 'awaiting_pickup'
     ) {
+      // GCash is collected at Log a Sale; field Spot Cash pickup is Cash only.
+      if (canonicalMethod === 'GCash') {
+        throw new ApplyError(
+          'Spot Cash pickup accepts Cash only. GCash should be collected during Log a Sale.',
+          400
+        );
+      }
       const invoiceDue = money(spot.total_amount);
       const balCheck = await client.query(
         `SELECT outstanding_balance FROM customer_activity WHERE customer_id = $1`,
@@ -520,6 +551,179 @@ async function lockReviewedCollection(client, paymentId, expectedStatus, scopedB
     params
   );
   return existing.rows[0] || null;
+}
+
+/**
+ * After an installment period is paid, move invoice.due_date to the next payment_due_day
+ * so SAW stops listing the account as Overdue until that next cycle.
+ */
+export async function advanceInstallmentDueAfterPayment(client, {
+  customerId,
+  paymentAmount,
+  paymentDate,
+  remainingBalance,
+}) {
+  const paid = money(paymentAmount);
+  const remaining = money(remainingBalance);
+  const payDate = String(paymentDate || '').slice(0, 10);
+  if (!Number.isFinite(customerId) || paid <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(payDate)) {
+    return { advanced: 0 };
+  }
+  // Fully paid — invoice closed; SAW already excludes zero balance.
+  if (remaining <= 0.009) return { advanced: 0 };
+
+  const inv = await client.query(
+    `SELECT si.sales_invoices_id,
+            si.due_date::text AS due_date,
+            si.monthly_amount,
+            si.pay_type,
+            cci.payment_due_day
+     FROM sales_invoices si
+     LEFT JOIN customer_credit_info cci ON cci.customer_id = si.customer_id
+     WHERE si.customer_id = $1
+       AND si.status IN ('Confirmed', 'Pending Review')
+       AND LOWER(COALESCE(si.pay_type, '')) IN ('installment', 'monthly')
+       AND si.due_date IS NOT NULL
+     ORDER BY si.due_date ASC, si.sales_invoices_id ASC
+     LIMIT 1
+     FOR UPDATE OF si`,
+    [customerId]
+  );
+  const row = inv.rows[0];
+  if (!row) return { advanced: 0 };
+
+  const monthly = money(row.monthly_amount);
+  const periodDue = amountDueThisPeriod(monthly, money(paid + remaining));
+  // Must cover at least one installment period (or the remaining balance if smaller).
+  if (periodDue <= 0 || paid + 0.009 < periodDue) return { advanced: 0 };
+
+  const dueDay = normalizePaymentDueDay(row.payment_due_day);
+  let nextDue = dueDay != null
+    ? nextInstallmentDueAfterPayment(payDate, dueDay)
+    : null;
+  if (!nextDue) {
+    // Fallback: +1 calendar month from current due date.
+    const current = String(row.due_date || '').slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(current)) {
+      const [y, m, d] = current.split('-').map(Number);
+      const dt = new Date(Date.UTC(y, m, d)); // month+1 via Date.UTC month index
+      nextDue = dt.toISOString().slice(0, 10);
+    }
+  }
+  if (!nextDue) return { advanced: 0 };
+  const currentDue = String(row.due_date || '').slice(0, 10);
+  if (currentDue && nextDue <= currentDue) return { advanced: 0 };
+
+  await client.query(
+    `UPDATE sales_invoices
+     SET due_date = $2::date
+     WHERE sales_invoices_id = $1`,
+    [row.sales_invoices_id, nextDue]
+  );
+
+  // Mark oldest open schedule row(s) Paid for this period payment.
+  try {
+    let left = paid;
+    const openRows = await client.query(
+      `SELECT installment_id, scheduled_amount, paid_amount
+       FROM sales_invoice_installments
+       WHERE invoice_id = $1
+         AND status IS DISTINCT FROM 'Paid'
+       ORDER BY installment_number ASC
+       FOR UPDATE`,
+      [row.sales_invoices_id]
+    );
+    for (const inst of openRows.rows) {
+      if (left <= 0.009) break;
+      const scheduled = money(inst.scheduled_amount);
+      const already = money(inst.paid_amount);
+      const need = Math.max(0, money(scheduled - already));
+      if (need <= 0) {
+        await client.query(
+          `UPDATE sales_invoice_installments
+           SET status = 'Paid', paid_amount = scheduled_amount
+           WHERE installment_id = $1`,
+          [inst.installment_id]
+        );
+        continue;
+      }
+      const apply = money(Math.min(left, need));
+      const newPaid = money(already + apply);
+      const status = newPaid + 0.009 >= scheduled ? 'Paid' : 'Partial';
+      await client.query(
+        `UPDATE sales_invoice_installments
+         SET paid_amount = $2, status = $3
+         WHERE installment_id = $1`,
+        [inst.installment_id, newPaid, status]
+      );
+      left = money(left - apply);
+    }
+  } catch (schedErr) {
+    console.warn('[collectionPayment] installment schedule advance skipped:', schedErr.message);
+  }
+
+  return { advanced: 1, invoiceId: row.sales_invoices_id, nextDue };
+}
+
+/**
+ * Repair invoices that were collected but never had due_date advanced (legacy payments).
+ */
+export async function repairInstallmentDueDatesAfterCollections(pool, { customerIds = null } = {}) {
+  const params = [];
+  let customerFilter = '';
+  if (Array.isArray(customerIds) && customerIds.length) {
+    params.push(customerIds.map(Number).filter((n) => Number.isFinite(n) && n > 0));
+    customerFilter = `AND si.customer_id = ANY($${params.length}::int[])`;
+  }
+
+  const rows = await pool.query(
+    `SELECT si.sales_invoices_id, si.customer_id, si.due_date::text AS due_date,
+            si.monthly_amount, cci.payment_due_day,
+            ca.last_collection_date::text AS last_collection_date,
+            ca.outstanding_balance,
+            (
+              SELECT ch.payment_amount
+              FROM credit_history ch
+              WHERE ch.customer_id = si.customer_id
+                AND ch.sales_id = si.sales_invoices_id
+              ORDER BY ch.transaction_date DESC NULLS LAST
+              LIMIT 1
+            ) AS last_payment_amount,
+            (
+              SELECT ch.transaction_date::text
+              FROM credit_history ch
+              WHERE ch.customer_id = si.customer_id
+                AND ch.sales_id = si.sales_invoices_id
+              ORDER BY ch.transaction_date DESC NULLS LAST
+              LIMIT 1
+            ) AS last_payment_date
+     FROM sales_invoices si
+     JOIN customer_activity ca ON ca.customer_id = si.customer_id
+     LEFT JOIN customer_credit_info cci ON cci.customer_id = si.customer_id
+     WHERE si.status IN ('Confirmed', 'Pending Review')
+       AND LOWER(COALESCE(si.pay_type, '')) IN ('installment', 'monthly')
+       AND si.due_date IS NOT NULL
+       AND COALESCE(ca.outstanding_balance, 0) > 0
+       AND ca.last_collection_date IS NOT NULL
+       AND si.due_date <= ca.last_collection_date
+       ${customerFilter}`,
+    params
+  );
+
+  let advanced = 0;
+  for (const row of rows.rows) {
+    const payDate = String(row.last_payment_date || row.last_collection_date || '').slice(0, 10);
+    const payAmt = money(row.last_payment_amount || row.monthly_amount || 0);
+    if (!payDate || payAmt <= 0) continue;
+    const result = await advanceInstallmentDueAfterPayment(pool, {
+      customerId: row.customer_id,
+      paymentAmount: payAmt,
+      paymentDate: payDate,
+      remainingBalance: row.outstanding_balance,
+    });
+    if (result.advanced) advanced += 1;
+  }
+  return { advanced, checked: rows.rowCount || 0 };
 }
 
 async function recordAllocatedCredit(client, payment, previousBalance, amount) {
@@ -735,6 +939,31 @@ async function applyEarlySettlementCollection(client, payment, earlyPlan, author
     console.warn('[collectionPayment] spot cash collected mark skipped:', spotErr.message);
   }
 
+  // Close installment schedule rows so Progress / schedule UI show Paid after early discount.
+  try {
+    await client.query(
+      `UPDATE sales_invoice_installments
+       SET paid_amount = scheduled_amount,
+           status = 'Paid'
+       WHERE invoice_id = $1
+         AND status IS DISTINCT FROM 'Paid'`,
+      [earlyPlan.invoiceId]
+    );
+  } catch (schedErr) {
+    console.warn('[collectionPayment] installment schedule close skipped:', schedErr.message);
+  }
+
+  try {
+    const {
+      markPromiseKeptIfApplicable,
+      resetFollowUpCountersOnPayment,
+    } = await import('./collectionFollowUp.js');
+    await markPromiseKeptIfApplicable(client, payment.customer_id, settleAmount);
+    await resetFollowUpCountersOnPayment(client, payment.customer_id);
+  } catch (fuErr) {
+    console.warn('[collectionPayment] follow-up reset skipped:', fuErr.message);
+  }
+
   return { previousBalance, remainingBalance, earlySettlement: earlyPlan };
 }
 
@@ -767,6 +996,16 @@ async function applyConfirmedCollection(client, payment) {
     );
   }
   await recordAllocatedCredit(client, payment, previousBalance, amount);
+  try {
+    await advanceInstallmentDueAfterPayment(client, {
+      customerId: payment.customer_id,
+      paymentAmount: amount,
+      paymentDate: payment.payment_date,
+      remainingBalance,
+    });
+  } catch (dueErr) {
+    console.warn('[collectionPayment] installment due advance skipped:', dueErr.message);
+  }
   const paymentVisitId = Number(payment.visit_id);
   const hasPaymentVisit = Number.isFinite(paymentVisitId) && paymentVisitId > 0;
   const visitOutcomeLabel = await collectionVisitOutcomeLabel(
@@ -823,6 +1062,16 @@ async function applyConfirmedCollection(client, payment) {
   } catch (spotErr) {
     if (spotErr?.name === 'ApplyError') throw spotErr;
     console.warn('[collectionPayment] spot cash collected mark skipped:', spotErr.message);
+  }
+  try {
+    const {
+      markPromiseKeptIfApplicable,
+      resetFollowUpCountersOnPayment,
+    } = await import('./collectionFollowUp.js');
+    await markPromiseKeptIfApplicable(client, payment.customer_id, amount);
+    await resetFollowUpCountersOnPayment(client, payment.customer_id);
+  } catch (fuErr) {
+    console.warn('[collectionPayment] follow-up reset skipped:', fuErr.message);
   }
   return { previousBalance, remainingBalance };
 }

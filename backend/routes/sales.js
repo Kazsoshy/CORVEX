@@ -826,7 +826,12 @@ router.post('/pricing/calculate', salesStaffOnly, async (req, res) => {
     if (prices.size !== new Set(ids).size) {
       return res.status(400).json({ success: false, message: 'One or more products are unavailable.' });
     }
-    const total = items.reduce((sum, item) => sum + (prices.get(Number(item.product_id)) * Number(item.quantity || 0)), 0);
+    const total = items.reduce((sum, item) => {
+      const unitPrice = Number(prices.get(Number(item.product_id)));
+      const quantity = Number(item.quantity || 0);
+      if (!Number.isFinite(unitPrice) || !Number.isFinite(quantity)) return sum;
+      return sum + (unitPrice * quantity);
+    }, 0);
     const arrangement = req.body.payment_arrangement || req.body.pay_type;
     const isInstallment = arrangement === 'installment' || arrangement === 'monthly';
     let firstDueDate = req.body.first_due_date;

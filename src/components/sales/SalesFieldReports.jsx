@@ -392,7 +392,7 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
 
     setSubmitting(false);
     if (result.success) {
-      showToast?.(result.message || (editingId ? 'Report updated.' : 'Report submitted.'), 'success');
+      showToast?.(result.message || (editingId ? 'Visit outcome updated.' : 'Visit outcome submitted.'), 'success');
       const reportId = result.data?.report_id || editingId;
       setForm(emptyForm());
       setFormOpen(false);
@@ -438,7 +438,7 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  if (loading) return <LoadingState message="Loading field activity reports..." />;
+  if (loading) return <LoadingState message="Loading visit outcomes..." />;
 
   return (
     <div className="page">
@@ -447,9 +447,9 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
       <section className="panel content-panel">
         <div className="list-section-header">
           <div>
-            <h3>Field Activity Reports</h3>
+            <h3>Visit Outcomes</h3>
             <p className="muted" style={{ marginTop: 4 }}>
-              One consolidated report per assigned area. Submit before marking the assignment Done.
+              One consolidated outcome per assigned area. Submit before marking the assignment Done.
             </p>
           </div>
           <div className="list-section-actions flex flex-wrap gap-2">
@@ -459,7 +459,7 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
               onClick={startCreate}
               disabled={!eligibleForCreate.length}
             >
-              Submit FAR
+              Submit outcome
             </button>
           </div>
         </div>
@@ -485,9 +485,9 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
       <section className="panel content-panel">
         <div className="list-section-header">
           <div>
-            <h3>My Reports</h3>
+            <h3>My Outcomes</h3>
             <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.82rem' }}>
-              Submitted FARs for your assignments. Use filters to find reports that need follow-up.
+              Submitted visit outcomes for your assignments. Use filters to find items that need follow-up.
             </p>
           </div>
         </div>
@@ -533,7 +533,7 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
                     <th>Work Date</th>
                     <th>Overall Outcome</th>
                     <th>Activity Summary</th>
-                    <th>Report Status</th>
+                    <th>Outcome Status</th>
                     <th>Submitted At</th>
                     <th>Last Updated</th>
                     <th>Actions</th>
@@ -555,7 +555,7 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
                       <td>{formatDisplayDateTime(report.updated_at || report.created_at)}</td>
                       <td className="table-actions" onClick={(e) => e.stopPropagation()}>
                         <RowActionMenu
-                          label="FAR actions"
+                          label="Outcome actions"
                           items={[
                             {
                               key: 'view',
@@ -579,13 +579,13 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
           </>
         ) : (
           <EmptyState
-            title={listScope === 'today' ? 'No FAR submitted today' : 'No historical reports'}
+            title={listScope === 'today' ? 'No visit outcome submitted today' : 'No historical outcomes'}
             description={
               eligibleForCreate.length
-                ? 'Submit a Field Activity Report for an In Progress assignment.'
-                : 'No reports match these filters. Start an In Progress assignment from your schedule when you need a new FAR.'
+                ? 'Submit a visit outcome for an In Progress assignment.'
+                : 'No outcomes match these filters. Start an In Progress assignment from your schedule when you need a new visit outcome.'
             }
-            actionLabel={eligibleForCreate.length ? 'Submit FAR' : undefined}
+            actionLabel={eligibleForCreate.length ? 'Submit outcome' : undefined}
             onAction={eligibleForCreate.length ? startCreate : undefined}
           />
         )}
@@ -612,12 +612,12 @@ export function FieldActivityReportDetailPage({ reportId, navigate, showToast })
     load();
   }, [reportId, showToast]);
 
-  if (loading) return <LoadingState message="Loading report..." />;
+  if (loading) return <LoadingState message="Loading visit outcome..." />;
   if (!report) {
     return (
       <EmptyState
-        title="Report not found"
-        actionLabel="Back to Reports"
+        title="Outcome not found"
+        actionLabel="Back to Visit Outcomes"
         onAction={() => navigate('/sales/field-reports')}
       />
     );
@@ -634,7 +634,7 @@ export function FieldActivityReportDetailPage({ reportId, navigate, showToast })
     <div className="page">
       <section className="panel content-panel">
         <div className="panel-section-header">
-          <h3>Field Activity Report</h3>
+          <h3>Visit Outcome</h3>
           <StatusBadge status={reviewStatusLabel(report.review_status)} />
         </div>
         <DetailRowsTable
@@ -731,7 +731,7 @@ export function FieldActivityReportDetailPage({ reportId, navigate, showToast })
               type="button"
               onClick={() => navigate(`/sales/field-reports?assignmentId=${report.assignment_id}&mode=edit`)}
             >
-              Edit Report
+              Edit Outcome
             </button>
           ) : null}
         </div>

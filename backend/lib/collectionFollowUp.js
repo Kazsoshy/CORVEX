@@ -239,9 +239,105 @@ export async function supersedeOpenFollowUps(client, customerId) {
      WHERE customer_id = $1
        AND follow_up_status = 'open'
        AND COALESCE(is_superseded, false) = false
-       AND follow_up_reason IN ('ptp', 'retry', 'bm_review', 'dispute_hold')`,
+       AND (
+         follow_up_reason IN ('ptp', 'retry', 'bm_review', 'dispute_hold')
+         OR activity_type IN (
+           'Promise to Pay',
+           'Follow-up',
+           'Customer Not Available',
+           'Customer Refused',
+           'No Payment'
+         )
+       )`,
     [customerId]
   );
+}
+
+/**
+ * Repair stale follow-up rows that break SAW / Waiting:
+ * - supersede older open structured outcomes when a newer one exists
+ * - backfill missing next_visit_date for open ptp/retry
+ * - resolve orphan demo "Follow-up" FARs with no structured reason after a Collected visit
+ */
+export async function repairOpenFollowUpConsistency(pool, { asOfDate = null } = {}) {
+  const asOf = asOfDate || manilaDateString();
+  const summary = { supersededStale: 0, backfilledDates: 0, resolvedLegacyFollowUps: 0 };
+
+  const stale = await pool.query(
+    `UPDATE field_activity_reports older
+     SET is_superseded = TRUE,
+         updated_at = CURRENT_TIMESTAMP
+     FROM field_activity_reports newer
+     WHERE older.customer_id = newer.customer_id
+       AND older.report_id <> newer.report_id
+       AND older.created_at < newer.created_at
+       AND COALESCE(older.is_superseded, false) = false
+       AND older.follow_up_status = 'open'
+       AND (
+         older.follow_up_reason IN ('ptp', 'retry', 'bm_review', 'dispute_hold')
+         OR older.activity_type IN (
+           'Promise to Pay', 'Follow-up', 'Customer Not Available',
+           'Customer Refused', 'No Payment'
+         )
+       )
+       AND COALESCE(newer.is_superseded, false) = false
+       AND newer.follow_up_status = 'open'
+       AND newer.follow_up_reason IN ('ptp', 'retry', 'bm_review', 'dispute_hold')
+     RETURNING older.report_id`
+  );
+  summary.supersededStale = stale.rowCount || 0;
+
+  const needDates = await pool.query(
+    `SELECT report_id, follow_up_reason, promise_date::text AS promise_date,
+            (created_at AT TIME ZONE 'Asia/Manila')::date::text AS created_day
+     FROM field_activity_reports
+     WHERE follow_up_status = 'open'
+       AND COALESCE(is_superseded, false) = false
+       AND follow_up_reason IN ('ptp', 'retry')
+       AND next_visit_date IS NULL`
+  );
+  for (const row of needDates.rows) {
+    let next = null;
+    if (row.follow_up_reason === FOLLOW_UP.PTP && row.promise_date) {
+      next = String(row.promise_date).slice(0, 10);
+    } else {
+      next = addBusinessDays(row.created_day || asOf, DEFAULTS.retryDays);
+    }
+    if (!next) continue;
+    await pool.query(
+      `UPDATE field_activity_reports
+       SET next_visit_date = $2::date,
+           promise_date = COALESCE(promise_date, CASE WHEN follow_up_reason = 'ptp' THEN $2::date ELSE NULL END),
+           not_available_count = COALESCE(not_available_count, CASE WHEN follow_up_reason = 'retry' THEN 1 ELSE NULL END),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE report_id = $1`,
+      [row.report_id, next]
+    );
+    summary.backfilledDates += 1;
+  }
+
+  const legacy = await pool.query(
+    `UPDATE field_activity_reports far
+     SET follow_up_status = $1,
+         is_superseded = TRUE,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE far.follow_up_status = 'open'
+       AND COALESCE(far.is_superseded, false) = false
+       AND far.follow_up_reason IS NULL
+       AND far.activity_type = 'Follow-up'
+       AND EXISTS (
+         SELECT 1 FROM field_visits fv
+         WHERE fv.customer_id = far.customer_id
+           AND fv.status = 'Completed'
+           AND fv.visit_outcome IN ('Collected', 'Partial', 'Early Settlement')
+           AND fv.scheduled_date >= (far.created_at AT TIME ZONE 'Asia/Manila')::date
+       )
+     RETURNING far.report_id`,
+    [FOLLOW_UP_STATUS.RESOLVED]
+  );
+  summary.resolvedLegacyFollowUps = legacy.rowCount || 0;
+
+  return summary;
 }
 
 export async function resetFollowUpCountersOnPayment(client, customerId) {
@@ -253,11 +349,19 @@ export async function resetFollowUpCountersOnPayment(client, customerId) {
   );
   await client.query(
     `UPDATE field_activity_reports
-     SET follow_up_status = $2
+     SET follow_up_status = $2,
+         is_superseded = TRUE,
+         updated_at = CURRENT_TIMESTAMP
      WHERE customer_id = $1
        AND follow_up_status = $3
-       AND follow_up_reason IN ('ptp', 'retry', 'bm_review', 'dispute_hold')
-       AND COALESCE(is_superseded, false) = false`,
+       AND COALESCE(is_superseded, false) = false
+       AND (
+         follow_up_reason IN ('ptp', 'retry', 'bm_review', 'dispute_hold')
+         OR activity_type IN (
+           'Promise to Pay', 'Follow-up', 'Customer Not Available',
+           'Customer Refused', 'No Payment'
+         )
+       )`,
     [customerId, FOLLOW_UP_STATUS.RESOLVED, FOLLOW_UP_STATUS.OPEN]
   );
 }
@@ -307,18 +411,23 @@ export async function loadSawExcludedCustomerIds(pool, customerIds, asOfDate) {
   const ids = (customerIds || []).map(Number).filter((n) => Number.isFinite(n) && n > 0);
   if (!ids.length) return new Set();
   const asOf = asOfDate || manilaDateString();
+  // Only the latest open structured follow-up per customer drives exclusion.
+  // Stale older rows (e.g. demo PTP with null next_visit_date) must not permanently hide them.
   const res = await pool.query(
-    `SELECT DISTINCT customer_id
-     FROM field_activity_reports
-     WHERE customer_id = ANY($1::int[])
-       AND follow_up_status = 'open'
-       AND COALESCE(is_superseded, false) = false
-       AND follow_up_reason IN ('ptp', 'retry', 'bm_review', 'dispute_hold')
-       AND (
-         follow_up_reason IN ('bm_review', 'dispute_hold')
-         OR next_visit_date IS NULL
-         OR next_visit_date > $2::date
-       )`,
+    `SELECT customer_id
+     FROM (
+       SELECT DISTINCT ON (customer_id)
+              customer_id, follow_up_reason, next_visit_date
+       FROM field_activity_reports
+       WHERE customer_id = ANY($1::int[])
+         AND follow_up_status = 'open'
+         AND COALESCE(is_superseded, false) = false
+         AND follow_up_reason IN ('ptp', 'retry', 'bm_review', 'dispute_hold')
+       ORDER BY customer_id, created_at DESC
+     ) latest
+     WHERE follow_up_reason IN ('bm_review', 'dispute_hold')
+        OR next_visit_date IS NULL
+        OR next_visit_date > $2::date`,
     [ids, asOf]
   );
   return new Set(res.rows.map((r) => Number(r.customer_id)));
@@ -350,7 +459,9 @@ export async function loadOpenFollowUpsByCustomer(pool, customerIds, asOfDate) {
     let chip = null;
     if (row.follow_up_status === 'broken') chip = 'Broken promise';
     else if (row.follow_up_reason === 'ptp' && next && next <= asOf) chip = 'PTP due today';
-    else if (row.follow_up_reason === 'retry' && next && next <= asOf) {
+    else if (row.follow_up_reason === 'ptp') chip = 'Promise to Pay';
+    else if (row.follow_up_reason === 'retry') {
+      // Always surface attempt count (waiting OR due today) so BM/collector see Retry n of 3.
       const n = Number(row.not_available_count) || 1;
       chip = `Retry (${n} of 3)`;
     } else if (row.follow_up_reason === 'bm_review') chip = 'Needs BM decision';
@@ -393,7 +504,12 @@ export async function listBmNeedsDecision(pool, { branchId, limit = 100 } = {}) 
   return res.rows;
 }
 
-export async function listBmWaitingFollowUp(pool, { branchId, limit = 100 } = {}) {
+export async function listBmWaitingFollowUp(pool, {
+  branchId,
+  limit = 100,
+  asOfDate = null,
+} = {}) {
+  const asOf = asOfDate || manilaDateString();
   const res = await pool.query(
     `SELECT far.report_id, far.customer_id, far.activity_type, far.follow_up_reason,
             far.next_visit_date::text AS next_visit_date, far.promise_date::text AS promise_date,
@@ -410,12 +526,12 @@ export async function listBmWaitingFollowUp(pool, { branchId, limit = 100 } = {}
      WHERE far.follow_up_status = 'open'
        AND far.follow_up_reason IN ('ptp', 'retry')
        AND far.next_visit_date IS NOT NULL
-       AND far.next_visit_date > (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date
+       AND far.next_visit_date > $3::date
        AND COALESCE(far.is_superseded, false) = false
        AND ($1::int IS NULL OR c.branch_id = $1::int)
      ORDER BY far.next_visit_date ASC, far.created_at DESC
      LIMIT $2`,
-    [branchId ?? null, limit]
+    [branchId ?? null, limit, asOf]
   );
   return res.rows;
 }

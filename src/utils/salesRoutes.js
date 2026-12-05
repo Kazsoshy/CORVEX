@@ -86,13 +86,13 @@ export function buildSalesBreadcrumbs(pageType, params = {}, parentContext = 'cu
       ];
 
     case 'fieldActivityReports':
-      return [...crumbs, { label: 'Field Activity Reports', to: '/sales/field-reports' }];
+      return [...crumbs, { label: 'Visit Outcomes', to: '/sales/field-reports' }];
 
     case 'fieldActivityReportDetail':
       return [
         ...crumbs,
-        { label: 'Field Activity Reports', to: '/sales/field-reports' },
-        { label: 'Report Detail', to: `/sales/field-reports/${params.reportId}` },
+        { label: 'Visit Outcomes', to: '/sales/field-reports' },
+        { label: 'Outcome Detail', to: `/sales/field-reports/${params.reportId}` },
       ];
 
     case 'customers':
@@ -206,8 +206,8 @@ export function resolveSalesPage(pathname, search = '') {
     scheduleList: "Today's Schedule",
     scheduleMap: 'Territory Map',
     areaAssignmentDetail: 'Assigned Area',
-    fieldActivityReports: 'Field Activity Reports',
-    fieldActivityReportDetail: 'Field Activity Report',
+    fieldActivityReports: 'Visit Outcomes',
+    fieldActivityReportDetail: 'Visit Outcome',
     customers: 'Customers',
     customerForm: 'Add Customer',
     customerEdit: 'Edit Customer',

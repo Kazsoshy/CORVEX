@@ -190,10 +190,47 @@ export async function recordSpotCashGcashPayment(client, user, {
  * Mark Spot Cash Cash invoices collected only for explicit pickup visits completed
  * in this payment — never blanket-update every awaiting invoice for the customer.
  */
-export async function markSpotCashCollectedForVisits(client, visitIds, paymentDate = null) {
+export async function markSpotCashCollectedForVisits(client, visitIds, paymentDate = null, options = {}) {
   const ids = [...new Set((visitIds || []).map(Number).filter((n) => Number.isFinite(n) && n > 0))];
   if (!ids.length) return 0;
   const date = paymentDate || manilaNow().date;
+  const lateNote = options.lateNote ? String(options.lateNote).trim() : '';
+  const lateReason = options.lateReason ? String(options.lateReason).trim() : null;
+  const actorUserId = options.actorUserId != null ? Number(options.actorUserId) : null;
+
+  const open = await client.query(
+    `SELECT sales_invoices_id, invoice_number, spot_cash_missed_kind, delay_fault,
+            invoices_date::text AS invoices_date, due_date::text AS due_date
+     FROM sales_invoices
+     WHERE spot_cash_pickup_visit_id = ANY($1::int[])
+       AND spot_cash_settlement = 'awaiting_pickup'
+       AND status = 'Confirmed'`,
+    [ids]
+  );
+
+  for (const inv of open.rows) {
+    const isMissed = Boolean(inv.spot_cash_missed_kind) || String(inv.delay_fault || '') === 'ops';
+    const saleDay = String(inv.invoices_date || inv.due_date || '').slice(0, 10);
+    const afterOriginalDay = saleDay && date > saleDay;
+    if ((isMissed || afterOriginalDay) && String(inv.delay_fault || 'ops') === 'ops') {
+      if (!lateNote || !lateReason) {
+        throw new ApplyError(
+          'A late_reason and note are required when collecting a Spot Cash pickup after staff delay.',
+          400
+        );
+      }
+      await client.query(
+        `INSERT INTO spot_cash_pickup_notes (
+           sales_invoices_id, action, late_reason, note, created_by
+         ) VALUES ($1, 'collect_late', $2, $3, $4)`,
+        [inv.sales_invoices_id, lateReason, lateNote, actorUserId]
+      );
+    }
+  }
+
+  const noteLine = lateNote
+    ? `Spot Cash Cash collected on ${date}. Late note: ${lateNote}`
+    : `Spot Cash Cash collected on ${date}.`;
   const result = await client.query(
     `UPDATE sales_invoices
      SET spot_cash_settlement = 'collected',
@@ -206,7 +243,7 @@ export async function markSpotCashCollectedForVisits(client, visitIds, paymentDa
        AND spot_cash_settlement = 'awaiting_pickup'
        AND status = 'Confirmed'
      RETURNING sales_invoices_id`,
-    [ids, `Spot Cash Cash collected on ${date}.`]
+    [ids, noteLine]
   );
   return result.rowCount || 0;
 }
@@ -228,6 +265,7 @@ export async function cancelSpotCashSaleForUnpaidVisit(client, {
   visitId,
   actorUserId,
   reason = 'Not collected in full on the Spot Cash pickup day.',
+  delayFault = 'customer',
 }) {
   const visitRes = await client.query(
     `SELECT visit_id, customer_id, sales_invoice_id, status, user_id
@@ -294,10 +332,12 @@ export async function cancelSpotCashSaleForUnpaidVisit(client, {
   });
 
   const note = `Spot Cash cancelled — ${String(reason || '').trim() || 'not collected in full on pickup day.'}`;
+  const fault = delayFault === 'ops' ? 'ops' : 'customer';
   await client.query(
     `UPDATE sales_invoices
      SET status = 'Cancelled',
          spot_cash_settlement = NULL,
+         delay_fault = $4,
          reviewed_by = COALESCE(reviewed_by, $2),
          reviewed_at = COALESCE(reviewed_at, CURRENT_TIMESTAMP),
          review_note = CASE
@@ -310,7 +350,7 @@ export async function cancelSpotCashSaleForUnpaidVisit(client, {
          END,
          updated_at = CURRENT_TIMESTAMP
      WHERE sales_invoices_id = $1`,
-    [inv.sales_invoices_id, actorUserId, note]
+    [inv.sales_invoices_id, actorUserId, note, fault]
   );
 
   await client.query(

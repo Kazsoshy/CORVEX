@@ -35,15 +35,45 @@ test('collected pins are green and distinct from pending navy', () => {
 test('completion summary clarifies paid full vs partial under Completed', () => {
   assert.equal(routeMapCompletionSummary({ status: 'Pending' }), null);
   assert.equal(
-    routeMapCompletionSummary({ status: 'Completed', visitOutcome: 'Collected' }),
+    routeMapCompletionSummary({
+      status: 'Completed',
+      visitOutcome: 'Collected',
+      payType: 'installment',
+      outstandingBalance: 5000,
+    }),
     'Paid in full'
   );
   assert.equal(
-    routeMapCompletionSummary({ status: 'Completed', visitOutcome: 'Partial' }),
+    routeMapCompletionSummary({
+      status: 'Completed',
+      visitOutcome: 'Collected',
+      payType: 'installment',
+      outstandingBalance: 0,
+    }),
+    'Settled in full'
+  );
+  assert.equal(
+    routeMapCompletionSummary({
+      status: 'Completed',
+      visitOutcome: 'Collected',
+      isSpotCash: true,
+    }),
+    'Settled in full'
+  );
+  assert.equal(
+    routeMapCompletionSummary({
+      status: 'Completed',
+      visitOutcome: 'Partial',
+      payType: 'installment',
+    }),
     'Paid partial'
   );
   assert.equal(
-    routeMapCompletionSummary({ status: 'Completed', visitOutcome: 'Early Settlement' }),
+    routeMapCompletionSummary({
+      status: 'Completed',
+      visitOutcome: 'Early Settlement',
+      payType: 'installment',
+    }),
     'Settled in full (early discount)'
   );
   assert.equal(

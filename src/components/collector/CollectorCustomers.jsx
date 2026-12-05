@@ -253,8 +253,12 @@ export function AccountDetailPage({
     load();
   }, [accountId]);
 
-  const onRouteToday = Boolean(customer?.todayVisit);
-  const canCollect = isFromRoute && onRouteToday;
+  const todayVisit = customer?.todayVisit || null;
+  const onRouteToday = Boolean(todayVisit);
+  const visitClosed = String(todayVisit?.status || '') === 'Completed';
+  const canCollect = isFromRoute && onRouteToday && !visitClosed;
+  const closedOutcome = String(todayVisit?.visit_outcome || todayVisit?.visitOutcome || '').trim()
+    || 'Completed';
   const backTo = isFromRoute ? '/collector/route' : '/collector/accounts';
   const backLabel = isFromRoute ? 'Back to Route' : 'Back to Customers';
 
@@ -342,25 +346,6 @@ export function AccountDetailPage({
     </div>
   );
 
-  const routeBanner = !isFromRoute && onRouteToday ? (
-    <div className="flex flex-wrap items-center justify-between gap-2" style={{ marginBottom: 12 }}>
-      <div>
-        <strong>On Today&apos;s Route</strong>
-        <p className="muted" style={{ margin: '4px 0 0' }}>
-          Directory view is read-only for collect actions. Open the stop from Today&apos;s Route to log.
-        </p>
-      </div>
-      <button
-        className="button"
-        type="button"
-        style={{ minHeight: 44 }}
-        onClick={() => navigate(detailPath({ from: 'route' }))}
-      >
-        Open Stop
-      </button>
-    </div>
-  ) : null;
-
   const primaryActions = [
     {
       key: 'navigate',
@@ -379,6 +364,25 @@ export function AccountDetailPage({
       : null,
   ].filter(Boolean);
 
+  const closedBanner = isFromRoute && visitClosed ? (
+    <div
+      role="status"
+      style={{
+        marginBottom: 12,
+        padding: '12px 14px',
+        borderRadius: 8,
+        border: '1px solid #86efac',
+        background: '#f0fdf4',
+        fontWeight: 600,
+      }}
+    >
+      Stop closed · {closedOutcome}
+      <div className="muted" style={{ marginTop: 4, fontWeight: 400, fontSize: '0.85rem' }}>
+        Collect / Log Collection / No Payment are hidden for this stop. Open Visit Outcomes to review the record.
+      </div>
+    </div>
+  ) : null;
+
   return (
     <CustomerDetailShell
       role={CUSTOMER_DETAIL_ROLES.collector}
@@ -386,7 +390,7 @@ export function AccountDetailPage({
       backLabel={backLabel}
       onBack={() => navigate(backTo)}
       primaryActions={primaryActions}
-      banner={routeBanner}
+      banner={closedBanner}
       footerExtra={canCollect ? (
         <button
           className="button ghost"
@@ -394,18 +398,31 @@ export function AccountDetailPage({
           style={{ minHeight: 44 }}
           onClick={() => navigate(
             `/collector/field-reports?customer=${customerId}${
-              customer.todayVisit?.visit_id ? `&visitId=${customer.todayVisit.visit_id}` : ''
+              todayVisit?.visit_id ? `&visitId=${todayVisit.visit_id}` : ''
             }&from=route`
           )}
         >
             Report an incident
         </button>
-      ) : null}
+      ) : (isFromRoute && visitClosed ? (
+        <button
+          className="button ghost"
+          type="button"
+          style={{ minHeight: 44 }}
+          onClick={() => navigate(
+            todayVisit?.visit_id
+              ? `/collector/field-reports/visit/${todayVisit.visit_id}`
+              : '/collector/field-reports'
+          )}
+        >
+          View visit outcome
+        </button>
+      ) : null)}
       overview={(
         <OverviewPanel
           role={CUSTOMER_DETAIL_ROLES.collector}
           customer={customer}
-          todayVisit={canCollect ? customer.todayVisit : null}
+          todayVisit={isFromRoute ? todayVisit : null}
           flagContent={flagContent}
         />
       )}
