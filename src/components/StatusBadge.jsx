@@ -1,4 +1,5 @@
 import { usePreferences } from '../settings/PreferencesProvider.jsx';
+import { useI18n } from '../i18n/I18nProvider.jsx';
 
 const NEUTRAL_EXACT = new Set(['draft', 'disabled', 'n/a', '—', '-', 'na', 'logout']);
 
@@ -66,6 +67,7 @@ export function getStatusTextClass(status) {
  */
 export function StatusBadge({ status, className = '', variant: _variant }) {
   const { prefs } = usePreferences();
+  const { ts } = useI18n();
   if (status === null || status === undefined || status === '') return null;
   const tone = getStatusTone(status);
   const isColorblindOrHighContrast = prefs.colorPalette === 'colorblind' || prefs.highContrast;
@@ -78,7 +80,7 @@ export function StatusBadge({ status, className = '', variant: _variant }) {
       ) : (
         <span className={`status-indicator-dot tone-${tone}`} aria-hidden="true" />
       )}
-      <span className="status-label-text">{status}</span>
+      <span className="status-label-text">{ts(status)}</span>
     </span>
   );
 }

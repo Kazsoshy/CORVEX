@@ -62,7 +62,7 @@ function isIncidentActivity(activityType) {
 }
 
 function normalizeCollectorSeverity(value) {
-  const text = String(value || '').trim();
+  const text = string(value || '').trim();
   if (!text) return null;
   const match = COLLECTOR_SEVERITIES.find((s) => s.toLowerCase() === text.toLowerCase());
   return match || null;

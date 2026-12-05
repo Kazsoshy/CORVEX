@@ -1,4 +1,5 @@
 import { useEffect, useId } from 'react';
+import { useI18n } from '../../i18n/I18nProvider.jsx';
 
 /**
  * Shared confirmation dialog using CORVEX modal-overlay patterns.
@@ -9,15 +10,19 @@ export function ConfirmModal({
   description,
   details = [],
   children = null,
-  confirmLabel = 'Confirm',
-  cancelLabel = 'Cancel',
+  confirmLabel,
+  cancelLabel,
   confirmTone = 'primary',
   busy = false,
-  busyLabel = 'Submitting…',
+  busyLabel,
   onConfirm,
   onCancel,
 }) {
+  const { t } = useI18n();
   const titleId = useId();
+  const resolvedConfirm = confirmLabel || t('action.confirm');
+  const resolvedCancel = cancelLabel || t('action.cancel');
+  const resolvedBusy = busyLabel || t('confirm.busy');
 
   useEffect(() => {
     if (!open) return undefined;
@@ -53,7 +58,7 @@ export function ConfirmModal({
           <button
             type="button"
             className="button ghost"
-            aria-label="Close"
+            aria-label={t('action.close')}
             disabled={busy}
             onClick={onCancel}
             style={{
@@ -88,10 +93,10 @@ export function ConfirmModal({
         {children}
         <div className="modal-actions">
           <button className="button secondary" type="button" disabled={busy} onClick={onCancel}>
-            {cancelLabel}
+            {resolvedCancel}
           </button>
           <button className={confirmClass} type="button" disabled={busy} onClick={onConfirm}>
-            {busy ? busyLabel : confirmLabel}
+            {busy ? resolvedBusy : resolvedConfirm}
           </button>
         </div>
       </div>

@@ -321,7 +321,6 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
       <div className="page">
         <section className="panel content-panel relative overflow-hidden">
           <div className="list-section-header">
-            <h3>Customers <span className="text-ink/70">({displayTotal})</span></h3>
             <p className="muted" style={{ margin: '4px 0 0' }}>
               People and accounts you sell to in {getUserAssignedLocation(currentUser)} — add new finds from the field, open a profile before logging a sale.
             </p>

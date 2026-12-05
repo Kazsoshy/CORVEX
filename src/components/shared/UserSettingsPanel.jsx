@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Accessibility, Bell, Briefcase, Palette } from 'lucide-react';
+import { Accessibility, Bell, Briefcase, Languages, Palette } from 'lucide-react';
 import { StatusBadge } from '../StatusBadge';
 import {
   desktopNotificationSupport,
@@ -14,17 +14,20 @@ import {
   setSidebarCollapsedPref,
 } from '../../settings/preferences.js';
 import { usePreferences } from '../../settings/PreferencesProvider.jsx';
+import { LANGUAGE_OPTIONS } from '../../i18n/languages.js';
+import { useI18n } from '../../i18n/I18nProvider.jsx';
 
-const TABS = [
-  { id: 'accessibility', label: 'Accessibility', detail: 'Reading, contrast, and motion', icon: Accessibility },
-  { id: 'appearance', label: 'Appearance', detail: 'Theme, density, and sidebar', icon: Palette },
-  { id: 'notifications', label: 'Notifications', detail: 'Sound and desktop alerts', icon: Bell },
+const TAB_DEFS = [
+  { id: 'language', labelKey: 'settings.tab.language', detailKey: 'settings.tab.language.detail', icon: Languages },
+  { id: 'accessibility', labelKey: 'settings.tab.accessibility', detailKey: 'settings.tab.accessibility.detail', icon: Accessibility },
+  { id: 'appearance', labelKey: 'settings.tab.appearance', detailKey: 'settings.tab.appearance.detail', icon: Palette },
+  { id: 'notifications', labelKey: 'settings.tab.notifications', detailKey: 'settings.tab.notifications.detail', icon: Bell },
 ];
 
 const WORKSPACE_TAB = {
   id: 'workspace',
-  label: 'Workspace',
-  detail: 'Tools for this role',
+  labelKey: 'settings.tab.workspace',
+  detailKey: 'settings.tab.workspace.detail',
   icon: Briefcase,
 };
 
@@ -138,10 +141,15 @@ export function UserSettingsPanel({
   embedded = false,
 }) {
   const { prefs, update, resetGroup } = usePreferences();
+  const { t, language, setLanguage } = useI18n();
   const fields = WORKSPACE_FIELDS[role] || [];
   const hasWorkspace = fields.length > 0 || Boolean(children);
-  const tabs = hasWorkspace ? [...TABS, WORKSPACE_TAB] : TABS;
-  const [section, setSection] = useState('accessibility');
+  const tabs = (hasWorkspace ? [...TAB_DEFS, WORKSPACE_TAB] : TAB_DEFS).map((tab) => ({
+    ...tab,
+    label: t(tab.labelKey),
+    detail: t(tab.detailKey),
+  }));
+  const [section, setSection] = useState('language');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(isSidebarCollapsedPref);
   const [notificationPermission, setNotificationPermission] = useState(desktopNotificationSupport);
 
@@ -151,10 +159,16 @@ export function UserSettingsPanel({
     return () => window.removeEventListener(SIDEBAR_EVENT, onSidebar);
   }, []);
 
-  const active = tabs.some((tab) => tab.id === section) ? section : 'accessibility';
+  const active = tabs.some((tab) => tab.id === section) ? section : 'language';
   const activeTab = tabs.find((tab) => tab.id === active) || tabs[0];
   const motionReduced = typeof document !== 'undefined' && document.documentElement.dataset.reduceMotion === '1';
   const themeName = typeof document !== 'undefined' ? document.documentElement.dataset.theme : 'light';
+  const currentLanguageMeta = LANGUAGE_OPTIONS.find((item) => item.code === language) || LANGUAGE_OPTIONS[0];
+
+  const selectLanguage = (code) => {
+    setLanguage(code);
+    showToast?.(t('settings.language.toast'), 'success');
+  };
 
   const onTabKeyDown = (event) => {
     const keys = ['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp'];
@@ -220,6 +234,62 @@ export function UserSettingsPanel({
             <h3>{activeTab.label}</h3>
             <p className="muted">{activeTab.detail}</p>
           </div>
+
+          {active === 'language' ? (
+            <SettingsCard
+              title={t('settings.language.cardTitle')}
+              description={t('settings.language.cardDescription')}
+              footer={(
+                <button
+                  className="button secondary"
+                  type="button"
+                  onClick={() => {
+                    resetGroup('language');
+                    showToast?.(t('settings.language.toast'), 'success');
+                  }}
+                >
+                  {t('settings.language.restore')}
+                </button>
+              )}
+            >
+              <div className="language-current-pill" role="status">
+                <span className="muted">{t('settings.language.current')}</span>
+                <strong>{t(`settings.language.option.${currentLanguageMeta.code}`)}</strong>
+                <span className="language-code-chip">{currentLanguageMeta.shortLabel}</span>
+              </div>
+              <fieldset className="settings-field">
+                <legend>{t('settings.language.title')}</legend>
+                <p className="settings-hint">{t('settings.language.applies')}</p>
+                <div className="language-option-grid" role="radiogroup" aria-label={t('settings.language.title')}>
+                  {LANGUAGE_OPTIONS.map((option) => {
+                    const selected = language === option.code;
+                    return (
+                      <label
+                        key={option.code}
+                        className={selected ? 'language-option-card is-selected' : 'language-option-card'}
+                      >
+                        <input
+                          type="radio"
+                          name="corvex-display-language"
+                          value={option.code}
+                          checked={selected}
+                          onChange={() => selectLanguage(option.code)}
+                        />
+                        <span className="language-option-card__code" aria-hidden="true">{option.shortLabel}</span>
+                        <span className="language-option-card__copy">
+                          <strong>{t(`settings.language.option.${option.code}`)}</strong>
+                          <small>{t(`settings.language.option.${option.code}.detail`)}</small>
+                        </span>
+                        {selected ? (
+                          <span className="language-option-card__check" aria-hidden="true">✓</span>
+                        ) : null}
+                      </label>
+                    );
+                  })}
+                </div>
+              </fieldset>
+            </SettingsCard>
+          ) : null}
 
           {active === 'accessibility' ? (
             <div className="settings-stack">
@@ -491,13 +561,13 @@ export function UserSettingsPanel({
     <div className="page settings-page">
       <header className="settings-hero">
         <div>
-          <p className="settings-kicker">Preferences</p>
-          <h2>Settings</h2>
-          <p className="muted">Saved on this device and applied immediately, including the next time you open CORVEX.</p>
+          <p className="settings-kicker">{t('settings.hero.kicker')}</p>
+          <h2>{t('settings.hero.title')}</h2>
+          <p className="muted">{t('settings.hero.subtitle')}</p>
         </div>
         <div className="settings-hero-meta">
-          <span className="settings-pill">On this device</span>
-          <span className="settings-pill">Applies immediately</span>
+          <span className="settings-pill">{t('settings.pill.device')}</span>
+          <span className="settings-pill">{t('settings.pill.immediate')}</span>
         </div>
       </header>
       {shell}

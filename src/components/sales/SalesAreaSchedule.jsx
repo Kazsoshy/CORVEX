@@ -234,7 +234,6 @@ export function SchedulePage({ pageType, navigate, showToast }) {
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
           <div>
-            <h3>Today&apos;s Schedule</h3>
             <p className="muted" style={{ marginTop: 4 }}>
               Territory or area assigned by your Branch Head — canvass and find customers here.
             </p>

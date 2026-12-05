@@ -218,7 +218,6 @@ export function SalesCreditReviewsPage({ navigate, showToast }) {
       <section className="panel content-panel mb-4">
         <div className="list-section-header" style={{ alignItems: 'flex-start' }}>
           <div>
-            <h3>Credit Reviews</h3>
             <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
               Open applications waiting on Branch Manager, and your past Approved / Rejected outcomes.
             </p>

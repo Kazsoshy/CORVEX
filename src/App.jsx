@@ -43,6 +43,7 @@ import { SIDEBAR_EVENT, isSidebarCollapsedPref, setSidebarCollapsedPref } from '
 import { ShortcutDialog } from './components/shared/ShortcutDialog';
 import { TopNavbar } from './components/shared/TopNavbar';
 import { useMyAvatar } from './components/shared/ProfilePhoto.jsx';
+import { useI18n } from './i18n/I18nProvider.jsx';
 
 /** Roles that have a dedicated personal settings page (not system/ops settings). */
 const PERSONAL_SETTINGS_PREFIXES = new Set([
@@ -144,6 +145,7 @@ function App() {
 function PrototypeShell() {
   const location = useLocation();
   const navigate = useNavigate();
+  const { t, tn } = useI18n();
   const currentRole = roleFromPath(location.pathname);
   const isCollector = currentRole?.key === 'collector';
   const isSales = currentRole?.key === 'sales';
@@ -161,10 +163,10 @@ function PrototypeShell() {
     }
     const roleKey = currentRole?.key || '';
     if (roleKey === 'operatingManager' || roleKey === 'superAdmin') {
-      return 'All Branches';
+      return t('shell.allBranches');
     }
-    return userAssignedLocation || 'No Branch Assigned';
-  }, [userAssignedLocation, currentRole]);
+    return userAssignedLocation || t('shell.noBranch');
+  }, [userAssignedLocation, currentRole, t]);
   const isRoleModule = isCollector || isSales || isWarehouse || isOperatingManager || isBranchManager || isCustomer || isSuperAdmin;
   const isCustomerLogin = isCustomerAuthPath(location.pathname);
   const fullPath = location.pathname + location.search;
@@ -432,7 +434,7 @@ function PrototypeShell() {
 
   return (
     <div className={`app-shell ${isSidebarCollapsed ? 'collapsed' : ''} ${isMobileSidebarOpen ? 'mobile-open' : ''}`}>
-      <a className="skip-link" href="#corvex-main">Skip to content</a>
+      <a className="skip-link" href="#corvex-main">{t('action.skipToContent')}</a>
       <div className="sr-only" role="status" aria-live="polite">{announce}</div>
       <ShortcutDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
       <LogoutConfirmDialog
@@ -449,7 +451,7 @@ function PrototypeShell() {
           className="sidebar-toggle-btn"
           type="button"
           onClick={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
-          aria-label={isSidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+          aria-label={isSidebarCollapsed ? t('action.expandSidebar') : t('action.collapseSidebar')}
         >
           <NavIcon name={isSidebarCollapsed ? 'chevronRight' : 'chevronLeft'} />
         </button>
@@ -457,7 +459,7 @@ function PrototypeShell() {
           className="sidebar-mobile-close"
           type="button"
           onClick={closeMobileSidebar}
-          aria-label="Close navigation menu"
+          aria-label={t('action.closeNav')}
         >
           <NavIcon name="close" />
         </button>
@@ -495,12 +497,12 @@ function PrototypeShell() {
                             onClick={closeMobileSidebar}
                             className={isNavItemActive(dashboardLink.to) ? 'nav-link active' : 'nav-link'}
                             aria-current={isNavItemActive(dashboardLink.to) ? 'page' : undefined}
-                            data-tooltip={dashboardLink.label || 'Dashboard'}
+                            data-tooltip={tn(dashboardLink.label || 'Dashboard')}
                           >
                             <span className="nav-link-icon">
                               <NavIcon label={dashboardLink.label || 'Dashboard'} />
                             </span>
-                            <span className="nav-link-text">{dashboardLink.label || 'Dashboard'}</span>
+                            <span className="nav-link-text">{tn(dashboardLink.label || 'Dashboard')}</span>
                           </Link>
                         )}
                         {otherSections.map((section) => (
@@ -511,7 +513,7 @@ function PrototypeShell() {
                                 if (isSidebarCollapsed) e.preventDefault();
                               }}
                             >
-                              <span>{section.title}</span>
+                              <span>{tn(section.title)}</span>
                               <span className="nav-group-chevron" aria-hidden="true">
                                 <NavIcon name="chevronRight" />
                               </span>
@@ -524,12 +526,12 @@ function PrototypeShell() {
                                   onClick={closeMobileSidebar}
                                   className={isNavItemActive(link.to) ? 'nav-link active' : 'nav-link'}
                                   aria-current={isNavItemActive(link.to) ? 'page' : undefined}
-                                  data-tooltip={link.label}
+                                  data-tooltip={tn(link.label)}
                                 >
                                   <span className="nav-link-icon">
                                     <NavIcon label={link.label} />
                                   </span>
-                                  <span className="nav-link-text">{link.label}</span>
+                                  <span className="nav-link-text">{tn(link.label)}</span>
                                 </Link>
                               ))}
                             </div>
@@ -546,12 +548,12 @@ function PrototypeShell() {
                       onClick={closeMobileSidebar}
                       className={isNavItemActive(link.to) ? 'nav-link active' : 'nav-link'}
                       aria-current={isNavItemActive(link.to) ? 'page' : undefined}
-                      data-tooltip={link.label}
+                      data-tooltip={tn(link.label)}
                     >
                       <span className="nav-link-icon">
                         <NavIcon label={link.label} />
                       </span>
-                      <span className="nav-link-text">{link.label}</span>
+                      <span className="nav-link-text">{tn(link.label)}</span>
                     </Link>
                   ))
                 )}
@@ -565,12 +567,12 @@ function PrototypeShell() {
                   to={link.to}
                   onClick={closeMobileSidebar}
                   className={location.pathname === link.to ? 'nav-link active' : 'nav-link'}
-                  data-tooltip={link.label}
+                  data-tooltip={tn(link.label)}
                 >
                   <span className="nav-link-icon">
                     <NavIcon label={link.label} />
                   </span>
-                  <span className="nav-link-text">{link.label}</span>
+                  <span className="nav-link-text">{tn(link.label)}</span>
                 </Link>
               ))}
             </nav>
@@ -580,7 +582,7 @@ function PrototypeShell() {
           <div className="sidebar-footer">
             <div
               className="sidebar-branch-card"
-              data-tooltip={`Branch: ${displayedBranch}`}
+              data-tooltip={`${t('shell.branch')}: ${displayedBranch}`}
               title={displayedBranch}
             >
                <div className="sidebar-branch-name">{displayedBranch}</div>
@@ -684,7 +686,7 @@ function PrototypeShell() {
                   <span className="mobile-bottom-nav__icon" aria-hidden="true">
                     <NavIcon label={link.label} />
                   </span>
-                  <span className="mobile-bottom-nav__label">{link.label}</span>
+                  <span className="mobile-bottom-nav__label">{tn(link.label)}</span>
                 </Link>
               );
             })}
@@ -692,13 +694,13 @@ function PrototypeShell() {
               type="button"
               className={isMobileSidebarOpen ? 'mobile-bottom-nav__item active' : 'mobile-bottom-nav__item'}
               onClick={openMobileSidebar}
-              aria-label="More navigation options"
+              aria-label={t('action.moreNav')}
               aria-expanded={isMobileSidebarOpen}
             >
               <span className="mobile-bottom-nav__icon" aria-hidden="true">
                 <NavIcon name="menu" />
               </span>
-              <span className="mobile-bottom-nav__label">More</span>
+              <span className="mobile-bottom-nav__label">{t('action.moreNav')}</span>
             </button>
           </nav>
         ) : null}

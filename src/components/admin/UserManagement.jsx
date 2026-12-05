@@ -592,35 +592,44 @@ export function UserListPage({
               Employees <span className="text-ink/70" style={{ fontWeight: 400, fontSize: '0.88rem' }}>({totalRecords})</span>
             </h3>
           </div>
-          <button className="button" style={{ flex: '0 0 auto', whiteSpace: 'nowrap' }} type="button" onClick={() => setShowAddUserModal(true)}>
-            + Add User
-          </button>
         </div>
 
-        <div className="list-section-controls" style={{ marginBottom: 16, flexWrap: 'wrap' }}>
-          <input
-            className="filter-input search"
-            type="search"
-            placeholder="Search name, email, or Employee ID…"
-            value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
-            aria-label="Search employees"
-          />
-          <select className="filter-select" value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)} aria-label="Role filter">
-            <option value="All">All Roles</option>
-            {roles.map((r) => <option key={roleId(r)} value={r.slug}>{roleName(r)}</option>)}
-          </select>
-          {!branchLocked ? (
-          <select className="filter-select" value={branchFilter} onChange={(e) => setBranchFilter(e.target.value)} aria-label="Branch filter">
-            <option value="All">All Branches</option>
-            {branches.map((b) => <option key={branchId(b)} value={branchId(b)}>{branchName(b)}</option>)}
-          </select>
-          ) : null}
-          <select className="filter-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="Status filter">
-            <option value="All">All Statuses</option>
-            <option value="Active">Active</option>
-            <option value="Inactive">Disabled</option>
-          </select>
+        <div className="list-section-toolbar suppliers-toolbar" style={{ marginBottom: 16 }}>
+          <div className="list-section-controls" style={{ flexWrap: 'wrap' }}>
+            <input
+              className="filter-input search"
+              type="search"
+              placeholder="Search name, email, or Employee ID…"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              aria-label="Search employees"
+            />
+            <select className="filter-select" value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)} aria-label="Role filter">
+              <option value="All">All Roles</option>
+              {roles.map((r) => <option key={roleId(r)} value={r.slug}>{roleName(r)}</option>)}
+            </select>
+            {!branchLocked ? (
+              <select className="filter-select" value={branchFilter} onChange={(e) => setBranchFilter(e.target.value)} aria-label="Branch filter">
+                <option value="All">All Branches</option>
+                {branches.map((b) => <option key={branchId(b)} value={branchId(b)}>{branchName(b)}</option>)}
+              </select>
+            ) : null}
+            <select className="filter-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="Status filter">
+              <option value="All">All Statuses</option>
+              <option value="Active">Active</option>
+              <option value="Inactive">Disabled</option>
+            </select>
+          </div>
+          <div className="suppliers-toolbar-actions">
+            <button
+              className="button"
+              style={{ height: 38, minHeight: 38 }}
+              type="button"
+              onClick={() => setShowAddUserModal(true)}
+            >
+              + Add User
+            </button>
+          </div>
         </div>
 
         {loading && !users.length ? <LoadingState message="Loading users..." /> : totalRecords ? (
