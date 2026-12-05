@@ -23,6 +23,8 @@ import apiClient from '../../api/apiClient';
 import { fetchCustomers, fetchCustomerById } from '../../api/salesService';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
+import { CustomerListShell } from '../shared/CustomerListShell';
+import { RowActionMenu } from '../shared/RowActionMenu';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
 import {
   CustomerDetailShell,
@@ -1309,68 +1311,97 @@ function CustomerRecordsPage({
     resetKey: `${search}|${branchFilter}|${statusFilter}`,
   });
   const rows = pagination.paginatedData;
-  if (loading) return <LoadingState message="Loading customer records..." />;
-  return <div className="page">
-      <StatsGrid stats={[{
-      label: 'Total Accounts',
-      value: String(customers.length)
-    }, {
-      label: 'Active',
-      value: String(customers.filter(r => r.status === 'Active').length)
-    }, {
-      label: 'Inactive',
-      value: String(customers.filter(r => r.status === 'Inactive').length)
-    }]} />
-
-      <section className="panel content-panel">
-        <div className="list-section-header"><h3>All Customer Accounts <span className="text-ink/70">({filtered.length})</span></h3></div>
-        <div className="list-section-toolbar">
-          <div className="list-section-controls">
-            <input
-              className="filter-input search"
-              type="search"
-              placeholder="Search by customer name, address, or contact phone"
-              value={search}
-              onChange={e => setSearch(e.target.value)}
-            />
-            <select className="filter-select" value={branchFilter} onChange={e => setBranchFilter(e.target.value)}>
-              <option value="All">All Branches</option>
-              {branchOptions.map(name => <option key={name} value={name}>{name}</option>)}
-            </select>
-            <select className="filter-select" value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
-              {['All', 'Active', 'Inactive'].map(s => <option key={s} value={s}>{s === 'All' ? 'All Statuses' : s}</option>)}
-            </select>
-          </div>
-        </div>
-
-        {filtered.length ? (
-          <>
-          <div className="corvex-table-wrapper">
-            <table className="corvex-table">
-              <thead>
-                <tr><th>Name</th><th>Branch</th><th>Address</th><th>Contact Phone</th><th>Status</th><th>Actions</th></tr>
-              </thead>
-              <tbody>
-                {rows.map(r => <tr key={r.customer_id}>
-                    <td><strong>{r.first_name} {r.last_name}</strong></td>
-                    <td>{r.branch_name}</td>
-                    <td>{r.address}</td>
-                    <td>{formatPhone(r.contact_phone)}</td>
-                    <td><StatusBadge status={r.status} /></td>
-                    <td className="table-actions">
-                      <button className="icon-action-button" type="button" title="View" onClick={() => navigate(`/operating-manager/customers/${r.customer_id}`)}><NavIcon name="view" /></button>
-                    </td>
-                  </tr>)}
-              </tbody>
-            </table>
-          </div>
-          <Pagination {...pagination} />
-          </>
-        ) : (
-          <EmptyState title="No records found" description="Adjust your search or filters." />
-        )}
-      </section>
-    </div>;
+  return (
+    <CustomerListShell
+      title="Customers"
+      count={filtered.length}
+      subtitle="Org-wide customer accounts across all branches."
+      loading={loading}
+      loadingMessage="Loading customer records..."
+      hasRows={filtered.length > 0}
+      pagination={pagination}
+      emptyTitle="No records found"
+      emptyDescription="Adjust your search or filters."
+      onEmptyAction={() => {
+        setSearch('');
+        setBranchFilter('All');
+        setStatusFilter('All');
+      }}
+      filters={(
+        <>
+          <input
+            className="filter-input search"
+            type="search"
+            placeholder="Search by customer name, address, or contact phone"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            aria-label="Search customers"
+          />
+          <select
+            className="filter-select"
+            value={branchFilter}
+            onChange={(e) => setBranchFilter(e.target.value)}
+            aria-label="Filter by branch"
+          >
+            <option value="All">All Branches</option>
+            {branchOptions.map((name) => (
+              <option key={name} value={name}>{name}</option>
+            ))}
+          </select>
+          <select
+            className="filter-select"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            aria-label="Filter by status"
+          >
+            {['All', 'Active', 'Inactive'].map((s) => (
+              <option key={s} value={s}>{s === 'All' ? 'All Statuses' : s}</option>
+            ))}
+          </select>
+        </>
+      )}
+      tableHead={(
+        <tr>
+          <th>Name</th>
+          <th>Branch</th>
+          <th>Address</th>
+          <th>Contact Phone</th>
+          <th>Status</th>
+          <th>Actions</th>
+        </tr>
+      )}
+    >
+      {rows.map((r) => {
+        const detailPath = `/operating-manager/customers/${r.customer_id}`;
+        const displayName = `${r.first_name || ''} ${r.last_name || ''}`.trim() || 'Customer';
+        return (
+          <tr
+            key={r.customer_id}
+            className="clickable-row"
+            onClick={() => navigate(detailPath)}
+          >
+            <td><strong>{displayName}</strong></td>
+            <td>{r.branch_name}</td>
+            <td>{r.address}</td>
+            <td>{formatPhone(r.contact_phone)}</td>
+            <td><StatusBadge status={r.status} /></td>
+            <td className="table-actions" onClick={(e) => e.stopPropagation()}>
+              <RowActionMenu
+                label={`Actions for ${displayName}`}
+                items={[
+                  {
+                    key: 'view',
+                    label: 'View',
+                    onSelect: () => navigate(detailPath),
+                  },
+                ]}
+              />
+            </td>
+          </tr>
+        );
+      })}
+    </CustomerListShell>
+  );
 }
 function CustomerDetailPage({
   customerId,
