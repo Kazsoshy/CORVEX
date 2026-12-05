@@ -29,6 +29,7 @@ import { collectorRole } from './rolePages/collector';
 import { isCollectorNavActive, resolveCollectorPage } from './utils/collectorRoutes';
 import { isSalesNavActive, resolveSalesPage } from './utils/salesRoutes';
 import { getWarehouseLegacyRedirect, isWarehouseNavActive, resolveWarehousePage } from './utils/warehouseRoutes';
+import { getPaymentHistoryLegacyRedirect } from './utils/paymentHistoryRoutes.js';
 import { isOperatingManagerNavActive, resolveOperatingManagerPage } from './utils/operatingManagerRoutes';
 import { isCustomerAuthPath, isCustomerNavActive, resolveCustomerPage } from './utils/customerRoutes';
 import { salesRole } from './rolePages/sales';
@@ -266,12 +267,20 @@ function PrototypeShell() {
       navigate(warehouseRedirect, { replace: true });
       return;
     }
+    const paymentHistoryRedirect = getPaymentHistoryLegacyRedirect(
+      location.pathname,
+      location.search || ''
+    );
+    if (paymentHistoryRedirect) {
+      navigate(paymentHistoryRedirect, { replace: true });
+      return;
+    }
     const home = getEntryPathForRole(user.role.slug);
     const prefix = `/${home.split('/')[1]}`;
     const onOwnArea = location.pathname.startsWith(prefix)
       || (user.role.slug === 'operating_manager' && location.pathname.startsWith('/admin'));
     if (!onOwnArea) navigate(home, { replace: true });
-  }, [location.pathname, navigate, currentRole]);
+  }, [location.pathname, location.search, navigate, currentRole]);
 
   // Keep session permissions fresh so Super Admin grant changes take effect after refresh.
   useEffect(() => {

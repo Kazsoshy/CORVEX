@@ -320,7 +320,7 @@ export function BranchCustomersPage({ navigate, opsBase, showToast }) {
                     key: 'payment-history',
                     label: 'Payment History',
                     onSelect: () => navigate(
-                      `${opsBase}/credit-history?customerId=${encodeURIComponent(customer.customer_id)}`
+                      `${opsBase}/payment-history?customerId=${encodeURIComponent(customer.customer_id)}`
                     ),
                   },
                 ]}
@@ -845,7 +845,7 @@ export function BranchCustomerDetailPage({
           className="button secondary"
           type="button"
           style={{ minHeight: 44 }}
-          onClick={() => navigate(`${opsBase}/credit-history?customerId=${encodeURIComponent(customer.customer_id)}`)}
+          onClick={() => navigate(`${opsBase}/payment-history?customerId=${encodeURIComponent(customer.customer_id)}`)}
         >
           View Payment History
         </button>

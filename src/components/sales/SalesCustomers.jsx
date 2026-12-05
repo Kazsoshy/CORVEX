@@ -948,7 +948,7 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
                   className="button secondary"
                   type="button"
                   style={{ minHeight: 44 }}
-                  onClick={() => navigate(`/sales/credit-history?customerId=${customer.customer_id}`)}
+                  onClick={() => navigate(`/sales/payment-history?customerId=${customer.customer_id}`)}
                 >
                   View Payment History
                 </button>

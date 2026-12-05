@@ -1497,7 +1497,7 @@ export function SalesPageBody({
         <CreditHistoryListPage
           navigate={navigate}
           showToast={showToast}
-          basePath="/sales/credit-history"
+          basePath="/sales/payment-history"
           customerBasePath="/sales/customers"
           variant="sales"
         />
@@ -1508,7 +1508,7 @@ export function SalesPageBody({
           creditId={page.params?.creditId}
           navigate={navigate}
           showToast={showToast}
-          basePath="/sales/credit-history"
+          basePath="/sales/payment-history"
           customerBasePath="/sales/customers"
           variant="sales"
         />

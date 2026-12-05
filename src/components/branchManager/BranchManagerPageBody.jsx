@@ -1876,7 +1876,7 @@ function referenceDeepLink(log, opsBase) {
   if (kind === 'invoice') return `${opsBase}/reports/invoices`;
   if (kind === 'customer') return `${opsBase}/customers/${id}`;
   if (kind === 'alert') return `${opsBase}/alerts`;
-  if (kind === 'collection_payment' || kind === 'payment') return `${opsBase}/credit-history`;
+  if (kind === 'collection_payment' || kind === 'payment') return `${opsBase}/payment-history`;
   if (kind === 'restock' || kind === 'stock_count' || kind === 'transfer') return `${opsBase}/approval-center`;
   return null;
 }
@@ -2309,7 +2309,7 @@ export function BranchManagerPageBody({
         <CreditHistoryListPage
           navigate={navigate}
           showToast={showToast}
-          basePath={`${opsBase}/credit-history`}
+          basePath={`${opsBase}/payment-history`}
           customerBasePath={`${opsBase}/customers`}
           variant="operations"
         />
@@ -2320,7 +2320,7 @@ export function BranchManagerPageBody({
           creditId={page.params?.creditId}
           navigate={navigate}
           showToast={showToast}
-          basePath={`${opsBase}/credit-history`}
+          basePath={`${opsBase}/payment-history`}
           customerBasePath={`${opsBase}/customers`}
           variant="operations"
         />

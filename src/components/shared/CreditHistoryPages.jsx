@@ -10,6 +10,7 @@ import {
 } from '../../api/reportsService';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
+import { ConfirmModal } from './ConfirmModal';
 import { StatusBadge } from '../StatusBadge';
 import { RowActionMenu } from './RowActionMenu';
 import { ProofLightbox } from './ProofLightbox';
@@ -31,19 +32,23 @@ function dash(value) {
   return value == null || value === '' ? '—' : String(value);
 }
 
+function historyBaseToCustomers(basePath) {
+  return String(basePath || '').replace(/\/(credit|payment)-history$/, '/customers');
+}
+
+function historyBaseToInvoices(basePath) {
+  return String(basePath || '').replace(/\/(credit|payment)-history$/, '/invoices');
+}
+
 function buildListQuery({
   customerFilterId,
   statusFilter,
   dateFrom,
   dateTo,
   search,
-  methodFilter,
-  sourceFilter,
-  receivedBy,
   sort,
   sortDir,
   page,
-  limit,
 }) {
   const params = new URLSearchParams();
   if (customerFilterId) params.set('customerId', String(customerFilterId));
@@ -51,13 +56,9 @@ function buildListQuery({
   if (dateFrom) params.set('from', dateFrom);
   if (dateTo) params.set('to', dateTo);
   if (search.trim()) params.set('q', search.trim());
-  if (methodFilter && methodFilter !== 'All') params.set('method', methodFilter);
-  if (sourceFilter && sourceFilter !== 'All') params.set('source', sourceFilter);
-  if (receivedBy?.trim()) params.set('received_by', receivedBy.trim());
   if (sort && sort !== 'date') params.set('sort', sort);
   if (sortDir && sortDir !== 'desc') params.set('sort_dir', sortDir);
   if (page && page > 1) params.set('page', String(page));
-  if (limit && limit !== DEFAULT_PAGE_SIZE) params.set('limit', String(limit));
   const qs = params.toString();
   return qs ? `?${qs}` : '';
 }
@@ -188,12 +189,12 @@ function downloadPaymentHistoryListPdf(records, showToast, { title, subtitle } =
 }
 
 /**
- * Shared Payment History ledger for Sales and Branch Manager.
- * Route slug remains /credit-history; UI label is "Payment History".
+ * Shared Payment History ledger for Sales, Branch Manager, and OM operations.
+ * Frontend routes use /payment-history (legacy /credit-history redirects).
  */
 export function CreditHistoryListPage({
   navigate,
-  basePath = '/branch-manager/credit-history',
+  basePath = '/branch-manager/payment-history',
   customerBasePath = null,
   showToast,
   variant = 'operations',
@@ -206,7 +207,7 @@ export function CreditHistoryListPage({
     : 'Monitor customer payment records and outstanding balances across your branch.';
 
   const resolvedCustomerBase = customerBasePath
-    || (isSales ? '/sales/customers' : basePath.replace(/\/credit-history$/, '/customers'));
+    || (isSales ? '/sales/customers' : historyBaseToCustomers(basePath));
 
   const initial = useMemo(() => {
     const params = new URLSearchParams(location.search);
@@ -216,22 +217,12 @@ export function CreditHistoryListPage({
       from: params.get('from') || '',
       to: params.get('to') || '',
       q: params.get('q') || '',
-      method: params.get('method') || 'All',
-      source: params.get('source') || 'All',
-      receivedBy: params.get('received_by') || '',
       sort: params.get('sort') || 'date',
       sortDir: params.get('sort_dir') || 'desc',
-      limit: Number(params.get('limit')) || DEFAULT_PAGE_SIZE,
     };
   }, [location.search]);
 
   const [records, setRecords] = useState([]);
-  const [summary, setSummary] = useState({
-    total_collected: 0,
-    total_outstanding: 0,
-    overdue_count: 0,
-    filtered_count: 0,
-  });
   const [totalRecords, setTotalRecords] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -240,16 +231,14 @@ export function CreditHistoryListPage({
   const [statusFilter, setStatusFilter] = useState(initial.status);
   const [dateFrom, setDateFrom] = useState(initial.from);
   const [dateTo, setDateTo] = useState(initial.to);
-  const [methodFilter, setMethodFilter] = useState(initial.method);
-  const [sourceFilter, setSourceFilter] = useState(initial.source);
-  const [receivedBy, setReceivedBy] = useState(initial.receivedBy);
-  const [receivedByDraft, setReceivedByDraft] = useState(initial.receivedBy);
   const [sort, setSort] = useState(initial.sort);
   const [sortDir, setSortDir] = useState(initial.sortDir);
-  const [pageSize, setPageSize] = useState(initial.limit);
   const [customerFilterId, setCustomerFilterId] = useState(initial.customerId);
   const [customerFilterName, setCustomerFilterName] = useState('');
   const [reloadToken, setReloadToken] = useState(0);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportFormat, setExportFormat] = useState('csv');
+  const [exportBusy, setExportBusy] = useState(false);
 
   useEffect(() => {
     setCustomerFilterId(initial.customerId);
@@ -258,13 +247,8 @@ export function CreditHistoryListPage({
     setDateTo(initial.to || '');
     setSearch(initial.q || '');
     setSearchDraft(initial.q || '');
-    setMethodFilter(initial.method || 'All');
-    setSourceFilter(initial.source || 'All');
-    setReceivedBy(initial.receivedBy || '');
-    setReceivedByDraft(initial.receivedBy || '');
     setSort(initial.sort || 'date');
     setSortDir(initial.sortDir || 'desc');
-    setPageSize(initial.limit || DEFAULT_PAGE_SIZE);
   }, [initial]);
 
   useEffect(() => {
@@ -274,19 +258,23 @@ export function CreditHistoryListPage({
     return () => clearTimeout(timer);
   }, [searchDraft, search]);
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      if (receivedByDraft !== receivedBy) setReceivedBy(receivedByDraft);
-    }, 350);
-    return () => clearTimeout(timer);
-  }, [receivedByDraft, receivedBy]);
-
-  const filterKey = `${customerFilterId}|${statusFilter}|${dateFrom}|${dateTo}|${search}|${methodFilter}|${sourceFilter}|${receivedBy}|${sort}|${sortDir}|${pageSize}|${reloadToken}`;
+  const filterKey = `${customerFilterId}|${statusFilter}|${dateFrom}|${dateTo}|${search}|${sort}|${sortDir}|${reloadToken}`;
   const pagination = useServerPagination({
     totalRecords,
-    pageSize,
+    pageSize: DEFAULT_PAGE_SIZE,
     resetKey: filterKey,
   });
+
+  const listQueryArgs = {
+    customerFilterId,
+    statusFilter,
+    dateFrom,
+    dateTo,
+    search,
+    sort,
+    sortDir,
+    page: pagination.currentPage,
+  };
 
   const syncUrl = (next) => {
     const qs = buildListQuery(next);
@@ -294,22 +282,9 @@ export function CreditHistoryListPage({
   };
 
   useEffect(() => {
-    syncUrl({
-      customerFilterId,
-      statusFilter,
-      dateFrom,
-      dateTo,
-      search,
-      methodFilter,
-      sourceFilter,
-      receivedBy,
-      sort,
-      sortDir,
-      page: pagination.currentPage,
-      limit: pageSize,
-    });
+    syncUrl(listQueryArgs);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- URL sync from filter state only
-  }, [customerFilterId, statusFilter, dateFrom, dateTo, search, methodFilter, sourceFilter, receivedBy, sort, sortDir, pagination.currentPage, pageSize]);
+  }, [customerFilterId, statusFilter, dateFrom, dateTo, search, sort, sortDir, pagination.currentPage]);
 
   useEffect(() => {
     async function load() {
@@ -321,24 +296,15 @@ export function CreditHistoryListPage({
         date_from: dateFrom || undefined,
         date_to: dateTo || undefined,
         q: search.trim() || undefined,
-        payment_method: methodFilter !== 'All' ? methodFilter : undefined,
-        payment_source: sourceFilter !== 'All' ? sourceFilter : undefined,
-        received_by: receivedBy.trim() || undefined,
         sort,
         sort_dir: sortDir,
         page: pagination.currentPage,
-        limit: pageSize,
+        limit: DEFAULT_PAGE_SIZE,
       });
       if (result.success) {
         const nextRows = result.data || [];
         setRecords(nextRows);
         setTotalRecords(Number(result.pagination?.total) || nextRows.length || 0);
-        setSummary({
-          total_collected: Number(result.summary?.total_collected) || 0,
-          total_outstanding: Number(result.summary?.total_outstanding) || 0,
-          overdue_count: Number(result.summary?.overdue_count) || 0,
-          filtered_count: Number(result.summary?.filtered_count ?? result.pagination?.total) || nextRows.length || 0,
-        });
         if (customerFilterId && nextRows[0]?.customer_name) {
           setCustomerFilterName(nextRows[0].customer_name);
         } else if (!customerFilterId) {
@@ -354,8 +320,8 @@ export function CreditHistoryListPage({
     }
     load();
   }, [
-    customerFilterId, statusFilter, dateFrom, dateTo, search, methodFilter, sourceFilter, receivedBy,
-    sort, sortDir, pagination.currentPage, pageSize, reloadToken, showToast,
+    customerFilterId, statusFilter, dateFrom, dateTo, search,
+    sort, sortDir, pagination.currentPage, reloadToken, showToast,
   ]);
 
   const clearCustomerFilter = () => {
@@ -371,29 +337,12 @@ export function CreditHistoryListPage({
     setDateTo('');
     setSearch('');
     setSearchDraft('');
-    setMethodFilter('All');
-    setSourceFilter('All');
-    setReceivedBy('');
-    setReceivedByDraft('');
     setSort('date');
     setSortDir('desc');
   };
 
   const openDetail = (creditId) => {
-    const qs = buildListQuery({
-      customerFilterId,
-      statusFilter,
-      dateFrom,
-      dateTo,
-      search,
-      methodFilter,
-      sourceFilter,
-      receivedBy,
-      sort,
-      sortDir,
-      page: pagination.currentPage,
-      limit: pageSize,
-    });
+    const qs = buildListQuery(listQueryArgs);
     navigate(`${basePath}/${creditId}${qs}`);
   };
 
@@ -417,6 +366,44 @@ export function CreditHistoryListPage({
 
   const sortHint = (key) => (sort === key ? (sortDir === 'asc' ? ' ▲' : ' ▼') : '');
 
+  const fetchFilteredExportRows = async () => {
+    const exportRes = await getCreditHistory({
+      customer_id: customerFilterId || undefined,
+      payment_status: statusFilter !== 'All' ? statusFilter : undefined,
+      date_from: dateFrom || undefined,
+      date_to: dateTo || undefined,
+      q: search.trim() || undefined,
+      sort,
+      sort_dir: sortDir,
+      page: 1,
+      limit: 1000,
+    });
+    return exportRes.success ? (exportRes.data || []) : records;
+  };
+
+  const runExport = async () => {
+    setExportBusy(true);
+    try {
+      const rows = await fetchFilteredExportRows();
+      if (!rows.length) {
+        showToast?.('Nothing to export.', 'error');
+        return;
+      }
+      if (exportFormat === 'pdf') {
+        downloadPaymentHistoryListPdf(rows, showToast, {
+          title: isSales ? 'Payment History' : 'Branch Payment History',
+          subtitle: `Exports ${rows.length} filtered record${rows.length === 1 ? '' : 's'}`,
+        });
+      } else {
+        downloadCsv(rows);
+        showToast?.(`Exported ${rows.length} filtered record(s) as CSV.`, 'success');
+      }
+      setExportOpen(false);
+    } finally {
+      setExportBusy(false);
+    }
+  };
+
   if (loading && !records.length && !error) return <LoadingState message="Loading payment history…" />;
   if (error && !records.length) {
     return (
@@ -434,8 +421,16 @@ export function CreditHistoryListPage({
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
           <div>
-            <h3>{pageTitle}</h3>
-            <p className="muted">{pageSubtitle}</p>
+            <h3>
+              {pageTitle}
+              <span className="text-ink/70">
+                {' '}
+                (
+                {totalRecords}
+                )
+              </span>
+            </h3>
+            <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>{pageSubtitle}</p>
             {customerFilterId ? (
               <p className="muted" style={{ marginTop: 8 }}>
                 Filtered to {customerFilterName || `customer #${customerFilterId}`}
@@ -446,186 +441,91 @@ export function CreditHistoryListPage({
               </p>
             ) : null}
           </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              className="button secondary"
-              type="button"
-              disabled={!summary.filtered_count}
-              onClick={async () => {
-                const exportRes = await getCreditHistory({
-                  customer_id: customerFilterId || undefined,
-                  payment_status: statusFilter !== 'All' ? statusFilter : undefined,
-                  date_from: dateFrom || undefined,
-                  date_to: dateTo || undefined,
-                  q: search.trim() || undefined,
-                  payment_method: methodFilter !== 'All' ? methodFilter : undefined,
-                  payment_source: sourceFilter !== 'All' ? sourceFilter : undefined,
-                  received_by: receivedBy.trim() || undefined,
-                  sort,
-                  sort_dir: sortDir,
-                  page: 1,
-                  limit: 1000,
-                });
-                const rows = exportRes.success ? (exportRes.data || []) : records;
-                downloadPaymentHistoryListPdf(rows, showToast, {
-                  title: isSales ? 'Payment History' : 'Branch Payment History',
-                  subtitle: `Exports ${rows.length} filtered record${rows.length === 1 ? '' : 's'}`,
-                });
-              }}
-            >
-              {isSales ? 'Export PDF' : 'Export Branch PDF'}
-              {summary.filtered_count
-                ? ` · Exports ${summary.filtered_count} filtered record${summary.filtered_count === 1 ? '' : 's'}`
-                : ''}
-            </button>
-            <button
-              className="button ghost"
-              type="button"
-              disabled={!summary.filtered_count}
-              onClick={async () => {
-                const exportRes = await getCreditHistory({
-                  customer_id: customerFilterId || undefined,
-                  payment_status: statusFilter !== 'All' ? statusFilter : undefined,
-                  date_from: dateFrom || undefined,
-                  date_to: dateTo || undefined,
-                  q: search.trim() || undefined,
-                  payment_method: methodFilter !== 'All' ? methodFilter : undefined,
-                  payment_source: sourceFilter !== 'All' ? sourceFilter : undefined,
-                  received_by: receivedBy.trim() || undefined,
-                  sort,
-                  sort_dir: sortDir,
-                  page: 1,
-                  limit: 1000,
-                });
-                const rows = exportRes.success ? (exportRes.data || []) : records;
-                downloadCsv(rows);
-                showToast?.(`Exported ${rows.length} filtered record(s) as CSV.`, 'success');
-              }}
-            >
-              Export CSV
-            </button>
-          </div>
-        </div>
-
-        <div className="payment-history-summary-strip" aria-label="Filtered summary">
-          <div>
-            <span className="muted">Total collected</span>
-            <strong className="tabular-nums">{formatCurrency(summary.total_collected)}</strong>
-          </div>
-          <div>
-            <span className="muted">Total outstanding (rows)</span>
-            <strong className="tabular-nums">{formatCurrency(summary.total_outstanding)}</strong>
-          </div>
-          <div>
-            <span className="muted">Overdue count</span>
-            <strong className="tabular-nums">{summary.overdue_count}</strong>
-          </div>
-          <div>
-            <span className="muted">Filtered records</span>
-            <strong className="tabular-nums">{summary.filtered_count}</strong>
-          </div>
         </div>
 
         <div className="list-section-toolbar">
           <div className="list-section-controls payment-history-filters">
-            <label className="filter-field">
-              <span className="muted">Search</span>
-              <input
-                className="filter-input search"
-                type="search"
-                placeholder="Customer, receipt, invoice, reference…"
-                value={searchDraft}
-                onChange={(e) => setSearchDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') setSearch(searchDraft);
-                }}
-              />
-            </label>
-            <label className="filter-field">
-              <span className="muted">Status</span>
-              <select
-                className="filter-select"
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
-              >
-                {['All', 'Paid', 'Partial', 'Overdue', 'Pending', 'Void'].map((status) => (
-                  <option key={status} value={status}>{status === 'All' ? 'All statuses' : status}</option>
-                ))}
-              </select>
-            </label>
-            <label className="filter-field">
-              <span className="muted">Payment method</span>
-              <select
-                className="filter-select"
-                value={methodFilter}
-                onChange={(e) => setMethodFilter(e.target.value)}
-              >
-                {['All', 'Cash', 'GCash'].map((m) => (
-                  <option key={m} value={m}>{m === 'All' ? 'All methods' : m}</option>
-                ))}
-              </select>
-            </label>
-            <label className="filter-field">
-              <span className="muted">Source</span>
-              <select
-                className="filter-select"
-                value={sourceFilter}
-                onChange={(e) => setSourceFilter(e.target.value)}
-              >
-                <option value="All">All sources</option>
-                <option value="spot_cash">Spot Cash (at sale)</option>
-                <option value="installment">Installment collection</option>
-                <option value="field">Field collection</option>
-              </select>
-            </label>
-            <label className="filter-field">
-              <span className="muted">Received by</span>
-              <input
-                className="filter-input"
-                type="search"
-                placeholder="Name…"
-                value={receivedByDraft}
-                onChange={(e) => setReceivedByDraft(e.target.value)}
-              />
-            </label>
-            <label className="filter-field">
-              <span className="muted">From</span>
-              <input
-                className="filter-input"
-                type="date"
-                value={dateFrom}
-                onChange={(e) => setDateFrom(e.target.value)}
-              />
-            </label>
-            <label className="filter-field">
-              <span className="muted">To</span>
-              <input
-                className="filter-input"
-                type="date"
-                value={dateTo}
-                onChange={(e) => setDateTo(e.target.value)}
-              />
-            </label>
-            <label className="filter-field">
-              <span className="muted">Page size</span>
-              <select
-                className="filter-select"
-                value={pageSize}
-                onChange={(e) => setPageSize(Number(e.target.value) || DEFAULT_PAGE_SIZE)}
-              >
-                {[10, 25, 50, 100].map((n) => (
-                  <option key={n} value={n}>{n}</option>
-                ))}
+            <input
+              className="filter-input search"
+              type="search"
+              placeholder="Customer, receipt, invoice, reference…"
+              value={searchDraft}
+              onChange={(e) => setSearchDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') setSearch(searchDraft);
+              }}
+              aria-label="Search payments"
+            />
+            <select
+              className="filter-select"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Filter by status"
+            >
+              {['All', 'Paid', 'Partial', 'Overdue', 'Pending', 'Void'].map((status) => (
+                <option key={status} value={status}>{status === 'All' ? 'All statuses' : status}</option>
+              ))}
             </select>
-            </label>
-            <button className="button secondary" type="button" onClick={() => setSearch(searchDraft)}>
-              Search
-            </button>
+            <input
+              className="filter-input"
+              type="date"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              aria-label="Date from"
+            />
+            <input
+              className="filter-input"
+              type="date"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              aria-label="Date to"
+            />
             <button className="button ghost" type="button" onClick={resetFilters}>
-              Reset filters
+              Clear
+            </button>
+          </div>
+          <div className="list-section-actions">
+            <button
+              className="button secondary"
+              type="button"
+              disabled={!totalRecords}
+              onClick={() => {
+                setExportFormat('csv');
+                setExportOpen(true);
+              }}
+            >
+              Export File
             </button>
           </div>
         </div>
+
+        <ConfirmModal
+          open={exportOpen}
+          title="Export File"
+          description="Choose a format for the currently filtered payment rows."
+          confirmLabel="Export"
+          cancelLabel="Cancel"
+          busy={exportBusy}
+          busyLabel="Exporting…"
+          onCancel={() => {
+            if (!exportBusy) setExportOpen(false);
+          }}
+          onConfirm={runExport}
+        >
+          <div className="form-group" style={{ marginTop: 8 }}>
+            <label className="muted" htmlFor="payment-history-export-format">Format</label>
+            <select
+              id="payment-history-export-format"
+              className="filter-select"
+              value={exportFormat}
+              disabled={exportBusy}
+              onChange={(e) => setExportFormat(e.target.value)}
+            >
+              <option value="csv">CSV</option>
+              <option value="pdf">PDF</option>
+            </select>
+          </div>
+        </ConfirmModal>
 
         {loading ? <LoadingState message="Refreshing…" /> : null}
 
@@ -633,9 +533,9 @@ export function CreditHistoryListPage({
           <>
             <div className="corvex-table-wrapper payment-history-table-wrap">
               <table className="corvex-table payment-history-table">
-              <thead>
-                <tr>
-                  <th>Customer</th>
+                <thead>
+                  <tr>
+                    <th>Customer</th>
                     <th>Receipt / Invoice</th>
                     <th className="is-money">
                       <button type="button" className="th-sort" onClick={() => toggleSort('paid')}>
@@ -731,11 +631,11 @@ export function CreditHistoryListPage({
                             } : null,
                           ]}
                         />
-                    </td>
+                      </td>
                     </tr>
                   ))}
-              </tbody>
-            </table>
+                </tbody>
+              </table>
             </div>
             <Pagination {...pagination} />
           </>
@@ -746,13 +646,13 @@ export function CreditHistoryListPage({
             title="No payments match your filters"
             description={customerFilterId
               ? 'No confirmed payments for this customer with the current filters.'
-              : 'Adjust or reset your filters to see payment records.'}
-            actionLabel="Reset filters"
+              : 'Adjust or clear your filters to see payment records.'}
+            actionLabel="Clear"
             onAction={resetFilters}
           />
         ) : null}
       </section>
-            </div>
+    </div>
   );
 }
 
@@ -781,7 +681,7 @@ function DetailGrid({ rows }) {
 export function CreditHistoryDetailPage({
   creditId,
   navigate,
-  basePath = '/branch-manager/credit-history',
+  basePath = '/branch-manager/payment-history',
   customerBasePath = null,
   showToast,
   variant = 'operations',
@@ -798,11 +698,11 @@ export function CreditHistoryDetailPage({
   const [voidBusy, setVoidBusy] = useState(false);
 
   const resolvedCustomerBase = customerBasePath
-    || (isSales ? '/sales/customers' : basePath.replace(/\/credit-history$/, '/customers'));
+    || (isSales ? '/sales/customers' : historyBaseToCustomers(basePath));
   const listReturnPath = `${basePath}${location.search || ''}`;
   const invoiceBase = isSales
     ? '/sales/invoices'
-    : basePath.replace(/\/credit-history$/, '/invoices');
+    : historyBaseToInvoices(basePath);
 
   useEffect(() => {
     async function load() {

@@ -18,10 +18,11 @@ import { usePagination } from '../../hooks/usePagination';
 import { DeviceQueue, loadWaiting } from '../../offline/DeviceQueue.jsx';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
+import { ConfirmModal } from '../shared/ConfirmModal';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
 import { Pagination } from '../shared/Pagination';
+import { RowActionMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
-import { NavIcon } from '../../navIcons';
 
 function manilaToday() {
   return new Intl.DateTimeFormat('en-CA', {
@@ -116,6 +117,9 @@ export function CollectionHistoryPage({ navigate, showToast }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [devicePayments, setDevicePayments] = useState([]);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportFormat, setExportFormat] = useState('csv');
+  const [exportBusy, setExportBusy] = useState(false);
 
   useEffect(() => {
     async function load() {
@@ -144,13 +148,6 @@ export function CollectionHistoryPage({ navigate, showToast }) {
     });
   }, [payments, search, statusFilter, dateFrom, dateTo]);
 
-  const filtersActive = Boolean(
-    search.trim()
-    || statusFilter !== 'All'
-    || dateFrom !== daysAgo(30)
-    || dateTo !== manilaToday()
-  );
-
   const clearFilters = () => {
     setSearch('');
     setStatusFilter('All');
@@ -178,8 +175,53 @@ export function CollectionHistoryPage({ navigate, showToast }) {
       ],
     })) {
       showToast('Collection history exported as PDF.', 'success');
-    } else {
+      return true;
+    }
+    showToast('Nothing to export.', 'error');
+    return false;
+  };
+
+  const exportFilteredCsv = () => {
+    if (!filtered.length) {
       showToast('Nothing to export.', 'error');
+      return false;
+    }
+    const escape = (v) => {
+      const s = v == null ? '' : String(v);
+      if (/[",\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+      return s;
+    };
+    const headers = ['Receipt Number', 'Date & Time', 'Customer', 'Method', 'Amount', 'Status'];
+    const lines = [headers.join(',')];
+    for (const payment of filtered) {
+      const row = historyPdfRow(payment);
+      lines.push([
+        row.receipt_number,
+        row.date_time,
+        row.customer,
+        row.method,
+        row.amount,
+        row.status,
+      ].map(escape).join(','));
+    }
+    const blob = new Blob([`${lines.join('\n')}\n`], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'collection-history.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(`Exported ${filtered.length} filtered record(s) as CSV.`, 'success');
+    return true;
+  };
+
+  const runExport = () => {
+    setExportBusy(true);
+    try {
+      const ok = exportFormat === 'pdf' ? exportFilteredPdf() : exportFilteredCsv();
+      if (ok) setExportOpen(false);
+    } finally {
+      setExportBusy(false);
     }
   };
 
@@ -203,14 +245,24 @@ export function CollectionHistoryPage({ navigate, showToast }) {
       <DeviceQueue rows={devicePayments} />
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
-          <h3>Collection History</h3>
-          <p className="muted" style={{ margin: '4px 0 0' }}>
-            Payments you recorded in the field for your branch in {getUserAssignedLocation(currentUser)} — open any record to view, print, or send its digital receipt.
-          </p>
+          <div>
+            <h3>
+              Collection History
+              <span className="text-ink/70">
+                {' '}
+                (
+                {filtered.length}
+                )
+              </span>
+            </h3>
+            <p className="muted" style={{ margin: '4px 0 0' }}>
+              Payments you recorded in the field for your branch in {getUserAssignedLocation(currentUser)} — open any record to view, print, or send its digital receipt.
+            </p>
+          </div>
         </div>
 
-        <div className="list-section-toolbar suppliers-toolbar audit-logs-toolbar">
-          <div className="list-section-controls audit-logs-filters">
+        <div className="list-section-toolbar">
+          <div className="list-section-controls">
             <input
               className="filter-input search"
               type="search"
@@ -226,23 +278,57 @@ export function CollectionHistoryPage({ navigate, showToast }) {
               aria-label="Filter by status"
             >
               {['All', 'Pending', 'Completed', 'Cancelled'].map((option) => (
-                <option key={option} value={option}>Status: {option}</option>
+                <option key={option} value={option}>{option === 'All' ? 'All statuses' : option}</option>
               ))}
             </select>
             <input className="filter-input" type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} aria-label="From date" />
             <input className="filter-input" type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} aria-label="To date" />
-            {filtersActive ? (
-              <button className="button ghost" type="button" onClick={clearFilters}>
-                Clear filters
-              </button>
-            ) : null}
+            <button className="button ghost" type="button" onClick={clearFilters}>
+              Clear
+            </button>
           </div>
-          <div className="list-section-actions suppliers-toolbar-actions">
-            <button className="button secondary whitespace-nowrap" type="button" onClick={exportFilteredPdf}>
-              Export PDF
+          <div className="list-section-actions">
+            <button
+              className="button secondary"
+              type="button"
+              disabled={!filtered.length}
+              onClick={() => {
+                setExportFormat('csv');
+                setExportOpen(true);
+              }}
+            >
+              Export File
             </button>
           </div>
         </div>
+
+        <ConfirmModal
+          open={exportOpen}
+          title="Export File"
+          description="Choose a format for the currently filtered collection rows."
+          confirmLabel="Export"
+          cancelLabel="Cancel"
+          busy={exportBusy}
+          busyLabel="Exporting…"
+          onCancel={() => {
+            if (!exportBusy) setExportOpen(false);
+          }}
+          onConfirm={runExport}
+        >
+          <div className="form-group" style={{ marginTop: 8 }}>
+            <label className="muted" htmlFor="collector-history-export-format">Format</label>
+            <select
+              id="collector-history-export-format"
+              className="filter-select"
+              value={exportFormat}
+              disabled={exportBusy}
+              onChange={(e) => setExportFormat(e.target.value)}
+            >
+              <option value="csv">CSV</option>
+              <option value="pdf">PDF</option>
+            </select>
+          </div>
+        </ConfirmModal>
 
         {filtered.length ? (
           <>
@@ -287,24 +373,21 @@ export function CollectionHistoryPage({ navigate, showToast }) {
                         <td style={{ fontWeight: 600 }}>{formatCurrency(Number(p.amount))}</td>
                         <td><StatusBadge status={p.status} /></td>
                         <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                          <button
-                            className="icon-action-button"
-                            type="button"
-                            title="View Details"
-                            onClick={() => navigate(detailPath)}
-                          >
-                            <NavIcon name="view" />
-                          </button>
-                          {p.receipts_id ? (
-                            <button
-                              className="icon-action-button"
-                              type="button"
-                              title="Open Receipt"
-                              onClick={() => navigate(`/collector/receipts/${p.receipts_id}`)}
-                            >
-                              <NavIcon name="receipt" />
-                            </button>
-                          ) : null}
+                          <RowActionMenu
+                            label={`Actions for ${p.receipt_number || 'collection'}`}
+                            items={[
+                              {
+                                key: 'view',
+                                label: 'View',
+                                onSelect: () => navigate(detailPath),
+                              },
+                              p.receipts_id ? {
+                                key: 'receipt',
+                                label: 'Open Receipt',
+                                onSelect: () => navigate(`/collector/receipts/${p.receipts_id}`),
+                              } : null,
+                            ]}
+                          />
                         </td>
                       </tr>
                     );
@@ -322,7 +405,7 @@ export function CollectionHistoryPage({ navigate, showToast }) {
                 ? 'Adjust search, status, or date range.'
                 : 'Collections logged from Today\'s Route will appear here.'
             }
-            actionLabel={payments.length ? 'Clear filters' : undefined}
+            actionLabel={payments.length ? 'Clear' : undefined}
             onAction={payments.length ? clearFilters : undefined}
           />
         )}
