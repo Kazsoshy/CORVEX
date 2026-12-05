@@ -954,7 +954,8 @@ export async function fetchOrgSawSourceRows(pool, { asOfDate } = {}) {
       c.last_name,
       c.address,
       c.contact_phone,
-      c.branch_id
+      c.branch_id,
+      false AS follow_up_return
     FROM customers c
     JOIN customer_activity ca ON ca.customer_id = c.customer_id
     JOIN branches b ON b.id = c.branch_id
@@ -973,9 +974,98 @@ export async function fetchOrgSawSourceRows(pool, { asOfDate } = {}) {
   return result.rows;
 }
 
+/**
+ * Org-wide PTP / NA / BM retry returns due on/before asOf, including future installment dues.
+ * Mirrors fetchSawFollowUpReturnRows so the daily job and SAW Results stay aligned with live dispatch.
+ */
+export async function fetchOrgSawFollowUpReturnRows(pool, { asOfDate } = {}) {
+  const asOf = asOfDate || manilaDateString();
+  const result = await pool.query(
+    `
+    WITH ${openInvoicesCteSql({ dueOnOrBeforeAsOf: false })},
+    follow_due AS (
+      SELECT DISTINCT ON (far.customer_id)
+        far.customer_id,
+        far.next_visit_date,
+        far.follow_up_reason
+      FROM field_activity_reports far
+      WHERE far.follow_up_status = 'open'
+        AND COALESCE(far.is_superseded, false) = false
+        AND far.follow_up_reason IN ('ptp', 'retry')
+        AND far.next_visit_date IS NOT NULL
+        AND far.next_visit_date <= $1::date
+      ORDER BY far.customer_id, far.created_at DESC
+    )
+    SELECT
+      c.customer_id,
+      COALESCE(c.account_manager_id, 0)::INTEGER AS collector_id,
+      c.status,
+      COALESCE(ca.outstanding_balance, 0)::FLOAT AS outstanding_balance,
+      oi.invoice_status,
+      oi.due_date,
+      oi.pay_type,
+      oi.monthly_amount,
+      oi.discount_amount,
+      oi.final_obligation,
+      oi.original_maturity_date,
+      oi.total_amount AS invoice_total,
+      c.latitude::FLOAT AS cust_lat,
+      c.longitude::FLOAT AS cust_lon,
+      b.latitude::FLOAT AS branch_lat,
+      b.longitude::FLOAT AS branch_lon,
+      c.first_name,
+      c.last_name,
+      c.address,
+      c.contact_phone,
+      c.branch_id,
+      true AS follow_up_return
+    FROM follow_due fd
+    JOIN customers c ON c.customer_id = fd.customer_id
+    JOIN customer_activity ca ON ca.customer_id = c.customer_id
+    JOIN branches b ON b.id = c.branch_id
+    JOIN open_invoices oi ON oi.customer_id = c.customer_id
+    WHERE c.status = 'Active'
+      AND COALESCE(b.status, 'Active') = 'Active'
+      AND COALESCE(ca.outstanding_balance, 0) > 0
+      AND oi.invoice_status IN ('Unpaid', 'Partial')
+      AND c.latitude IS NOT NULL
+      AND c.longitude IS NOT NULL
+      AND b.latitude IS NOT NULL
+      AND b.longitude IS NOT NULL
+    `,
+    [asOf]
+  );
+  return result.rows;
+}
+
+function mergeOrgSawSourceRows(dueRows, followReturnRows) {
+  const seen = new Set();
+  const merged = [];
+  for (const row of dueRows || []) {
+    const id = Number(row.customer_id);
+    if (!Number.isFinite(id)) continue;
+    seen.add(id);
+    merged.push({ ...row, follow_up_return: Boolean(row.follow_up_return) });
+  }
+  for (const row of followReturnRows || []) {
+    const id = Number(row.customer_id);
+    if (!Number.isFinite(id)) continue;
+    if (seen.has(id)) {
+      const idx = merged.findIndex((r) => Number(r.customer_id) === id);
+      if (idx >= 0) merged[idx] = { ...merged[idx], follow_up_return: true };
+      continue;
+    }
+    seen.add(id);
+    merged.push({ ...row, follow_up_return: true });
+  }
+  return merged;
+}
+
 export async function computeOrgSawPriority(pool, { asOfDate } = {}) {
   const asOf = asOfDate || manilaDateString();
-  const raw = await fetchOrgSawSourceRows(pool, { asOfDate: asOf });
+  const dueRaw = await fetchOrgSawSourceRows(pool, { asOfDate: asOf });
+  const followReturnRaw = await fetchOrgSawFollowUpReturnRows(pool, { asOfDate: asOf });
+  const raw = mergeOrgSawSourceRows(dueRaw, followReturnRaw);
   const eligible = filterOrgEligibleRows(raw, { asOfDate: asOf });
   const ranked = runSawPipeline(eligible, { asOfDate: asOf });
 
@@ -986,6 +1076,7 @@ export async function computeOrgSawPriority(pool, { asOfDate } = {}) {
       sourceRows: raw.length,
       eligible: eligible.length,
       ranked: ranked.length,
+      followUpReturns: followReturnRaw.length,
       branches: new Set(ranked.map((r) => Number(r.branch_id)).filter(Boolean)).size,
     },
   };
