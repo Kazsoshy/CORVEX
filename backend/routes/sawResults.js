@@ -28,12 +28,20 @@ router.get('/', requireRole(SAW_READ_ROLES), async (req, res) => {
     const pool = req.app.locals.pool;
     const actor = req.currentUser;
     const isBm = actor?.roleSlug === 'branch_manager';
-    const { search, branch_id: branchId, page = 1, limit = 100 } = req.query;
+    const {
+      search,
+      branch_id: branchId,
+      page = 1,
+      limit = 100,
+      force_refresh: forceRefreshRaw,
+    } = req.query;
+    const forceRefresh = ['1', 'true', 'yes'].includes(String(forceRefreshRaw || '').toLowerCase());
 
     // Catch-up: stale persisted rows from an earlier Manila date refresh before read.
+    // force_refresh=1 (Recompute button) re-runs without elevating BM to OM POST.
     let refreshMeta = { refreshed: false, asOf: manilaDateString() };
     try {
-      if (await isSawResultsStale(pool)) {
+      if (forceRefresh || await isSawResultsStale(pool)) {
         refreshMeta = await ensureSawResultsFreshForManilaDate(pool, { force: true });
       } else {
         const state = await getSawRefreshState(pool);

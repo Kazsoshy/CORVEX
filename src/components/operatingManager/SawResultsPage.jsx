@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -18,8 +18,7 @@ import { RowActionMenu } from '../shared/RowActionMenu';
 import { NavIcon } from '../../navIcons';
 import { fetchSawResults, recomputeOrgSawResults } from '../../api/sawResultsService';
 import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters.js';
-import { downloadPdf } from '../../utils/dataExport.js';
-import { downloadCsv } from '../shared/paymentHistoryHelpers.js';
+import { downloadCsv, downloadPdf } from '../../utils/dataExport.js';
 import { chartSeries } from '../../theme/palette.js';
 import { ChartDrilldownModal } from '../shared/ChartDrilldownModal.jsx';
 import { useChartDrilldown } from '../../hooks/useChartDrilldown.js';
@@ -214,6 +213,7 @@ export function SawResultsPage({
   const [exportFormat, setExportFormat] = useState('csv');
   const [exportBusy, setExportBusy] = useState(false);
   const [breakdownRow, setBreakdownRow] = useState(null);
+  const forceRefreshRef = useRef(false);
 
   useEffect(() => {
     if (branchLocked) setBranchId(String(lockedBranchId));
@@ -221,14 +221,18 @@ export function SawResultsPage({
 
   useEffect(() => {
     let cancelled = false;
+    const forceNow = forceRefreshRef.current;
     async function load() {
       setLoading(true);
+      const shouldForce = forceRefreshRef.current;
+      forceRefreshRef.current = false;
       try {
         const params = {};
         if (search.trim()) params.search = search.trim();
         if (branchLocked) params.branch_id = lockedBranchId;
         else if (branchId !== 'all') params.branch_id = branchId;
         params.limit = 5000;
+        if (shouldForce) params.force_refresh = '1';
         const result = await fetchSawResults(params);
         if (cancelled) return;
         if (result.success) {
@@ -236,6 +240,15 @@ export function SawResultsPage({
           setSummary(result.summary || null);
           setByBranch(result.byBranch || []);
           if (result.weights) setWeights(result.weights);
+          if (shouldForce) {
+            const asOf = result.summary?.calculatedFor;
+            showToast?.(
+              result.meta?.refreshedOnOpen
+                ? `SAW refreshed${asOf ? ` for ${asOf}` : ''}.`
+                : (asOf ? `SAW scores loaded for ${asOf}.` : 'SAW results updated.'),
+              'success'
+            );
+          }
         } else {
           setResults([]);
           showToast?.(result.message || 'Failed to load SAW results.', 'error');
@@ -243,9 +256,12 @@ export function SawResultsPage({
       } catch {
         if (!cancelled) showToast?.('Failed to load SAW results.', 'error');
       }
-      if (!cancelled) setLoading(false);
+      if (!cancelled) {
+        setLoading(false);
+        setRecomputing(false);
+      }
     }
-    const timer = setTimeout(load, 250);
+    const timer = setTimeout(load, forceNow ? 0 : 250);
     return () => {
       cancelled = true;
       clearTimeout(timer);
@@ -263,14 +279,15 @@ export function SawResultsPage({
         } else {
           showToast?.(result.message || 'Failed to recompute SAW.', 'error');
         }
+        setRecomputing(false);
       } else {
-        // BM: permissions unchanged — reload GET so stale catch-up can run.
+        // BM: same read role — force refresh via GET (no OM POST permission change).
+        forceRefreshRef.current = true;
         setReloadKey((key) => key + 1);
-        showToast?.('Refreshing SAW results…', 'success');
+        // recomputing cleared when the forced load finishes
       }
     } catch {
       showToast?.('Failed to recompute SAW.', 'error');
-    } finally {
       setRecomputing(false);
     }
   }
@@ -373,6 +390,9 @@ export function SawResultsPage({
       } else {
         showToast?.('Nothing to export for the current filters.', 'error');
       }
+    } catch (err) {
+      console.error('[SawResults] export failed:', err);
+      showToast?.('Export failed. Please try again.', 'error');
     } finally {
       setExportBusy(false);
     }
@@ -462,7 +482,7 @@ export function SawResultsPage({
       </section>
 
       <section className="panel content-panel relative overflow-hidden">
-        <div className="list-section-toolbar saw-filter-bar" style={{ marginBottom: 12 }}>
+        <div className="saw-results-filter-row" role="toolbar" aria-label="SAW filters">
           <div className="search-bar saw-search">
             <NavIcon name="search" />
             <input
@@ -493,7 +513,7 @@ export function SawResultsPage({
               <option key={name} value={name}>{name}</option>
             ))}
           </select>
-          <div className="saw-band-legend" style={{ margin: 0 }}>
+          <div className="saw-band-legend saw-band-legend--inline">
             <button type="button" className={`saw-band high${scoreBand === 'high' ? ' active' : ''}`} onClick={() => setScoreBand(scoreBand === 'high' ? 'all' : 'high')}>
               High <em>{bandCounts.high}</em>
             </button>
@@ -505,9 +525,9 @@ export function SawResultsPage({
             </button>
           </div>
           <select className="filter-select" value={sortKey} onChange={(e) => setSortKey(e.target.value)} aria-label="Sort">
-            <option value="ranking">Sort: SAW Rank</option>
+            <option value="ranking">Sort: Rank</option>
             <option value="score">Sort: Score</option>
-            <option value="balance">Sort: Outstanding</option>
+            <option value="balance">Sort: Balance</option>
           </select>
         </div>
 

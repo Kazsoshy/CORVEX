@@ -5697,12 +5697,13 @@ select {
 }
 
 .saw-results-page {
-  animation: saw-fade-up 0.45s ease both;
+  /* No fill-mode transform — a leftover translate creates a fixed-position containing block and offsets modals. */
+  animation: saw-fade-up 0.45s ease;
 }
 
 @keyframes saw-fade-up {
   from { opacity: 0; transform: translateY(10px); }
-  to { opacity: 1; transform: translateY(0); }
+  to { opacity: 1; transform: none; }
 }
 
 .saw-hero {
@@ -5913,6 +5914,42 @@ select {
   align-items: center;
 }
 
+.saw-results-filter-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  width: 100%;
+  min-width: 0;
+}
+
+.saw-results-filter-row .saw-search {
+  flex: 1 1 200px;
+  min-width: 160px;
+  max-width: 280px;
+  width: auto;
+}
+
+.saw-results-filter-row .filter-select {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 132px;
+  max-width: 170px;
+}
+
+.saw-results-filter-row .saw-band-legend--inline {
+  flex: 0 0 auto;
+  margin: 0;
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+
+.saw-results-filter-row .saw-band {
+  padding: 6px 10px;
+  white-space: nowrap;
+}
+
 .saw-search {
   width: 100%;
   max-width: none;
@@ -6045,6 +6082,11 @@ select {
   hyphens: none;
 }
 
+.corvex-table.corvex-table-saw {
+  table-layout: fixed;
+  width: 100%;
+}
+
 .corvex-table.corvex-table-saw .saw-col-rank {
   width: 3.25rem;
   white-space: nowrap;
@@ -6052,11 +6094,11 @@ select {
 }
 
 .corvex-table.corvex-table-saw .saw-col-customer {
-  width: 16%;
+  width: auto;
 }
 
 .corvex-table.corvex-table-saw .saw-col-branch {
-  width: 11%;
+  width: 9%;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -6064,21 +6106,21 @@ select {
 
 .corvex-table.corvex-table-saw .saw-col-territory,
 .corvex-table.corvex-table-saw .saw-col-collector {
-  width: 10%;
+  width: 11%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .corvex-table.corvex-table-saw .saw-col-balance {
-  width: 6.75rem;
+  width: 6.5rem;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
 
 .corvex-table.corvex-table-saw .saw-col-days {
-  width: 5.75rem;
+  width: 5.5rem;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
   text-align: right;
@@ -6091,7 +6133,7 @@ select {
 }
 
 .corvex-table.corvex-table-saw .saw-col-distance {
-  width: 5.75rem;
+  width: 5.25rem;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
   text-align: right;
@@ -6103,12 +6145,19 @@ select {
 }
 
 .corvex-table.corvex-table-saw .saw-col-score {
-  width: 7.75rem;
+  width: 5.75rem;
+}
+
+.corvex-table.corvex-table-saw .saw-score-cell {
+  display: grid;
+  gap: 4px;
+  justify-items: stretch;
+  max-width: 5.5rem;
 }
 
 .corvex-table.corvex-table-saw .saw-score-meter.compact {
   width: 100%;
-  max-width: 6.5rem;
+  max-width: 5.5rem;
 }
 
 .corvex-table.corvex-table-saw .saw-col-generated {
@@ -6118,9 +6167,9 @@ select {
 }
 
 .corvex-table.corvex-table-saw .saw-col-actions {
-  width: 5.75rem;
+  width: 3rem;
   white-space: nowrap;
-  text-align: right;
+  text-align: center;
 }
 
 .corvex-table.corvex-table-saw .saw-customer-address {
@@ -6273,6 +6322,15 @@ select {
 
   .saw-results-toolbar {
     display: grid;
+  }
+
+  .saw-results-filter-row {
+    flex-wrap: wrap;
+  }
+
+  .saw-results-filter-row .saw-search {
+    flex: 1 1 100%;
+    max-width: none;
   }
 
   .saw-formula-meta {
@@ -8102,7 +8160,7 @@ table td.table-actions > .button:not(:first-child) {
   .modal-overlay,
   .dialog-overlay {
     padding: 16px;
-    align-items: flex-start;
+    align-items: center;
   }
 
   .modal-content,

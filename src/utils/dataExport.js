@@ -237,6 +237,27 @@ export function downloadChartSummaryPdf({
   return true;
 }
 
+/** Generic CSV from an array of plain objects (keys = headers). */
+export function downloadCsv(rows, filename = 'export.csv') {
+  const list = Array.isArray(rows) ? rows : [];
+  if (!list.length) return false;
+  const keys = Object.keys(list[0]);
+  const escape = (value) => {
+    const text = formatCell(value);
+    if (/[",\n]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
+    return text;
+  };
+  const lines = [
+    keys.map((k) => escape(humanizeHeader(k))).join(','),
+    ...list.map((row) => keys.map((k) => escape(row[k])).join(',')),
+  ];
+  triggerDownload(
+    new Blob([`\uFEFF${lines.join('\n')}\n`], { type: 'text/csv;charset=utf-8;' }),
+    normalizeFilename(filename, 'csv')
+  );
+  return true;
+}
+
 /** Excel-compatible HTML table. Opens in Excel without an extra library. */
 export function downloadExcel(rows, filename = 'export.xls') {
   if (!rows?.length) return false;
