@@ -1180,21 +1180,24 @@ router.get('/audit-logs', requireAuth, async (req, res) => {
       limit: Math.min(Number(req.query.limit) || 200, 500),
     });
 
+    // listBranchActivity already presents BM-safe fields (sentence, category, no IP).
     const data = rows.map((row) => ({
       ...row,
-      activity_label: formatBranchActivityLabel(row),
+      activity_label: row.activity_label || formatBranchActivityLabel(row),
     }));
 
     return res.status(200).json({
       success: true,
       data,
       meta: {
-        moduleGroups: Object.fromEntries(
-          Object.entries(BM_ACTIVITY_MODULE_GROUPS).map(([key, value]) => [
-            key,
-            value?.label || 'All Branch Activity',
-          ])
-        ),
+        moduleGroups: {
+          all: 'All',
+          ...Object.fromEntries(
+            Object.entries(BM_ACTIVITY_MODULE_GROUPS)
+              .filter(([key]) => key !== 'all')
+              .map(([key, value]) => [key, value?.label || key])
+          ),
+        },
         scope: branchId != null ? 'branch' : 'organization',
         branchId,
       },
