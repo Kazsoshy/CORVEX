@@ -513,17 +513,17 @@ export function SawResultsPage({
               <option key={name} value={name}>{name}</option>
             ))}
           </select>
-          <div className="saw-band-legend saw-band-legend--inline">
-            <button type="button" className={`saw-band high${scoreBand === 'high' ? ' active' : ''}`} onClick={() => setScoreBand(scoreBand === 'high' ? 'all' : 'high')}>
-              High <em>{bandCounts.high}</em>
-            </button>
-            <button type="button" className={`saw-band mid${scoreBand === 'mid' ? ' active' : ''}`} onClick={() => setScoreBand(scoreBand === 'mid' ? 'all' : 'mid')}>
-              Medium <em>{bandCounts.mid}</em>
-            </button>
-            <button type="button" className={`saw-band low${scoreBand === 'low' ? ' active' : ''}`} onClick={() => setScoreBand(scoreBand === 'low' ? 'all' : 'low')}>
-              Lower <em>{bandCounts.low}</em>
-            </button>
-          </div>
+          <select
+            className="filter-select"
+            value={scoreBand}
+            onChange={(e) => setScoreBand(e.target.value)}
+            aria-label="Score band"
+          >
+            <option value="all">All bands</option>
+            <option value="high">High (≥ 0.75) · {bandCounts.high}</option>
+            <option value="mid">Medium (0.45–0.75) · {bandCounts.mid}</option>
+            <option value="low">Lower (&lt; 0.45) · {bandCounts.low}</option>
+          </select>
           <select className="filter-select" value={sortKey} onChange={(e) => setSortKey(e.target.value)} aria-label="Sort">
             <option value="ranking">Sort: Rank</option>
             <option value="score">Sort: Score</option>
@@ -606,7 +606,7 @@ export function SawResultsPage({
                     <th className="saw-col-days">Overdue</th>
                     <th className="saw-col-distance">Distance</th>
                     <th className="saw-col-score">Score</th>
-                    <th className="saw-col-actions">Actions</th>
+                    <th className="saw-col-actions" title="Actions" aria-label="Actions" />
                   </tr>
                 </thead>
                 <tbody>

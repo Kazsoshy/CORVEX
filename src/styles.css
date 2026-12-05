@@ -5934,20 +5934,8 @@ select {
 .saw-results-filter-row .filter-select {
   flex: 0 1 auto;
   width: auto;
-  min-width: 132px;
-  max-width: 170px;
-}
-
-.saw-results-filter-row .saw-band-legend--inline {
-  flex: 0 0 auto;
-  margin: 0;
-  flex-wrap: nowrap;
-  gap: 6px;
-}
-
-.saw-results-filter-row .saw-band {
-  padding: 6px 10px;
-  white-space: nowrap;
+  min-width: 140px;
+  max-width: 200px;
 }
 
 .saw-search {
@@ -6070,7 +6058,7 @@ select {
 .corvex-table.corvex-table-saw {
   table-layout: fixed;
   width: 100%;
-  min-width: 1080px;
+  min-width: 0;
 }
 
 .corvex-table.corvex-table-saw th,
@@ -6080,96 +6068,110 @@ select {
   overflow-wrap: normal;
   word-break: normal;
   hyphens: none;
-}
-
-.corvex-table.corvex-table-saw {
-  table-layout: fixed;
-  width: 100%;
+  padding: 10px 10px !important;
 }
 
 .corvex-table.corvex-table-saw .saw-col-rank {
-  width: 3.25rem;
+  width: 3rem;
   white-space: nowrap;
   text-align: center;
+  padding-left: 8px !important;
+  padding-right: 8px !important;
 }
 
 .corvex-table.corvex-table-saw .saw-col-customer {
-  width: auto;
+  width: 28%;
 }
 
 .corvex-table.corvex-table-saw .saw-col-branch {
-  width: 9%;
+  width: 10%;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.corvex-table.corvex-table-saw .saw-col-territory,
-.corvex-table.corvex-table-saw .saw-col-collector {
+.corvex-table.corvex-table-saw .saw-col-territory {
   width: 11%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.corvex-table.corvex-table-saw .saw-col-collector {
+  width: 12%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .corvex-table.corvex-table-saw .saw-col-balance {
-  width: 6.5rem;
+  width: 7%;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
 
 .corvex-table.corvex-table-saw .saw-col-days {
-  width: 5.5rem;
+  width: 7%;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
 
 .corvex-table.corvex-table-saw th.saw-col-days {
-  white-space: normal;
+  white-space: nowrap;
   line-height: 1.2;
   text-align: right;
 }
 
 .corvex-table.corvex-table-saw .saw-col-distance {
-  width: 5.25rem;
+  width: 7%;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
 
 .corvex-table.corvex-table-saw th.saw-col-balance,
-.corvex-table.corvex-table-saw th.saw-col-distance {
+.corvex-table.corvex-table-saw th.saw-col-distance,
+.corvex-table.corvex-table-saw th.saw-col-score {
   text-align: right;
 }
 
 .corvex-table.corvex-table-saw .saw-col-score {
-  width: 5.75rem;
+  width: 6.5%;
+  text-align: right;
 }
 
 .corvex-table.corvex-table-saw .saw-score-cell {
   display: grid;
-  gap: 4px;
-  justify-items: stretch;
-  max-width: 5.5rem;
+  gap: 3px;
+  justify-items: end;
+  margin-left: auto;
+  max-width: 4.75rem;
 }
 
 .corvex-table.corvex-table-saw .saw-score-meter.compact {
   width: 100%;
-  max-width: 5.5rem;
+  max-width: 4.75rem;
 }
 
 .corvex-table.corvex-table-saw .saw-col-generated {
-  width: 8.75rem;
+  width: 8%;
   font-size: 0.78rem;
   line-height: 1.25;
 }
 
 .corvex-table.corvex-table-saw .saw-col-actions {
-  width: 3rem;
+  width: 3.25rem;
   white-space: nowrap;
   text-align: center;
+  padding-left: 4px !important;
+  padding-right: 8px !important;
+}
+
+.corvex-table.corvex-table-saw th.saw-col-actions {
+  font-size: 0;
+  color: transparent;
 }
 
 .corvex-table.corvex-table-saw .saw-customer-address {
