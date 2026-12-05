@@ -1376,6 +1376,22 @@ router.get('/staff/collectors/:id/saw-priority', requireAuth, async (req, res) =
     const branchId = branchRow.rows[0]?.branch_id ?? user.branchId;
     const scheduledDate = req.query.scheduled_date || manilaDateString();
 
+    // When opening today's Dispatch with stale persisted SAW, refresh before responding.
+    let sawPersistedRefresh = null;
+    if (String(scheduledDate).slice(0, 10) === manilaDateString()) {
+      try {
+        const { isSawResultsStale, ensureSawResultsFreshForManilaDate } = await import('../lib/sawRefresh.js');
+        if (await isSawResultsStale(pool)) {
+          sawPersistedRefresh = await ensureSawResultsFreshForManilaDate(pool, {
+            asOfDate: manilaDateString(),
+            force: true,
+          });
+        }
+      } catch (refreshErr) {
+        console.warn('[Branch Manager] SAW freshness refresh skipped:', refreshErr.message);
+      }
+    }
+
     const {
       asOf,
       ranked,
@@ -1424,6 +1440,7 @@ router.get('/staff/collectors/:id/saw-priority', requireAuth, async (req, res) =
           : (emptyOwnBook && hasCoverage
             ? 'This collector has no permanent book customers eligible today, but temporary whole-book coverage customers are listed below.'
             : null),
+        sawPersistedRefresh,
       },
     });
   } catch (err) {

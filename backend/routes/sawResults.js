@@ -1,10 +1,11 @@
 import express from 'express';
 import { requireRole, ROLE_SETS } from '../middleware/auth.js';
+import { SAW_WEIGHTS, manilaDateString } from '../lib/sawCollection.js';
 import {
-  computeOrgSawPriority,
-  persistSawResults,
-} from '../lib/sawCollectionData.js';
-import { SAW_WEIGHTS } from '../lib/sawCollection.js';
+  ensureSawResultsFreshForManilaDate,
+  getSawRefreshState,
+  isSawResultsStale,
+} from '../lib/sawRefresh.js';
 
 const router = express.Router();
 
@@ -28,6 +29,24 @@ router.get('/', requireRole(SAW_READ_ROLES), async (req, res) => {
     const actor = req.currentUser;
     const isBm = actor?.roleSlug === 'branch_manager';
     const { search, branch_id: branchId, page = 1, limit = 100 } = req.query;
+
+    // Catch-up: stale persisted rows from an earlier Manila date refresh before read.
+    let refreshMeta = { refreshed: false, asOf: manilaDateString() };
+    try {
+      if (await isSawResultsStale(pool)) {
+        refreshMeta = await ensureSawResultsFreshForManilaDate(pool, { force: true });
+      } else {
+        const state = await getSawRefreshState(pool);
+        refreshMeta = {
+          refreshed: false,
+          asOf: state?.asOf || manilaDateString(),
+          saved: state?.saved,
+          completedAt: state?.completedAt || null,
+        };
+      }
+    } catch (refreshErr) {
+      console.warn('[SawResults] freshness refresh skipped:', refreshErr.message);
+    }
 
     // Persist may include due-today (days_overdue = 0); exclude only negative/null junk.
     const conditions = ['COALESCE(sr.days_overdue, 0) >= 0'];
@@ -146,6 +165,9 @@ router.get('/', requireRole(SAW_READ_ROLES), async (req, res) => {
     ]);
 
     const summary = summaryResult.rows[0] || {};
+    const workDate = refreshMeta.asOf || manilaDateString();
+    const today = manilaDateString();
+    const state = await getSawRefreshState(pool);
     return res.status(200).json({
       success: true,
       data: result.rows,
@@ -155,7 +177,10 @@ router.get('/', requireRole(SAW_READ_ROLES), async (req, res) => {
         avgScore: Number(summary.avg_score) || 0,
         topScore: Number(summary.top_score) || 0,
         lowScore: Number(summary.low_score) || 0,
-        lastGeneratedAt: summary.last_generated_at || null,
+        lastGeneratedAt: summary.last_generated_at || state?.completedAt || null,
+        calculatedFor: workDate,
+        savedAt: state?.completedAt || summary.last_generated_at || null,
+        isFreshToday: String(workDate).slice(0, 10) === today,
         branchesCovered: Number(summary.branches_covered) || 0,
         missingFactors: Number(summary.missing_factors) || 0,
       },
@@ -170,6 +195,7 @@ router.get('/', requireRole(SAW_READ_ROLES), async (req, res) => {
       meta: {
         branchLocked: isBm,
         allowRecompute: !isBm,
+        refreshedOnOpen: Boolean(refreshMeta.refreshed),
       },
     });
   } catch (err) {
@@ -184,15 +210,18 @@ router.get('/', requireRole(SAW_READ_ROLES), async (req, res) => {
 router.post('/recompute', requireRole(ROLE_SETS.receipts), async (req, res) => {
   try {
     const pool = req.app.locals.pool;
-    const { asOf, ranked, stats } = await computeOrgSawPriority(pool);
-    const saved = await persistSawResults(pool, ranked, { replaceAll: true });
+    const result = await ensureSawResultsFreshForManilaDate(pool, { force: true });
 
     return res.status(200).json({
       success: true,
-      message: saved
-        ? `Org SAW refreshed for ${saved} customer(s) across ${stats.branches || 0} branch(es).`
+      message: result.saved
+        ? `Org SAW refreshed for ${result.saved} customer(s) across ${result.branches || 0} branch(es).`
         : 'No eligible customers for org SAW ranking.',
-      meta: { asOf, stats, saved },
+      meta: {
+        asOf: result.asOf,
+        stats: { branches: result.branches },
+        saved: result.saved,
+      },
     });
   } catch (err) {
     console.error('[SawResults] POST /recompute error:', err.message);

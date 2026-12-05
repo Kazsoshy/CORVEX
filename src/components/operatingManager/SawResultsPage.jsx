@@ -384,8 +384,38 @@ export function SawResultsPage({
               <em>{Math.round((weights.distance || 0) * 100)}%</em> Distance
             </span>
           </div>
-          <div className="saw-formula-meta">
-            Last run {summary?.lastGeneratedAt ? formatDisplayDateTime(summary.lastGeneratedAt) : '—'}
+          <div className="saw-formula-meta" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+            <span>
+              Calculated for
+              {' '}
+              {summary?.calculatedFor
+                ? formatDisplayDate(summary.calculatedFor)
+                : (summary?.lastGeneratedAt ? formatDisplayDate(summary.lastGeneratedAt) : '—')}
+            </span>
+            <span>
+              · Saved
+              {' '}
+              {summary?.savedAt || summary?.lastGeneratedAt
+                ? formatDisplayDateTime(summary.savedAt || summary.lastGeneratedAt)
+                : '—'}
+            </span>
+            {summary && summary.isFreshToday === false ? (
+              <>
+                <span className="status-text status-text-warning">Not refreshed today</span>
+                <button
+                  className="button ghost"
+                  type="button"
+                  style={{ minHeight: 0, padding: '2px 8px' }}
+                  disabled={recomputing || loading}
+                  onClick={() => {
+                    if (canRecompute) handleRecompute();
+                    else setReloadKey((key) => key + 1);
+                  }}
+                >
+                  Recompute
+                </button>
+              </>
+            ) : null}
             {missingFactors > 0 ? ` · ${missingFactors} row${missingFactors === 1 ? '' : 's'} missing factors` : ''}
           </div>
         </div>
