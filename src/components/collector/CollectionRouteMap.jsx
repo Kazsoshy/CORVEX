@@ -9,8 +9,14 @@ import {
 } from '../../utils/mapsNavigation';
 import { StatusBadge } from '../StatusBadge';
 import { LoadingState } from '../shared/LoadingState';
+import { RouteMapLegend } from '../shared/RouteMapLegend';
 import { NavIcon } from '../../navIcons';
-import { brand, brandDark, brandHover, textMuted } from '../../theme/palette.js';
+import { brand, brandDark, textMuted } from '../../theme/palette.js';
+import {
+  resolveRouteMapPinKind,
+  routeMapPinColor,
+  ROUTE_MAP_PIN,
+} from '../../utils/routeMapPins.js';
 
 function stopCoords(stop) {
   const lat = Number(stop.latitude);
@@ -226,7 +232,7 @@ export default function CollectionRouteMap({
         id: 'depot',
         position: [depot.latitude, depot.longitude],
         label: 'B',
-        color: brand,
+        color: ROUTE_MAP_PIN.depot,
         popupContent: (
           <div style={{ minWidth: 180 }}>
             <strong>{depot.name || 'Branch Starting Point'}</strong>
@@ -241,7 +247,13 @@ export default function CollectionRouteMap({
       if (!Number.isFinite(stop.latitude) || !Number.isFinite(stop.longitude)) return;
       const id = String(stop.id);
       const selected = String(selectedId) === id;
-      const markerColor = selected ? brandDark : stop.status === 'Completed' ? brandHover : brand;
+      const pinKind = resolveRouteMapPinKind({
+        status: stop.status,
+        visitOutcome: stop.visitOutcome,
+        visitRemarks: stop.visitRemarks,
+        earlySettlement: Boolean(stop.earlySettlement || stop.early_settlement),
+      });
+      const markerColor = routeMapPinColor(pinKind, { selected });
       const callable = hasCallablePhone(stop.phone);
 
       list.push({
@@ -262,6 +274,11 @@ export default function CollectionRouteMap({
             <div style={{ marginTop: 4, fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: 6 }}>
               <strong>Status:</strong> <StatusBadge status={stop.status} />
             </div>
+            {stop.visitOutcome ? (
+              <div style={{ marginTop: 4, fontSize: '0.82rem', color: textMuted }}>
+                <strong>Outcome:</strong> {stop.visitOutcome}
+              </div>
+            ) : null}
             {stop.phone && stop.phone !== '—' ? (
               <div style={{ marginTop: 4, fontSize: '0.82rem', color: textMuted }}>
                 <strong>Contact:</strong> {formatPhone(stop.phone)}
@@ -412,6 +429,8 @@ export default function CollectionRouteMap({
           showFullscreen
         />
       )}
+
+      <RouteMapLegend note="Selected stop uses a darker navy pin. Green means the stop is finished for today." />
 
       {selectedStop ? (
         <div

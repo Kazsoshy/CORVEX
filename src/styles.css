@@ -8896,6 +8896,55 @@ table td.table-actions > .button:not(:first-child) {
   background: linear-gradient(180deg, transparent, var(--surface, #fff) 28%);
 }
 
+/* Route map pin legend (Collector + BM dispatch) */
+.route-map-legend {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--surface-3, #e2e8f0);
+  border-radius: 10px;
+  background: var(--surface-2, #f8fafc);
+}
+
+.route-map-legend__title {
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--text-secondary, #64748b);
+  margin-bottom: 8px;
+}
+
+.route-map-legend__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.route-map-legend__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.82rem;
+  color: var(--palette-navy, #153450);
+  min-height: 28px;
+}
+
+.route-map-legend__swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.12);
+}
+
+.route-map-legend__note {
+  margin: 8px 0 0;
+  font-size: 0.8rem;
+}
+
 .collection-log-sticky-actions .button {
   min-height: 44px;
   min-width: 44px;

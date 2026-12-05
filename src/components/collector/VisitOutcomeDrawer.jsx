@@ -224,7 +224,11 @@ export function VisitOutcomeDrawer({ stop, onClose, onSaved, showToast }) {
       : card === 'not_available'
         ? 'Customer Not Available'
         : 'Customer Refused';
-    const visitOutcome = card === 'not_available' ? 'Customer Unavailable' : 'No Payment';
+    const visitOutcome = card === 'promise_to_pay'
+      ? 'Promise to Pay'
+      : card === 'not_available'
+        ? 'Customer Unavailable'
+        : 'No Payment';
     const capturedAt = gps?.at || new Date().toISOString();
     const reasonLabel = REFUSAL_REASONS.find((row) => row.id === refusalReason)?.label || refusalReason;
     const remarksText = [

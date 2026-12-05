@@ -7,6 +7,11 @@ import { Pagination } from '../shared/Pagination';
 import { usePagination } from '../../hooks/usePagination';
 import { StatusBadge } from '../StatusBadge';
 import LeafletMap from '../common/LeafletMap';
+import { RouteMapLegend } from '../shared/RouteMapLegend';
+import {
+  resolveRouteMapPinKind,
+  routeMapPinColor,
+} from '../../utils/routeMapPins.js';
 import { formatCurrency, formatDisplayDate, formatPhone } from '../../utils/formatters.js';
 import {
   getBranchCollectorDetail,
@@ -219,7 +224,6 @@ function buildMarkersFromRows(rows, {
   labelKey = 'route_sequence',
   nameKey = 'customer_name',
   statusKey = 'status',
-  color = '#093850',
 } = {}) {
   return (rows || [])
     .map((row, index) => {
@@ -230,12 +234,21 @@ function buildMarkersFromRows(rows, {
       const stopLabel = row[labelKey] || row.stopNumber || row.stop_number || (index + 1);
       const name = row[nameKey] || row.customerName || row.account || 'Stop';
       const status = row[statusKey] || row.visit_status || '';
+      const outcome = row.visitOutcome || row.visit_outcome || null;
+      const remarks = row.visitRemarks || row.visit_remarks || row.ptp_remark || null;
+      const pinKind = resolveRouteMapPinKind({
+        status,
+        visitOutcome: outcome,
+        visitRemarks: remarks,
+        earlySettlement: Boolean(row.earlySettlement || row.early_settlement),
+      });
+      const outcomeLabel = outcome ? ` · ${outcome}` : '';
       return {
         id: `m-${row[idKey] || row.visitId || row.visit_id || index}`,
         position,
         label: String(stopLabel),
-        color: status === 'Completed' ? '#10b981' : color,
-        popup: `#${stopLabel} ${name}${status ? ` (${status})` : ''}`,
+        color: routeMapPinColor(pinKind),
+        popup: `#${stopLabel} ${name}${status ? ` (${status}${outcomeLabel})` : ''}`,
       };
     })
     .filter(Boolean);
@@ -637,14 +650,12 @@ export function CollectorDispatchDetailPage({
 
   /* ---------- map ---------- */
   const publishedMarkers = useMemo(
-    () => (detail?.mapMarkers?.length
-      ? detail.mapMarkers.filter((m) => validLatLng(m.position?.[0], m.position?.[1]))
-      : buildMarkersFromRows(publishedRoute, {
-        idKey: 'customerId',
-        labelKey: 'stopNumber',
-        nameKey: 'customerName',
-      })).map((m, i) => ({ ...m, id: `p-${m.id ?? i}` })),
-    [detail, publishedRoute]
+    () => buildMarkersFromRows(publishedRoute, {
+      idKey: 'customerId',
+      labelKey: 'stopNumber',
+      nameKey: 'customerName',
+    }).map((m, i) => ({ ...m, id: `p-${m.id ?? i}` })),
+    [publishedRoute]
   );
 
   const mapMarkers = useMemo(() => {
@@ -2095,21 +2106,27 @@ export function CollectorDispatchDetailPage({
                   markers={mapMarkers}
                 />
               </div>
-              <p className="muted" style={{ marginTop: 8, marginBottom: 0, fontSize: '0.85rem' }}>
-                Numbered pins match Visit Order (not SAW Rank). Blue = own book, purple = covering, grey = unselected eligible.
-                {routeGeometryBusy
-                  ? ' Loading road-network path…'
-                  : previewPolyline
-                    ? ' Blue line follows OpenStreetMap roads for the current sequence.'
-                    : publishedPolylines.length
-                      ? ' Blue line follows OpenStreetMap roads for the published visit order.'
-                      : selectedCount > 1 || hasPublished
-                        ? ' Road path appears when OSRM geometry is available (no straight-line substitute).'
-                        : ''}
-                {selectedMissingCoords > 0
-                  ? ` ${selectedMissingCoords} selected stop(s) have no location (excluded from map/optimize).`
-                  : ''}
-              </p>
+              {hasPublished && !selectedOrder.length ? (
+                <RouteMapLegend
+                  note="Numbered pins match Visit Order (not SAW Rank). Completed pins use outcome colors below."
+                />
+              ) : (
+                <p className="muted" style={{ marginTop: 8, marginBottom: 0, fontSize: '0.85rem' }}>
+                  Numbered pins match Visit Order (not SAW Rank). Blue = own book, purple = covering, grey = unselected eligible.
+                  {routeGeometryBusy
+                    ? ' Loading road-network path…'
+                    : previewPolyline
+                      ? ' Blue line follows OpenStreetMap roads for the current sequence.'
+                      : publishedPolylines.length
+                        ? ' Blue line follows OpenStreetMap roads for the published visit order.'
+                        : selectedCount > 1 || hasPublished
+                          ? ' Road path appears when OSRM geometry is available (no straight-line substitute).'
+                          : ''}
+                  {selectedMissingCoords > 0
+                    ? ` ${selectedMissingCoords} selected stop(s) have no location (excluded from map/optimize).`
+                    : ''}
+                </p>
+              )}
             </>
           ) : (
             <EmptyState

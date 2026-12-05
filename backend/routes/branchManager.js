@@ -1894,6 +1894,330 @@ router.post('/spot-cash-pickups/:invoiceId/assign', requireAuth, async (req, res
   }
 });
 
+// GET /api/branch-manager/spot-cash-missed — flagged missed pickups (ops fault; never auto-cancelled)
+router.get('/spot-cash-missed', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const branchId = isUnscoped(user) ? (req.query.branch_id ? Number(req.query.branch_id) : null) : user.branchId;
+    if (branchId == null) {
+      return res.status(400).json({ success: false, message: 'Branch scope is required.' });
+    }
+    const today = manilaDateString();
+    const result = await pool.query(
+      `SELECT si.sales_invoices_id,
+              si.invoice_number,
+              si.customer_id,
+              si.total_amount::float AS amount_due,
+              si.invoices_date::text AS invoices_date,
+              si.due_date::text AS due_date,
+              si.spot_cash_settlement,
+              si.spot_cash_missed_kind,
+              si.spot_cash_missed_at,
+              si.delay_fault,
+              si.spot_cash_bm_due_date::text AS spot_cash_bm_due_date,
+              si.spot_cash_escalated_at,
+              si.status AS invoice_status,
+              COALESCE(NULLIF(TRIM(CONCAT_WS(' ', c.first_name, c.last_name)), ''), 'Customer') AS customer_name,
+              c.contact_phone,
+              c.customer_code,
+              fv.visit_id,
+              fv.user_id AS assigned_collector_id,
+              fv.status AS visit_status,
+              fv.scheduled_date::text AS visit_scheduled_date,
+              COALESCE(NULLIF(TRIM(CONCAT_WS(' ', col.first_name, col.last_name)), ''), col.full_name) AS assigned_collector_name,
+              GREATEST(
+                0,
+                ($2::date - COALESCE(si.spot_cash_missed_at::date, si.invoices_date, si.due_date))
+              )::int AS days_missed
+       FROM sales_invoices si
+       JOIN customers c ON c.customer_id = si.customer_id
+       LEFT JOIN field_visits fv ON fv.visit_id = si.spot_cash_pickup_visit_id
+       LEFT JOIN users col ON col.id = fv.user_id
+       WHERE si.branch_id = $1
+         AND si.pay_type = 'full'
+         AND si.spot_cash_settlement = 'awaiting_pickup'
+         AND si.spot_cash_missed_kind IS NOT NULL
+         AND si.status IN ('Confirmed', 'Pending Review')
+       ORDER BY si.spot_cash_missed_at ASC NULLS LAST, si.sales_invoices_id ASC`,
+      [branchId, today]
+    );
+    return res.status(200).json({
+      success: true,
+      data: result.rows,
+      meta: { today, branchId, count: result.rows.length },
+    });
+  } catch (err) {
+    console.error('[Branch Manager] GET /spot-cash-missed error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load missed Spot Cash pickups.' });
+  }
+});
+
+// GET /api/branch-manager/spot-cash-missed/report — by cause and collector
+router.get('/spot-cash-missed/report', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const branchId = isUnscoped(user) ? (req.query.branch_id ? Number(req.query.branch_id) : null) : user.branchId;
+    if (branchId == null) {
+      return res.status(400).json({ success: false, message: 'Branch scope is required.' });
+    }
+    const byCause = await pool.query(
+      `SELECT COALESCE(si.spot_cash_missed_kind, 'unknown') AS cause,
+              COUNT(*)::int AS count,
+              COALESCE(SUM(si.total_amount), 0)::float AS amount
+       FROM sales_invoices si
+       WHERE si.branch_id = $1
+         AND si.pay_type = 'full'
+         AND si.spot_cash_missed_kind IS NOT NULL
+         AND (
+           si.spot_cash_settlement = 'awaiting_pickup'
+           OR si.spot_cash_missed_at >= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila') - INTERVAL '30 days'
+         )
+       GROUP BY COALESCE(si.spot_cash_missed_kind, 'unknown')
+       ORDER BY count DESC`,
+      [branchId]
+    );
+    const byCollector = await pool.query(
+      `SELECT fv.user_id AS collector_id,
+              COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), u.full_name, 'Unassigned') AS collector_name,
+              COUNT(*)::int AS count,
+              COALESCE(SUM(si.total_amount), 0)::float AS amount
+       FROM sales_invoices si
+       LEFT JOIN field_visits fv ON fv.visit_id = si.spot_cash_pickup_visit_id
+       LEFT JOIN users u ON u.id = fv.user_id
+       WHERE si.branch_id = $1
+         AND si.pay_type = 'full'
+         AND si.spot_cash_missed_kind = 'assigned_not_closed'
+         AND (
+           si.spot_cash_settlement = 'awaiting_pickup'
+           OR si.spot_cash_missed_at >= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila') - INTERVAL '30 days'
+         )
+       GROUP BY fv.user_id, u.first_name, u.last_name, u.full_name
+       ORDER BY count DESC`,
+      [branchId]
+    );
+    return res.status(200).json({
+      success: true,
+      data: {
+        by_cause: byCause.rows,
+        by_collector: byCollector.rows,
+      },
+    });
+  } catch (err) {
+    console.error('[Branch Manager] GET /spot-cash-missed/report error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load missed Spot Cash report.' });
+  }
+});
+
+router.post('/spot-cash-missed/:invoiceId/reassign', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const invoiceId = Number(req.params.invoiceId);
+    const collectorId = Number(req.body.collector_id);
+    const scheduledDate = req.body.scheduled_date || manilaDateString();
+    if (!Number.isFinite(invoiceId) || !Number.isFinite(collectorId)) {
+      return res.status(400).json({ success: false, message: 'Valid invoiceId and collector_id are required.' });
+    }
+    const invCheck = await pool.query(
+      `SELECT branch_id FROM sales_invoices WHERE sales_invoices_id = $1`,
+      [invoiceId]
+    );
+    if (!invCheck.rows.length) {
+      return res.status(404).json({ success: false, message: 'Invoice not found.' });
+    }
+    if (!isUnscoped(user) && Number(invCheck.rows[0].branch_id) !== Number(user.branchId)) {
+      return res.status(403).json({ success: false, message: 'Invoice is outside your branch.' });
+    }
+    const allowed = await assertStaffInBranch(pool, user, collectorId, 'collector');
+    if (!allowed) {
+      return res.status(404).json({ success: false, message: 'Collector not found in your branch.' });
+    }
+    const { reassignOrScheduleMissedSpotCash } = await import('../lib/spotCashMissedPickup.js');
+    const result = await reassignOrScheduleMissedSpotCash(pool, {
+      invoiceId,
+      collectorId,
+      scheduledDate,
+      actorUserId: user.id,
+      note: req.body.note,
+      lateReason: req.body.late_reason,
+      action: 'reassign',
+      ipAddress: req.ip || '127.0.0.1',
+    });
+    await notifyScheduleAssigned(pool, {
+      userId: collectorId,
+      scheduledDate: result.scheduledDate,
+      visitType: 'Collection',
+      customerNames: [result.customer_name],
+    });
+    return res.status(200).json({
+      success: true,
+      message: `Reassigned Spot Cash pickup ${result.invoice_number} for ${result.scheduledDate}.`,
+      data: result,
+    });
+  } catch (err) {
+    if (err?.name === 'ApplyError') {
+      return res.status(err.status || 400).json({ success: false, message: err.message });
+    }
+    console.error('[Branch Manager] POST /spot-cash-missed/:invoiceId/reassign error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to reassign missed Spot Cash pickup.' });
+  }
+});
+
+router.post('/spot-cash-missed/:invoiceId/schedule-next-day', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const invoiceId = Number(req.params.invoiceId);
+    const collectorId = Number(req.body.collector_id);
+    const today = manilaDateString();
+    const [y, m, d] = today.split('-').map(Number);
+    const next = new Date(Date.UTC(y, m - 1, d + 1, 12)).toISOString().slice(0, 10);
+    const scheduledDate = req.body.scheduled_date || next;
+    if (!Number.isFinite(invoiceId) || !Number.isFinite(collectorId)) {
+      return res.status(400).json({ success: false, message: 'Valid invoiceId and collector_id are required.' });
+    }
+    const invCheck = await pool.query(
+      `SELECT branch_id FROM sales_invoices WHERE sales_invoices_id = $1`,
+      [invoiceId]
+    );
+    if (!invCheck.rows.length) {
+      return res.status(404).json({ success: false, message: 'Invoice not found.' });
+    }
+    if (!isUnscoped(user) && Number(invCheck.rows[0].branch_id) !== Number(user.branchId)) {
+      return res.status(403).json({ success: false, message: 'Invoice is outside your branch.' });
+    }
+    const allowed = await assertStaffInBranch(pool, user, collectorId, 'collector');
+    if (!allowed) {
+      return res.status(404).json({ success: false, message: 'Collector not found in your branch.' });
+    }
+    const { reassignOrScheduleMissedSpotCash } = await import('../lib/spotCashMissedPickup.js');
+    const result = await reassignOrScheduleMissedSpotCash(pool, {
+      invoiceId,
+      collectorId,
+      scheduledDate,
+      actorUserId: user.id,
+      note: req.body.note,
+      lateReason: req.body.late_reason,
+      action: 'schedule_next_day',
+      ipAddress: req.ip || '127.0.0.1',
+    });
+    await notifyScheduleAssigned(pool, {
+      userId: collectorId,
+      scheduledDate: result.scheduledDate,
+      visitType: 'Collection',
+      customerNames: [result.customer_name],
+    });
+    return res.status(200).json({
+      success: true,
+      message: `Scheduled next-day Spot Cash pickup ${result.invoice_number} for ${result.scheduledDate}. Full amount + Spot Cash rules still apply.`,
+      data: result,
+    });
+  } catch (err) {
+    if (err?.name === 'ApplyError') {
+      return res.status(err.status || 400).json({ success: false, message: err.message });
+    }
+    console.error('[Branch Manager] POST /spot-cash-missed/:invoiceId/schedule-next-day error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to schedule next-day Spot Cash pickup.' });
+  }
+});
+
+router.post('/spot-cash-missed/:invoiceId/void', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const invoiceId = Number(req.params.invoiceId);
+    if (!Number.isFinite(invoiceId)) {
+      return res.status(400).json({ success: false, message: 'Valid invoiceId is required.' });
+    }
+    const invCheck = await pool.query(
+      `SELECT branch_id, invoice_number FROM sales_invoices WHERE sales_invoices_id = $1`,
+      [invoiceId]
+    );
+    if (!invCheck.rows.length) {
+      return res.status(404).json({ success: false, message: 'Invoice not found.' });
+    }
+    if (!isUnscoped(user) && Number(invCheck.rows[0].branch_id) !== Number(user.branchId)) {
+      return res.status(403).json({ success: false, message: 'Invoice is outside your branch.' });
+    }
+    const { voidMissedSpotCashSale } = await import('../lib/spotCashMissedPickup.js');
+    const { publishStockAlerts } = await import('../lib/operationalNotifications.js');
+    const cancelled = await voidMissedSpotCashSale(pool, {
+      invoiceId,
+      actorUserId: user.id,
+      note: req.body.note,
+      lateReason: req.body.late_reason,
+      ipAddress: req.ip || '127.0.0.1',
+    });
+    if (cancelled?.stockAlerts?.length) {
+      try { await publishStockAlerts(pool, cancelled.stockAlerts); } catch { /* ignore */ }
+    }
+    return res.status(200).json({
+      success: true,
+      message: `Spot Cash sale ${cancelled?.invoiceNumber || invCheck.rows[0].invoice_number} voided. Stock returned and charge reversed.`,
+      data: cancelled,
+    });
+  } catch (err) {
+    if (err?.name === 'ApplyError') {
+      return res.status(err.status || 400).json({ success: false, message: err.message });
+    }
+    console.error('[Branch Manager] POST /spot-cash-missed/:invoiceId/void error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to void missed Spot Cash sale.' });
+  }
+});
+
+router.post('/spot-cash-missed/:invoiceId/release-goods', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const invoiceId = Number(req.params.invoiceId);
+    if (!Number.isFinite(invoiceId)) {
+      return res.status(400).json({ success: false, message: 'Valid invoiceId is required.' });
+    }
+    const invCheck = await pool.query(
+      `SELECT branch_id FROM sales_invoices WHERE sales_invoices_id = $1`,
+      [invoiceId]
+    );
+    if (!invCheck.rows.length) {
+      return res.status(404).json({ success: false, message: 'Invoice not found.' });
+    }
+    if (!isUnscoped(user) && Number(invCheck.rows[0].branch_id) !== Number(user.branchId)) {
+      return res.status(403).json({ success: false, message: 'Invoice is outside your branch.' });
+    }
+    const { markSpotCashGoodsReleased } = await import('../lib/spotCashMissedPickup.js');
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await markSpotCashGoodsReleased(client, {
+        invoiceId,
+        actorUserId: user.id,
+        note: req.body.note || 'Goods released after Spot Cash payment collected.',
+        lateReason: req.body.late_reason || 'other',
+      });
+      await client.query('COMMIT');
+      return res.status(200).json({
+        success: true,
+        message: result.alreadyReleased
+          ? 'Goods were already marked released.'
+          : 'Goods released after payment.',
+        data: result,
+      });
+    } catch (err) {
+      try { await client.query('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    if (err?.name === 'ApplyError') {
+      return res.status(err.status || 400).json({ success: false, message: err.message });
+    }
+    console.error('[Branch Manager] POST /spot-cash-missed/:invoiceId/release-goods error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to release Spot Cash goods.' });
+  }
+});
+
 // GET /api/branch-manager/staff/collectors/:id — profile + published route for selected date
 router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
   try {
@@ -2075,13 +2399,44 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
 
     const mapMarkers = publishedStops
       .filter((r) => Number.isFinite(r.lat) && Number.isFinite(r.lng) && !(r.lat === 0 && r.lng === 0))
-      .map((r) => ({
-        id: `stop-${r.visitId || r.customerId}`,
-        position: [r.lat, r.lng],
-        label: String(r.stopNumber),
-        color: r.status === 'Completed' ? '#10b981' : '#093850',
-        popup: `#${r.stopNumber} ${r.customerName} (${r.status})`,
-      }));
+      .map((r) => {
+        const outcome = String(r.visitOutcome || '').trim().toLowerCase();
+        const remarks = String(r.ptp_remark || '');
+        let color = '#153450';
+        if (r.status === 'Completed') {
+          if (
+            outcome === 'early settlement'
+            || outcome === 'settled in full'
+            || /early settlement/i.test(remarks)
+          ) {
+            color = '#047857';
+          } else if (
+            outcome === 'promise to pay'
+            || outcome.includes('promise')
+            || /promised pay date/i.test(remarks)
+          ) {
+            color = '#2563eb';
+          } else if (outcome === 'partial' || outcome.includes('partial')) {
+            color = '#d97706';
+          } else if (
+            outcome === 'collected'
+            || outcome === 'paid'
+            || !outcome
+          ) {
+            color = '#10b981';
+          } else {
+            color = '#94a3b8';
+          }
+        }
+        const outcomeLabel = r.visitOutcome ? ` · ${r.visitOutcome}` : '';
+        return {
+          id: `stop-${r.visitId || r.customerId}`,
+          position: [r.lat, r.lng],
+          label: String(r.stopNumber),
+          color,
+          popup: `#${r.stopNumber} ${r.customerName} (${r.status}${outcomeLabel})`,
+        };
+      });
 
     // Published route road line — OSRM only (full route, then pairwise legs). No straight connectors.
     let polylines = [];

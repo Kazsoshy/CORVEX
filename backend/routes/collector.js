@@ -642,6 +642,9 @@ router.get('/field-visits/today', async (req, res) => {
 // ──────────────────────────────────────────────────────────────────────────────
 const VALID_VISIT_OUTCOMES = new Set([
   'Collected',
+  'Partial',
+  'Early Settlement',
+  'Promise to Pay',
   'No Payment',
   'Customer Unavailable',
   'Rescheduled',
@@ -671,7 +674,7 @@ router.post('/field-visits/outcome', async (req, res) => {
   if (!VALID_VISIT_OUTCOMES.has(outcome)) {
     return res.status(400).json({
       success: false,
-      message: 'Select a valid visit outcome (Collected, No Payment, Customer Unavailable, Rescheduled, or Other).',
+      message: 'Select a valid visit outcome (Collected, Partial, Early Settlement, Promise to Pay, No Payment, Customer Unavailable, Rescheduled, or Other).',
     });
   }
   if (outcome === 'Other' && !remarks) {

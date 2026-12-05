@@ -15,7 +15,7 @@ function money(value) {
 
 /** Label only. Does not change allocation. Collected when the cash covers this period's amount due. */
 async function collectionVisitOutcomeLabel(client, customerId, amount, previousBalance, { earlySettlement = false } = {}) {
-  if (earlySettlement) return 'Collected';
+  if (earlySettlement) return 'Early Settlement';
   const paid = money(amount);
   const outstanding = money(previousBalance);
   if (outstanding > 0 && paid + 0.009 >= outstanding) return 'Collected';
@@ -446,19 +446,20 @@ export async function applyCollectionPayment(client, user, body, ipAddress = '12
   const payment = paymentInsert.rows[0];
   const collectionId = payment.collectionpayment_id;
 
+  const spotCashLateNote = String(body.spot_cash_late_note ?? body.late_note ?? '').trim() || null;
+  const spotCashLateReason = String(body.spot_cash_late_reason ?? body.late_reason ?? '').trim() || null;
+  const paymentWithLate = {
+    ...payment,
+    customer_id: customerId,
+    collector_id: user.id,
+    visit_id: visitGate.visit?.visit_id ?? null,
+    spot_cash_late_note: spotCashLateNote,
+    spot_cash_late_reason: spotCashLateReason,
+  };
+
   const balances = earlyPlan
-    ? await applyEarlySettlementCollection(client, {
-      ...payment,
-      customer_id: customerId,
-      collector_id: user.id,
-      visit_id: visitGate.visit?.visit_id ?? null,
-    }, earlyPlan, user.id)
-    : await applyConfirmedCollection(client, {
-      ...payment,
-      customer_id: customerId,
-      collector_id: user.id,
-      visit_id: visitGate.visit?.visit_id ?? null,
-    });
+    ? await applyEarlySettlementCollection(client, paymentWithLate, earlyPlan, user.id)
+    : await applyConfirmedCollection(client, paymentWithLate);
 
   let receiptsId = null;
   if (generateReceipt) {
@@ -686,12 +687,15 @@ async function applyEarlySettlementCollection(client, payment, earlyPlan, author
     const completed = await client.query(
       `UPDATE field_visits
        SET status = 'Completed',
-           visit_outcome = 'Collected',
+           visit_outcome = 'Early Settlement',
            visited_at = COALESCE(visited_at, CURRENT_TIMESTAMP),
            updated_at = CURRENT_TIMESTAMP
        WHERE user_id = $1 AND customer_id = $2
          AND scheduled_date <= CURRENT_DATE
-         AND (status <> 'Completed' OR visit_outcome IS DISTINCT FROM 'Collected')
+         AND (
+           status <> 'Completed'
+           OR visit_outcome IS DISTINCT FROM 'Early Settlement'
+         )
          AND (
            sales_invoice_id IS NULL
            OR ($3::int IS NOT NULL AND visit_id = $3::int)
@@ -703,7 +707,8 @@ async function applyEarlySettlementCollection(client, payment, earlyPlan, author
   } catch {
     const completed = await client.query(
       `UPDATE field_visits
-       SET status = 'Completed'
+       SET status = 'Completed',
+           visit_outcome = 'Early Settlement'
        WHERE user_id = $1 AND customer_id = $2
          AND scheduled_date <= CURRENT_DATE
          AND status <> 'Completed'
@@ -720,8 +725,13 @@ async function applyEarlySettlementCollection(client, payment, earlyPlan, author
     completedVisitIds.push(paymentVisitId);
   }
   try {
-    await markSpotCashCollectedForVisits(client, completedVisitIds, payment.payment_date);
+    await markSpotCashCollectedForVisits(client, completedVisitIds, payment.payment_date, {
+      lateNote: payment.spot_cash_late_note || null,
+      lateReason: payment.spot_cash_late_reason || null,
+      actorUserId: payment.collector_id,
+    });
   } catch (spotErr) {
+    if (spotErr?.name === 'ApplyError') throw spotErr;
     console.warn('[collectionPayment] spot cash collected mark skipped:', spotErr.message);
   }
 
@@ -805,8 +815,13 @@ async function applyConfirmedCollection(client, payment) {
     completedVisitIds.push(paymentVisitId);
   }
   try {
-    await markSpotCashCollectedForVisits(client, completedVisitIds, payment.payment_date);
+    await markSpotCashCollectedForVisits(client, completedVisitIds, payment.payment_date, {
+      lateNote: payment.spot_cash_late_note || null,
+      lateReason: payment.spot_cash_late_reason || null,
+      actorUserId: payment.collector_id,
+    });
   } catch (spotErr) {
+    if (spotErr?.name === 'ApplyError') throw spotErr;
     console.warn('[collectionPayment] spot cash collected mark skipped:', spotErr.message);
   }
   return { previousBalance, remainingBalance };
