@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   resolveRouteMapPinKind,
   routeMapPinColor,
+  routeMapCompletionSummary,
   ROUTE_MAP_PIN,
 } from '../../src/utils/routeMapPins.js';
 
@@ -29,4 +30,24 @@ test('collected pins are green and distinct from pending navy', () => {
   assert.notEqual(routeMapPinColor('collected'), routeMapPinColor('pending'));
   assert.equal(routeMapPinColor('partial'), ROUTE_MAP_PIN.partial);
   assert.equal(routeMapPinColor('promiseToPay'), ROUTE_MAP_PIN.promiseToPay);
+});
+
+test('completion summary clarifies paid full vs partial under Completed', () => {
+  assert.equal(routeMapCompletionSummary({ status: 'Pending' }), null);
+  assert.equal(
+    routeMapCompletionSummary({ status: 'Completed', visitOutcome: 'Collected' }),
+    'Completed · Paid in full'
+  );
+  assert.equal(
+    routeMapCompletionSummary({ status: 'Completed', visitOutcome: 'Partial' }),
+    'Completed · Paid partial'
+  );
+  assert.equal(
+    routeMapCompletionSummary({ status: 'Completed', visitOutcome: 'Early Settlement' }),
+    'Completed · Settled in full (early discount)'
+  );
+  assert.equal(
+    routeMapCompletionSummary({ status: 'Completed', visitOutcome: 'Promise to Pay' }),
+    'Completed · Promise to pay'
+  );
 });

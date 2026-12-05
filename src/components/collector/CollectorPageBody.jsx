@@ -53,6 +53,7 @@ import LeafletMap from '../common/LeafletMap';
 import CollectionRouteMap from './CollectionRouteMap';
 import { FieldActivityReportsPage, FieldActivityReportDetailPage } from './CollectorFieldReports';
 import { fetchDrivingRoute, fetchRouteDepot } from '../../api/routingService';
+import { routeMapCompletionSummary } from '../../utils/routeMapPins.js';
 import { StatusBadge } from '../StatusBadge';
 
 /** Compact ⋮ menu for Today's Route row actions (portal so it escapes table overflow). */
@@ -841,6 +842,11 @@ function RoutePage({
                     <tbody>
                       {paginated_filteredStops.map((stop, index) => {
                         const visitStatus = isRouteStopCompleted(stop) ? 'Completed' : 'Pending';
+                        const completionSummary = routeMapCompletionSummary({
+                          status: visitStatus,
+                          visitOutcome: stop.visitOutcome,
+                          visitRemarks: stop.visitRemarks,
+                        });
                         const callable = hasCallablePhone(stop.phone);
                         const seqNum = stop.routeSequence ?? stop.routeIndex ?? index + 1;
                         const reasons = Array.isArray(stop.visitReasons) ? stop.visitReasons : [];
@@ -961,9 +967,9 @@ function RoutePage({
                               <span className={visitStatus === 'Completed' ? 'status-text status-text-success' : 'status-text status-text-warning'}>
                                 {visitStatus}
                               </span>
-                              {visitStatus === 'Completed' && stop.visitOutcome && stop.visitOutcome !== 'Collected' ? (
+                              {completionSummary ? (
                                 <div className="muted" style={{ fontSize: '0.78rem' }}>
-                                  {stop.visitOutcome}
+                                  {completionSummary}
                                 </div>
                               ) : null}
                             </td>

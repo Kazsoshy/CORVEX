@@ -11,6 +11,7 @@ import { RouteMapLegend } from '../shared/RouteMapLegend';
 import {
   resolveRouteMapPinKind,
   routeMapPinColor,
+  routeMapCompletionSummary,
 } from '../../utils/routeMapPins.js';
 import { formatCurrency, formatDisplayDate, formatPhone } from '../../utils/formatters.js';
 import {
@@ -242,13 +243,18 @@ function buildMarkersFromRows(rows, {
         visitRemarks: remarks,
         earlySettlement: Boolean(row.earlySettlement || row.early_settlement),
       });
-      const outcomeLabel = outcome ? ` · ${outcome}` : '';
+      const summary = routeMapCompletionSummary({
+        status,
+        visitOutcome: outcome,
+        visitRemarks: remarks,
+        earlySettlement: Boolean(row.earlySettlement || row.early_settlement),
+      });
       return {
         id: `m-${row[idKey] || row.visitId || row.visit_id || index}`,
         position,
         label: String(stopLabel),
         color: routeMapPinColor(pinKind),
-        popup: `#${stopLabel} ${name}${status ? ` (${status}${outcomeLabel})` : ''}`,
+        popup: `#${stopLabel} ${name}${status ? ` (${status})` : ''}${summary ? `\n${summary}` : ''}`,
       };
     })
     .filter(Boolean);
@@ -2204,6 +2210,11 @@ export function CollectorDispatchDetailPage({
                 {paginationRoute.paginatedData.map((r) => {
                   const cid = String(r.customerId || r.customer_id);
                   const isPending = String(r.status) === 'Pending';
+                  const completionSummary = routeMapCompletionSummary({
+                    status: r.status,
+                    visitOutcome: r.visitOutcome || r.visit_outcome,
+                    visitRemarks: r.visitRemarks || r.visit_remarks || r.ptp_remark,
+                  });
                   const reasonRow = {
                     visit_reasons: r.visit_reasons || r.visitReasons,
                     due_date: r.due_date || r.dueDate,
@@ -2245,7 +2256,14 @@ export function CollectorDispatchDetailPage({
                     <td>{r.address || '—'}</td>
                     <td>{r.outstandingBalance != null ? formatCurrency(r.outstandingBalance) : '—'}</td>
                     <td><VisitReasonChips row={reasonRow} /></td>
-                    <td><StatusBadge status={r.status} /></td>
+                    <td>
+                      <StatusBadge status={r.status} />
+                      {completionSummary ? (
+                        <div className="muted" style={{ fontSize: '0.78rem', marginTop: 2 }}>
+                          {completionSummary}
+                        </div>
+                      ) : null}
+                    </td>
                     <td>{r.visitOutcome || r.visit_outcome || '—'}</td>
                     <td>{formatDisplayDate(r.scheduledDate || scheduledDate)}</td>
                   </tr>

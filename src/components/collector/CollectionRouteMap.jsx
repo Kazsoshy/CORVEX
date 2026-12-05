@@ -15,6 +15,7 @@ import { brand, brandDark, textMuted } from '../../theme/palette.js';
 import {
   resolveRouteMapPinKind,
   routeMapPinColor,
+  routeMapCompletionSummary,
   ROUTE_MAP_PIN,
 } from '../../utils/routeMapPins.js';
 
@@ -247,12 +248,14 @@ export default function CollectionRouteMap({
       if (!Number.isFinite(stop.latitude) || !Number.isFinite(stop.longitude)) return;
       const id = String(stop.id);
       const selected = String(selectedId) === id;
-      const pinKind = resolveRouteMapPinKind({
+      const pinFields = {
         status: stop.status,
         visitOutcome: stop.visitOutcome,
         visitRemarks: stop.visitRemarks,
         earlySettlement: Boolean(stop.earlySettlement || stop.early_settlement),
-      });
+      };
+      const pinKind = resolveRouteMapPinKind(pinFields);
+      const completionSummary = routeMapCompletionSummary(pinFields);
       const markerColor = routeMapPinColor(pinKind, { selected });
       const callable = hasCallablePhone(stop.phone);
 
@@ -274,9 +277,9 @@ export default function CollectionRouteMap({
             <div style={{ marginTop: 4, fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: 6 }}>
               <strong>Status:</strong> <StatusBadge status={stop.status} />
             </div>
-            {stop.visitOutcome ? (
+            {completionSummary ? (
               <div style={{ marginTop: 4, fontSize: '0.82rem', color: textMuted }}>
-                <strong>Outcome:</strong> {stop.visitOutcome}
+                {completionSummary}
               </div>
             ) : null}
             {stop.phone && stop.phone !== '—' ? (
@@ -432,7 +435,14 @@ export default function CollectionRouteMap({
 
       <RouteMapLegend note="Selected stop uses a darker navy pin. Green means the stop is finished for today." />
 
-      {selectedStop ? (
+      {selectedStop ? (() => {
+        const selectedSummary = routeMapCompletionSummary({
+          status: selectedStop.status,
+          visitOutcome: selectedStop.visitOutcome,
+          visitRemarks: selectedStop.visitRemarks,
+          earlySettlement: Boolean(selectedStop.earlySettlement || selectedStop.early_settlement),
+        });
+        return (
         <div
           className="panel"
           style={{
@@ -449,12 +459,12 @@ export default function CollectionRouteMap({
                   Stop #{selectedStop.routeIndex} · {selectedStop.customerName}
                 </span>
                 <StatusBadge status={selectedStop.status} />
-                {selectedStop.visitOutcome ? (
-                  <span className="muted" style={{ fontSize: '0.82rem' }}>
-                    ({selectedStop.visitOutcome})
-                  </span>
-                ) : null}
               </div>
+              {selectedSummary ? (
+                <div className="muted" style={{ marginTop: 4, fontSize: '0.85rem' }}>
+                  {selectedSummary}
+                </div>
+              ) : null}
               <div
                 className="flex flex-wrap gap-4 mt-1.5"
                 style={{ fontSize: '0.86rem', color: textMuted }}
@@ -505,7 +515,8 @@ export default function CollectionRouteMap({
             </div>
           </div>
         </div>
-      ) : null}
+        );
+      })() : null}
     </div>
   );
 }
