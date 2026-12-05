@@ -2175,22 +2175,7 @@ router.post('/stock-counts', requireAuth, requireRole(INVENTORY_WRITER_ROLES), a
         discrepancyCount,
         submitterName,
       });
-      try {
-        const { upsertOpenOperationalAlert } = await import('../lib/operationalAlerts.js');
-        await upsertOpenOperationalAlert(pool, {
-          branchId,
-          alertType: 'Inventory Stock Count Variance',
-          severity: discrepancyCount >= 5 ? 'Critical' : 'Warning',
-          title: `Stock count variance: ${countRef}`,
-          message: `${submitterName} submitted ${countRef} with ${discrepancyCount} variance line(s). Review and decide in Approval Center.`,
-          sourceKey: `stock_count:${countId}`,
-          entityType: 'stock_count',
-          entityId: countId,
-          linkPath: 'approval-center',
-        });
-      } catch (alertErr) {
-        console.error('[Inventory] stock count operational alert:', alertErr.message);
-      }
+      // Stock-count variance is decided in Approval Center — no operational_alerts row.
     }
 
     await logWarehouseAudit(
