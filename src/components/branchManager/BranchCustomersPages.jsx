@@ -7,9 +7,7 @@ import {
 } from '../../api/salesService.js';
 import { fetchTerritories } from '../../api/territoriesService.js';
 import { getBranchStaff } from '../../api/branchManagerService.js';
-import { EmptyState } from '../shared/EmptyState';
-import { LoadingState } from '../shared/LoadingState';
-import { Pagination } from '../shared/Pagination';
+import { CustomerListShell } from '../shared/CustomerListShell';
 import { RowActionMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
 import {
@@ -177,180 +175,161 @@ export function BranchCustomersPage({ navigate, opsBase, showToast }) {
     page: pagination.currentPage,
   });
 
-  if (loading && !customers.length) {
-    return <LoadingState message="Loading branch customers..." />;
-  }
-
   return (
-    <div className="page">
-      <section className="panel content-panel relative overflow-hidden">
-        <div className="list-section-header">
-          <div>
-            <h3>Customers</h3>
-            <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
-              Monitor and supervise customer accounts across your assigned branch.
-              {agentFilter
-                ? ` Showing permanent book for Sales Agent${agentLabel ? ` ${agentLabel}` : ''} (#${agentFilter}).`
-                : ''}
-            </p>
-          </div>
-          {agentFilter ? (
-            <button
-              className="button secondary"
-              type="button"
-              onClick={() => {
-                setAgentFilter('');
-                setAgentLabel('');
-                navigate(`${opsBase}/customers`);
-              }}
-            >
-              Clear Sales Agent filter
-            </button>
-          ) : null}
-        </div>
-
-        <div className="list-section-toolbar suppliers-toolbar audit-logs-toolbar">
-          <div className="list-section-controls audit-logs-filters">
-            <input
-              className="filter-input search"
-              type="search"
-              placeholder="Search name, code, phone, or address"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              aria-label="Search customers"
-            />
-            <select
-              className="filter-select"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              aria-label="Filter by status"
-            >
-              {['All', 'Active', 'Inactive', 'Pending Identity Review', 'Rejected'].map((s) => (
-                <option key={s} value={s}>
-                  {s === 'All' ? 'All Statuses' : (s === 'Rejected' ? 'Rejected (declined)' : s)}
-                </option>
-              ))}
-            </select>
-            <select
-              className="filter-select"
-              value={paymentFilter}
-              onChange={(e) => setPaymentFilter(e.target.value)}
-              aria-label="Filter by payment standing"
-            >
-              {['All', 'Current', 'Has Balance', 'Overdue'].map((s) => (
-                <option key={s} value={s}>
-                  {s === 'All' ? 'All Standing' : s === 'Has Balance' ? 'With Balance' : s}
-                </option>
-              ))}
-            </select>
-            <select
-              className="filter-select"
-              value={territoryFilter}
-              onChange={(e) => setTerritoryFilter(e.target.value)}
-              aria-label="Filter by territory"
-            >
-              <option value="All">All Territories</option>
-              <option value="none">No Territory</option>
-              {territories.map((t) => (
-                <option key={t.territory_id} value={t.territory_id}>{t.territory_name}</option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        {totalRecords ? (
-          <>
-            <div className="corvex-table-wrapper">
-              <table className="corvex-table">
-                <thead>
-                  <tr>
-                    <th>Customer</th>
-                    <th>Phone</th>
-                    <th>Eligibility</th>
-                    <th>Outstanding</th>
-                    <th>Standing</th>
-                    <th>Status</th>
-                    <th>Sales Agent</th>
-                    <th>Collector</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {customers.map((customer) => {
-                    const standing = paymentStanding(customer);
-                    const code = formatCustomerDisplayId(customer);
-                    const detailPath = `${opsBase}/customers/${customer.customer_id}${returnQuery}`;
-                    return (
-                      <tr
-                        key={customer.customer_id}
-                        className="clickable-row"
-                        onClick={() => navigate(detailPath)}
-                      >
-                        <td>
-                          <strong>{formatCustomerFullName(customer)}</strong>
-                          {code !== '—' ? (
-                            <div className="muted" style={{ fontSize: '0.78rem' }}>{code}</div>
-                          ) : null}
-                          {customer.territory_name ? (
-                            <div className="muted" style={{ fontSize: '0.75rem' }}>{customer.territory_name}</div>
-                          ) : null}
-                        </td>
-                        <td>{customer.contact_phone || '—'}</td>
-                        <td>{accountEligibilityLabel(customer)}</td>
-                        <td>{formatCurrency(customer.outstandingBalance ?? customer.outstanding_balance ?? 0)}</td>
-                        <td><StatusBadge status={standing} /></td>
-                        <td><StatusBadge status={customer.status || 'Active'} /></td>
-                        <td>{customer.assigned_sales_agent_name || '—'}</td>
-                        <td>{customer.account_manager_name || '—'}</td>
-                        <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                          <RowActionMenu
-                            label={`Actions for ${formatCustomerFullName(customer)}`}
-                            items={[
-                              {
-                                key: 'view',
-                                label: 'View',
-                                onSelect: () => navigate(detailPath),
-                              },
-                              {
-                                key: 'credit-reviews',
-                                label: 'Credit Reviews',
-                                onSelect: () => navigate(
-                                  `${opsBase}/ci-approvals?customerId=${encodeURIComponent(customer.customer_id)}`
-                                ),
-                              },
-                              {
-                                key: 'payment-history',
-                                label: 'Payment History',
-                                onSelect: () => navigate(
-                                  `${opsBase}/credit-history?customerId=${encodeURIComponent(customer.customer_id)}`
-                                ),
-                              },
-                            ]}
-                          />
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            <Pagination {...pagination} />
-          </>
-        ) : (
-          <EmptyState
-            title="No customer accounts found for this branch."
-            description="Adjust search or standing filters. Customer registration stays with Sales Agents."
-            actionLabel="Clear filters"
-            onAction={() => {
-              setSearch('');
-              setStatusFilter('All');
-              setPaymentFilter('All');
-              setTerritoryFilter('All');
-            }}
+    <CustomerListShell
+      title="Customers"
+      count={totalRecords}
+      subtitle={(
+        <>
+          Monitor and supervise customer accounts across your assigned branch.
+          {agentFilter
+            ? ` Showing permanent book for Sales Agent${agentLabel ? ` ${agentLabel}` : ''} (#${agentFilter}).`
+            : ''}
+        </>
+      )}
+      headerActions={agentFilter ? (
+        <button
+          className="button secondary"
+          type="button"
+          onClick={() => {
+            setAgentFilter('');
+            setAgentLabel('');
+            navigate(`${opsBase}/customers`);
+          }}
+        >
+          Clear Sales Agent filter
+        </button>
+      ) : null}
+      loading={loading}
+      loadingMessage="Loading branch customers..."
+      hasRows={totalRecords > 0}
+      pagination={pagination}
+      emptyTitle="No customer accounts found for this branch."
+      emptyDescription="Adjust search or standing filters. Customer registration stays with Sales Agents."
+      onEmptyAction={() => {
+        setSearch('');
+        setStatusFilter('All');
+        setPaymentFilter('All');
+        setTerritoryFilter('All');
+      }}
+      filters={(
+        <>
+          <input
+            className="filter-input search"
+            type="search"
+            placeholder="Search name, code, phone, or address"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            aria-label="Search customers"
           />
-        )}
-      </section>
-    </div>
+          <select
+            className="filter-select"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            aria-label="Filter by status"
+          >
+            {['All', 'Active', 'Inactive', 'Pending Identity Review', 'Rejected'].map((s) => (
+              <option key={s} value={s}>
+                {s === 'All' ? 'All Statuses' : (s === 'Rejected' ? 'Rejected (declined)' : s)}
+              </option>
+            ))}
+          </select>
+          <select
+            className="filter-select"
+            value={paymentFilter}
+            onChange={(e) => setPaymentFilter(e.target.value)}
+            aria-label="Filter by payment standing"
+          >
+            {['All', 'Current', 'Has Balance', 'Overdue'].map((s) => (
+              <option key={s} value={s}>
+                {s === 'All' ? 'All Standing' : s === 'Has Balance' ? 'With Balance' : s}
+              </option>
+            ))}
+          </select>
+          <select
+            className="filter-select"
+            value={territoryFilter}
+            onChange={(e) => setTerritoryFilter(e.target.value)}
+            aria-label="Filter by territory"
+          >
+            <option value="All">All Territories</option>
+            <option value="none">No Territory</option>
+            {territories.map((t) => (
+              <option key={t.territory_id} value={t.territory_id}>{t.territory_name}</option>
+            ))}
+          </select>
+        </>
+      )}
+      tableHead={(
+        <tr>
+          <th>Customer</th>
+          <th>Phone</th>
+          <th>Eligibility</th>
+          <th>Outstanding</th>
+          <th>Standing</th>
+          <th>Status</th>
+          <th>Sales Agent</th>
+          <th>Collector</th>
+          <th>Actions</th>
+        </tr>
+      )}
+    >
+      {customers.map((customer) => {
+        const standing = paymentStanding(customer);
+        const code = formatCustomerDisplayId(customer);
+        const detailPath = `${opsBase}/customers/${customer.customer_id}${returnQuery}`;
+        return (
+          <tr
+            key={customer.customer_id}
+            className="clickable-row"
+            onClick={() => navigate(detailPath)}
+          >
+            <td>
+              <strong>{formatCustomerFullName(customer)}</strong>
+              {code !== '—' ? (
+                <div className="muted" style={{ fontSize: '0.78rem' }}>{code}</div>
+              ) : null}
+              {customer.territory_name ? (
+                <div className="muted" style={{ fontSize: '0.75rem' }}>{customer.territory_name}</div>
+              ) : null}
+            </td>
+            <td>{customer.contact_phone || '—'}</td>
+            <td>{accountEligibilityLabel(customer)}</td>
+            <td>{formatCurrency(customer.outstandingBalance ?? customer.outstanding_balance ?? 0)}</td>
+            <td><StatusBadge status={standing} /></td>
+            <td><StatusBadge status={customer.status || 'Active'} /></td>
+            <td>{customer.assigned_sales_agent_name || '—'}</td>
+            <td>{customer.account_manager_name || '—'}</td>
+            <td className="table-actions" onClick={(e) => e.stopPropagation()}>
+              <RowActionMenu
+                label={`Actions for ${formatCustomerFullName(customer)}`}
+                items={[
+                  {
+                    key: 'view',
+                    label: 'View',
+                    onSelect: () => navigate(detailPath),
+                  },
+                  {
+                    key: 'credit-reviews',
+                    label: 'Credit Reviews',
+                    onSelect: () => navigate(
+                      `${opsBase}/ci-approvals?customerId=${encodeURIComponent(customer.customer_id)}`
+                    ),
+                  },
+                  {
+                    key: 'payment-history',
+                    label: 'Payment History',
+                    onSelect: () => navigate(
+                      `${opsBase}/credit-history?customerId=${encodeURIComponent(customer.customer_id)}`
+                    ),
+                  },
+                ]}
+              />
+            </td>
+          </tr>
+        );
+      })}
+    </CustomerListShell>
   );
 }
 
