@@ -184,30 +184,26 @@ export function isOpenCollectionFollowUp(report = {}) {
 }
 
 /**
- * Status shown on BM FAR Needs decision / Waiting desk — aligned with follow-up state.
+ * Collector follow-up status for BM FAR + Dispatch — exactly three labels.
+ * Needs BM decision / Waiting on follow-up / Resolved.
  */
 export function collectionFollowUpDeskStatus(report = {}) {
   const reason = String(report.follow_up_reason || '').toLowerCase();
   const status = String(report.follow_up_status || '').toLowerCase();
-  const remarks = String(report.remarks || '');
 
   if (status === 'open' && (reason === 'bm_review' || reason === 'dispute_hold')) {
     return 'Needs BM decision';
   }
-  if (status === 'open' && reason === 'ptp') return 'Promise to Pay';
-  if (status === 'open' && reason === 'retry') return 'Waiting on follow-up';
+  if (status === 'open') return 'Waiting on follow-up';
   if (status === 'resolved' || status === 'kept' || status === 'broken') {
-    if (/BM decision: retry on/i.test(remarks)) {
-      const m = remarks.match(/BM decision: retry on\s+(\d{4}-\d{2}-\d{2})/i);
-      return m ? `Retry on ${m[1]}` : 'Retry scheduled';
-    }
-    if (/BM decision: hold/i.test(remarks)) return 'Held';
-    if (/BM decision: reassign/i.test(remarks)) return 'Reassigned';
-    if (status === 'broken') return 'Broken promise';
-    if (status === 'kept') return 'Promise kept';
-    return 'Decided';
+    return 'Resolved';
   }
   return null;
+}
+
+/** Collector list/detail Status column: always one of the three Dispatch labels. */
+export function collectorFarStatusLabel(report = {}) {
+  return collectionFollowUpDeskStatus(report) || 'Resolved';
 }
 
 export function collectionFollowUpAckBadge(report = {}) {
