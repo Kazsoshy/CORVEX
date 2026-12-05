@@ -1169,6 +1169,8 @@ router.post('/field-reports', async (req, res) => {
     const visitCheck = await client.query(
       `SELECT fv.visit_id, fv.customer_id, fv.status, fv.visit_outcome,
               fv.sales_invoice_id,
+              fv.scheduled_date::text AS scheduled_date,
+              c.customer_code,
               TRIM(CONCAT_WS(' ', c.first_name, c.last_name)) AS customer_name
        FROM field_visits fv
        JOIN customers c ON c.customer_id = fv.customer_id
@@ -1263,8 +1265,20 @@ router.post('/field-reports', async (req, res) => {
     // Exception desk: safety/location only. Refused/Dispute live on Collector Dispatch (notify only).
     if (incident && FAR_ALERT_ACTIVITIES.has(activity) && req.currentUser?.branchId != null) {
       try {
-        const { upsertOpenOperationalAlert } = await import('../lib/operationalAlerts.js');
+        const {
+          upsertOpenOperationalAlert,
+          buildFieldIncidentAlertMessage,
+        } = await import('../lib/operationalAlerts.js');
         const customerLabel = String(visitRow.customer_name || '').trim() || `Customer #${customerId}`;
+        const customerCode = String(visitRow.customer_code || '').trim() || null;
+        const workDate = String(visitRow.scheduled_date || '').slice(0, 10) || null;
+        const collectorName = [
+          req.currentUser.firstName,
+          req.currentUser.lastName,
+        ].filter(Boolean).join(' ').trim()
+          || req.currentUser.fullName
+          || req.currentUser.email
+          || 'Collector';
         let linkPath = `field-activity-reports/${report.report_id}`;
         // If this customer already has an open Needs-decision follow-up, one desk — Dispatch.
         try {
@@ -1287,13 +1301,15 @@ router.post('/field-reports', async (req, res) => {
           alertType: 'Field Incident',
           severity: mapIncidentSeverity(normalizedSeverity),
           title: `${activity}: ${customerLabel}`.slice(0, 200),
-          message: [
-            remarksText,
-            `Activity: ${activity}`,
-            `Severity: ${normalizedSeverity}`,
-            customerId ? `Customer ID: ${customerId}` : null,
-            `Report #${report.report_id}`,
-          ].filter(Boolean).join('\n'),
+          message: buildFieldIncidentAlertMessage({
+            remarks: remarksText,
+            collectorName,
+            customerCode,
+            workDate,
+            hasPhoto: Boolean(photoValue),
+            reportId: report.report_id,
+            customerId,
+          }),
           sourceKey: `far:${report.report_id}`,
           entityType: 'field_report',
           entityId: report.report_id,
@@ -2111,24 +2127,31 @@ router.post('/incidents', async (req, res) => {
 
   const incidentLabel = String(incidentType).trim();
   let customerLabel = customerId ? `Customer #${customerId}` : 'Field report';
+  let customerCode = null;
   if (customerId) {
     const nameRes = await pool.query(
-      `SELECT TRIM(CONCAT_WS(' ', first_name, last_name)) AS customer_name
+      `SELECT customer_code,
+              TRIM(CONCAT_WS(' ', first_name, last_name)) AS customer_name
        FROM customers WHERE customer_id = $1`,
       [customerId]
     );
     if (nameRes.rows[0]?.customer_name) customerLabel = nameRes.rows[0].customer_name;
+    customerCode = String(nameRes.rows[0]?.customer_code || '').trim() || null;
   }
+  const reporterName = [
+    user.firstName,
+    user.lastName,
+  ].filter(Boolean).join(' ').trim()
+    || user.fullName
+    || user.email
+    || 'Collector';
   const title = `${incidentLabel}: ${customerLabel}`.slice(0, 200);
-  const messageParts = [
-    String(description).trim(),
-    location ? `Location: ${String(location).trim()}` : null,
-    gps ? `GPS: ${String(gps).trim()}` : null,
-    customerId ? `Customer ID: ${customerId}` : null,
-  ].filter(Boolean);
 
   try {
-    const { upsertOpenOperationalAlert } = await import('../lib/operationalAlerts.js');
+    const {
+      upsertOpenOperationalAlert,
+      buildFieldIncidentAlertMessage,
+    } = await import('../lib/operationalAlerts.js');
     const sourceKey = customerId
       ? `incident:${branchId}:${customerId}:${incidentLabel.slice(0, 40)}`
       : `incident:${branchId}:${user.id}:${Date.now()}`;
@@ -2138,7 +2161,14 @@ router.post('/incidents', async (req, res) => {
       alertType: 'Field Incident',
       severity: mapIncidentSeverity(severity),
       title,
-      message: messageParts.join('\n'),
+      message: buildFieldIncidentAlertMessage({
+        remarks: String(description).trim(),
+        collectorName: reporterName,
+        customerCode,
+        location: location ? String(location).trim() : null,
+        gps: gps ? String(gps).trim() : null,
+        customerId: customerId != null && Number.isFinite(customerId) ? customerId : null,
+      }),
       sourceKey,
       entityType: customerId ? 'customer' : 'other',
       entityId: customerId || null,

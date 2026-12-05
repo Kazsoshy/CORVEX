@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   ALERT_CATEGORIES,
   alertSeverityDisplayLabel,
+  buildFieldIncidentAlertMessage,
   categorizeAlertType,
+  parseAlertTriageFields,
 } from '../lib/operationalAlerts.js';
 
 test('desk categories are Field Incident, Inventory, Other only', () => {
@@ -21,6 +23,34 @@ test('severity display matches FAR labels', () => {
   assert.equal(alertSeverityDisplayLabel('Low'), 'Low');
   assert.equal(alertSeverityDisplayLabel('Warning'), 'Medium');
   assert.equal(alertSeverityDisplayLabel('Informational'), 'Low');
+});
+
+test('field incident alert message carries triage fields without Activity/Severity', () => {
+  const message = buildFieldIncidentAlertMessage({
+    remarks: 'Customer raised voice at gate',
+    collectorName: 'Ana Reyes',
+    customerCode: 'C-100',
+    workDate: '2026-05-01',
+    hasPhoto: true,
+    reportId: 42,
+    customerId: 9,
+  });
+  assert.match(message, /^Customer raised voice at gate/);
+  assert.match(message, /Collector: Ana Reyes/);
+  assert.match(message, /Customer code: C-100/);
+  assert.match(message, /Work date: 2026-05-01/);
+  assert.match(message, /Photo: Yes/);
+  assert.match(message, /Report #42/);
+  assert.doesNotMatch(message, /Activity:/);
+  assert.doesNotMatch(message, /Severity:/);
+
+  const parsed = parseAlertTriageFields(message);
+  assert.equal(parsed.remarks, 'Customer raised voice at gate');
+  assert.equal(parsed.collector, 'Ana Reyes');
+  assert.equal(parsed.customerCode, 'C-100');
+  assert.equal(parsed.workDate, '2026-05-01');
+  assert.equal(parsed.photo, 'Yes');
+  assert.equal(parsed.reportId, '42');
 });
 
 test('migration 107 resolves refused/dispute without deleting rows', async () => {

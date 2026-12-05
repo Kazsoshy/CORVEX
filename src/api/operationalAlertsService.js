@@ -82,6 +82,76 @@ export function alertListTitle(alert) {
   return String(alert?.type || 'Alert').trim() || 'Alert';
 }
 
+/**
+ * Parse labeled triage lines from alert.message (Collector, Customer code, Work date, Photo, …).
+ * Unlabeled lines are remarks / description.
+ */
+export function parseAlertTriageFields(message) {
+  const lines = String(message || '').split(/\r?\n/);
+  const remarks = [];
+  const meta = {};
+  for (const line of lines) {
+    const match = String(line).match(
+      /^(Collector|Reporter|Customer code|Work date|Photo|Location|GPS|Customer ID|Report #)\s*:\s*(.*)$/i
+    );
+    if (match) {
+      const label = match[1].toLowerCase();
+      const value = String(match[2] || '').trim();
+      if (label === 'collector' || label === 'reporter') meta.collector = value;
+      else if (label === 'customer code') meta.customerCode = value;
+      else if (label === 'work date') meta.workDate = value;
+      else if (label === 'photo') meta.photo = value;
+      else if (label === 'location') meta.location = value;
+      else if (label === 'gps') meta.gps = value;
+      else if (label === 'customer id') meta.customerId = value;
+      else if (label === 'report #') meta.reportId = value;
+      continue;
+    }
+    const reportMatch = String(line).match(/^Report\s*#\s*(\d+)\s*$/i);
+    if (reportMatch) {
+      meta.reportId = reportMatch[1];
+      continue;
+    }
+    // Skip legacy duplicate meta that belonged on title/severity column.
+    if (/^Activity:\s*/i.test(line) || /^Severity:\s*/i.test(line)) continue;
+    if (String(line).trim()) remarks.push(line);
+  }
+  return {
+    remarks: remarks.join('\n').trim(),
+    collector: meta.collector || null,
+    customerCode: meta.customerCode || null,
+    workDate: meta.workDate || null,
+    photo: meta.photo || null,
+    location: meta.location || null,
+    gps: meta.gps || null,
+    customerId: meta.customerId || null,
+    reportId: meta.reportId || null,
+  };
+}
+
+/** First-line remarks teaser for the Alerts list. */
+export function alertRemarksTeaser(alert, maxLen = 120) {
+  const { remarks } = parseAlertTriageFields(alert?.message);
+  let text = remarks;
+  if (!text) {
+    const first = String(alert?.message || '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l && !/^(Activity|Severity|Collector|Reporter|Customer code|Work date|Photo|Location|GPS|Customer ID|Report)\b/i.test(l));
+    text = first || '';
+  }
+  const oneLine = String(text).replace(/\s+/g, ' ').trim();
+  if (!oneLine) return '';
+  if (oneLine.length <= maxLen) return oneLine;
+  return `${oneLine.slice(0, Math.max(0, maxLen - 1)).trimEnd()}…`;
+}
+
+/** True when View should land on Collector Dispatch Needs decision. */
+export function alertLinksToDispatch(alert) {
+  const path = String(alert?.linkPath || '').toLowerCase();
+  return path.includes('needs_decision');
+}
+
 /** Severity label aligned with Field Activity Reports (Critical / High / Medium / Low). */
 export function alertSeverityLabel(severity) {
   const value = String(severity || '').trim();

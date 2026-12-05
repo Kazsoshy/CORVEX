@@ -42,6 +42,84 @@ export function alertSeverityDisplayLabel(severity) {
   return value || 'Medium';
 }
 
+/**
+ * Build a triage-friendly Field Incident alert message.
+ * Remarks first (unlabeled); labeled meta lines for Alerts desk parsing.
+ * Omits Activity/Severity — those live on title / severity column.
+ */
+export function buildFieldIncidentAlertMessage({
+  remarks = '',
+  collectorName = null,
+  customerCode = null,
+  workDate = null,
+  hasPhoto = null,
+  reportId = null,
+  location = null,
+  gps = null,
+  customerId = null,
+} = {}) {
+  const lines = [];
+  const remarksText = String(remarks || '').trim();
+  if (remarksText) lines.push(remarksText);
+  if (collectorName) lines.push(`Collector: ${String(collectorName).trim()}`);
+  if (customerCode) lines.push(`Customer code: ${String(customerCode).trim()}`);
+  if (workDate) lines.push(`Work date: ${String(workDate).trim().slice(0, 10)}`);
+  if (hasPhoto === true) lines.push('Photo: Yes');
+  if (hasPhoto === false) lines.push('Photo: No');
+  if (location) lines.push(`Location: ${String(location).trim()}`);
+  if (gps) lines.push(`GPS: ${String(gps).trim()}`);
+  if (customerId != null && Number.isFinite(Number(customerId))) {
+    lines.push(`Customer ID: ${Number(customerId)}`);
+  }
+  if (reportId != null && Number.isFinite(Number(reportId))) {
+    lines.push(`Report #${Number(reportId)}`);
+  }
+  return lines.filter(Boolean).join('\n') || 'Field incident';
+}
+
+/** Parse labeled triage lines from an alert message (FAR + ad-hoc formats). */
+export function parseAlertTriageFields(message) {
+  const lines = String(message || '').split(/\r?\n/);
+  const remarks = [];
+  const meta = {};
+  for (const line of lines) {
+    const match = String(line).match(
+      /^(Collector|Reporter|Customer code|Work date|Photo|Location|GPS|Customer ID|Report #)\s*:\s*(.*)$/i
+    );
+    if (match) {
+      const label = match[1].toLowerCase();
+      const value = String(match[2] || '').trim();
+      if (label === 'collector' || label === 'reporter') meta.collector = value;
+      else if (label === 'customer code') meta.customerCode = value;
+      else if (label === 'work date') meta.workDate = value;
+      else if (label === 'photo') meta.photo = value;
+      else if (label === 'location') meta.location = value;
+      else if (label === 'gps') meta.gps = value;
+      else if (label === 'customer id') meta.customerId = value;
+      else if (label === 'report #') meta.reportId = value;
+      continue;
+    }
+    // Also accept "Report #123" without colon (legacy + builder form).
+    const reportMatch = String(line).match(/^Report\s*#\s*(\d+)\s*$/i);
+    if (reportMatch) {
+      meta.reportId = reportMatch[1];
+      continue;
+    }
+    if (String(line).trim()) remarks.push(line);
+  }
+  return {
+    remarks: remarks.join('\n').trim(),
+    collector: meta.collector || null,
+    customerCode: meta.customerCode || null,
+    workDate: meta.workDate || null,
+    photo: meta.photo || null,
+    location: meta.location || null,
+    gps: meta.gps || null,
+    customerId: meta.customerId || null,
+    reportId: meta.reportId || null,
+  };
+}
+
 /** Map free-text alert_type → display category. */
 export function categorizeAlertType(alertType) {
   const t = String(alertType || '').toLowerCase();
