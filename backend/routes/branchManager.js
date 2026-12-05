@@ -604,6 +604,7 @@ router.get('/map', requireAuth, async (req, res) => {
       ),
       pool.query(
         `SELECT fv.visit_id, fv.scheduled_date, fv.status, fv.visit_type,
+                fv.visit_outcome, fv.visit_remarks,
                 fv.user_id AS staff_id, fv.customer_id,
                 c.first_name || ' ' || c.last_name AS customer_name,
                 c.latitude, c.longitude, c.branch_id,
@@ -729,6 +730,8 @@ router.get('/map', requireAuth, async (req, res) => {
           visitType: row.visit_type,
           scheduledDate: row.scheduled_date,
           status,
+          visitOutcome: row.visit_outcome || null,
+          visitRemarks: row.visit_remarks || null,
           lat: Number(row.latitude),
           lng: Number(row.longitude),
           branchId: row.branch_id != null ? Number(row.branch_id) : null,
@@ -1564,7 +1567,7 @@ router.post('/collection-follow-up/:reportId/resolve', requireAuth, async (req, 
       }
     }
 
-    const { resolveBmFollowUp } = await import('../lib/collectionFollowUp.js');
+    const { resolveBmFollowUp, resolveLinkedFieldIncidentAlert } = await import('../lib/collectionFollowUp.js');
     const result = await resolveBmFollowUp(client, {
       reportId,
       actorUserId: req.currentUser.id,
@@ -1572,6 +1575,12 @@ router.post('/collection-follow-up/:reportId/resolve', requireAuth, async (req, 
       retryDate: req.body?.retry_date || req.body?.retryDate || null,
       note: req.body?.note || req.body?.review_notes || null,
       reassignCollectorId: req.body?.reassign_collector_id || req.body?.reassignCollectorId || null,
+    });
+
+    await resolveLinkedFieldIncidentAlert(client, {
+      reportId,
+      actorUserId: req.currentUser.id,
+      action,
     });
 
     await writeAuditFromReq(client, req, {

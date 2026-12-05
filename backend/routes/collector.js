@@ -1167,10 +1167,12 @@ router.post('/field-reports', async (req, res) => {
   try {
     await client.query('BEGIN');
     const visitCheck = await client.query(
-      `SELECT visit_id, customer_id, status, visit_outcome,
-              sales_invoice_id
-       FROM field_visits
-       WHERE visit_id = $1 AND user_id = $2
+      `SELECT fv.visit_id, fv.customer_id, fv.status, fv.visit_outcome,
+              fv.sales_invoice_id,
+              TRIM(CONCAT_WS(' ', c.first_name, c.last_name)) AS customer_name
+       FROM field_visits fv
+       JOIN customers c ON c.customer_id = fv.customer_id
+       WHERE fv.visit_id = $1 AND fv.user_id = $2
        FOR UPDATE`,
       [Number(visit_id), userId]
     );
@@ -1262,11 +1264,13 @@ router.post('/field-reports', async (req, res) => {
     if (incident && req.currentUser?.branchId != null) {
       try {
         const { upsertOpenOperationalAlert } = await import('../lib/operationalAlerts.js');
+        const customerLabel = String(visitRow.customer_name || '').trim() || `Customer #${customerId}`;
+        const needsBmDesk = activity === 'Customer Refused' || activity === 'Payment Dispute';
         await upsertOpenOperationalAlert(pool, {
           branchId: req.currentUser.branchId,
           alertType: 'Field Incident',
           severity: mapIncidentSeverity(normalizedSeverity),
-          title: `Field incident: ${activity}`,
+          title: `${activity}: ${customerLabel}`.slice(0, 200),
           message: [
             remarksText,
             `Activity: ${activity}`,
@@ -1277,7 +1281,9 @@ router.post('/field-reports', async (req, res) => {
           sourceKey: `far:${report.report_id}`,
           entityType: 'field_report',
           entityId: report.report_id,
-          linkPath: `field-activity-reports/${report.report_id}`,
+          linkPath: needsBmDesk
+            ? 'field-operations/collectors?desk=needs_decision'
+            : `field-activity-reports/${report.report_id}`,
         });
       } catch (alertErr) {
         console.error('[Collector] FAR operational alert:', alertErr.message);
@@ -2089,7 +2095,17 @@ router.post('/incidents', async (req, res) => {
     return res.status(403).json({ success: false, message: 'No branch assigned.' });
   }
 
-  const title = `Field incident: ${String(incidentType).trim()}`;
+  const incidentLabel = String(incidentType).trim();
+  let customerLabel = customerId ? `Customer #${customerId}` : 'Field report';
+  if (customerId) {
+    const nameRes = await pool.query(
+      `SELECT TRIM(CONCAT_WS(' ', first_name, last_name)) AS customer_name
+       FROM customers WHERE customer_id = $1`,
+      [customerId]
+    );
+    if (nameRes.rows[0]?.customer_name) customerLabel = nameRes.rows[0].customer_name;
+  }
+  const title = `${incidentLabel}: ${customerLabel}`.slice(0, 200);
   const messageParts = [
     String(description).trim(),
     location ? `Location: ${String(location).trim()}` : null,
@@ -2100,8 +2116,9 @@ router.post('/incidents', async (req, res) => {
   try {
     const { upsertOpenOperationalAlert } = await import('../lib/operationalAlerts.js');
     const sourceKey = customerId
-      ? `incident:${branchId}:${customerId}:${String(incidentType).trim().slice(0, 40)}`
+      ? `incident:${branchId}:${customerId}:${incidentLabel.slice(0, 40)}`
       : `incident:${branchId}:${user.id}:${Date.now()}`;
+    const needsBmDesk = incidentLabel === 'Customer Refused' || incidentLabel === 'Payment Dispute';
     const { row, created } = await upsertOpenOperationalAlert(pool, {
       branchId,
       alertType: 'Field Incident',
@@ -2111,7 +2128,9 @@ router.post('/incidents', async (req, res) => {
       sourceKey,
       entityType: customerId ? 'customer' : 'other',
       entityId: customerId || null,
-      linkPath: customerId ? `customers/${customerId}` : 'field-activity-reports',
+      linkPath: needsBmDesk
+        ? 'field-operations/collectors?desk=needs_decision'
+        : (customerId ? `customers/${customerId}` : 'field-activity-reports'),
     });
 
     await writeAuditFromReq(pool, req, {

@@ -706,4 +706,19 @@ export async function resolveBmFollowUp(client, {
   };
 }
 
+/** Close linked operational alert when BM decides a Needs-decision follow-up. */
+export async function resolveLinkedFieldIncidentAlert(poolOrClient, {
+  reportId,
+  actorUserId = null,
+  action = null,
+} = {}) {
+  if (!reportId) return 0;
+  const { resolveAlertsBySourceKey } = await import('./operationalAlerts.js');
+  const actionLabel = action ? ` (${action})` : '';
+  return resolveAlertsBySourceKey(poolOrClient, `far:${reportId}`, {
+    resolvedBy: actorUserId,
+    resolutionNote: `System: BM decided follow-up on Collector Dispatch${actionLabel}.`,
+  });
+}
+
 export { DEFAULTS as FOLLOW_UP_DEFAULTS };
