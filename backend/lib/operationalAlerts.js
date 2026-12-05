@@ -5,7 +5,15 @@
  * Categories are derived from alert_type (no separate category column).
  */
 
-export const ALERT_SEVERITIES = ['Critical', 'Warning', 'Informational'];
+/** FAR-aligned scale preferred; Warning/Informational kept for legacy rows. */
+export const ALERT_SEVERITIES = [
+  'Critical',
+  'High',
+  'Medium',
+  'Low',
+  'Warning',
+  'Informational',
+];
 
 /** Desk filters: only categories that still have live writers (plus Other for leftovers). */
 export const ALERT_CATEGORIES = [
@@ -16,7 +24,23 @@ export const ALERT_CATEGORIES = [
 
 export const ALERT_DESK_CATEGORIES = ALERT_CATEGORIES;
 
-const SEVERITY_RANK = { Critical: 0, Warning: 1, Informational: 2 };
+const SEVERITY_RANK = {
+  Critical: 0,
+  High: 1,
+  Medium: 2,
+  Low: 3,
+  Warning: 2,
+  Informational: 3,
+};
+
+/** Display label aligned with Field Activity Reports. */
+export function alertSeverityDisplayLabel(severity) {
+  const value = String(severity || '').trim();
+  if (value === 'Warning') return 'Medium';
+  if (value === 'Informational') return 'Low';
+  if (['Critical', 'High', 'Medium', 'Low'].includes(value)) return value;
+  return value || 'Medium';
+}
 
 /** Map free-text alert_type → display category. */
 export function categorizeAlertType(alertType) {
@@ -109,8 +133,14 @@ export async function listOperationalAlerts(pool, opts = {}) {
     params.push(Number(branchId));
   }
 
-  if (openOnly || status === 'Open') {
+  if (openOnly) {
     conditions.push(`oa.status = 'Open'`);
+  } else if (String(status || '') === 'Escalated') {
+    conditions.push(`oa.status = 'Open'`);
+    conditions.push(`oa.escalated_at IS NOT NULL`);
+  } else if (String(status || '') === 'Open') {
+    conditions.push(`oa.status = 'Open'`);
+    conditions.push(`oa.escalated_at IS NULL`);
   } else if (status && status !== 'All') {
     conditions.push(`oa.status = $${idx++}`);
     params.push(status);
@@ -154,7 +184,15 @@ export async function listOperationalAlerts(pool, opts = {}) {
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
   const order = criticalFirst
     ? `ORDER BY
-         CASE oa.severity WHEN 'Critical' THEN 0 WHEN 'Warning' THEN 1 ELSE 2 END,
+         CASE oa.severity
+           WHEN 'Critical' THEN 0
+           WHEN 'High' THEN 1
+           WHEN 'Warning' THEN 2
+           WHEN 'Medium' THEN 2
+           WHEN 'Low' THEN 3
+           WHEN 'Informational' THEN 3
+           ELSE 4
+         END,
          oa.created_at ASC`
     : `ORDER BY oa.created_at DESC`;
   const lim = Math.min(Math.max(Number(limit) || 200, 1), 500);

@@ -101,12 +101,12 @@ function normalizeCollectorSeverity(value) {
   return match || null;
 }
 
+/** Store FAR severity scale on operational_alerts (Critical / High / Medium / Low). */
 function mapIncidentSeverity(severity) {
-  const value = String(severity || 'Medium').toLowerCase();
-  if (value === 'critical' || value === 'high') return 'Critical';
-  if (value === 'low') return 'Informational';
-  return 'Warning';
+  return normalizeCollectorSeverity(severity) || 'Medium';
 }
+
+const FAR_ALERT_ACTIVITIES = new Set(['Safety / Aggression', 'Location Issue']);
 
 // All routes here require the collector role
 router.use(requireRole(['collector']));
@@ -1260,12 +1260,28 @@ router.post('/field-reports', async (req, res) => {
     const report = result.rows[0];
     report.follow_up_toast = plan.toastMessage || null;
 
-    // Exception-desk alert for field incidents (deduped by report id).
-    if (incident && req.currentUser?.branchId != null) {
+    // Exception desk: safety/location only. Refused/Dispute live on Collector Dispatch (notify only).
+    if (incident && FAR_ALERT_ACTIVITIES.has(activity) && req.currentUser?.branchId != null) {
       try {
         const { upsertOpenOperationalAlert } = await import('../lib/operationalAlerts.js');
         const customerLabel = String(visitRow.customer_name || '').trim() || `Customer #${customerId}`;
-        const needsBmDesk = activity === 'Customer Refused' || activity === 'Payment Dispute';
+        let linkPath = `field-activity-reports/${report.report_id}`;
+        // If this customer already has an open Needs-decision follow-up, one desk — Dispatch.
+        try {
+          const openDecision = await pool.query(
+            `SELECT 1
+             FROM field_activity_reports far
+             WHERE far.customer_id = $1
+               AND far.follow_up_status = 'open'
+               AND far.follow_up_reason IN ('bm_review', 'dispute_hold')
+               AND COALESCE(far.is_superseded, FALSE) = FALSE
+             LIMIT 1`,
+            [customerId]
+          );
+          if (openDecision.rows.length) {
+            linkPath = 'field-operations/collectors?desk=needs_decision';
+          }
+        } catch { /* keep FAR detail link */ }
         await upsertOpenOperationalAlert(pool, {
           branchId: req.currentUser.branchId,
           alertType: 'Field Incident',
@@ -1281,9 +1297,7 @@ router.post('/field-reports', async (req, res) => {
           sourceKey: `far:${report.report_id}`,
           entityType: 'field_report',
           entityId: report.report_id,
-          linkPath: needsBmDesk
-            ? 'field-operations/collectors?desk=needs_decision'
-            : `field-activity-reports/${report.report_id}`,
+          linkPath,
         });
       } catch (alertErr) {
         console.error('[Collector] FAR operational alert:', alertErr.message);
@@ -2118,7 +2132,7 @@ router.post('/incidents', async (req, res) => {
     const sourceKey = customerId
       ? `incident:${branchId}:${customerId}:${incidentLabel.slice(0, 40)}`
       : `incident:${branchId}:${user.id}:${Date.now()}`;
-    const needsBmDesk = incidentLabel === 'Customer Refused' || incidentLabel === 'Payment Dispute';
+    // Ad-hoc Report Incident has no FAR/Dispatch stop decision — always alert.
     const { row, created } = await upsertOpenOperationalAlert(pool, {
       branchId,
       alertType: 'Field Incident',
@@ -2128,9 +2142,7 @@ router.post('/incidents', async (req, res) => {
       sourceKey,
       entityType: customerId ? 'customer' : 'other',
       entityId: customerId || null,
-      linkPath: needsBmDesk
-        ? 'field-operations/collectors?desk=needs_decision'
-        : (customerId ? `customers/${customerId}` : 'field-activity-reports'),
+      linkPath: customerId ? `customers/${customerId}` : 'field-activity-reports',
     });
 
     await writeAuditFromReq(pool, req, {
