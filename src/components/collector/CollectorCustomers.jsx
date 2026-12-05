@@ -10,9 +10,9 @@ import { formatCurrency } from '../../utils/formatters.js';
 import { useServerPagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePagination';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
-import { Pagination } from '../shared/Pagination';
+import { CustomerListShell } from '../shared/CustomerListShell';
+import { RowActionMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
-import { NavIcon } from '../../navIcons';
 import {
   CustomerDetailShell,
   OverviewPanel,
@@ -77,7 +77,7 @@ export function AccountsPage({ navigate, showToast }) {
   const currentUser = getCurrentUser();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('Active');
-  const [standingFilter, setStandingFilter] = useState('All Standing');
+  const [standingFilter, setStandingFilter] = useState('Assigned Today');
   const [loading, setLoading] = useState(true);
   const [customersData, setCustomersData] = useState([]);
   const [totalRecords, setTotalRecords] = useState(0);
@@ -122,127 +122,110 @@ export function AccountsPage({ navigate, showToast }) {
   const clearFilters = () => {
     setSearch('');
     setStatusFilter('Active');
-    setStandingFilter('All Standing');
+    setStandingFilter('Assigned Today');
   };
 
-  if (loading) return <LoadingState message="Loading customers..." />;
-
   return (
-    <div className="page">
-      <section className="panel content-panel relative overflow-hidden">
-        <div className="list-section-header">
-          <h3>Customers <span className="text-ink/70">({totalRecords})</span></h3>
-          <p className="muted" style={{ margin: '4px 0 0' }}>
-            Accounts assigned to your branch in {getUserAssignedLocation(currentUser)} — check balance and standing before visiting or logging a collection.
-          </p>
-        </div>
-        <div className="list-section-toolbar">
-          <div className="list-section-controls">
-            <input
-              className="filter-input search"
-              type="search"
-              placeholder="Search name, phone, code, or address"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-            <select
-              className="filter-select"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              aria-label="Customer account status"
-            >
-              {['Active', 'Inactive', 'All'].map((option) => (
-                <option key={option} value={option}>{option === 'All' ? 'All Customers' : option}</option>
-              ))}
-            </select>
-            <select
-              className="filter-select"
-              value={standingFilter}
-              onChange={(e) => setStandingFilter(e.target.value)}
-              aria-label="Collection standing"
-            >
-              {['All Standing', 'Assigned Today', 'Overdue', 'With Balance'].map((option) => (
-                <option key={option} value={option}>{option}</option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        {totalRecords ? (
-          <>
-            <div className="corvex-table-wrapper">
-              <table className="corvex-table">
-                <thead>
-                  <tr>
-                    <th>Customer</th>
-                    <th>Phone</th>
-                    <th>Area / Address</th>
-                    <th>Outstanding</th>
-                    <th>Days Overdue</th>
-                    <th>Status</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {customersData.map((customer) => {
-                    const code = formatCustomerDisplayId(customer);
-                    const canNavigate = hasValidCoords(customer) || Boolean(String(customer.address || '').trim());
-                    const detailPath = `/collector/customers/${customer.customer_id || customer.id}?from=accounts`;
-                    return (
-                      <tr
-                        key={customer.customer_id || customer.id}
-                        className="clickable-row"
-                        onClick={() => navigate(detailPath)}
-                      >
-                        <td>
-                          <strong>{formatCustomerFullName(customer) !== '—' ? formatCustomerFullName(customer) : customer.customerName}</strong>
-                          {code !== '—' ? (
-                            <div className="muted" style={{ fontSize: '0.78rem' }}>{code}</div>
-                          ) : null}
-                        </td>
-                        <td>{customer.contact_phone || customer.phone || '—'}</td>
-                        <td title={areaOrAddress(customer)}>{truncateText(areaOrAddress(customer), 56)}</td>
-                        <td>{formatCurrency(customer.outstandingBalance ?? customer.activity?.outstanding_balance ?? 0)}</td>
-                        <td>{daysOverdueValue(customer)}</td>
-                        <td><StatusBadge status={customer.status || 'Active'} /></td>
-                        <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                          <button
-                            className="icon-action-button"
-                            type="button"
-                            title="View"
-                            onClick={() => navigate(detailPath)}
-                          >
-                            <NavIcon name="view" />
-                          </button>
-                          {canNavigate ? (
-                            <button
-                              className="icon-action-button"
-                              type="button"
-                              title="Navigate"
-                              onClick={() => handleCustomerNavigate(customer, showToast)}
-                            >
-                              <NavIcon name="map" />
-                            </button>
-                          ) : null}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            <Pagination {...pagination} />
-          </>
-        ) : (
-          <EmptyState
-            title="No customers found"
-            description="Adjust your search or filters."
-            actionLabel="Clear filters"
-            onAction={clearFilters}
+    <CustomerListShell
+      title="Customers"
+      count={totalRecords}
+      subtitle={`Your own customers and today's assigned stops in ${getUserAssignedLocation(currentUser)}.`}
+      loading={loading}
+      loadingMessage="Loading customers..."
+      hasRows={totalRecords > 0}
+      pagination={pagination}
+      emptyTitle="No customers found"
+      emptyDescription="Adjust your search or filters."
+      onEmptyAction={clearFilters}
+      filters={(
+        <>
+          <input
+            className="filter-input search"
+            type="search"
+            placeholder="Search name, phone, code, or address"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            aria-label="Search customers"
           />
-        )}
-      </section>
-    </div>
+          <select
+            className="filter-select"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            aria-label="Customer account status"
+          >
+            {['Active', 'Inactive', 'All'].map((option) => (
+              <option key={option} value={option}>{option === 'All' ? 'All Customers' : option}</option>
+            ))}
+          </select>
+          <select
+            className="filter-select"
+            value={standingFilter}
+            onChange={(e) => setStandingFilter(e.target.value)}
+            aria-label="Collection standing"
+          >
+            {['All Standing', 'Assigned Today', 'Overdue', 'With Balance'].map((option) => (
+              <option key={option} value={option}>{option}</option>
+            ))}
+          </select>
+        </>
+      )}
+      tableHead={(
+        <tr>
+          <th>Customer</th>
+          <th>Phone</th>
+          <th>Area / Address</th>
+          <th>Outstanding</th>
+          <th>Days Overdue</th>
+          <th>Status</th>
+          <th>Actions</th>
+        </tr>
+      )}
+    >
+      {customersData.map((customer) => {
+        const code = formatCustomerDisplayId(customer);
+        const canNavigate = hasValidCoords(customer) || Boolean(String(customer.address || '').trim());
+        const detailPath = `/collector/customers/${customer.customer_id || customer.id}?from=accounts`;
+        const displayName = formatCustomerFullName(customer) !== '—'
+          ? formatCustomerFullName(customer)
+          : customer.customerName;
+        return (
+          <tr
+            key={customer.customer_id || customer.id}
+            className="clickable-row"
+            onClick={() => navigate(detailPath)}
+          >
+            <td>
+              <strong>{displayName}</strong>
+              {code !== '—' ? (
+                <div className="muted" style={{ fontSize: '0.78rem' }}>{code}</div>
+              ) : null}
+            </td>
+            <td>{customer.contact_phone || customer.phone || '—'}</td>
+            <td title={areaOrAddress(customer)}>{truncateText(areaOrAddress(customer), 56)}</td>
+            <td>{formatCurrency(customer.outstandingBalance ?? customer.activity?.outstanding_balance ?? 0)}</td>
+            <td>{daysOverdueValue(customer)}</td>
+            <td><StatusBadge status={customer.status || 'Active'} /></td>
+            <td className="table-actions" onClick={(e) => e.stopPropagation()}>
+              <RowActionMenu
+                label={`Actions for ${displayName}`}
+                items={[
+                  {
+                    key: 'view',
+                    label: 'View',
+                    onSelect: () => navigate(detailPath),
+                  },
+                  canNavigate ? {
+                    key: 'navigate',
+                    label: 'Navigate',
+                    onSelect: () => handleCustomerNavigate(customer, showToast),
+                  } : null,
+                ]}
+              />
+            </td>
+          </tr>
+        );
+      })}
+    </CustomerListShell>
   );
 }
 
