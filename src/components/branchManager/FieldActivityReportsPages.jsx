@@ -7,7 +7,6 @@ import {
   reopenFieldActivityReportEdit,
   acknowledgeCollectionFollowUp,
   getCollectionFollowUpNeedsDecision,
-  getCollectionFollowUpWaiting,
 } from '../../api/branchManagerService.js';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
@@ -20,40 +19,53 @@ import { StatusBadge } from '../StatusBadge';
 import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters.js';
 import {
   FAR_ACTIVITY_FILTER_GROUPS,
-  FAR_PERIOD_OPTIONS,
-  FAR_ROLE_OPTIONS,
-  FAR_SEVERITY_OPTIONS,
   cleanVisitOutcomeRemarks,
   collectionFollowUpAckBadge,
-  collectionFollowUpDeskStatus,
+  collectorFarStatusLabel,
   formatVisitCode,
   followUpReasonLabel,
   isIncidentActivity,
   isOpenCollectionFollowUp,
   outcomeLabel,
+  parseRefusalReasonFromRemarks,
   reasonForNoPaymentLabel,
   reportPhotoSrc,
   severityTone,
   visitOutcomeChip,
 } from '../../utils/fieldActivityReports.js';
-import {
-  CollectionFollowUpDesk,
-  CollectionFollowUpDetailActions,
-} from './CollectionFollowUpDesk.jsx';
+import { CollectionFollowUpDetailActions } from './CollectionFollowUpDesk.jsx';
 
 function farDeskStatusLabel(report, { isCollectorFar = false } = {}) {
-  if (isCollectorFar) {
-    const followUpStatus = collectionFollowUpDeskStatus(report);
-    if (followUpStatus) return followUpStatus;
-  }
+  if (isCollectorFar) return collectorFarStatusLabel(report);
   const value = String(report?.review_status || 'Submitted').trim();
   if (value === 'Reviewed') return 'Acknowledged';
   return value || 'Submitted';
 }
 
-function farDeskDeepLink(opsBase, desk = 'needs_decision') {
+/** Deep link into Collector Dispatch desk or collector detail. */
+function collectorDispatchDeepLink(opsBase, report = {}) {
+  const status = collectorFarStatusLabel(report);
+  const params = new URLSearchParams();
+  if (status === 'Needs BM decision') params.set('desk', 'needs_decision');
+  else if (status === 'Waiting on follow-up') params.set('desk', 'waiting_follow_up');
+  if (report.report_id) params.set('report_id', String(report.report_id));
+  if (report.customer_id) params.set('customer_id', String(report.customer_id));
+  const staffId = report.staff_id || report.collector_id;
+  if (status === 'Needs BM decision' || status === 'Waiting on follow-up') {
+    const qs = params.toString();
+    return `${opsBase}/field-operations/collectors${qs ? `?${qs}` : ''}`;
+  }
+  if (staffId) {
+    if (report.work_date) params.set('date', String(report.work_date).slice(0, 10));
+    const qs = params.toString();
+    return `${opsBase}/field-operations/collectors/${staffId}${qs ? `?${qs}` : ''}`;
+  }
+  return `${opsBase}/field-operations/collectors`;
+}
+
+function dispatchDeskDeepLink(opsBase, desk = 'needs_decision') {
   const params = new URLSearchParams({ desk });
-  return `${opsBase}/field-activity-reports?${params.toString()}`;
+  return `${opsBase}/field-operations/collectors?${params.toString()}`;
 }
 
 function manilaToday() {
@@ -98,10 +110,6 @@ function reviewStatusLabel(status) {
   return value || 'Submitted';
 }
 
-function farListStatusLabel(report, isCollectorFar) {
-  return farDeskStatusLabel(report, { isCollectorFar });
-}
-
 function isAcknowledged(status) {
   return String(status || '') === 'Reviewed';
 }
@@ -143,30 +151,64 @@ function canReopenReport(report) {
   return !reportIsEditable(report);
 }
 
-function ContextCell({ report }) {
-  if (report.staff_role_slug === 'sales_staff' || report.assignment_id) {
-    return (
-      <td>
-        {report.area_name ? <strong>{report.area_name}</strong> : <span>—</span>}
-        {report.customer_name ? <div className="muted">{report.customer_name}</div> : null}
-        {report.work_date ? <div className="muted">Work date {formatDisplayDate(report.work_date)}</div> : null}
-      </td>
-    );
+function CollectorDetailsCell({ report }) {
+  const reason = String(report.follow_up_reason || '').toLowerCase();
+  const lines = [];
+  if (reason === 'ptp' || report.promise_date || (report.promised_amount != null && Number(report.promised_amount) > 0)) {
+    if (report.promise_date) lines.push(`Promise ${formatDisplayDate(report.promise_date)}`);
+    if (report.promised_amount != null && Number(report.promised_amount) > 0) {
+      lines.push(formatCurrency(report.promised_amount));
+    }
+    if (!lines.length) lines.push('Promise to Pay');
+  } else if (reason === 'retry') {
+    const na = Number(report.not_available_count);
+    lines.push(Number.isFinite(na) && na > 0 ? `Retry (${na} of 3)` : 'Retry (Not Available)');
+  } else {
+    const refusal = parseRefusalReasonFromRemarks(report.remarks);
+    if (refusal) lines.push(refusal);
+    else {
+      const fallback = reasonForNoPaymentLabel(report);
+      if (fallback && fallback !== '—') lines.push(fallback);
+    }
   }
+  if (!lines.length) return <td className="muted">—</td>;
   return (
     <td>
-      <strong>{report.customer_name || '—'}</strong>
-      {report.customer_code ? <div className="muted">{report.customer_code}</div> : null}
-      {report.visit_status ? (
-        <div className="muted">Visit: {report.visit_status}</div>
-      ) : null}
+      <div>{lines[0]}</div>
+      {lines.slice(1).map((line) => (
+        <div key={line} className="muted" style={{ fontSize: '0.82rem' }}>{line}</div>
+      ))}
     </td>
   );
 }
 
-function PhotoCell({ report }) {
-  if (!report.has_photo) return <td className="muted">None</td>;
-  return <td><span title="Photo attached">Attached</span></td>;
+function PhotoCell({ report, sales = false }) {
+  if (report.has_photo) {
+    return <td><span title="Photo attached">Attached</span></td>;
+  }
+  if (sales && report.photo_exception_reason) {
+    return <td><span title={report.photo_exception_reason}>{report.photo_exception_reason}</span></td>;
+  }
+  return <td className="muted">None</td>;
+}
+
+function StatusWithSeverity({ report, isCollectorFar }) {
+  const status = farDeskStatusLabel(report, { isCollectorFar });
+  const tone = severityTone(report.severity);
+  const showSeverity = isCollectorFar && tone && report.severity;
+  return (
+    <td>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+        <StatusBadge status={status} />
+        {showSeverity ? <StatusBadge status={report.severity} /> : null}
+      </div>
+      {isCollectorFar && collectionFollowUpAckBadge(report) ? (
+        <div className="muted" style={{ fontSize: '0.78rem', marginTop: 4 }}>
+          {collectionFollowUpAckBadge(report)}
+        </div>
+      ) : null}
+    </td>
+  );
 }
 
 function FarDecisionModal({
@@ -314,8 +356,6 @@ export function FieldActivityReportsPage({
   const showBranch = currentUser?.role?.slug === 'operating_manager'
     || currentUser?.role?.slug === 'super_admin';
   const [reports, setReports] = useState([]);
-  const [summary, setSummary] = useState(null);
-  const [total, setTotal] = useState(0);
   const [staffOptions, setStaffOptions] = useState({ collectors: [], salesAgents: [] });
   const [loading, setLoading] = useState(true);
   const queryParams = typeof window !== 'undefined'
@@ -324,36 +364,31 @@ export function FieldActivityReportsPage({
   const customerIdFromQuery = queryParams?.get('customer_id')
     || queryParams?.get('customerId')
     || '';
-  const initialScope = queryParams?.get('scope') || 'today';
-  const deskFromQuery = queryParams?.get('desk') || queryParams?.get('tab') || 'reports';
-  const initialDesk = ['reports', 'needs_decision', 'waiting_follow_up'].includes(deskFromQuery)
-    ? deskFromQuery
-    : 'reports';
-  const [scope, setScope] = useState(
-    ['today', 'week', 'all'].includes(initialScope) ? initialScope : 'today'
-  );
-  const [deskTab, setDeskTab] = useState(initialDesk);
-  const [role, setRole] = useState('all');
-  const [severity, setSeverity] = useState('all');
+  const deskFromLegacyQuery = String(queryParams?.get('desk') || '').toLowerCase();
+  const tabFromQuery = String(queryParams?.get('tab') || '').toLowerCase();
+  const initialTab = tabFromQuery === 'sales' || tabFromQuery === 'sales_agents'
+    ? 'sales'
+    : 'collectors';
+  const [roleTab, setRoleTab] = useState(initialTab);
+
+  useEffect(() => {
+    if (deskFromLegacyQuery === 'needs_decision' || deskFromLegacyQuery === 'waiting_follow_up') {
+      navigate(`${opsBase}/field-operations/collectors?desk=${deskFromLegacyQuery}`);
+    }
+  }, [deskFromLegacyQuery, navigate, opsBase]);
   const [activityType, setActivityType] = useState('all');
-  const [staffId, setStaffId] = useState('all');
+  const [staffId, setStaffId] = useState(queryParams?.get('staff_id') || 'all');
   const [search, setSearch] = useState('');
-  const [searchDraft, setSearchDraft] = useState('');
   const [customerIdFilter, setCustomerIdFilter] = useState(customerIdFromQuery);
   const [dateGroup, setDateGroup] = useState('today');
-  const [actionBusyId, setActionBusyId] = useState(null);
-  const [pendingAction, setPendingAction] = useState(null);
-  const [pendingNotes, setPendingNotes] = useState('');
-  const [needsDecisionRows, setNeedsDecisionRows] = useState([]);
-  const [waitingFollowUpRows, setWaitingFollowUpRows] = useState([]);
-  const [followUpLoading, setFollowUpLoading] = useState(false);
-  const [followUpReloadKey, setFollowUpReloadKey] = useState(0);
+  const [historyFrom, setHistoryFrom] = useState('');
+  const [historyTo, setHistoryTo] = useState('');
+  const [needsDecisionCount, setNeedsDecisionCount] = useState(0);
 
-  function syncDeskInUrl(nextDesk) {
+  function syncTabInUrl(nextTab) {
     const params = new URLSearchParams(window.location.search);
-    if (nextDesk && nextDesk !== 'reports') params.set('desk', nextDesk);
-    else params.delete('desk');
-    params.delete('tab');
+    params.set('tab', nextTab === 'sales' ? 'sales' : 'collectors');
+    params.delete('desk');
     const qs = params.toString();
     navigate(`${opsBase}/field-activity-reports${qs ? `?${qs}` : ''}`);
   }
@@ -371,15 +406,26 @@ export function FieldActivityReportsPage({
 
   useEffect(() => {
     let cancelled = false;
+    async function loadBadge() {
+      const needsRes = await getCollectionFollowUpNeedsDecision({ limit: 100 });
+      if (cancelled) return;
+      const rows = needsRes.success ? (needsRes.data || []) : [];
+      setNeedsDecisionCount(rows.length);
+    }
+    loadBadge();
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
     async function load() {
       setLoading(true);
       const params = {
         scope: dateGroup === 'history' ? 'all' : 'today',
-        role,
-        severity,
+        role: roleTab === 'sales' ? 'sales' : 'collector',
         activity_type: activityType === 'all' ? undefined : activityType,
         staff_id: staffId === 'all' ? undefined : staffId,
-        search: search || undefined,
+        search: search.trim() || undefined,
         customer_id: customerIdFilter || undefined,
         limit: 100,
         page: 1,
@@ -388,157 +434,60 @@ export function FieldActivityReportsPage({
       if (cancelled) return;
       if (result.success) {
         setReports(result.data || []);
-        setTotal(Number(result.total ?? result.data?.length ?? 0));
-        setSummary(result.summary || null);
       } else {
         setReports([]);
-        setTotal(0);
         showToast?.(result.message || 'Failed to load field activity reports.', 'error');
       }
       setLoading(false);
     }
     load();
     return () => { cancelled = true; };
-  }, [dateGroup, role, severity, activityType, staffId, search, customerIdFilter, showToast]);
-
-  useEffect(() => {
-    let cancelled = false;
-    async function loadFollowUps() {
-      setFollowUpLoading(true);
-      const [needsRes, waitingRes] = await Promise.all([
-        getCollectionFollowUpNeedsDecision({ limit: 100 }),
-        getCollectionFollowUpWaiting({ limit: 100, as_of: manilaToday() }),
-      ]);
-      if (cancelled) return;
-      setNeedsDecisionRows(needsRes.success ? (needsRes.data || []) : []);
-      setWaitingFollowUpRows(waitingRes.success ? (waitingRes.data || []) : []);
-      if (!needsRes.success && deskTab === 'needs_decision') {
-        showToast?.(needsRes.message || 'Failed to load Needs decision.', 'error');
-      }
-      if (!waitingRes.success && deskTab === 'waiting_follow_up') {
-        showToast?.(waitingRes.message || 'Failed to load Waiting follow-up.', 'error');
-      }
-      setFollowUpLoading(false);
-    }
-    loadFollowUps();
-    return () => { cancelled = true; };
-  }, [deskTab, followUpReloadKey, showToast]);
+  }, [dateGroup, roleTab, activityType, staffId, search, customerIdFilter, showToast]);
 
   const today = manilaToday();
   const groupedReports = useMemo(() => {
     return reports.filter((report) => {
       const work = toManilaDateKey(report.work_date || report.scheduled_date || report.assignment_work_date);
-      if (!work) return dateGroup === 'history';
-      if (dateGroup === 'today') return work === today;
-      return work < today;
+      if (dateGroup === 'today') {
+        if (!work) return false;
+        return work === today;
+      }
+      if (!work) return true;
+      if (work >= today) return false;
+      if (historyFrom && work < historyFrom) return false;
+      if (historyTo && work > historyTo) return false;
+      return true;
     });
-  }, [reports, dateGroup, today]);
+  }, [reports, dateGroup, today, historyFrom, historyTo]);
 
   const pagination = usePagination(groupedReports, {
-    resetKey: `${dateGroup}-${role}-${severity}-${activityType}-${staffId}-${search}-${customerIdFilter}`,
+    resetKey: `${dateGroup}-${roleTab}-${activityType}-${staffId}-${search}-${customerIdFilter}-${historyFrom}-${historyTo}`,
   });
   const rows = pagination.paginatedData;
 
-  const staffSelectOptions = useMemo(() => {
-    if (role === 'collector') return staffOptions.collectors;
-    if (role === 'sales') return staffOptions.salesAgents;
-    return [...staffOptions.collectors, ...staffOptions.salesAgents];
-  }, [role, staffOptions]);
+  const staffSelectOptions = roleTab === 'sales'
+    ? staffOptions.salesAgents
+    : staffOptions.collectors;
 
-  const closePendingAction = () => {
-    if (actionBusyId) return;
-    setPendingAction(null);
-    setPendingNotes('');
-  };
-
-  const confirmPendingAction = async () => {
-    const report = pendingAction?.report;
-    const actionType = pendingAction?.type;
-    if (!report?.report_id || !actionType) return;
-
-    if ((actionType === 'followup' || actionType === 'reopen') && !String(pendingNotes || '').trim()) {
-      showToast?.(actionType === 'reopen' ? 'Reopen note is required.' : 'Follow-up note is required.', 'error');
-      return;
+  const activityFilterGroups = useMemo(() => {
+    if (roleTab === 'sales') {
+      return FAR_ACTIVITY_FILTER_GROUPS.filter((g) => /Sales/i.test(g.label));
     }
+    return FAR_ACTIVITY_FILTER_GROUPS.filter((g) => /Collector/i.test(g.label));
+  }, [roleTab]);
 
-    setActionBusyId(report.report_id);
-
-    if (actionType === 'reopen') {
-      const result = await reopenFieldActivityReportEdit(report.report_id, {
-        hours: 24,
-        review_notes: pendingNotes.trim(),
-      });
-      setActionBusyId(null);
-      if (!result.success || !result.data) {
-        showToast?.(result.message || 'Could not reopen editing.', 'error');
-        return;
-      }
-      setReports((prev) => prev.map((row) => (
-        row.report_id === report.report_id ? { ...row, ...result.data } : row
-      )));
-      setPendingAction(null);
-      setPendingNotes('');
-      showToast?.(result.message || 'Editing reopened for 24 hours. Staff was notified.', 'success');
-      return;
-    }
-
-    const reviewStatus = actionType === 'acknowledge' ? 'Reviewed' : 'Needs Follow-up';
-    const result = await reviewFieldActivityReport(report.report_id, {
-      review_status: reviewStatus,
-      review_notes: actionType === 'followup' ? pendingNotes.trim() : '',
-    });
-    setActionBusyId(null);
-    if (!result.success || !result.data) {
-      showToast?.(result.message || 'Could not save review.', 'error');
-      return;
-    }
-    setReports((prev) => prev.map((row) => (
-      row.report_id === report.report_id ? { ...row, ...result.data } : row
-    )));
-    setPendingAction(null);
-    setPendingNotes('');
-    showToast?.(
-      actionType === 'acknowledge'
-        ? 'FAR acknowledged. Staff notified and this decision is locked.'
-        : 'Needs Follow-up saved. Staff notified with your note.',
-      'success'
-    );
-  };
-
-  const branchCollectors = useMemo(
-    () => (staffOptions.collectors || []).map((c) => ({
-      id: c.id ?? c.user_id,
-      name: c.name || c.full_name || [c.first_name, c.last_name].filter(Boolean).join(' ') || c.email || `Collector #${c.id}`,
-    })).filter((c) => c.id != null),
-    [staffOptions.collectors]
-  );
-
-  if (loading && !reports.length && deskTab === 'reports') {
+  if (loading && !reports.length) {
     return <LoadingState message="Loading field activity reports..." />;
   }
 
   return (
     <div className="page">
-      {summary ? (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, marginBottom: 16, fontSize: '0.9rem' }}>
-          <span>Today&apos;s reports: <strong>{summary.today_count ?? 0}</strong></span>
-          <span>Incidents needing attention: <strong>{summary.incident_attention_count ?? 0}</strong></span>
-          <span>Needs decision: <strong>{needsDecisionRows.length}</strong></span>
-          <span>Waiting on follow-up: <strong>{waitingFollowUpRows.length}</strong></span>
-          <span>Sales agent reports today: <strong>{summary.sales_today_count ?? 0}</strong></span>
-          <span>Collector reports today: <strong>{summary.collector_today_count ?? 0}</strong></span>
-        </div>
-      ) : null}
-
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
           <div>
             <h3>Field Activity Reports</h3>
             <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.82rem' }}>
-              Visit outcomes from collectors and sales agents
-              {showBranch ? ' across branches' : ' in your branch'}
-              {' '}(field portal label: Visit Outcomes).
-              {deskTab === 'reports' && total ? ` ${total} matching report${total === 1 ? '' : 's'}.` : ''}
+              Visit outcomes from your branch field staff.
               {customerIdFilter ? ` Filtered to customer #${customerIdFilter}.` : ''}
             </p>
           </div>
@@ -553,270 +502,276 @@ export function FieldActivityReportsPage({
           ) : null}
         </div>
 
-        <div className="segmented-control" role="tablist" aria-label="FAR desk" style={{ marginBottom: 12 }}>
+        <div className="segmented-control" role="tablist" aria-label="Staff role" style={{ marginBottom: 12 }}>
           {[
-            { key: 'reports', label: 'Reports' },
-            { key: 'needs_decision', label: 'Needs decision', count: needsDecisionRows.length },
-            { key: 'waiting_follow_up', label: 'Waiting on follow-up', count: waitingFollowUpRows.length },
+            { key: 'collectors', label: 'Collectors', badge: needsDecisionCount },
+            { key: 'sales', label: 'Sales Agents' },
           ].map((item) => (
             <button
               key={item.key}
               type="button"
               role="tab"
-              aria-selected={deskTab === item.key}
-              className={deskTab === item.key ? 'segment active' : 'segment'}
+              aria-selected={roleTab === item.key}
+              className={roleTab === item.key ? 'segment active' : 'segment'}
               onClick={() => {
-                setDeskTab(item.key);
-                syncDeskInUrl(item.key);
+                setRoleTab(item.key);
+                setStaffId('all');
+                setActivityType('all');
+                syncTabInUrl(item.key);
               }}
             >
               {item.label}
-              {item.count != null ? ` (${item.count})` : ''}
+              {item.key === 'collectors' && item.badge > 0 ? (
+                <span
+                  aria-label={`${item.badge} awaiting acknowledgement or decision`}
+                  style={{
+                    display: 'inline-block',
+                    marginLeft: 6,
+                    minWidth: 18,
+                    padding: '0 6px',
+                    borderRadius: 999,
+                    background: 'var(--warning, #b45309)',
+                    color: '#fff',
+                    fontSize: '0.72rem',
+                    lineHeight: '18px',
+                    verticalAlign: 'middle',
+                  }}
+                >
+                  {item.badge}
+                </span>
+              ) : null}
             </button>
           ))}
         </div>
 
-        {deskTab !== 'reports' ? (
-          followUpLoading && !needsDecisionRows.length && !waitingFollowUpRows.length ? (
-            <LoadingState message="Loading follow-up desk..." />
-          ) : (
-            <CollectionFollowUpDesk
-              deskTab={deskTab}
-              needsDecisionRows={needsDecisionRows}
-              waitingFollowUpRows={waitingFollowUpRows}
-              branchCollectors={branchCollectors}
-              navigate={navigate}
-              opsBase={opsBase}
-              showToast={showToast}
-              onChanged={async () => setFollowUpReloadKey((k) => k + 1)}
-            />
-          )
-        ) : (
-          <>
-            <div className="list-section-toolbar">
-              <div className="list-section-controls" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                <div className="segmented-control" role="group" aria-label="Current vs history">
-                  <button
-                    type="button"
-                    className={dateGroup === 'today' ? 'segment active' : 'segment'}
-                    onClick={() => {
-                      setDateGroup('today');
-                      setScope('today');
-                    }}
-                  >
-                    Today
-                  </button>
-                  <button
-                    type="button"
-                    className={dateGroup === 'history' ? 'segment active' : 'segment'}
-                    onClick={() => {
-                      setDateGroup('history');
-                      setScope('all');
-                    }}
-                  >
-                    History
-                  </button>
-                </div>
-                <select className="filter-select" value={scope} onChange={(e) => setScope(e.target.value)} aria-label="Reporting period">
-                  {FAR_PERIOD_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>{option.label}</option>
-                  ))}
-                </select>
-                <select className="filter-select" value={role} onChange={(e) => { setRole(e.target.value); setStaffId('all'); }} aria-label="Staff role">
-                  {FAR_ROLE_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>{option.label}</option>
-                  ))}
-                </select>
-                <select className="filter-select" value={severity} onChange={(e) => setSeverity(e.target.value)} aria-label="Severity">
-                  {FAR_SEVERITY_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>{option.label}</option>
-                  ))}
-                </select>
-                <select className="filter-select" value={staffId} onChange={(e) => setStaffId(e.target.value)} aria-label="Staff member">
-                  <option value="all">All Staff</option>
-                  {staffSelectOptions.map((person) => (
-                    <option key={person.id} value={person.id}>{person.name}</option>
-                  ))}
-                </select>
-                <select className="filter-select" value={activityType} onChange={(e) => setActivityType(e.target.value)} aria-label="Activity type">
-                  <option value="all">All Activities</option>
-                  {FAR_ACTIVITY_FILTER_GROUPS.map((group) => (
-                    <optgroup key={group.label} label={group.label}>
-                      {group.options.map((type) => (
-                        <option key={type} value={type}>{type}</option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </select>
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    setSearch(searchDraft.trim());
-                  }}
-                  style={{ display: 'flex', gap: 8 }}
-                >
-                  <input
-                    className="filter-input search"
-                    type="search"
-                    placeholder="Search staff, customer, area, remarks"
-                    value={searchDraft}
-                    onChange={(e) => setSearchDraft(e.target.value)}
-                  />
-                  <button className="button secondary" type="submit">Search</button>
-                </form>
-              </div>
+        <div className="list-section-toolbar">
+          <div className="list-section-controls" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+            <div className="segmented-control" role="group" aria-label="Date">
+              <button
+                type="button"
+                className={dateGroup === 'today' ? 'segment active' : 'segment'}
+                onClick={() => setDateGroup('today')}
+              >
+                Today
+              </button>
+              <button
+                type="button"
+                className={dateGroup === 'history' ? 'segment active' : 'segment'}
+                onClick={() => setDateGroup('history')}
+              >
+                History
+              </button>
             </div>
-
-            {rows.length ? (
+            {dateGroup === 'history' ? (
               <>
-                <div className="corvex-table-wrapper">
-                  <table className="corvex-table">
-                    <thead>
-                      <tr>
-                        <th>Staff</th>
-                        {showBranch ? <th>Branch</th> : null}
-                        <th>Context</th>
-                        <th>Outcome</th>
-                        <th>Reason for no payment</th>
-                        <th>Status</th>
-                        <th>Severity</th>
-                        <th>Work Date</th>
-                        <th>Submitted</th>
-                        <th>Photo</th>
-                        <th>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {rows.map((report) => {
-                        const tone = severityTone(report.severity);
-                        const locked = isAcknowledged(report.review_status);
-                        const showAck = canAcknowledgeReport(report);
-                        const showFollowup = canFollowupReport(report);
-                        const showReopen = canReopenReport(report);
-                        const isCollectorFar = report.staff_role_slug === 'collector'
-                          || (!report.assignment_id && report.visit_id);
-                        return (
-                          <tr
-                            key={report.report_id}
-                            style={tone === 'critical'
-                              ? { background: 'rgba(220, 38, 38, 0.06)' }
-                              : tone === 'high'
-                                ? { background: 'rgba(217, 119, 6, 0.06)' }
-                                : undefined}
-                          >
-                            <td>
-                              <strong>{report.staff_name || report.collector_name}</strong>
-                              {report.staff_role ? <div className="muted">{report.staff_role}</div> : null}
-                            </td>
-                            {showBranch ? <td>{report.branch_name || '—'}</td> : null}
-                            <ContextCell report={report} />
-                            <td>
-                              {isCollectorFar
-                                ? <StatusBadge status={visitOutcomeChip(report.activity_type)} />
-                                : (report.activity_type || '—')}
-                            </td>
-                            <td>
-                              {isCollectorFar
-                                ? reasonForNoPaymentLabel(report)
-                                : '—'}
-                            </td>
-                            <td>
-                              <StatusBadge status={farListStatusLabel(report, isCollectorFar)} />
-                              {isCollectorFar && collectionFollowUpAckBadge(report) ? (
-                                <div className="muted" style={{ fontSize: '0.78rem', marginTop: 4 }}>
-                                  {collectionFollowUpAckBadge(report)}
-                                </div>
-                              ) : null}
-                            </td>
-                            <td>
-                              {report.severity
-                                ? <StatusBadge status={report.severity} />
-                                : <span className="muted">—</span>}
-                            </td>
-                            <td>{formatDisplayDate(report.work_date || report.scheduled_date)}</td>
-                            <td>{formatDisplayDateTime(report.created_at)}</td>
-                            <PhotoCell report={report} />
-                            <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                              <RowActionMenu
-                                label="FAR actions"
-                                items={[
-                                  {
-                                    key: 'view',
-                                    label: 'View',
-                                    disabled: actionBusyId === report.report_id,
-                                    onSelect: () => navigate(`${opsBase}/field-activity-reports/${report.report_id}`),
-                                  },
-                                  isCollectorFar && isOpenCollectionFollowUp(report) ? {
-                                    key: 'open-needs',
-                                    label: 'Open Needs decision',
-                                    disabled: actionBusyId === report.report_id,
-                                    title: 'Open branch Needs decision desk',
-                                    onSelect: () => {
-                                      setDeskTab('needs_decision');
-                                      syncDeskInUrl('needs_decision');
-                                    },
-                                  } : null,
-                                  !isCollectorFar && showAck ? {
-                                    key: 'acknowledge',
-                                    label: 'Acknowledge',
-                                    disabled: actionBusyId === report.report_id,
-                                    title: 'Acknowledge and lock this FAR',
-                                    onSelect: () => {
-                                      setPendingNotes('');
-                                      setPendingAction({ type: 'acknowledge', report });
-                                    },
-                                  } : null,
-                                  !isCollectorFar && showFollowup ? {
-                                    key: 'followup',
-                                    label: 'Needs Follow-up',
-                                    disabled: actionBusyId === report.report_id,
-                                    title: 'Request staff follow-up with a note',
-                                    onSelect: () => {
-                                      setPendingNotes(report.review_notes || '');
-                                      setPendingAction({ type: 'followup', report });
-                                    },
-                                  } : null,
-                                  !isCollectorFar && showReopen ? {
-                                    key: 'reopen',
-                                    label: 'Reopen Edit (24h)',
-                                    disabled: actionBusyId === report.report_id || locked,
-                                    title: 'Reopen one edit for the sales agent with a change note',
-                                    onSelect: () => {
-                                      setPendingNotes(report.review_notes || '');
-                                      setPendingAction({ type: 'reopen', report });
-                                    },
-                                  } : null,
-                                ]}
-                              />
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-                <Pagination {...pagination} />
+                <label className="muted" style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.85rem' }}>
+                  From
+                  <input
+                    type="date"
+                    className="filter-input"
+                    value={historyFrom}
+                    max={historyTo || undefined}
+                    onChange={(e) => setHistoryFrom(e.target.value)}
+                    aria-label="History from date"
+                  />
+                </label>
+                <label className="muted" style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.85rem' }}>
+                  To
+                  <input
+                    type="date"
+                    className="filter-input"
+                    value={historyTo}
+                    min={historyFrom || undefined}
+                    max={today}
+                    onChange={(e) => setHistoryTo(e.target.value)}
+                    aria-label="History to date"
+                  />
+                </label>
               </>
-            ) : (
-              <EmptyState
-                title={dateGroup === 'today' ? 'No reports for today' : 'No report history yet'}
-                description="No reports match these filters. Field staff submit these as Visit Outcomes from Collector and Sales portals."
-              />
-            )}
+            ) : null}
+            <select
+              className="filter-select"
+              value={staffId}
+              onChange={(e) => setStaffId(e.target.value)}
+              aria-label={roleTab === 'sales' ? 'Sales agent' : 'Collector'}
+            >
+              <option value="all">{roleTab === 'sales' ? 'All sales agents' : 'All collectors'}</option>
+              {staffSelectOptions.map((person) => (
+                <option key={person.id} value={person.id}>{person.name}</option>
+              ))}
+            </select>
+            <select
+              className="filter-select"
+              value={activityType}
+              onChange={(e) => setActivityType(e.target.value)}
+              aria-label={roleTab === 'sales' ? 'Activity' : 'Outcome'}
+            >
+              <option value="all">{roleTab === 'sales' ? 'All activities' : 'All outcomes'}</option>
+              {activityFilterGroups.map((group) => (
+                <optgroup key={group.label} label={group.label}>
+                  {group.options.map((type) => (
+                    <option key={type} value={type}>{type}</option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+            <input
+              className="filter-input search"
+              type="search"
+              placeholder={roleTab === 'sales'
+                ? 'Search agent, customer, area, remarks'
+                : 'Search collector, customer, remarks'}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              aria-label="Search reports"
+            />
+          </div>
+        </div>
+
+        {rows.length ? (
+          <>
+            <div className="corvex-table-wrapper">
+              {roleTab === 'collectors' ? (
+                <table className="corvex-table">
+                  <thead>
+                    <tr>
+                      <th>Collector</th>
+                      {showBranch ? <th>Branch</th> : null}
+                      <th>Customer</th>
+                      <th>Outcome</th>
+                      <th>Details</th>
+                      <th>Status</th>
+                      <th>Work date</th>
+                      <th>Photo</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((report) => {
+                      const tone = severityTone(report.severity);
+                      return (
+                        <tr
+                          key={report.report_id}
+                          style={tone === 'critical'
+                            ? { background: 'rgba(220, 38, 38, 0.06)' }
+                            : tone === 'high'
+                              ? { background: 'rgba(217, 119, 6, 0.06)' }
+                              : undefined}
+                        >
+                          <td>
+                            <strong>{report.staff_name || report.collector_name || '—'}</strong>
+                          </td>
+                          {showBranch ? <td>{report.branch_name || '—'}</td> : null}
+                          <td>
+                            <strong>{report.customer_name || '—'}</strong>
+                            {report.customer_code ? (
+                              <div className="muted">{report.customer_code}</div>
+                            ) : null}
+                          </td>
+                          <td>
+                            <StatusBadge status={visitOutcomeChip(report.activity_type)} />
+                          </td>
+                          <CollectorDetailsCell report={report} />
+                          <StatusWithSeverity report={report} isCollectorFar />
+                          <td>{formatDisplayDate(report.work_date || report.scheduled_date)}</td>
+                          <PhotoCell report={report} />
+                          <td className="table-actions" onClick={(e) => e.stopPropagation()}>
+                            <RowActionMenu
+                              label="FAR actions"
+                              items={[
+                                {
+                                  key: 'view',
+                                  label: 'View',
+                                  onSelect: () => navigate(`${opsBase}/field-activity-reports/${report.report_id}`),
+                                },
+                                {
+                                  key: 'dispatch',
+                                  label: 'Open in Collector Dispatch',
+                                  onSelect: () => navigate(collectorDispatchDeepLink(opsBase, report)),
+                                },
+                              ]}
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              ) : (
+                <table className="corvex-table">
+                  <thead>
+                    <tr>
+                      <th>Sales agent</th>
+                      {showBranch ? <th>Branch</th> : null}
+                      <th>Customer / Prospect</th>
+                      <th>Activity</th>
+                      <th>Remarks</th>
+                      <th>Photo</th>
+                      <th>Date</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((report) => (
+                      <tr key={report.report_id}>
+                        <td>
+                          <strong>{report.staff_name || report.collector_name || '—'}</strong>
+                        </td>
+                        {showBranch ? <td>{report.branch_name || '—'}</td> : null}
+                        <td>
+                          {report.customer_name ? (
+                            <>
+                              <strong>{report.customer_name}</strong>
+                              {report.customer_code ? (
+                                <div className="muted">{report.customer_code}</div>
+                              ) : null}
+                            </>
+                          ) : (
+                            <>
+                              <strong>{report.area_name || '—'}</strong>
+                              {report.area_name ? (
+                                <div className="muted">Assigned area</div>
+                              ) : null}
+                            </>
+                          )}
+                        </td>
+                        <td>{outcomeLabel(report.activity_type)}</td>
+                        <td>
+                          <div style={{ maxWidth: 240, whiteSpace: 'pre-wrap' }}>
+                            {cleanVisitOutcomeRemarks(report.remarks) || '—'}
+                          </div>
+                        </td>
+                        <PhotoCell report={report} sales />
+                        <td>{formatDisplayDate(report.work_date || report.scheduled_date || report.assignment_work_date)}</td>
+                        <td className="table-actions" onClick={(e) => e.stopPropagation()}>
+                          <RowActionMenu
+                            label="FAR actions"
+                            items={[
+                              {
+                                key: 'view',
+                                label: 'View',
+                                onSelect: () => navigate(`${opsBase}/field-activity-reports/${report.report_id}`),
+                              },
+                            ]}
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+            <Pagination {...pagination} />
           </>
+        ) : (
+          <EmptyState
+            title={dateGroup === 'today' ? 'No reports for today' : 'No report history yet'}
+            description={roleTab === 'sales'
+              ? 'No sales agent reports match these filters.'
+              : 'No collector reports match these filters.'}
+          />
         )}
       </section>
-
-      <FarDecisionModal
-        open={Boolean(pendingAction)}
-        actionType={pendingAction?.type}
-        report={pendingAction?.report}
-        notes={pendingNotes}
-        onNotesChange={setPendingNotes}
-        busy={Boolean(actionBusyId)}
-        onConfirm={confirmPendingAction}
-        onCancel={closePendingAction}
-      />
     </div>
   );
 }
@@ -1123,7 +1078,7 @@ export function FieldActivityReportDetailPage({
         <section className="panel content-panel relative overflow-hidden">
           <h3>Collection follow-up</h3>
           <p className="muted" style={{ marginTop: 0 }}>
-            Decide here on Field Activity Reports (branch-wide). Confirm &amp; Publish on Collector Dispatch stays manual.
+            Branch-wide Needs decision and Waiting queues live on Collector Dispatch. Confirm &amp; Publish stays manual.
           </p>
           <DetailRowsTable rows={[
             { label: 'Outcome', value: <StatusBadge status={visitOutcomeChip(report.activity_type)} /> },
@@ -1149,9 +1104,9 @@ export function FieldActivityReportDetailPage({
                   className="button secondary"
                   type="button"
                   style={{ minHeight: 44 }}
-                  onClick={() => navigate(farDeskDeepLink(opsBase, 'needs_decision'))}
+                  onClick={() => navigate(dispatchDeskDeepLink(opsBase, 'needs_decision'))}
                 >
-                  Open Needs decision desk
+                  Open Needs decision on Collector Dispatch
                 </button>
               </div>
             </>
