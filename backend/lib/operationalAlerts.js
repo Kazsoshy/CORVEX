@@ -7,14 +7,14 @@
 
 export const ALERT_SEVERITIES = ['Critical', 'Warning', 'Informational'];
 
+/** Desk filters: only categories that still have live writers (plus Other for leftovers). */
 export const ALERT_CATEGORIES = [
   'Field Incident',
   'Inventory',
-  'Collection',
-  'Delinquency',
-  'Route Operations',
   'Other',
 ];
+
+export const ALERT_DESK_CATEGORIES = ALERT_CATEGORIES;
 
 const SEVERITY_RANK = { Critical: 0, Warning: 1, Informational: 2 };
 

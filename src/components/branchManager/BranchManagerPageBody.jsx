@@ -11,7 +11,12 @@ import {
   patchOperationalAlert,
   mapOperationalAlertRow,
   alertDeepLink,
+  alertListTitle,
+  alertSeverityLabel,
+  alertAgeCue,
+  ALERT_DESK_CATEGORIES,
 } from '../../api/operationalAlertsService.js';
+import { RowActionMenu } from '../shared/RowActionMenu';
 import { fetchNotifications, markNotificationRead, markAllNotificationsRead, mapNotificationRow, resolveNotificationNavForRole } from '../../api/notificationService.js';
 import { useSelectedNotificationFlash } from '../../hooks/useNotificationHighlight.js';
 import { navigateWithHighlight } from '../../utils/notificationHighlight.js';
@@ -1414,11 +1419,11 @@ function AlertsPage({
 }) {
   const [view, setView] = useState('open'); // open | mine | resolved
   const [category, setCategory] = useState('All');
-  const [severity, setSeverity] = useState('All');
   const [search, setSearch] = useState('');
   const [alerts, setAlerts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+  const [detailAlert, setDetailAlert] = useState(null);
   const [resolveTarget, setResolveTarget] = useState(null);
   const [resolveNote, setResolveNote] = useState('');
   const [escalateTarget, setEscalateTarget] = useState(null);
@@ -1435,7 +1440,6 @@ function AlertsPage({
       params.status = 'Open';
     } else if (view === 'resolved') params.status = 'Resolved';
     if (category !== 'All') params.category = category;
-    if (severity !== 'All') params.severity = severity;
     if (search.trim()) params.search = search.trim();
 
     const res = await fetchOperationalAlerts(params);
@@ -1450,7 +1454,13 @@ function AlertsPage({
 
   useEffect(() => {
     load();
-  }, [view, category, severity]);
+  }, [view, category]);
+
+  const categoryOptions = useMemo(() => {
+    const hasOther = alerts.some((a) => String(a.category || '') === 'Other');
+    const base = ['All', ...ALERT_DESK_CATEGORIES.filter((c) => c !== 'Other' || hasOther || category === 'Other')];
+    return base;
+  }, [alerts, category]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -1463,7 +1473,9 @@ function AlertsPage({
     ));
   }, [alerts, search]);
 
-  const pagination = usePagination(filtered);
+  const pagination = usePagination(filtered, {
+    resetKey: `${view}-${category}-${search}`,
+  });
   const rows = pagination.paginatedData;
 
   const assignAlert = async (alertId) => {
@@ -1491,6 +1503,7 @@ function AlertsPage({
       showToast('Exception resolved.', 'success');
       setResolveTarget(null);
       setResolveNote('');
+      setDetailAlert(null);
       load();
     } else showToast(result.message || 'Resolve failed.', 'error');
   };
@@ -1529,17 +1542,18 @@ function AlertsPage({
       ? 'Resolved exceptions will appear here with their resolution notes.'
       : view === 'mine'
         ? 'Assign an open exception to yourself to track ownership.'
-        : category !== 'All' || severity !== 'All' || search.trim()
+        : category !== 'All' || search.trim()
           ? 'No alerts match the selected filters.'
-          : 'Branch exceptions that need follow-up will appear here.';
+          : 'Urgent exceptions without another decision page appear here.';
 
-  return <div className="page">
+  return (
+    <div className="page">
       <section className="panel content-panel" style={{ marginBottom: 12 }}>
         <div className="flex flex-col md:flex-row justify-between gap-3 items-start md:items-center">
           <div>
             <h3 style={{ margin: 0 }}>Alerts & Exceptions</h3>
             <p className="muted" style={{ margin: '4px 0 0' }}>
-              Open branch exceptions — assign ownership and resolve after follow-up.
+              Urgent items that need action and have no other decision page.
             </p>
             <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
               {branchName === 'All Branches' ? 'Organization-wide view' : (branchName || 'Branch')}
@@ -1552,7 +1566,7 @@ function AlertsPage({
 
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-toolbar" style={{ marginBottom: 12, gap: 12, flexWrap: 'wrap' }}>
-          <div className="segmented-control">
+          <div className="segmented-control" role="group" aria-label="Status">
             {[
               { key: 'open', label: 'Open' },
               { key: 'mine', label: 'Assigned to Me' },
@@ -1568,139 +1582,171 @@ function AlertsPage({
               </button>
             ))}
           </div>
-          <div className="segmented-control">
-            {['All', 'Field Incident', 'Inventory', 'Collection', 'Delinquency', 'Route Operations'].map((f) => (
+          <div className="segmented-control" role="group" aria-label="Category">
+            {categoryOptions.map((f) => (
               <button
                 key={f}
                 className={category === f ? 'segment active' : 'segment'}
                 type="button"
                 onClick={() => setCategory(f)}
               >
-                {f === 'Route Operations' ? 'Route' : f}
-              </button>
-            ))}
-        </div>
-          <div className="segmented-control">
-            {['All', 'Critical', 'Warning', 'Informational'].map((s) => (
-              <button
-                key={s}
-                className={severity === s ? 'segment active' : 'segment'}
-                type="button"
-                onClick={() => setSeverity(s)}
-              >
-                {s}
+                {f}
               </button>
             ))}
           </div>
           <input
             className="input"
             style={{ minWidth: 200, flex: '1 1 200px' }}
+            type="search"
             placeholder="Search title, message, owner…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') load(); }}
+            aria-label="Search alerts"
           />
         </div>
 
         {loadError && !filtered.length ? (
           <EmptyState title="Alerts unavailable" description={loadError} />
-        ) : filtered.length ? <>
-          <div className="corvex-table-wrapper">
-            <table className="corvex-table">
-              <thead>
-                <tr>
-                  <th>Title</th>
-                  <th>Category</th>
-                  <th>Severity</th>
-                  <th>Created</th>
-                  <th>Age</th>
-                  <th>Owner</th>
-                  <th>Status</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((a) => {
-                  const deep = alertDeepLink(a, opsBase);
-                  return (
-                    <tr key={a.id}>
-                      <td>
-                        <strong>{a.title}</strong>
-                        <div className="muted" style={{ fontSize: '0.85rem', marginTop: 2, maxWidth: 360 }}>
-                          {a.message}
-                        </div>
-                        {a.escalated ? (
-                          <div className="muted" style={{ fontSize: '0.78rem', marginTop: 2 }}>Escalated</div>
-                        ) : null}
-                        {a.resolved && a.resolutionNote ? (
-                          <div className="muted" style={{ fontSize: '0.78rem', marginTop: 2 }}>
-                            Resolution: {a.resolutionNote}
+        ) : filtered.length ? (
+          <>
+            <div className="corvex-table-wrapper">
+              <table className="corvex-table">
+                <thead>
+                  <tr>
+                    <th>Title</th>
+                    <th>Category</th>
+                    <th>Severity</th>
+                    <th>Created</th>
+                    <th>Age</th>
+                    <th>Owner</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((a) => {
+                    const deep = alertDeepLink(a, opsBase);
+                    const cue = alertAgeCue(a);
+                    const ageStyle = cue === 'red'
+                      ? { color: '#b91c1c', fontWeight: 700 }
+                      : cue === 'amber'
+                        ? { color: '#b45309', fontWeight: 600 }
+                        : undefined;
+                    return (
+                      <tr key={a.id}>
+                        <td>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'baseline' }}>
+                            <strong>{alertListTitle(a)}</strong>
+                            {deep ? (
+                              <button
+                                type="button"
+                                className="button ghost"
+                                style={{ minHeight: 0, padding: 0, fontSize: '0.82rem' }}
+                                onClick={() => navigate(deep)}
+                              >
+                                View
+                              </button>
+                            ) : null}
                           </div>
-                        ) : null}
-                      </td>
-                    <td>{a.category || a.type || '—'}</td>
-                    <td><Severity severity={a.severity} /></td>
-                    <td>{formatDisplayDateTime(a.time || a.date)}</td>
-                      <td>{a.resolved ? '—' : a.ageLabel}</td>
-                      <td>{a.assignedToName || 'Unassigned'}</td>
-                      <td>
-                        <StatusBadge status={a.resolved ? 'Resolved' : (a.escalated ? 'Escalated' : (a.status || 'Open'))} />
-                      </td>
-                    <td className="table-actions">
-                        {deep ? (
-                          <button
-                            className="icon-action-button"
-                            type="button"
-                            title="Open related record"
-                            onClick={() => navigate(deep)}
-                          >
-                            <NavIcon name="view" />
-                          </button>
-                        ) : null}
-                        {!a.resolved ? <>
-                          <button
-                            className="icon-action-button"
-                            type="button"
-                            title={a.assignedTo === currentUser?.id ? 'Assigned to you' : 'Assign to Me'}
-                            onClick={() => assignAlert(a.id)}
-                          >
-                            <NavIcon name="user" />
-                          </button>
-                          <button
-                            className="icon-action-button"
-                            type="button"
-                            title="Resolve"
-                            onClick={() => { setResolveTarget(a); setResolveNote(''); }}
-                          >
-                            <NavIcon name="check" />
-                          </button>
-                          {!a.escalated ? (
-                            <button
-                              className="icon-action-button"
-                              type="button"
-                              title="Escalate"
-                              onClick={() => { setEscalateTarget(a); setEscalateReason(''); }}
-                            >
-                              <NavIcon name="alert" />
-                            </button>
+                          {a.escalated ? (
+                            <div className="muted" style={{ fontSize: '0.78rem', marginTop: 2 }}>Escalated</div>
                           ) : null}
-                      </> : <span className="muted">—</span>}
-                    </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-          <Pagination {...pagination} />
-        </> : <EmptyState title={emptyTitle} description={emptyDesc} />}
+                        </td>
+                        <td>{a.category || a.type || '—'}</td>
+                        <td><Severity severity={alertSeverityLabel(a.severity)} /></td>
+                        <td>{formatDisplayDateTime(a.time || a.date)}</td>
+                        <td style={ageStyle}>{a.resolved ? '—' : a.ageLabel}</td>
+                        <td>{a.assignedToName || 'Unassigned'}</td>
+                        <td>
+                          <StatusBadge status={a.resolved ? 'Resolved' : (a.escalated ? 'Escalated' : (a.status || 'Open'))} />
+                        </td>
+                        <td className="table-actions" onClick={(e) => e.stopPropagation()}>
+                          <RowActionMenu
+                            label="Alert actions"
+                            items={[
+                              {
+                                key: 'view',
+                                label: 'View',
+                                onSelect: () => setDetailAlert(a),
+                              },
+                              !a.resolved ? {
+                                key: 'assign',
+                                label: a.assignedTo === currentUser?.id ? 'Assigned to you' : 'Assign to Me',
+                                disabled: a.assignedTo === currentUser?.id,
+                                onSelect: () => assignAlert(a.id),
+                              } : null,
+                              !a.resolved ? {
+                                key: 'resolve',
+                                label: 'Resolve',
+                                onSelect: () => { setResolveTarget(a); setResolveNote(''); },
+                              } : null,
+                              !a.resolved && !a.escalated ? {
+                                key: 'escalate',
+                                label: 'Escalate',
+                                onSelect: () => { setEscalateTarget(a); setEscalateReason(''); },
+                              } : null,
+                            ]}
+                          />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <Pagination {...pagination} />
+          </>
+        ) : (
+          <EmptyState title={emptyTitle} description={emptyDesc} />
+        )}
       </section>
+
+      {detailAlert ? (
+        <div
+          className="modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Alert details"
+          onClick={() => setDetailAlert(null)}
+        >
+          <div className="modal-content" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ marginTop: 0 }}>{alertListTitle(detailAlert)}</h3>
+            <DetailRowsTable rows={[
+              { label: 'Category', value: detailAlert.category || detailAlert.type || '—' },
+              { label: 'Severity', value: <Severity severity={alertSeverityLabel(detailAlert.severity)} /> },
+              { label: 'Status', value: detailAlert.resolved ? 'Resolved' : (detailAlert.escalated ? 'Escalated' : detailAlert.status) },
+              { label: 'Owner', value: detailAlert.assignedToName || 'Unassigned' },
+              { label: 'Created', value: formatDisplayDateTime(detailAlert.time || detailAlert.date) },
+              { label: 'Details', value: detailAlert.message || '—' },
+              detailAlert.resolutionNote ? { label: 'Resolution', value: detailAlert.resolutionNote } : null,
+              detailAlert.escalationReason ? { label: 'Escalation', value: detailAlert.escalationReason } : null,
+            ].filter(Boolean)}
+            />
+            <div className="flex flex-wrap gap-2 justify-end" style={{ marginTop: 12 }}>
+              {alertDeepLink(detailAlert, opsBase) ? (
+                <button
+                  className="button secondary"
+                  type="button"
+                  onClick={() => {
+                    const deep = alertDeepLink(detailAlert, opsBase);
+                    setDetailAlert(null);
+                    navigate(deep);
+                  }}
+                >
+                  Open decision page
+                </button>
+              ) : null}
+              <button className="button ghost" type="button" onClick={() => setDetailAlert(null)}>Close</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {resolveTarget ? (
         <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="Resolve exception" onClick={() => !saving && setResolveTarget(null)}>
           <div className="modal-content" style={{ maxWidth: 480 }} onClick={(e) => e.stopPropagation()}>
             <h3 style={{ marginTop: 0 }}>Resolve exception</h3>
-            <p className="muted">{resolveTarget.title}</p>
+            <p className="muted">{alertListTitle(resolveTarget)}</p>
             <label className="field-label" htmlFor="resolve-note">Resolution note</label>
             <textarea
               id="resolve-note"
@@ -1724,7 +1770,7 @@ function AlertsPage({
         <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="Escalate exception" onClick={() => !saving && setEscalateTarget(null)}>
           <div className="modal-content" style={{ maxWidth: 480 }} onClick={(e) => e.stopPropagation()}>
             <h3 style={{ marginTop: 0 }}>Escalate to organization</h3>
-            <p className="muted">{escalateTarget.title}</p>
+            <p className="muted">{alertListTitle(escalateTarget)}</p>
             <label className="field-label" htmlFor="escalate-reason">Reason</label>
             <textarea
               id="escalate-reason"
@@ -1743,7 +1789,8 @@ function AlertsPage({
           </div>
         </div>
       ) : null}
-    </div>;
+    </div>
+  );
 }
 function NotificationsPage({
   navigate,

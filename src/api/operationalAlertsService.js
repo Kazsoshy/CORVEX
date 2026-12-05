@@ -1,5 +1,15 @@
 import apiClient from './apiClient.js';
 
+/** Unassigned age cues (hours). Override with VITE_ALERT_AGE_AMBER_HOURS / VITE_ALERT_AGE_RED_HOURS. */
+export const ALERT_AGE_AMBER_HOURS = Number(
+  typeof import.meta !== 'undefined' && import.meta.env?.VITE_ALERT_AGE_AMBER_HOURS
+) || 24;
+export const ALERT_AGE_RED_HOURS = Number(
+  typeof import.meta !== 'undefined' && import.meta.env?.VITE_ALERT_AGE_RED_HOURS
+) || 48;
+
+export const ALERT_DESK_CATEGORIES = ['Field Incident', 'Inventory', 'Other'];
+
 export async function fetchOperationalAlerts(params = {}) {
   try {
     const response = await apiClient.get('/operational-alerts', { params });
@@ -61,16 +71,61 @@ export function mapOperationalAlertRow(row) {
     linkPath: row.link_path || null,
     sourceKey: row.source_key || null,
     ageLabel,
+    ageHours,
   };
+}
+
+/** One-line title for the list cell (no overlapping subtitle). */
+export function alertListTitle(alert) {
+  const title = String(alert?.title || '').trim();
+  if (title) return title;
+  return String(alert?.type || 'Alert').trim() || 'Alert';
+}
+
+/** Severity label aligned with FAR desk (Critical / Warning / Info). */
+export function alertSeverityLabel(severity) {
+  const value = String(severity || '').trim();
+  if (value === 'Informational') return 'Info';
+  if (value === 'Critical' || value === 'Warning') return value;
+  return value || 'Warning';
+}
+
+/**
+ * Age cue for unassigned open alerts.
+ * @returns {'amber'|'red'|null}
+ */
+export function alertAgeCue(alert, {
+  amberHours = ALERT_AGE_AMBER_HOURS,
+  redHours = ALERT_AGE_RED_HOURS,
+} = {}) {
+  if (!alert || alert.resolved || alert.assignedTo) return null;
+  const hours = alert.ageHours;
+  if (hours == null || !Number.isFinite(hours)) return null;
+  if (hours >= redHours) return 'red';
+  if (hours >= amberHours) return 'amber';
+  return null;
 }
 
 /** Build a deep-link path under the role ops base. */
 export function alertDeepLink(alert, opsBase = '/branch-manager') {
-  if (alert?.linkPath) {
-    const path = String(alert.linkPath).replace(/^\//, '');
+  const raw = String(alert?.linkPath || '').trim();
+  if (raw) {
+    if (
+      raw.startsWith('/operating-manager')
+      || raw.startsWith('/branch-manager')
+      || raw.startsWith('/sales')
+      || raw.startsWith('/collector')
+    ) {
+      return raw;
+    }
+    const path = raw.replace(/^\//, '');
     return `${opsBase}/${path}`;
   }
   if (alert?.entityType === 'field_report' && alert.entityId) {
+    const tip = `${alert.title || ''} ${alert.type || ''}`.toLowerCase();
+    if (tip.includes('refused') || tip.includes('dispute')) {
+      return `${opsBase}/field-operations/collectors?desk=needs_decision`;
+    }
     return `${opsBase}/field-activity-reports/${alert.entityId}`;
   }
   if (alert?.entityType === 'product') {
@@ -83,8 +138,11 @@ export function alertDeepLink(alert, opsBase = '/branch-manager') {
     return `${opsBase}/customers/${alert.entityId}`;
   }
   const cat = String(alert?.category || alert?.type || '').toLowerCase();
-  if (cat.includes('field')) return `${opsBase}/field-activity-reports`;
-  if (cat.includes('inventor') || cat.includes('stock')) return `${opsBase}/branch-inventory`;
-  if (cat.includes('delinquen') || cat.includes('collection')) return `${opsBase}/customers`;
-  return null;
+  if (cat.includes('field')) {
+    return `${opsBase}/field-operations/collectors?desk=needs_decision`;
+  }
+  if (cat.includes('inventor') || cat.includes('stock')) {
+    return `${opsBase}/branch-inventory`;
+  }
+  return `${opsBase}/alerts`;
 }
