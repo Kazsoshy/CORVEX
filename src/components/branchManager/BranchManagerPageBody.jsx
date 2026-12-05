@@ -14,6 +14,9 @@ import {
   alertListTitle,
   alertSeverityLabel,
   alertAgeCue,
+  alertRemarksTeaser,
+  alertLinksToDispatch,
+  parseAlertTriageFields,
   ALERT_DESK_CATEGORIES,
 } from '../../api/operationalAlertsService.js';
 import { RowActionMenu } from '../shared/RowActionMenu';
@@ -65,6 +68,8 @@ import { BranchCustomersPage, BranchCustomerDetailPage } from './BranchCustomers
 import { CreditInvestigationQueuePage, CreditInvestigationDetailPage } from './CreditInvestigationPages.jsx';
 import { formatMiddleNameDisplay } from '../../utils/customerDisplay.js';
 import { downloadPdf, exportRows } from '../../utils/dataExport.js';
+import { getPresetDateRange } from '../../utils/analyticsDateRange.js';
+import { ConfirmModal } from '../shared/ConfirmModal';
 import { UserSettingsPanel } from '../shared/UserSettingsPanel';
 import { BranchPaymentSettingsPanel } from './BranchPaymentSettingsPanel.jsx';
 import { chartSeries } from '../../theme/palette.js';
@@ -1543,14 +1548,14 @@ function AlertsPage({
           <div>
             <h3 style={{ margin: 0 }}>Alerts & Exceptions</h3>
             <p className="muted" style={{ margin: '4px 0 0' }}>
-              Urgent items that need action and have no other decision page.
+              Safety, location, stockouts, and ad-hoc incidents that need action here.
+              Refused and dispute follow-ups are decided on Collector Dispatch.
             </p>
             <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
               {branchName === 'All Branches' ? 'Organization-wide view' : (branchName || 'Branch')}
               {` · ${filtered.length} shown`}
             </p>
           </div>
-          <button className="button ghost" type="button" onClick={load}>Retry / Refresh</button>
         </div>
       </section>
 
@@ -1614,8 +1619,9 @@ function AlertsPage({
                 </thead>
                 <tbody>
                   {rows.map((a) => {
-                    const deep = alertDeepLink(a, opsBase);
                     const cue = alertAgeCue(a);
+                    const teaser = alertRemarksTeaser(a);
+                    const onDispatch = alertLinksToDispatch(a);
                     const ageStyle = cue === 'red'
                       ? { color: '#b91c1c', fontWeight: 700 }
                       : cue === 'amber'
@@ -1626,17 +1632,17 @@ function AlertsPage({
                         <td>
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'baseline' }}>
                             <strong>{alertListTitle(a)}</strong>
-                            {deep ? (
-                              <button
-                                type="button"
-                                className="button ghost"
-                                style={{ minHeight: 0, padding: 0, fontSize: '0.82rem' }}
-                                onClick={() => navigate(deep)}
-                              >
-                                View
-                              </button>
+                            {onDispatch ? (
+                              <span className="muted" style={{ fontSize: '0.75rem', fontWeight: 600 }}>
+                                Also on Dispatch
+                              </span>
                             ) : null}
                           </div>
+                          {teaser ? (
+                            <div className="muted" style={{ fontSize: '0.78rem', marginTop: 2, maxWidth: 420 }}>
+                              {teaser}
+                            </div>
+                          ) : null}
                           {a.escalated ? (
                             <div className="muted" style={{ fontSize: '0.78rem', marginTop: 2, maxWidth: 360 }}>
                               Escalated to OM
@@ -1686,7 +1692,14 @@ function AlertsPage({
         )}
       </section>
 
-      {detailAlert ? (
+      {detailAlert ? (() => {
+        const triage = parseAlertTriageFields(detailAlert.message);
+        const onDispatch = alertLinksToDispatch(detailAlert);
+        const customerValue = [
+          triage.customerCode ? `Code ${triage.customerCode}` : null,
+          triage.customerId ? `ID ${triage.customerId}` : null,
+        ].filter(Boolean).join(' · ') || null;
+        return (
         <div
           className="modal-overlay"
           role="dialog"
@@ -1696,6 +1709,11 @@ function AlertsPage({
         >
           <div className="modal-content" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
             <h3 style={{ marginTop: 0 }}>{alertListTitle(detailAlert)}</h3>
+            {onDispatch ? (
+              <p className="muted" style={{ marginTop: 0, fontSize: '0.85rem' }}>
+                Also linked on Collector Dispatch (Needs decision).
+              </p>
+            ) : null}
             <DetailRowsTable rows={[
               { label: 'Category', value: detailAlert.category || detailAlert.type || '—' },
               { label: 'Severity', value: <Severity severity={alertSeverityLabel(detailAlert.severity)} /> },
@@ -1706,8 +1724,17 @@ function AlertsPage({
                   ? `Escalated to OM — ${detailAlert.escalationReason}`
                   : 'Escalated to OM',
               } : null,
+              triage.collector ? { label: 'Reporter', value: triage.collector } : null,
+              customerValue ? { label: 'Customer', value: customerValue } : null,
+              triage.workDate ? { label: 'Work date', value: formatDisplayDate(triage.workDate) } : null,
+              triage.photo ? { label: 'Photo', value: triage.photo } : null,
+              triage.location ? { label: 'Location', value: triage.location } : null,
+              triage.reportId ? { label: 'Report #', value: triage.reportId } : null,
               { label: 'Created', value: formatDisplayDateTime(detailAlert.time || detailAlert.date) },
-              { label: 'Details', value: detailAlert.message || '—' },
+              {
+                label: 'Remarks',
+                value: triage.remarks || (detailAlert.message && !triage.collector ? detailAlert.message : '—'),
+              },
               detailAlert.resolutionNote ? { label: 'Resolution', value: detailAlert.resolutionNote } : null,
             ].filter(Boolean)}
             />
@@ -1722,14 +1749,15 @@ function AlertsPage({
                     navigate(deep);
                   }}
                 >
-                  Open decision page
+                  {onDispatch ? 'Open Collector Dispatch' : 'Open decision page'}
                 </button>
               ) : null}
               <button className="button ghost" type="button" onClick={() => setDetailAlert(null)}>Close</button>
             </div>
           </div>
         </div>
-      ) : null}
+        );
+      })() : null}
 
       {resolveTarget ? (
         <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="Resolve exception" onClick={() => !saving && setResolveTarget(null)}>
@@ -1884,38 +1912,90 @@ function ProfilePage({
     settings={<SettingsPage embedded navigate={navigate} opsBase={opsBase} showToast={showToast} currentUser={currentUser} />}
   />;
 }
-function branchActivityLabel(log) {
-  return String(log?.activity_label || log?.activity || log?.action || '—').trim() || '—';
+function branchActivitySentence(log) {
+  return String(log?.what_happened || log?.activity_label || log?.activity || 'Branch activity').trim();
 }
 
 function branchActivityDetailRows(log) {
   if (!log) return [];
   return [
-    { key: 'timestamp', label: 'Date & Time', value: formatDisplayDateTime(log.created_at) },
-    { key: 'user', label: 'User', value: log.user_name || (log.user_id ? `User #${log.user_id}` : 'System') },
-    { key: 'role', label: 'Role', value: log.role_name || '—' },
-    { key: 'module', label: 'Module', value: log.module || '—' },
-    { key: 'activity', label: 'Activity', value: branchActivityLabel(log) },
-    { key: 'status', label: 'Status', value: <StatusBadge status={log.status || log.status_details || '—'} /> },
-    { key: 'reference', label: 'Reference', value: log.affected_record || '—' },
-    { key: 'branch', label: 'Affected Branch', value: log.branch_name || '—' },
-    { key: 'description', label: 'Details', value: String(log.description || log.status_details || '—') },
-    { key: 'ip', label: 'IP Address', value: log.ip_address || '—' },
-  ];
+    { key: 'when', label: 'When', value: formatDisplayDateTime(log.created_at) },
+    {
+      key: 'who',
+      label: 'Who',
+      value: [log.user_name || 'Staff', log.role_name].filter(Boolean).join(' · '),
+    },
+    { key: 'what', label: 'What happened', value: branchActivitySentence(log) },
+    { key: 'category', label: 'Category', value: log.category || '—' },
+    log.amount != null ? {
+      key: 'amount',
+      label: 'Amount',
+      value: formatCurrency(log.amount),
+    } : null,
+    log.customer_name ? { key: 'customer', label: 'Customer', value: log.customer_name } : null,
+    log.receipt_number || log.friendly_reference ? {
+      key: 'reference',
+      label: 'Reference',
+      value: log.receipt_number || log.friendly_reference,
+    } : null,
+    log.notes ? { key: 'notes', label: 'Notes', value: log.notes } : null,
+  ].filter(Boolean);
 }
 
-function referenceDeepLink(log, opsBase) {
+function receiptDeepLink(log, opsBase) {
+  const receipt = String(log?.receipt_number || '').trim();
+  if (!receipt) return null;
+  return `${opsBase}/payment-history?search=${encodeURIComponent(receipt)}`;
+}
+
+function customerDeepLink(log, opsBase) {
+  if (log?.customer_id) return `${opsBase}/customers/${log.customer_id}`;
   const ref = String(log?.affected_record || '');
-  const [kind, id] = ref.split(':');
-  if (!kind || !id) return null;
-  if (kind === 'credit_investigation') return `${opsBase}/ci-approvals/${id}`;
-  if (kind === 'invoice') return `${opsBase}/reports/invoices`;
-  if (kind === 'customer') return `${opsBase}/customers/${id}`;
-  if (kind === 'alert') return `${opsBase}/alerts`;
-  if (kind === 'collection_payment' || kind === 'payment') return `${opsBase}/payment-history`;
-  if (kind === 'restock' || kind === 'stock_count' || kind === 'transfer') return `${opsBase}/approval-center`;
+  const match = ref.match(/^customer:(\d+)/i);
+  if (match) return `${opsBase}/customers/${match[1]}`;
   return null;
 }
+
+function downloadBranchActivityCsv(rows, filename = 'branch-activity.csv') {
+  if (!rows.length) return false;
+  const headers = Object.keys(rows[0]);
+  const escape = (value) => {
+    const text = String(value ?? '');
+    if (/[",\n]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
+    return text;
+  };
+  const lines = [
+    headers.join(','),
+    ...rows.map((row) => headers.map((key) => escape(row[key])).join(',')),
+  ];
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+  return true;
+}
+
+const AUDIT_CATEGORY_TABS = [
+  { key: 'all', label: 'All' },
+  { key: 'collections', label: 'Collections' },
+  { key: 'credit', label: 'Credit' },
+  { key: 'approvals', label: 'Approvals' },
+  { key: 'invoices', label: 'Invoices' },
+  { key: 'inventory', label: 'Inventory' },
+  { key: 'field_operations', label: 'Field Operations' },
+  { key: 'users', label: 'Users' },
+];
+
+const AUDIT_DATE_PRESETS = [
+  { key: 'all', label: 'All dates' },
+  { key: 'today', label: 'Today' },
+  { key: 'this_week', label: 'This week' },
+  { key: 'this_month', label: 'This month' },
+  { key: 'last_month', label: 'Last month' },
+];
 
 function AuditLogPage({
   navigate,
@@ -1928,115 +2008,141 @@ function AuditLogPage({
   const [error, setError] = useState('');
   const [moduleGroup, setModuleGroup] = useState('all');
   const [search, setSearch] = useState('');
-  const [actor, setActor] = useState('');
-  const [dateFrom, setDateFrom] = useState('');
-  const [dateTo, setDateTo] = useState('');
+  const [staff, setStaff] = useState('');
+  const [datePreset, setDatePreset] = useState('all');
   const [viewingLog, setViewingLog] = useState(null);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportFormat, setExportFormat] = useState('csv');
+  const [exportBusy, setExportBusy] = useState(false);
+
+  const dateRange = useMemo(() => {
+    if (datePreset === 'all') return { dateFrom: '', dateTo: '' };
+    const range = getPresetDateRange(datePreset);
+    return { dateFrom: range.startDate, dateTo: range.endDate };
+  }, [datePreset]);
 
   const load = async () => {
-      setLoading(true);
+    setLoading(true);
     setError('');
     const result = await getBranchAuditLogs({
       limit: 300,
       module: moduleGroup,
       search: search.trim() || undefined,
-      actor: actor.trim() || undefined,
-      date_from: dateFrom || undefined,
-      date_to: dateTo || undefined,
+      actor: staff.trim() || undefined,
+      date_from: dateRange.dateFrom || undefined,
+      date_to: dateRange.dateTo || undefined,
     });
     if (result.success) setLogs(result.data || []);
     else {
       setLogs([]);
       setError(result.message || 'Failed to load branch activity.');
-      }
-      setLoading(false);
+    }
+    setLoading(false);
   };
 
   useEffect(() => {
     load();
-  }, [moduleGroup, dateFrom, dateTo]);
+  }, [moduleGroup, datePreset]);
 
   const filtered = useMemo(() => {
-    // Server already filters; keep lightweight client search for typing without reload.
     const q = search.trim().toLowerCase();
-    const a = actor.trim().toLowerCase();
+    const staffQ = staff.trim().toLowerCase();
     return logs.filter((l) => {
-      if (a && !String(l.user_name || '').toLowerCase().includes(a)) return false;
+      if (staffQ && !String(l.user_name || '').toLowerCase().includes(staffQ)) return false;
       if (!q) return true;
       return (
         String(l.user_name || '').toLowerCase().includes(q)
-        || String(l.module || '').toLowerCase().includes(q)
-        || String(branchActivityLabel(l)).toLowerCase().includes(q)
-        || String(l.description || l.status_details || '').toLowerCase().includes(q)
-        || String(l.affected_record || '').toLowerCase().includes(q)
+        || String(l.category || '').toLowerCase().includes(q)
+        || String(branchActivitySentence(l)).toLowerCase().includes(q)
+        || String(l.customer_name || '').toLowerCase().includes(q)
+        || String(l.receipt_number || l.friendly_reference || '').toLowerCase().includes(q)
+        || String(l.notes || '').toLowerCase().includes(q)
       );
     });
-  }, [logs, search, actor]);
+  }, [logs, search, staff]);
 
-  const pagination = usePagination(filtered);
+  const pagination = usePagination(filtered, {
+    resetKey: `${moduleGroup}-${datePreset}-${search}-${staff}`,
+  });
   const rows = pagination.paginatedData;
 
-  const resetFilters = () => {
+  const clearFilters = () => {
     setModuleGroup('all');
     setSearch('');
-    setActor('');
-    setDateFrom('');
-    setDateTo('');
+    setStaff('');
+    setDatePreset('all');
   };
 
-  const exportActivity = (format) => {
-    const exportRowsData = filtered.map((l) => ({
-      timestamp: formatDisplayDateTime(l.created_at),
-      user: l.user_name || 'System',
-      module: l.module || '—',
-      activity: branchActivityLabel(l),
-      reference: l.affected_record || '—',
-      details: l.description || l.status_details || '—',
-      branch: l.branch_name || branchName || '—',
-    }));
-    const ok = exportRows(exportRowsData, {
-      format,
-      filename: 'branch-activity',
-      title: `Branch Activity — ${branchName || 'Branch'}`,
-    });
-    if (ok) showToast?.(format === 'pdf' ? 'Branch activity exported as PDF.' : 'Excel downloaded.', 'success');
-    else showToast?.('Nothing to export.', 'error');
+  const runExport = () => {
+    setExportBusy(true);
+    try {
+      const exportRowsData = filtered.map((l) => ({
+        date_time: formatDisplayDateTime(l.created_at),
+        who: [l.user_name || 'Staff', l.role_name].filter(Boolean).join(' · '),
+        what_happened: branchActivitySentence(l),
+        category: l.category || '—',
+        reference: l.receipt_number || l.friendly_reference || '—',
+        customer: l.customer_name || '—',
+        branch: l.branch_name || branchName || '—',
+      }));
+      if (!exportRowsData.length) {
+        showToast?.('Nothing to export.', 'error');
+        return;
+      }
+      if (exportFormat === 'pdf') {
+        const ok = exportRows(exportRowsData, {
+          format: 'pdf',
+          filename: 'branch-activity',
+          title: `Branch Activity — ${branchName || 'Branch'}`,
+        });
+        if (ok) showToast?.('Branch activity exported as PDF.', 'success');
+        else showToast?.('Nothing to export.', 'error');
+      } else {
+        downloadBranchActivityCsv(exportRowsData);
+        showToast?.(`Exported ${exportRowsData.length} filtered row(s) as CSV.`, 'success');
+      }
+      setExportOpen(false);
+    } finally {
+      setExportBusy(false);
+    }
   };
 
   if (loading && !logs.length && !error) return <LoadingState message="Loading branch activity…" />;
 
-  return <div className="page">
+  const filtersActive = moduleGroup !== 'all' || search || staff || datePreset !== 'all';
+
+  return (
+    <div className="page">
       <section className="panel content-panel" style={{ marginBottom: 12 }}>
         <div className="flex flex-col md:flex-row justify-between gap-3 items-start md:items-center">
           <div>
             <h3 style={{ margin: 0 }}>Branch Activity</h3>
             <p className="muted" style={{ margin: '4px 0 0' }}>
-              Review important financial and operational activities recorded within your branch.
+              Human actions and business events for this branch. Read-only history.
             </p>
             <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
-              {branchName === 'All Branches' ? 'Organization-wide operational activity' : (branchName || 'Branch')}
+              {branchName === 'All Branches' ? 'Organization-wide view' : (branchName || 'Branch')}
               {` · ${filtered.length} shown`}
             </p>
           </div>
-          <div className="flex flex-wrap gap-2">
-            <button className="button ghost" type="button" onClick={load}>Retry / Refresh</button>
-            <button className="button secondary" type="button" onClick={() => exportActivity('pdf')}>Export PDF</button>
-            <button className="button secondary" type="button" onClick={() => exportActivity('excel')}>Export Excel</button>
-        </div>
+          <button
+            className="button secondary"
+            type="button"
+            disabled={!filtered.length}
+            onClick={() => {
+              setExportFormat('csv');
+              setExportOpen(true);
+            }}
+          >
+            Export File
+          </button>
         </div>
       </section>
 
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-toolbar" style={{ marginBottom: 12, gap: 12, flexWrap: 'wrap' }}>
-          <div className="segmented-control">
-            {[
-              { key: 'all', label: 'All' },
-              { key: 'credit', label: 'Credit' },
-              { key: 'approvals', label: 'Approvals' },
-              { key: 'collections', label: 'Collections' },
-              { key: 'invoices', label: 'Invoices' },
-              { key: 'inventory', label: 'Inventory' },
-            ].map((m) => (
+          <div className="segmented-control" role="group" aria-label="Category">
+            {AUDIT_CATEGORY_TABS.map((m) => (
               <button
                 key={m.key}
                 className={moduleGroup === m.key ? 'segment active' : 'segment'}
@@ -2047,98 +2153,140 @@ function AuditLogPage({
               </button>
             ))}
           </div>
-            <input
+          <input
             className="input"
             style={{ minWidth: 160, flex: '1 1 160px' }}
-            placeholder="Search activity, user, reference…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
+            type="search"
+            placeholder="Search what happened, staff, customer…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter') load(); }}
+            aria-label="Search activity"
           />
+          <select
+            className="input"
+            style={{ minWidth: 140 }}
+            value={datePreset}
+            onChange={(e) => setDatePreset(e.target.value)}
+            aria-label="Date range"
+          >
+            {AUDIT_DATE_PRESETS.map((p) => (
+              <option key={p.key} value={p.key}>{p.label}</option>
+            ))}
+          </select>
           <input
             className="input"
             style={{ minWidth: 140 }}
-            placeholder="Actor"
-            value={actor}
-            onChange={(e) => setActor(e.target.value)}
+            placeholder="Staff"
+            value={staff}
+            onChange={(e) => setStaff(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter') load(); }}
+            aria-label="Staff"
           />
-          <input className="input" type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} title="From date" />
-          <input className="input" type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} title="To date" />
-          <button className="button ghost" type="button" onClick={resetFilters}>Reset</button>
-          </div>
+          <button className="button ghost" type="button" onClick={clearFilters}>Clear</button>
+        </div>
 
         {error && !filtered.length ? (
           <EmptyState title="Branch activity unavailable" description={error} />
-        ) : filtered.length ? <>
-          <div className="corvex-table-wrapper">
-            <table className="corvex-table">
-              <thead>
-                <tr>
-                  <th>Date & Time</th>
-                  <th>User</th>
-                  <th>Module</th>
-                  <th>Activity</th>
-                  <th>Reference</th>
-                  <th>Details</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((l) => {
-                  const deep = referenceDeepLink(l, opsBase);
-                  return (
-                    <tr key={l.audit_id ?? l.log_id}>
-                      <td>{formatDisplayDateTime(l.created_at)}</td>
-                      <td>
-                        <strong>{l.user_name || 'System'}</strong>
-                        {l.role_name ? <div className="muted" style={{ fontSize: '0.78rem' }}>{l.role_name}</div> : null}
-                      </td>
-                      <td>{l.module || '—'}</td>
-                      <td>{branchActivityLabel(l)}</td>
-                      <td style={{ fontFamily: 'monospace', fontSize: '0.82rem' }}>{l.affected_record || '—'}</td>
-                      <td style={{ maxWidth: 280 }}>
-                        <span className="muted" style={{ fontSize: '0.85rem' }}>
-                          {String(l.description || l.status_details || '—').slice(0, 140)}
-                        </span>
-                      </td>
-                    <td className="table-actions">
-                        <button
-                          className="icon-action-button"
-                          type="button"
-                          title="View details"
-                          onClick={() => setViewingLog(l)}
-                        >
-                          <NavIcon name="view" />
-                        </button>
-                        {deep ? (
-                          <button
-                            className="button ghost"
-                            type="button"
-                            title="Open related record"
-                            style={{ fontSize: '0.78rem', padding: '4px 8px' }}
-                            onClick={() => navigate(deep)}
-                          >
-                            Open
-                          </button>
-                        ) : null}
-                    </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-          <Pagination {...pagination} />
-        </> : (
+        ) : filtered.length ? (
+          <>
+            <div className="corvex-table-wrapper">
+              <table className="corvex-table" style={{ tableLayout: 'fixed', width: '100%' }}>
+                <thead>
+                  <tr>
+                    <th style={{ width: '18%' }}>Date &amp; time</th>
+                    <th style={{ width: '18%' }}>Who</th>
+                    <th style={{ width: '40%' }}>What happened</th>
+                    <th style={{ width: '14%' }}>Category</th>
+                    <th style={{ width: '10%' }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((l) => {
+                    const receiptLink = receiptDeepLink(l, opsBase);
+                    const customerLink = customerDeepLink(l, opsBase);
+                    return (
+                      <tr key={l.audit_id ?? l.log_id}>
+                        <td style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>
+                          {formatDisplayDateTime(l.created_at)}
+                        </td>
+                        <td style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>
+                          <strong>{l.user_name || 'Staff'}</strong>
+                          {l.role_name ? (
+                            <div className="muted" style={{ fontSize: '0.78rem' }}>{l.role_name}</div>
+                          ) : null}
+                        </td>
+                        <td style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>
+                          {branchActivitySentence(l)}
+                        </td>
+                        <td style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>
+                          {l.category || '—'}
+                        </td>
+                        <td className="table-actions" onClick={(e) => e.stopPropagation()}>
+                          <RowActionMenu
+                            label="Activity actions"
+                            items={[
+                              {
+                                key: 'view',
+                                label: 'View details',
+                                onSelect: () => setViewingLog(l),
+                              },
+                              receiptLink ? {
+                                key: 'receipt',
+                                label: 'Open receipt',
+                                onSelect: () => navigate(receiptLink),
+                              } : null,
+                              customerLink ? {
+                                key: 'customer',
+                                label: 'Open customer',
+                                onSelect: () => navigate(customerLink),
+                              } : null,
+                            ]}
+                          />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <Pagination {...pagination} />
+          </>
+        ) : (
           <EmptyState
             title="No branch activity"
-            description={moduleGroup !== 'all' || search || actor || dateFrom || dateTo
+            description={filtersActive
               ? 'No records match the selected filters.'
-              : 'Important credit, approval, collection, and inventory actions will appear here.'}
+              : 'Collections, credit, approvals, and field actions for this branch will appear here.'}
           />
         )}
       </section>
+
+      <ConfirmModal
+        open={exportOpen}
+        title="Export File"
+        description="Choose a format for the currently filtered activity rows."
+        confirmLabel="Export"
+        cancelLabel="Cancel"
+        busy={exportBusy}
+        busyLabel="Exporting…"
+        onCancel={() => { if (!exportBusy) setExportOpen(false); }}
+        onConfirm={runExport}
+      >
+        <div className="form-group" style={{ marginTop: 8 }}>
+          <label className="muted" htmlFor="branch-activity-export-format">Format</label>
+          <select
+            id="branch-activity-export-format"
+            className="filter-select"
+            value={exportFormat}
+            disabled={exportBusy}
+            onChange={(e) => setExportFormat(e.target.value)}
+          >
+            <option value="csv">CSV</option>
+            <option value="pdf">PDF</option>
+          </select>
+        </div>
+      </ConfirmModal>
 
       {viewingLog ? (
         <div
@@ -2151,33 +2299,47 @@ function AuditLogPage({
           <div className="modal-content" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
             <div className="flex justify-between gap-3 items-start">
               <div>
-                <h3 style={{ margin: 0 }}>{branchActivityLabel(viewingLog)}</h3>
-                <p className="muted" style={{ margin: '4px 0 0' }}>{viewingLog.module || 'Branch Activity'}</p>
+                <h3 style={{ margin: 0 }}>Activity details</h3>
+                <p className="muted" style={{ margin: '4px 0 0' }}>{viewingLog.category || 'Branch Activity'}</p>
               </div>
               <button className="button ghost" type="button" onClick={() => setViewingLog(null)}>Close</button>
             </div>
             <div style={{ marginTop: 16 }}>
               <DetailRowsTable rows={branchActivityDetailRows(viewingLog)} />
-                </div>
-            {referenceDeepLink(viewingLog, opsBase) ? (
-              <div className="flex justify-end" style={{ marginTop: 12 }}>
+            </div>
+            <div className="flex flex-wrap gap-2 justify-end" style={{ marginTop: 12 }}>
+              {receiptDeepLink(viewingLog, opsBase) ? (
                 <button
                   className="button secondary"
                   type="button"
                   onClick={() => {
-                    const to = referenceDeepLink(viewingLog, opsBase);
+                    const to = receiptDeepLink(viewingLog, opsBase);
                     setViewingLog(null);
                     if (to) navigate(to);
                   }}
                 >
-                  Open related record
+                  Open receipt
                 </button>
-                </div>
-            ) : null}
-                </div>
+              ) : null}
+              {customerDeepLink(viewingLog, opsBase) ? (
+                <button
+                  className="button secondary"
+                  type="button"
+                  onClick={() => {
+                    const to = customerDeepLink(viewingLog, opsBase);
+                    setViewingLog(null);
+                    if (to) navigate(to);
+                  }}
+                >
+                  Open customer
+                </button>
+              ) : null}
             </div>
+          </div>
+        </div>
       ) : null}
-    </div>;
+    </div>
+  );
 }
 
 function SettingsPage({
