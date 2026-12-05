@@ -942,11 +942,6 @@ function RoutePage({
                               >
                                 {paymentLabel}
                               </span>
-                              {isInstallment && Number(stop.monthlyAmount) > 0 ? (
-                                <div className="muted" style={{ fontSize: '0.75rem', marginTop: 2 }}>
-                                  {formatCurrency(Number(stop.monthlyAmount))}/mo
-                                </div>
-                              ) : null}
                             </td>
                             <td style={{ fontWeight: 600 }}>
                               {formatCurrency(dueNow)}
