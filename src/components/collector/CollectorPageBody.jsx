@@ -1186,8 +1186,6 @@ function CollectionLogPage({
   const [paymentMethods, setPaymentMethods] = useState(['Cash', 'GCash']);
   const [devicePayments, setDevicePayments] = useState([]);
   const [collectionTimeDisplay] = useState(() => formatManilaDateTimeDisplay(new Date()));
-  const [customAmountOpen, setCustomAmountOpen] = useState(false);
-  const amountInputRef = useRef(null);
   const contextQuery = `?from=${parentContext}`;
 
   async function refreshDevicePayments() {
@@ -1265,12 +1263,6 @@ function CollectionLogPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accountId]);
 
-  useEffect(() => {
-    if (!loading && account && customAmountOpen && amountInputRef.current) {
-      amountInputRef.current.focus();
-    }
-  }, [loading, account, customAmountOpen]);
-
   if (loading) return <LoadingState message="Loading customer account..." />;
   if (!account) {
     return (
@@ -1325,11 +1317,6 @@ function CollectionLogPage({
   const isGCash = String(formData.paymentMethod).toLowerCase() === 'gcash';
   const gcashReady = Boolean(gcashSettings?.configured && gcashSettings?.gcash_qr_image);
   const overdueTone = daysOverdueTone(account.daysOverdue);
-  const belowMonthly = isInstallment
-    && monthlyAmount > 0
-    && enteredAmount > 0
-    && enteredAmount < monthlyAmount
-    && enteredAmount < outstanding;
   const spotCashFullOk = !isSpotCashFull || Math.abs(enteredAmount - outstanding) <= 0.009;
   const amountValid = Number.isFinite(enteredAmount)
     && enteredAmount > 0
@@ -1358,7 +1345,6 @@ function CollectionLogPage({
   };
 
   const selectSettlement = (mode) => {
-    setCustomAmountOpen(false);
     if (mode === 'early_first_month' && earlyEligible) {
       setFormData((prev) => ({
         ...prev,
@@ -1712,8 +1698,8 @@ function CollectionLogPage({
                   <button
                     type="button"
                     role="radio"
-                    aria-checked={formData.settlementMode === 'monthly' && !customAmountOpen}
-                    className={`collection-settlement-card${formData.settlementMode === 'monthly' && !customAmountOpen ? ' active' : ''}`}
+                    aria-checked={formData.settlementMode === 'monthly'}
+                    className={`collection-settlement-card${formData.settlementMode === 'monthly' ? ' active' : ''}`}
                     onClick={() => selectSettlement('monthly')}
                   >
                     <p className="collection-settlement-card__title">This month&apos;s installment</p>
@@ -1727,8 +1713,8 @@ function CollectionLogPage({
                   <button
                     type="button"
                     role="radio"
-                    aria-checked={isEarlyMode && !customAmountOpen}
-                    className={`collection-settlement-card${isEarlyMode && !customAmountOpen ? ' active' : ''}`}
+                    aria-checked={isEarlyMode}
+                    className={`collection-settlement-card${isEarlyMode ? ' active' : ''}`}
                     onClick={() => selectSettlement('early_first_month')}
                   >
                     <p className="collection-settlement-card__title">Settle in full</p>
@@ -1748,8 +1734,8 @@ function CollectionLogPage({
                   <button
                     type="button"
                     role="radio"
-                    aria-checked={formData.settlementMode === 'remaining' && !customAmountOpen}
-                    className={`collection-settlement-card${formData.settlementMode === 'remaining' && !customAmountOpen ? ' active' : ''}`}
+                    aria-checked={formData.settlementMode === 'remaining'}
+                    className={`collection-settlement-card${formData.settlementMode === 'remaining' ? ' active' : ''}`}
                     onClick={() => selectSettlement('remaining')}
                   >
                     <p className="collection-settlement-card__title">Pay remaining balance</p>
@@ -1765,8 +1751,8 @@ function CollectionLogPage({
                 <button
                   type="button"
                   role="radio"
-                  aria-checked={formData.settlementMode === 'remaining' && !customAmountOpen}
-                  className={`collection-settlement-card${formData.settlementMode === 'remaining' && !customAmountOpen ? ' active' : ''}`}
+                  aria-checked={formData.settlementMode === 'remaining'}
+                  className={`collection-settlement-card${formData.settlementMode === 'remaining' ? ' active' : ''}`}
                   onClick={() => selectSettlement('remaining')}
                 >
                   <p className="collection-settlement-card__title">Collect full balance</p>
@@ -1776,46 +1762,22 @@ function CollectionLogPage({
               </div>
             ) : null}
 
-            {!isSpotCashFull ? (
-              <button
-                type="button"
-                className="collection-log-custom-amount-toggle"
-                onClick={() => {
-                  setCustomAmountOpen(true);
-                  setFormData((prev) => ({
-                    ...prev,
-                    settlementMode: prev.settlementMode === 'early_first_month' ? 'monthly' : prev.settlementMode,
-                  }));
-                }}
-              >
-                Different amount?
-              </button>
-            ) : null}
-
-            {(customAmountOpen || isSpotCashFull || (!isInstallment && outstanding <= 0)) ? (
-              <input
-                ref={amountInputRef}
-                type="text"
-                inputMode="decimal"
-                placeholder="Enter amount collected"
-                value={formData.amountCollected}
-                disabled={isEarlyMode || isSpotCashFull}
-                readOnly={isSpotCashFull}
-                onChange={(e) => handleChange('amountCollected', e.target.value)}
-                aria-label="Amount collected"
-              />
+            {isSpotCashFull ? (
+              <>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={formData.amountCollected}
+                  disabled
+                  readOnly
+                  aria-label="Amount collected"
+                />
+                <p className="muted" style={{ marginTop: 6, fontSize: '0.82rem' }}>
+                  Amount is locked to the full Spot Cash balance.
+                </p>
+              </>
             ) : null}
             {errors.amountCollected ? <p className="form-error">{errors.amountCollected}</p> : null}
-            {isSpotCashFull ? (
-              <p className="muted" style={{ marginTop: 6, fontSize: '0.82rem' }}>
-                Amount is locked to the full Spot Cash balance.
-              </p>
-            ) : null}
-            {belowMonthly && !isEarlyMode && customAmountOpen ? (
-              <p className="muted" style={{ marginTop: 6, fontSize: '0.82rem', color: 'var(--palette-warning, #b45309)' }}>
-                Below this month’s installment ({formatCurrency(monthlyAmount)}).
-              </p>
-            ) : null}
           </div>
 
           <div

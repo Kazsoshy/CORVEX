@@ -8883,20 +8883,6 @@ table td.table-actions > .button:not(:first-child) {
   color: var(--text-secondary, #64748b);
 }
 
-.collection-log-custom-amount-toggle {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  padding: 0;
-  margin: 0 0 8px;
-  border: 0;
-  background: none;
-  color: var(--palette-navy, #153450);
-  font-size: 0.9rem;
-  text-decoration: underline;
-  cursor: pointer;
-}
-
 .collection-log-sticky-actions {
   position: sticky;
   bottom: 0;
