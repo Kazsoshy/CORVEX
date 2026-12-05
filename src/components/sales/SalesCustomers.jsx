@@ -21,8 +21,8 @@ import { normalizePaymentDueDay } from '../../utils/calculateSale.js';
 import { useServerPagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePagination';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
+import { CustomerListShell } from '../shared/CustomerListShell';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
-import { Pagination } from '../shared/Pagination';
 import { RowActionMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
 import { CreditReviewRequestModal } from '../shared/CreditReviewRequestModal';
@@ -317,258 +317,219 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
         : totalRecords);
 
     return (
-      <div className="page">
-        <section className="panel content-panel relative overflow-hidden">
-          <div className="list-section-header">
-            <h3>Customers <span className="text-ink/70">({displayTotal})</span></h3>
-            <p className="muted" style={{ margin: '4px 0 0' }}>
-              People and accounts you sell to in {getUserAssignedLocation(currentUser)} — add new finds from the field, open a profile before logging a sale.
-            </p>
-          </div>
-          <div className="list-section-toolbar">
-            <div className="list-section-controls">
-              <input
-                className="filter-input search"
-                type="search"
-                placeholder="Search name, phone, code, or address"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-              <select className="filter-select" value={filter} onChange={(e) => setFilter(e.target.value)}>
-                {[
-                  ['Active', 'Active'],
-                  ['Inactive', 'Inactive'],
-                  ['Pending Identity Review', 'Pending review'],
-                  ['Rejected', 'Rejected'],
-                  ['All', 'All statuses'],
-                ].map(([value, label]) => (
-                  <option key={value} value={value}>{label}</option>
-                ))}
-              </select>
-              <select
-                className="filter-select"
-                value={eligibilityFilter}
-                onChange={(e) => setEligibilityFilter(e.target.value)}
-                title="Account eligibility"
-              >
-                <option value="all">All eligibility</option>
-                <option value="cash">Cash / Spot Cash</option>
-                <option value="credit">Installment / Credit</option>
-              </select>
-              <button className="button" type="button" onClick={openAddCustomer}>
-                Add Customer
-              </button>
+      <CustomerListShell
+        title="Customers"
+        count={displayTotal}
+        subtitle={`People and accounts you sell to in ${getUserAssignedLocation(currentUser)} — add new finds from the field, open a profile before logging a sale.`}
+        loading={loading}
+        loadingMessage="Loading customers..."
+        hasRows={visibleCustomers.length > 0}
+        pagination={pagination}
+        emptyTitle="No customers found"
+        emptyDescription="Adjust your search or filters, or add someone you met in the field."
+        onEmptyAction={() => {
+          setSearch('');
+          setFilter('Active');
+          setEligibilityFilter('all');
+        }}
+        filters={(
+          <>
+            <input
+              className="filter-input search"
+              type="search"
+              placeholder="Search name, phone, code, or address"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              aria-label="Search customers"
+            />
+            <select
+              className="filter-select"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              aria-label="Filter by status"
+            >
+              {[
+                ['Active', 'Active'],
+                ['Inactive', 'Inactive'],
+                ['Pending Identity Review', 'Pending review'],
+                ['Rejected', 'Rejected'],
+                ['All', 'All statuses'],
+              ].map(([value, label]) => (
+                <option key={value} value={value}>{label}</option>
+              ))}
+            </select>
+            <select
+              className="filter-select"
+              value={eligibilityFilter}
+              onChange={(e) => setEligibilityFilter(e.target.value)}
+              title="Account eligibility"
+              aria-label="Filter by eligibility"
+            >
+              <option value="all">All eligibility</option>
+              <option value="cash">Cash / Spot Cash</option>
+              <option value="credit">Installment / Credit</option>
+            </select>
+          </>
+        )}
+        toolbarActions={(
+          <>
+            <button className="button" type="button" onClick={openAddCustomer}>
+              Add Customer
+            </button>
+            <button
+              className="button secondary"
+              type="button"
+              onClick={async () => {
+                const next = !transfersPanelOpen;
+                setTransfersPanelOpen(next);
+                if (next) await loadMyTransfers();
+              }}
+              disabled={transfersLoading}
+              title="Show or hide open branch transfer requests you submitted"
+            >
+              {transfersLoading
+                ? 'Loading transfers…'
+                : transfersPanelOpen
+                  ? 'Hide branch transfers'
+                  : `My branch transfers${openTransferCount ? ` (${openTransferCount})` : ''}`}
+            </button>
+          </>
+        )}
+        extras={(
+          <>
+            <FindExistingCustomerModal
+              open={findModalOpen}
+              onClose={() => {
+                setFindModalOpen(false);
+                loadMyTransfers();
+              }}
+              navigate={navigate}
+              showToast={showToast}
+            />
+            <BranchTransferProgressModal
+              open={progressOpen}
+              transferId={progressTransferId}
+              showToast={showToast}
+              onClose={() => {
+                persistOpenTransferId(null);
+                setProgressOpen(false);
+                loadMyTransfers();
+              }}
+              onOpenProfile={(customerId) => {
+                persistOpenTransferId(null);
+                setProgressOpen(false);
+                navigate(`/sales/customers/${customerId}?from=customers`);
+              }}
+              onCorrectLocation={(transfer) => {
+                setResubmitTransfer(transfer);
+                setProgressOpen(false);
+                setTransferFormOpen(true);
+              }}
+            />
+            <BranchTransferRequestForm
+              open={transferFormOpen}
+              match={{
+                customer_id: resubmitTransfer?.customer_id,
+                customer_code: resubmitTransfer?.customer_code,
+                first_name: resubmitTransfer?.first_name,
+                last_name: resubmitTransfer?.last_name,
+                branch_name: resubmitTransfer?.source_branch_name,
+              }}
+              receivingBranchId={receivingBranchId}
+              receivingBranchLabel={receivingBranchLabel}
+              mode="resubmit"
+              busy={transferBusy}
+              initialReason={resubmitTransfer?.reason || ''}
+              initialLocation={resubmitTransfer ? {
+                address_region: resubmitTransfer.address_region,
+                address_province: resubmitTransfer.address_province,
+                address_city: resubmitTransfer.address_city,
+                address_barangay: resubmitTransfer.address_barangay,
+                address_street: resubmitTransfer.address_street,
+                latitude: resubmitTransfer.latitude,
+                longitude: resubmitTransfer.longitude,
+              } : null}
+              showToast={showToast}
+              onClose={() => setTransferFormOpen(false)}
+              onSubmit={submitTransferResubmit}
+            />
+          </>
+        )}
+        aboveTable={transfersPanelOpen ? (
+          <div className="panel" style={{ margin: '0 0 12px', padding: 12 }}>
+            <div className="flex flex-wrap justify-between gap-2 items-center" style={{ marginBottom: 8 }}>
+              <strong>My open branch transfers</strong>
               <button
-                className="button secondary"
+                className="button ghost"
                 type="button"
-                onClick={async () => {
-                  const next = !transfersPanelOpen;
-                  setTransfersPanelOpen(next);
-                  if (next) await loadMyTransfers();
-                }}
+                style={{ padding: '2px 8px' }}
+                onClick={loadMyTransfers}
                 disabled={transfersLoading}
-                title="Show or hide open branch transfer requests you submitted"
               >
-                {transfersLoading
-                  ? 'Loading transfers…'
-                  : transfersPanelOpen
-                    ? 'Hide branch transfers'
-                    : `My branch transfers${openTransferCount ? ` (${openTransferCount})` : ''}`}
+                Refresh
               </button>
             </div>
-          </div>
-
-          {transfersPanelOpen ? (
-            <div className="panel" style={{ margin: '0 0 12px', padding: 12 }}>
-              <div className="flex flex-wrap justify-between gap-2 items-center" style={{ marginBottom: 8 }}>
-                <strong>My open branch transfers</strong>
-                <button
-                  className="button ghost"
-                  type="button"
-                  style={{ padding: '2px 8px' }}
-                  onClick={loadMyTransfers}
-                  disabled={transfersLoading}
-                >
-                  Refresh
-                </button>
-              </div>
-              <p className="muted" style={{ fontSize: '0.85rem', marginTop: 0 }}>
-                Open requests only (Receiving BM → Source BM → OM). Closed transfers stay off this list.
-              </p>
-              {openTransfers.length ? (
-                <div className="corvex-table-wrapper">
-                  <table className="corvex-table">
-                    <thead>
-                      <tr>
-                        <th>Reference</th>
-                        <th>Customer</th>
-                        <th>From → To</th>
-                        <th>Status</th>
-                        <th>Updated</th>
-                        <th>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {openTransfers.map((t) => {
-                        const name = [t.first_name, t.last_name].filter(Boolean).join(' ')
-                          || t.customer_code
-                          || `Customer #${t.customer_id}`;
-                        const ref = t.progress?.transfer_ref || `CBT-${t.transfer_id}`;
-                        return (
-                          <tr key={t.transfer_id}>
-                            <td>{ref}</td>
-                            <td>
-                              <strong>{name}</strong>
-                              {t.customer_code ? (
-                                <div className="muted" style={{ fontSize: '0.75rem' }}>{t.customer_code}</div>
-                              ) : null}
-                            </td>
-                            <td>
-                              {(t.source_branch_name || '—')}
-                              {' → '}
-                              {(t.target_branch_name || '—')}
-                            </td>
-                            <td><StatusBadge status={t.status} /></td>
-                            <td>{formatDisplayDate(t.updated_at || t.created_at)}</td>
-                            <td className="table-actions">
-                              <RowActionMenu
-                                label={`Actions for ${ref}`}
-                                items={[
-                                  {
-                                    key: 'status',
-                                    label: 'View status',
-                                    onSelect: () => openTransferProgress(t.transfer_id),
-                                  },
-                                  ['Returned to SA', 'Needs Revision'].includes(String(t.status)) ? {
-                                    key: 'correct',
-                                    label: 'Correct location',
-                                    onSelect: () => {
-                                      setResubmitTransfer(t);
-                                      setTransferFormOpen(true);
-                                    },
-                                  } : null,
-                                  t.customer_id ? {
-                                    key: 'profile',
-                                    label: 'Open customer',
-                                    onSelect: () => navigate(`/sales/customers/${t.customer_id}?from=customers`),
-                                  } : null,
-                                ].filter(Boolean)}
-                              />
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <EmptyState
-                  title="No open transfers"
-                  description="Cross-branch requests you submit will appear here until they are approved or rejected."
-                />
-              )}
-            </div>
-          ) : null}
-
-          <FindExistingCustomerModal
-            open={findModalOpen}
-            onClose={() => {
-              setFindModalOpen(false);
-              loadMyTransfers();
-            }}
-            navigate={navigate}
-            showToast={showToast}
-          />
-          <BranchTransferProgressModal
-            open={progressOpen}
-            transferId={progressTransferId}
-            showToast={showToast}
-            onClose={() => {
-              persistOpenTransferId(null);
-              setProgressOpen(false);
-              loadMyTransfers();
-            }}
-            onOpenProfile={(customerId) => {
-              persistOpenTransferId(null);
-              setProgressOpen(false);
-              navigate(`/sales/customers/${customerId}?from=customers`);
-            }}
-            onCorrectLocation={(transfer) => {
-              setResubmitTransfer(transfer);
-              setProgressOpen(false);
-              setTransferFormOpen(true);
-            }}
-          />
-          <BranchTransferRequestForm
-            open={transferFormOpen}
-            match={{
-              customer_id: resubmitTransfer?.customer_id,
-              customer_code: resubmitTransfer?.customer_code,
-              first_name: resubmitTransfer?.first_name,
-              last_name: resubmitTransfer?.last_name,
-              branch_name: resubmitTransfer?.source_branch_name,
-            }}
-            receivingBranchId={receivingBranchId}
-            receivingBranchLabel={receivingBranchLabel}
-            mode="resubmit"
-            busy={transferBusy}
-            initialReason={resubmitTransfer?.reason || ''}
-            initialLocation={resubmitTransfer ? {
-              address_region: resubmitTransfer.address_region,
-              address_province: resubmitTransfer.address_province,
-              address_city: resubmitTransfer.address_city,
-              address_barangay: resubmitTransfer.address_barangay,
-              address_street: resubmitTransfer.address_street,
-              latitude: resubmitTransfer.latitude,
-              longitude: resubmitTransfer.longitude,
-            } : null}
-            showToast={showToast}
-            onClose={() => setTransferFormOpen(false)}
-            onSubmit={submitTransferResubmit}
-          />
-          {loading ? (
-            <LoadingState message="Loading customers..." />
-          ) : visibleCustomers.length ? (
-            <>
+            <p className="muted" style={{ fontSize: '0.85rem', marginTop: 0 }}>
+              Open requests only (Receiving BM → Source BM → OM). Closed transfers stay off this list.
+            </p>
+            {openTransfers.length ? (
               <div className="corvex-table-wrapper">
                 <table className="corvex-table">
                   <thead>
                     <tr>
-                      <SortableTh label="Customer" column="name" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
-                      <SortableTh label="Code" column="code" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
-                      <SortableTh label="Territory" column="territory" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
-                      <SortableTh label="Outstanding" column="outstanding" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
-                      <SortableTh label="Credit Limit" column="credit_limit" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
-                      <th>Eligibility</th>
-                      <SortableTh label="Status" column="status" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
+                      <th>Reference</th>
+                      <th>Customer</th>
+                      <th>From → To</th>
+                      <th>Status</th>
+                      <th>Updated</th>
                       <th>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {visibleCustomers.map((customer) => {
-                      const code = formatCustomerDisplayId(customer);
+                    {openTransfers.map((t) => {
+                      const name = [t.first_name, t.last_name].filter(Boolean).join(' ')
+                        || t.customer_code
+                        || `Customer #${t.customer_id}`;
+                      const ref = t.progress?.transfer_ref || `CBT-${t.transfer_id}`;
                       return (
-                        <tr
-                          key={customer.customer_id}
-                          className="clickable-row"
-                          onClick={() => navigate(`/sales/customers/${customer.customer_id}?from=customers`)}
-                        >
+                        <tr key={t.transfer_id}>
+                          <td>{ref}</td>
                           <td>
-                            <strong>{formatCustomerFullName(customer)}</strong>
-                            {customer.branch_name ? (
-                              <div className="muted" style={{ fontSize: '0.75rem' }}>{customer.branch_name}</div>
+                            <strong>{name}</strong>
+                            {t.customer_code ? (
+                              <div className="muted" style={{ fontSize: '0.75rem' }}>{t.customer_code}</div>
                             ) : null}
                           </td>
-                          <td>{code}</td>
-                          <td>{customer.territory_name || areaOrAddress(customer)}</td>
-                          <td>{formatCurrency(customer.outstandingBalance ?? customer.activity?.outstanding_balance ?? 0)}</td>
-                          <td>{formatCurrency(customerCreditLimit(customer))}</td>
-                          <td>{accountEligibilityLabel(customer)}</td>
-                          <td><StatusBadge status={customer.status} /></td>
-                          <td className="table-actions" onClick={(e) => e.stopPropagation()}>
+                          <td>
+                            {(t.source_branch_name || '—')}
+                            {' → '}
+                            {(t.target_branch_name || '—')}
+                          </td>
+                          <td><StatusBadge status={t.status} /></td>
+                          <td>{formatDisplayDate(t.updated_at || t.created_at)}</td>
+                          <td className="table-actions">
                             <RowActionMenu
-                              label={`Actions for ${formatCustomerFullName(customer)}`}
-                              items={customerRowItems(customer, { navigate, showToast })}
+                              label={`Actions for ${ref}`}
+                              items={[
+                                {
+                                  key: 'status',
+                                  label: 'View status',
+                                  onSelect: () => openTransferProgress(t.transfer_id),
+                                },
+                                ['Returned to SA', 'Needs Revision'].includes(String(t.status)) ? {
+                                  key: 'correct',
+                                  label: 'Correct location',
+                                  onSelect: () => {
+                                    setResubmitTransfer(t);
+                                    setTransferFormOpen(true);
+                                  },
+                                } : null,
+                                t.customer_id ? {
+                                  key: 'profile',
+                                  label: 'Open customer',
+                                  onSelect: () => navigate(`/sales/customers/${t.customer_id}?from=customers`),
+                                } : null,
+                              ].filter(Boolean)}
                             />
                           </td>
                         </tr>
@@ -577,22 +538,57 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
                   </tbody>
                 </table>
               </div>
-              <Pagination {...pagination} />
-            </>
-          ) : (
-            <EmptyState
-              title="No customers found"
-              description="Adjust your search or filters, or add someone you met in the field."
-              actionLabel="Clear filters"
-              onAction={() => {
-                setSearch('');
-                setFilter('Active');
-                setEligibilityFilter('all');
-              }}
-            />
-          )}
-        </section>
-      </div>
+            ) : (
+              <EmptyState
+                title="No open transfers"
+                description="Cross-branch requests you submit will appear here until they are approved or rejected."
+              />
+            )}
+          </div>
+        ) : null}
+        tableHead={(
+          <tr>
+            <SortableTh label="Customer" column="name" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
+            <SortableTh label="Code" column="code" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
+            <SortableTh label="Territory" column="territory" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
+            <SortableTh label="Outstanding" column="outstanding" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
+            <SortableTh label="Credit Limit" column="credit_limit" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
+            <th>Eligibility</th>
+            <SortableTh label="Status" column="status" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
+            <th>Actions</th>
+          </tr>
+        )}
+      >
+        {visibleCustomers.map((customer) => {
+          const code = formatCustomerDisplayId(customer);
+          return (
+            <tr
+              key={customer.customer_id}
+              className="clickable-row"
+              onClick={() => navigate(`/sales/customers/${customer.customer_id}?from=customers`)}
+            >
+              <td>
+                <strong>{formatCustomerFullName(customer)}</strong>
+                {customer.branch_name ? (
+                  <div className="muted" style={{ fontSize: '0.75rem' }}>{customer.branch_name}</div>
+                ) : null}
+              </td>
+              <td>{code}</td>
+              <td>{customer.territory_name || areaOrAddress(customer)}</td>
+              <td>{formatCurrency(customer.outstandingBalance ?? customer.activity?.outstanding_balance ?? 0)}</td>
+              <td>{formatCurrency(customerCreditLimit(customer))}</td>
+              <td>{accountEligibilityLabel(customer)}</td>
+              <td><StatusBadge status={customer.status} /></td>
+              <td className="table-actions" onClick={(e) => e.stopPropagation()}>
+                <RowActionMenu
+                  label={`Actions for ${formatCustomerFullName(customer)}`}
+                  items={customerRowItems(customer, { navigate, showToast })}
+                />
+              </td>
+            </tr>
+          );
+        })}
+      </CustomerListShell>
     );
   }
 
