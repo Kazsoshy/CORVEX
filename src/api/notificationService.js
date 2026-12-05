@@ -444,6 +444,8 @@ export function mapNotificationRow(row, { opsBase = '/branch-manager', orgBase =
   const relatedEntity = resolved?.entity || inferNotificationEntity(row) || null;
   const relatedId = resolved?.id || relatedIdOf(row);
 
+  const priority = String(row.priority || 'normal').toLowerCase() === 'urgent' ? 'urgent' : 'normal';
+
   return {
     id: row.notification_id,
     notification_id: row.notification_id,
@@ -452,6 +454,8 @@ export function mapNotificationRow(row, { opsBase = '/branch-manager', orgBase =
     type: cat,
     category,
     status: row.status,
+    priority,
+    urgent: priority === 'urgent',
     read,
     time: row.created_at,
     created_at: row.created_at,
@@ -466,6 +470,14 @@ export function mapNotificationRow(row, { opsBase = '/branch-manager', orgBase =
 
 export function countUnreadNotifications(rows = []) {
   return rows.filter((row) => row.status !== 'Read' && !row.read).length;
+}
+
+export function countUrgentUnreadNotifications(rows = []) {
+  return rows.filter((row) => (
+    row.status !== 'Read'
+    && !row.read
+    && (row.urgent || String(row.priority || '').toLowerCase() === 'urgent')
+  )).length;
 }
 
 export function resolveNotificationTargetForRole(row, roleKey) {

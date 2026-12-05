@@ -30,6 +30,7 @@ export async function ensureSchema(client) {
     ALTER TABLE notifications ADD COLUMN IF NOT EXISTS category VARCHAR(50);
     ALTER TABLE notifications ADD COLUMN IF NOT EXISTS related_entity VARCHAR(50);
     ALTER TABLE notifications ADD COLUMN IF NOT EXISTS related_id VARCHAR(100);
+    ALTER TABLE notifications ADD COLUMN IF NOT EXISTS priority VARCHAR(20) NOT NULL DEFAULT 'normal';
 
     ALTER TABLE permissions ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP;
     ALTER TABLE permissions ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'Active';
@@ -234,8 +235,40 @@ export async function ensureSchema(client) {
     ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS first_due_date DATE;
     ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS spot_cash_settlement VARCHAR(30);
     ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS spot_cash_pickup_visit_id INTEGER;
+    ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS spot_cash_missed_kind VARCHAR(40);
+    ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS spot_cash_missed_at TIMESTAMPTZ;
+    ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS delay_fault VARCHAR(20);
+    ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS goods_released_at TIMESTAMPTZ;
+    ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS spot_cash_bm_due_date DATE;
+    ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS spot_cash_escalated_at TIMESTAMPTZ;
     ALTER TABLE field_visits ADD COLUMN IF NOT EXISTS sales_invoice_id INTEGER;
   `);
+
+  try {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS spot_cash_pickup_notes (
+        note_id           SERIAL PRIMARY KEY,
+        sales_invoices_id INTEGER NOT NULL REFERENCES sales_invoices(sales_invoices_id) ON DELETE CASCADE,
+        action            VARCHAR(40) NOT NULL,
+        late_reason       VARCHAR(40),
+        note              TEXT NOT NULL,
+        meta_json         JSONB,
+        created_by        INTEGER REFERENCES users(id),
+        created_at        TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_spot_cash_pickup_notes_invoice
+      ON spot_cash_pickup_notes (sales_invoices_id, created_at DESC)
+    `);
+    await client.query(`
+      INSERT INTO system_settings (setting_key, setting_value, updated_at)
+      VALUES ('spot_cash_missed_pickup', '{"bm_response_days":2}', CURRENT_TIMESTAMP)
+      ON CONFLICT (setting_key) DO NOTHING
+    `);
+  } catch (err) {
+    console.error('[ensureSchema] spot cash missed pickup:', err.message);
+  }
 
   await client.query(`
     DO $do$
@@ -571,6 +604,10 @@ export async function ensureSchema(client) {
     await client.query(`ALTER TABLE branches ADD COLUMN IF NOT EXISTS gcash_account_name VARCHAR(120)`);
     await client.query(`ALTER TABLE branches ADD COLUMN IF NOT EXISTS gcash_mobile VARCHAR(30)`);
     await client.query(`ALTER TABLE branches ADD COLUMN IF NOT EXISTS gcash_qr_image TEXT`);
+    await client.query(`ALTER TABLE branches ADD COLUMN IF NOT EXISTS collection_retry_days INTEGER NOT NULL DEFAULT 1`);
+    await client.query(`ALTER TABLE branches ADD COLUMN IF NOT EXISTS collection_max_not_available INTEGER NOT NULL DEFAULT 3`);
+    await client.query(`ALTER TABLE branches ADD COLUMN IF NOT EXISTS collection_ptp_grace_days INTEGER NOT NULL DEFAULT 1`);
+    await client.query(`ALTER TABLE branches ADD COLUMN IF NOT EXISTS collection_ptp_max_days_ahead INTEGER NOT NULL DEFAULT 7`);
     await client.query(`CREATE SEQUENCE IF NOT EXISTS branches_code_seq START 1`);
     await client.query(`
       DO $$
@@ -723,6 +760,15 @@ export async function ensureSchema(client) {
     ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS superseded_by INTEGER;
     ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS edit_reopened_until TIMESTAMPTZ;
     ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS followup_edit_used BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS promise_date DATE;
+    ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS promised_amount NUMERIC(12, 2);
+    ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS next_visit_date DATE;
+    ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS follow_up_reason VARCHAR(30);
+    ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS not_available_count INTEGER;
+    ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS follow_up_status VARCHAR(20) NOT NULL DEFAULT 'open';
+    ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS sales_invoice_id INTEGER;
+    ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS acknowledged_by INTEGER;
+    ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS acknowledged_at TIMESTAMPTZ;
 
     ALTER TABLE field_visits ADD COLUMN IF NOT EXISTS visit_outcome VARCHAR(40);
     ALTER TABLE field_visits ADD COLUMN IF NOT EXISTS visit_remarks TEXT;
@@ -733,6 +779,25 @@ export async function ensureSchema(client) {
     ALTER TABLE collection_payment ADD COLUMN IF NOT EXISTS early_settlement_discount DECIMAL(12,2);
     ALTER TABLE collection_payment ADD COLUMN IF NOT EXISTS early_settlement_invoice_id INTEGER;
   `);
+
+  try {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS collection_follow_up_counters (
+        customer_id INTEGER NOT NULL REFERENCES customers(customer_id) ON DELETE CASCADE,
+        sales_invoice_id INTEGER REFERENCES sales_invoices(sales_invoices_id) ON DELETE SET NULL,
+        not_available_count INTEGER NOT NULL DEFAULT 0,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (customer_id)
+      )
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_far_follow_up_open
+      ON field_activity_reports (customer_id, follow_up_status, next_visit_date)
+      WHERE follow_up_status = 'open' AND next_visit_date IS NOT NULL
+    `);
+  } catch (err) {
+    console.error('[ensureSchema] collection follow-up:', err.message);
+  }
 
   // General Collection: one visit per customer per day (sales_invoice_id IS NULL).
   // Spot Cash Cash pickups may use invoice-specific Collection rows the same day.
@@ -923,6 +988,8 @@ export async function ensureSchema(client) {
     );
     ALTER TABLE collector_unavailability
       ADD COLUMN IF NOT EXISTS review_notes VARCHAR(500);
+    ALTER TABLE collector_unavailability
+      ADD COLUMN IF NOT EXISTS evidence_photo TEXT;
     CREATE INDEX IF NOT EXISTS idx_collector_unavailability_collector_dates
       ON collector_unavailability (collector_id, start_date, end_date);
     CREATE INDEX IF NOT EXISTS idx_collector_unavailability_branch_status

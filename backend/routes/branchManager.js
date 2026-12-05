@@ -1066,7 +1066,7 @@ router.get('/customers/:id', requireAuth, async (req, res) => {
          ) paid ON paid.sales_id = si.sales_invoices_id
          WHERE si.customer_id = $1
            AND si.status IN ('Confirmed', 'Pending Review')
-           AND COALESCE(paid.paid, 0) < si.total_amount`,
+           AND COALESCE(paid.paid, 0) < COALESCE(si.final_obligation, si.total_amount)`,
         [req.params.id]
       ),
     ]);
@@ -1385,6 +1385,12 @@ router.get('/staff/collectors/:id/saw-priority', requireAuth, async (req, res) =
       scheduledDate,
     });
 
+    const { listBmNeedsDecision, listBmWaitingFollowUp } = await import('../lib/collectionFollowUp.js');
+    const [needsDecision, waitingFollowUp] = await Promise.all([
+      listBmNeedsDecision(pool, { branchId, limit: 100 }),
+      listBmWaitingFollowUp(pool, { branchId, limit: 100 }),
+    ]);
+
     const assignments = await getCollectionAssignmentsForDate(pool, collectorId, scheduledDate);
     const assignedIds = new Set(assignments.map((a) => Number(a.customer_id)));
     const emptyOwnBook = (Number(bookStats?.ownBook) || 0) === 0;
@@ -1401,6 +1407,8 @@ router.get('/staff/collectors/:id/saw-priority', requireAuth, async (req, res) =
         activeCovers: activeCovers || [],
         excludedNoGps: excludedNoGps || [],
         incompletePending: incompletePending || [],
+        needsDecision: needsDecision || [],
+        waitingFollowUp: waitingFollowUp || [],
         scheduledDate,
         assignedCustomerIds: [...assignedIds],
         emptyBook,
@@ -1414,6 +1422,223 @@ router.get('/staff/collectors/:id/saw-priority', requireAuth, async (req, res) =
   } catch (err) {
     console.error('[Branch Manager] GET /staff/collectors/:id/saw-priority error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to load priority list.' });
+  }
+});
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Collection follow-up (Needs decision / Waiting) — no auto-assign
+// ──────────────────────────────────────────────────────────────────────────────
+router.get('/collection-follow-up/needs-decision', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const { branchScoped: isBranchScoped, bid } = scopeUser(req.currentUser);
+    const { listBmNeedsDecision } = await import('../lib/collectionFollowUp.js');
+    const rows = await listBmNeedsDecision(pool, {
+      branchId: isBranchScoped ? bid : null,
+      limit: Math.min(200, Math.max(1, Number(req.query.limit) || 100)),
+    });
+    return res.status(200).json({ success: true, data: rows, count: rows.length });
+  } catch (err) {
+    console.error('[Branch Manager] GET /collection-follow-up/needs-decision error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load Needs decision list.' });
+  }
+});
+
+router.get('/collection-follow-up/waiting', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const { branchScoped: isBranchScoped, bid } = scopeUser(req.currentUser);
+    const { listBmWaitingFollowUp } = await import('../lib/collectionFollowUp.js');
+    const rows = await listBmWaitingFollowUp(pool, {
+      branchId: isBranchScoped ? bid : null,
+      limit: Math.min(200, Math.max(1, Number(req.query.limit) || 100)),
+    });
+    return res.status(200).json({ success: true, data: rows, count: rows.length });
+  } catch (err) {
+    console.error('[Branch Manager] GET /collection-follow-up/waiting error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load Waiting follow-up list.' });
+  }
+});
+
+router.post('/collection-follow-up/:reportId/acknowledge', requireAuth, async (req, res) => {
+  const pool = req.app.locals.pool;
+  const reportId = Number(req.params.reportId);
+  if (!Number.isFinite(reportId) || reportId <= 0) {
+    return res.status(400).json({ success: false, message: 'Invalid report id.' });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { branchScoped: isBranchScoped, bid } = scopeUser(req.currentUser);
+    if (isBranchScoped) {
+      const owned = await client.query(
+        `SELECT far.report_id
+         FROM field_activity_reports far
+         JOIN customers c ON c.customer_id = far.customer_id
+         WHERE far.report_id = $1 AND c.branch_id = $2`,
+        [reportId, bid]
+      );
+      if (!owned.rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ success: false, message: 'Follow-up not found in your branch.' });
+      }
+    }
+
+    const { acknowledgeBmFollowUp } = await import('../lib/collectionFollowUp.js');
+    const result = await acknowledgeBmFollowUp(client, {
+      reportId,
+      actorUserId: req.currentUser.id,
+    });
+
+    if (!result.alreadyAcknowledged) {
+      await writeAuditFromReq(client, req, {
+        module: 'Collections',
+        activity: 'Follow-up acknowledgement',
+        action: 'BM acknowledge follow-up',
+        description: `Report #${reportId} · Customer #${result.customerId}`,
+        status: AUDIT_STATUS.SUCCESS,
+        affectedRecord: `field_activity_reports:${reportId}`,
+        branchId: req.currentUser.branchId ?? bid ?? null,
+      });
+    }
+
+    await client.query('COMMIT');
+    return res.status(200).json({
+      success: true,
+      message: result.alreadyAcknowledged
+        ? 'Already acknowledged.'
+        : 'Follow-up acknowledged.',
+      data: result,
+    });
+  } catch (err) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      /* ignore */
+    }
+    const status = Number(err.status) || 500;
+    if (status < 500) {
+      return res.status(status).json({ success: false, message: err.message });
+    }
+    console.error('[Branch Manager] POST /collection-follow-up/:reportId/acknowledge error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to acknowledge follow-up.' });
+  } finally {
+    client.release();
+  }
+});
+
+router.post('/collection-follow-up/:reportId/resolve', requireAuth, async (req, res) => {
+  const pool = req.app.locals.pool;
+  const reportId = Number(req.params.reportId);
+  if (!Number.isFinite(reportId) || reportId <= 0) {
+    return res.status(400).json({ success: false, message: 'Invalid report id.' });
+  }
+  const action = String(req.body?.action || '').trim();
+  if (!['retry_date', 'reassign_note', 'hold'].includes(action)) {
+    return res.status(400).json({
+      success: false,
+      message: 'action must be retry_date, reassign_note, or hold.',
+    });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { branchScoped: isBranchScoped, bid } = scopeUser(req.currentUser);
+    if (isBranchScoped) {
+      const owned = await client.query(
+        `SELECT far.report_id
+         FROM field_activity_reports far
+         JOIN customers c ON c.customer_id = far.customer_id
+         WHERE far.report_id = $1 AND c.branch_id = $2`,
+        [reportId, bid]
+      );
+      if (!owned.rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ success: false, message: 'Follow-up not found in your branch.' });
+      }
+    }
+
+    const { resolveBmFollowUp } = await import('../lib/collectionFollowUp.js');
+    const result = await resolveBmFollowUp(client, {
+      reportId,
+      actorUserId: req.currentUser.id,
+      action,
+      retryDate: req.body?.retry_date || req.body?.retryDate || null,
+      note: req.body?.note || req.body?.review_notes || null,
+      reassignCollectorId: req.body?.reassign_collector_id || req.body?.reassignCollectorId || null,
+    });
+
+    await writeAuditFromReq(client, req, {
+      module: 'Collections',
+      activity: 'Follow-up decision',
+      action: `BM follow-up ${action}`,
+      description: [
+        `Report #${reportId}`,
+        `Customer #${result.customerId}`,
+        action === 'retry_date' ? `Retry ${result.nextVisitDate}` : null,
+        action === 'reassign_note' && result.reassignCollectorId
+          ? `Reassign → collector #${result.reassignCollectorId}`
+          : null,
+        String(req.body?.note || req.body?.review_notes || '').trim(),
+      ].filter(Boolean).join(' · '),
+      status: AUDIT_STATUS.SUCCESS,
+      affectedRecord: `field_activity_reports:${reportId}`,
+      branchId: req.currentUser.branchId ?? bid ?? null,
+    });
+
+    await client.query('COMMIT');
+
+    try {
+      const { notifyCollectorOfFollowUpDecision } = await import('../lib/fieldOutcomeNotifications.js');
+      const meta = await pool.query(
+        `SELECT far.user_id AS collector_id,
+                c.customer_code,
+                COALESCE(NULLIF(TRIM(CONCAT_WS(' ', c.first_name, c.middle_name, c.last_name)), ''), 'Customer')
+                  AS customer_name
+         FROM field_activity_reports far
+         LEFT JOIN customers c ON c.customer_id = far.customer_id
+         WHERE far.report_id = $1`,
+        [reportId]
+      );
+      const row = meta.rows[0];
+      await notifyCollectorOfFollowUpDecision(pool, {
+        collectorUserId: result.collectorId || row?.collector_id,
+        reportId,
+        customerName: row?.customer_name,
+        customerCode: row?.customer_code,
+        action,
+        retryDate: result.nextVisitDate || null,
+        note: req.body?.note || req.body?.review_notes || null,
+      });
+    } catch (notifyErr) {
+      console.error('[Branch Manager] follow-up decision notify:', notifyErr.message);
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: action === 'retry_date'
+        ? `Retry date set to ${result.nextVisitDate}. Publish manually when ready.`
+        : action === 'hold'
+          ? 'Follow-up held (excluded from SAW until resolved).'
+          : 'Decision saved. Confirm & Publish remains manual — no auto-assign.',
+      data: result,
+    });
+  } catch (err) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      /* ignore */
+    }
+    const status = Number(err.status) || 500;
+    if (status < 500) {
+      return res.status(status).json({ success: false, message: err.message });
+    }
+    console.error('[Branch Manager] POST /collection-follow-up/:reportId/resolve error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to save follow-up decision.' });
+  } finally {
+    client.release();
   }
 });
 
@@ -3147,8 +3372,9 @@ router.get('/field-activity-reports', requireAuth, async (req, res) => {
       `SELECT
          COUNT(*) FILTER (WHERE ${FAR_WORK_DATE_SQL} = ${summaryDateParam}::date)::int AS today_count,
          COUNT(*) FILTER (
-           WHERE ${FAR_WORK_DATE_SQL} = ${summaryDateParam}::date
-             AND far.severity ILIKE ANY (ARRAY['High','Critical'])
+           WHERE far.follow_up_status = 'open'
+             AND far.follow_up_reason IN ('bm_review', 'dispute_hold')
+             AND COALESCE(far.is_superseded, false) = false
          )::int AS incident_attention_count,
          COUNT(*) FILTER (
            WHERE ${FAR_WORK_DATE_SQL} = ${summaryDateParam}::date AND r.slug = 'sales_staff'
@@ -4025,6 +4251,11 @@ router.get('/collector-unavailability', requireAuth, async (req, res) => {
       `SELECT cu.unavailability_id, cu.branch_id, cu.collector_id,
               cu.start_date::text AS start_date, cu.end_date::text AS end_date,
               cu.status, cu.source, cu.reason, cu.review_notes, cu.created_at,
+              CASE
+                WHEN cu.evidence_photo IS NOT NULL AND BTRIM(cu.evidence_photo) <> '' THEN TRUE
+                ELSE FALSE
+              END AS has_evidence,
+              cu.evidence_photo,
               COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), u.full_name, 'Collector') AS collector_name
        FROM collector_unavailability cu
        JOIN users u ON u.id = cu.collector_id

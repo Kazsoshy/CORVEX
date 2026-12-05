@@ -139,6 +139,7 @@ export const FAR_FROM_SQL = `
   JOIN users u ON u.id = far.user_id
   JOIN roles r ON r.role_id = u.role_id AND r.slug IN ('collector', 'sales_staff')
   LEFT JOIN branches b ON b.id = COALESCE(saa.branch_id, visit_c.branch_id, linked_c.branch_id, u.branch_id)
+  LEFT JOIN users far_ack ON far_ack.id = far.acknowledged_by
 `;
 
 export const FAR_SELECT_COLUMNS = `
@@ -152,6 +153,16 @@ export const FAR_SELECT_COLUMNS = `
   far.remarks,
   far.sync_status,
   far.created_at,
+  far.promise_date::text AS promise_date,
+  far.promised_amount,
+  far.next_visit_date::text AS next_visit_date,
+  far.follow_up_reason,
+  far.not_available_count,
+  far.follow_up_status,
+  far.acknowledged_by,
+  far.acknowledged_at,
+  COALESCE(NULLIF(TRIM(CONCAT_WS(' ', far_ack.first_name, far_ack.last_name)), ''), far_ack.full_name)
+    AS acknowledged_by_name,
   far.updated_at,
   far.updated_by,
   far.review_status,
@@ -225,6 +236,15 @@ export function mapFarRow(row, { includePhoto = false } = {}) {
     reviewed_at: row.reviewed_at || null,
     reviewed_by: row.reviewed_by ?? null,
     review_notes: row.review_notes || null,
+    follow_up_reason: row.follow_up_reason || null,
+    follow_up_status: row.follow_up_status || null,
+    not_available_count: row.not_available_count ?? null,
+    promise_date: row.promise_date || null,
+    promised_amount: row.promised_amount ?? null,
+    next_visit_date: row.next_visit_date || null,
+    acknowledged_by: row.acknowledged_by ?? null,
+    acknowledged_at: row.acknowledged_at || null,
+    acknowledged_by_name: row.acknowledged_by_name || null,
     is_superseded: Boolean(row.is_superseded),
     superseded_by: row.superseded_by ?? null,
     edit_reopened_until: row.edit_reopened_until || null,
