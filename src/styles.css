@@ -1902,7 +1902,7 @@ select {
 
 .audit-logs-filters {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 8px;
   flex: 1 1 auto;
@@ -1917,6 +1917,17 @@ select {
 .audit-logs-filters > .filter-select {
   flex: 0 1 170px;
   min-width: 140px;
+  height: 40px;
+  min-height: 40px;
+  box-sizing: border-box;
+}
+
+.audit-logs-filters > .filter-input:not(.search) {
+  flex: 0 1 160px;
+  min-width: 140px;
+  height: 40px;
+  min-height: 40px;
+  box-sizing: border-box;
 }
 
 .audit-logs-filters > .filter-input[type='date'] {
@@ -1927,14 +1938,36 @@ select {
   box-sizing: border-box;
 }
 
-@media (max-width: 700px) {
+.audit-logs-filters > .button {
+  height: 40px;
+  min-height: 40px;
+  flex: 0 0 auto;
+}
+
+@media (max-width: 900px) {
   .audit-logs-toolbar {
+    flex-wrap: wrap;
+  }
+
+  .audit-logs-filters {
     flex-wrap: wrap;
   }
 
   .audit-logs-filters > .filter-input.search,
   .audit-logs-filters > .filter-select,
+  .audit-logs-filters > .filter-input:not(.search),
   .audit-logs-filters > .filter-input[type='date'] {
+    flex: 1 1 140px;
+    min-width: 120px;
+  }
+}
+
+@media (max-width: 700px) {
+  .audit-logs-filters > .filter-input.search,
+  .audit-logs-filters > .filter-select,
+  .audit-logs-filters > .filter-input:not(.search),
+  .audit-logs-filters > .filter-input[type='date'],
+  .audit-logs-filters > .button {
     flex: 1 1 100%;
     min-width: 0;
     width: 100%;

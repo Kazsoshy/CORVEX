@@ -2140,50 +2140,50 @@ function AuditLogPage({
       </section>
 
       <section className="panel content-panel relative overflow-hidden">
-        <div className="list-section-toolbar" style={{ marginBottom: 12, gap: 12, flexWrap: 'wrap' }}>
-          <div className="segmented-control" role="group" aria-label="Category">
-            {AUDIT_CATEGORY_TABS.map((m) => (
-              <button
-                key={m.key}
-                className={moduleGroup === m.key ? 'segment active' : 'segment'}
-                type="button"
-                onClick={() => setModuleGroup(m.key)}
-              >
-                {m.label}
-              </button>
-            ))}
+        <div className="list-section-toolbar suppliers-toolbar audit-logs-toolbar">
+          <div className="list-section-controls audit-logs-filters">
+            <select
+              className="filter-select"
+              value={moduleGroup}
+              onChange={(e) => setModuleGroup(e.target.value)}
+              aria-label="Category"
+            >
+              {AUDIT_CATEGORY_TABS.map((m) => (
+                <option key={m.key} value={m.key}>
+                  {m.key === 'all' ? 'All categories' : m.label}
+                </option>
+              ))}
+            </select>
+            <input
+              className="filter-input search"
+              type="search"
+              placeholder="Search what happened, staff, customer…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') load(); }}
+              aria-label="Search activity"
+            />
+            <select
+              className="filter-select"
+              value={datePreset}
+              onChange={(e) => setDatePreset(e.target.value)}
+              aria-label="Date range"
+            >
+              {AUDIT_DATE_PRESETS.map((p) => (
+                <option key={p.key} value={p.key}>{p.label}</option>
+              ))}
+            </select>
+            <input
+              className="filter-input"
+              type="search"
+              placeholder="Staff name"
+              value={staff}
+              onChange={(e) => setStaff(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') load(); }}
+              aria-label="Staff"
+            />
+            <button className="button ghost" type="button" onClick={clearFilters}>Clear</button>
           </div>
-          <input
-            className="input"
-            style={{ minWidth: 160, flex: '1 1 160px' }}
-            type="search"
-            placeholder="Search what happened, staff, customer…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') load(); }}
-            aria-label="Search activity"
-          />
-          <select
-            className="input"
-            style={{ minWidth: 140 }}
-            value={datePreset}
-            onChange={(e) => setDatePreset(e.target.value)}
-            aria-label="Date range"
-          >
-            {AUDIT_DATE_PRESETS.map((p) => (
-              <option key={p.key} value={p.key}>{p.label}</option>
-            ))}
-          </select>
-          <input
-            className="input"
-            style={{ minWidth: 140 }}
-            placeholder="Staff"
-            value={staff}
-            onChange={(e) => setStaff(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') load(); }}
-            aria-label="Staff"
-          />
-          <button className="button ghost" type="button" onClick={clearFilters}>Clear</button>
         </div>
 
         {error && !filtered.length ? (
