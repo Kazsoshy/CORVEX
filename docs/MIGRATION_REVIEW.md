@@ -2,31 +2,31 @@
 
 Complete this checklist **before** proposing or committing a new SQL migration or schema change.
 
-## Current change: `105_field_visit_dispatch_snapshot.sql`
+## Current change: `106_resolve_non_urgent_operational_alerts.sql`
 
 ### 1. Search first
 
-- [x] Extends existing `field_visits` — no new identity/balance tables
-- [x] Reuses publish path (`assignCollectionVisits`) and Completed Route read
+- [x] Reuses `operational_alerts` — no new tables
+- [x] Writers for stock-count / territory / branch-transfer removed in application code
+- [x] Field Incident + Inventory Stockout writers retained
 
 ### 2. Justify
 
-- [x] Completed Route was recomputing live outstanding + follow-up chips (post-visit), which rewrote why the stop was dispatched
-- [x] Need a frozen pre-visit snapshot at Confirm & Publish
-- [x] Unique `105_` prefix
-- [x] Added to `backend/run_migrations.js`
-- [x] Mirrored in `backend/lib/ensureSchema.js`
+- [x] Alerts desk principle: urgent only when no other decision page
+- [x] One-time resolve of open non-urgent rows with note `Handled in Approval Center`
+- [x] Unique `106_` prefix; registered in `backend/run_migrations.js`
+- [x] Non-destructive (UPDATE status only; no DELETE/DROP)
 
 ### 3. Safety
 
-- [x] Additive column only (`dispatch_snapshot_json JSONB NOT NULL DEFAULT '{}'` )
-- [x] Existing visits keep empty snapshot and fall back to live fields
-- [x] No destructive SQL
+- [x] No schema DROP / TRUNCATE
+- [x] Does not touch Field Incident or stockout open rows
+- [x] Idempotent for already-resolved rows (WHERE status = 'Open')
 
 ### 4. Verify
 
 - [x] `npm run check:migrations`
-- [x] Local migrate / ensureSchema smoke
+- [x] Local migrate smoke (`106_resolve_non_urgent_operational_alerts.sql`)
 - [x] No production execution without separate approval
 
 **Agents:** if any box is unchecked, stop and ask the user rather than inventing a parallel schema.
