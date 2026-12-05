@@ -5,6 +5,7 @@ import {
   getBranchStaff,
   reviewFieldActivityReport,
   reopenFieldActivityReportEdit,
+  acknowledgeCollectionFollowUp,
 } from '../../api/branchManagerService.js';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
@@ -14,17 +15,44 @@ import { DetailRowsTable } from '../shared/DetailRowsTable';
 import { ConfirmModal } from '../shared/ConfirmModal';
 import { RowActionMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
-import { formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters.js';
+import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters.js';
 import {
   FAR_ACTIVITY_FILTER_GROUPS,
   FAR_PERIOD_OPTIONS,
   FAR_ROLE_OPTIONS,
   FAR_SEVERITY_OPTIONS,
+  cleanVisitOutcomeRemarks,
+  collectionFollowUpAckBadge,
+  collectionFollowUpDeskStatus,
+  formatVisitCode,
+  followUpReasonLabel,
   isIncidentActivity,
+  isOpenCollectionFollowUp,
   outcomeLabel,
+  reasonForNoPaymentLabel,
   reportPhotoSrc,
   severityTone,
+  visitOutcomeChip,
 } from '../../utils/fieldActivityReports.js';
+
+function farDeskStatusLabel(report, { isCollectorFar = false } = {}) {
+  if (isCollectorFar) {
+    const followUpStatus = collectionFollowUpDeskStatus(report);
+    if (followUpStatus) return followUpStatus;
+  }
+  const value = String(report?.review_status || 'Submitted').trim();
+  if (value === 'Reviewed') return 'Acknowledged';
+  return value || 'Submitted';
+}
+
+function collectorDispatchDeepLink(report, opsBase) {
+  const collectorId = report?.staff_id || report?.collector_id;
+  if (!collectorId) return `${opsBase}/field-operations`;
+  const date = String(report?.work_date || report?.scheduled_date || '').slice(0, 10);
+  const params = new URLSearchParams({ tab: 'needs_decision' });
+  if (/^\d{4}-\d{2}-\d{2}$/.test(date)) params.set('date', date);
+  return `${opsBase}/field-operations/collectors/${collectorId}?${params.toString()}`;
+}
 
 function manilaToday() {
   return new Intl.DateTimeFormat('en-CA', {
@@ -66,6 +94,10 @@ function reviewStatusLabel(status) {
   const value = String(status || 'Submitted').trim();
   if (value === 'Reviewed') return 'Acknowledged';
   return value || 'Submitted';
+}
+
+function farListStatusLabel(report, isCollectorFar) {
+  return farDeskStatusLabel(report, { isCollectorFar });
 }
 
 function isAcknowledged(status) {
@@ -451,8 +483,9 @@ export function FieldActivityReportsPage({
           <div>
             <h3>Field Activity Reports</h3>
             <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.82rem' }}>
-              Review field reports submitted by collectors and sales agents
-              {showBranch ? ' across branches' : ' in your branch'}.
+              Visit outcomes from collectors and sales agents
+              {showBranch ? ' across branches' : ' in your branch'}
+              {' '}(field portal label: Visit Outcomes).
               {total ? ` ${total} matching report${total === 1 ? '' : 's'}.` : ''}
               {customerIdFilter ? ` Filtered to customer #${customerIdFilter}.` : ''}
             </p>
@@ -551,7 +584,8 @@ export function FieldActivityReportsPage({
                     <th>Staff</th>
                     {showBranch ? <th>Branch</th> : null}
                     <th>Context</th>
-                    <th>Activity</th>
+                    <th>Outcome</th>
+                    <th>Reason for no payment</th>
                     <th>Status</th>
                     <th>Severity</th>
                     <th>Work Date</th>
@@ -567,6 +601,8 @@ export function FieldActivityReportsPage({
                     const showAck = canAcknowledgeReport(report);
                     const showFollowup = canFollowupReport(report);
                     const showReopen = canReopenReport(report);
+                    const isCollectorFar = report.staff_role_slug === 'collector'
+                      || (!report.assignment_id && report.visit_id);
                     return (
                       <tr
                         key={report.report_id}
@@ -582,9 +618,23 @@ export function FieldActivityReportsPage({
                         </td>
                         {showBranch ? <td>{report.branch_name || '—'}</td> : null}
                         <ContextCell report={report} />
-                        <td>{report.activity_type || '—'}</td>
                         <td>
-                          <StatusBadge status={reviewStatusLabel(report.review_status)} />
+                          {isCollectorFar
+                            ? <StatusBadge status={visitOutcomeChip(report.activity_type)} />
+                            : (report.activity_type || '—')}
+                        </td>
+                        <td>
+                          {isCollectorFar
+                            ? reasonForNoPaymentLabel(report)
+                            : '—'}
+                        </td>
+                        <td>
+                          <StatusBadge status={farListStatusLabel(report, isCollectorFar)} />
+                          {isCollectorFar && collectionFollowUpAckBadge(report) ? (
+                            <div className="muted" style={{ fontSize: '0.78rem', marginTop: 4 }}>
+                              {collectionFollowUpAckBadge(report)}
+                            </div>
+                          ) : null}
                         </td>
                         <td>
                           {report.severity
@@ -599,12 +649,19 @@ export function FieldActivityReportsPage({
                             label="FAR actions"
                             items={[
                               {
-                                key: 'open',
-                                label: 'Open',
+                                key: 'view',
+                                label: 'View',
                                 disabled: actionBusyId === report.report_id,
                                 onSelect: () => navigate(`${opsBase}/field-activity-reports/${report.report_id}`),
                               },
-                              showAck ? {
+                              isCollectorFar && isOpenCollectionFollowUp(report) ? {
+                                key: 'open-dispatch',
+                                label: 'Open in Collector Dispatch',
+                                disabled: actionBusyId === report.report_id,
+                                title: 'Open Needs decision on Collector Dispatch',
+                                onSelect: () => navigate(collectorDispatchDeepLink(report, opsBase)),
+                              } : null,
+                              !isCollectorFar && showAck ? {
                                 key: 'acknowledge',
                                 label: 'Acknowledge',
                                 disabled: actionBusyId === report.report_id,
@@ -614,7 +671,7 @@ export function FieldActivityReportsPage({
                                   setPendingAction({ type: 'acknowledge', report });
                                 },
                               } : null,
-                              showFollowup ? {
+                              !isCollectorFar && showFollowup ? {
                                 key: 'followup',
                                 label: 'Needs Follow-up',
                                 disabled: actionBusyId === report.report_id,
@@ -624,7 +681,7 @@ export function FieldActivityReportsPage({
                                   setPendingAction({ type: 'followup', report });
                                 },
                               } : null,
-                              showReopen ? {
+                              !isCollectorFar && showReopen ? {
                                 key: 'reopen',
                                 label: 'Reopen Edit (24h)',
                                 disabled: actionBusyId === report.report_id || locked,
@@ -648,7 +705,7 @@ export function FieldActivityReportsPage({
         ) : (
           <EmptyState
             title={dateGroup === 'today' ? 'No reports for today' : 'No report history yet'}
-            description="No reports match these filters. Field staff submit reports from their Field Activity Reports screens."
+            description="No reports match these filters. Field staff submit these as Visit Outcomes from Collector and Sales portals."
           />
         )}
       </section>
@@ -682,6 +739,7 @@ export function FieldActivityReportDetailPage({
   const [reviewNotes, setReviewNotes] = useState('');
   const [actionFeedback, setActionFeedback] = useState('');
   const [pendingAction, setPendingAction] = useState(null);
+  const [ackBusy, setAckBusy] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -690,8 +748,19 @@ export function FieldActivityReportDetailPage({
       const result = await getFieldActivityReport(reportId);
       if (cancelled) return;
       if (result.success && result.data) {
-        setReport(result.data);
-        setReviewNotes(result.data.review_notes || '');
+        let next = result.data;
+        const isCollector = next.staff_role_slug === 'collector'
+          || (!next.assignment_id && next.visit_id);
+        if (isCollector && isOpenCollectionFollowUp(next) && !next.acknowledged_at) {
+          const ack = await acknowledgeCollectionFollowUp(next.report_id);
+          if (!cancelled && ack.success) {
+            const refreshed = await getFieldActivityReport(reportId);
+            if (refreshed.success && refreshed.data) next = refreshed.data;
+          }
+        }
+        if (cancelled) return;
+        setReport(next);
+        setReviewNotes(next.review_notes || '');
       } else {
         setReport(null);
         showToast?.(result.message || 'Report not found.', 'error');
@@ -724,10 +793,29 @@ export function FieldActivityReportDetailPage({
   const showFollowup = canFollowupReport(report);
   const showReopen = canReopenReport(report);
   const showDecisionActions = showAck || showFollowup || showReopen;
+  const isCollectorFar = report.staff_role_slug === 'collector'
+    || (!report.assignment_id && report.visit_id);
+  const openCollectionFollowUp = isCollectorFar && isOpenCollectionFollowUp(report);
+  const deskStatus = farDeskStatusLabel(report, { isCollectorFar });
+  const ackBadge = collectionFollowUpAckBadge(report);
 
   const closePendingAction = () => {
     if (busy) return;
     setPendingAction(null);
+  };
+
+  const acknowledgeFollowUpNow = async () => {
+    if (!report?.report_id || ackBusy) return;
+    setAckBusy(true);
+    const result = await acknowledgeCollectionFollowUp(report.report_id);
+    setAckBusy(false);
+    if (!result.success) {
+      showToast?.(result.message || 'Could not acknowledge follow-up.', 'error');
+      return;
+    }
+    const refreshed = await getFieldActivityReport(reportId);
+    if (refreshed.success && refreshed.data) setReport(refreshed.data);
+    showToast?.(result.message || 'Follow-up acknowledged.', 'success');
   };
 
   const confirmPendingAction = async () => {
@@ -799,7 +887,7 @@ export function FieldActivityReportDetailPage({
             {report.staff_name || report.collector_name}
             {report.staff_role ? ` · ${report.staff_role}` : ''}
             {report.severity ? ` · ${report.severity}` : ''}
-            {` · ${reviewStatusLabel(report.review_status)}`}
+            {` · ${deskStatus}`}
           </p>
         </div>
       </section>
@@ -831,7 +919,7 @@ export function FieldActivityReportDetailPage({
           <DetailRowsTable rows={[
             { label: 'Customer', value: report.customer_name || '—' },
             { label: 'Customer Code', value: report.customer_code || '—' },
-            { label: 'Visit ID', value: report.visit_id || '—' },
+            { label: 'Route visit', value: formatVisitCode(report.visit_id) },
             { label: 'Scheduled Date', value: formatDisplayDate(report.visit_scheduled_date || report.work_date) },
             { label: 'Visit Status', value: report.visit_status || '—' },
             { label: 'Visit Type', value: report.visit_type || '—' },
@@ -853,14 +941,42 @@ export function FieldActivityReportDetailPage({
       <section className="panel content-panel relative overflow-hidden">
         <h3>Report Information</h3>
         <DetailRowsTable rows={[
-          { label: isSales ? 'Overall Outcome' : 'Activity Type', value: outcomeLabel(report.activity_type) },
+          {
+            label: isSales ? 'Overall Outcome' : 'Outcome',
+            value: isCollectorFar
+              ? <StatusBadge status={visitOutcomeChip(report.activity_type)} />
+              : outcomeLabel(report.activity_type),
+          },
+          ...(isCollectorFar ? [
+            { label: 'Reason for no payment', value: reasonForNoPaymentLabel(report) },
+            { label: 'Follow-up reason', value: followUpReasonLabel(report.follow_up_reason) },
+            {
+              label: 'Promise date',
+              value: report.promise_date ? formatDisplayDate(report.promise_date) : '—',
+            },
+            {
+              label: 'Promised amount',
+              value: report.promised_amount != null && Number(report.promised_amount) > 0
+                ? formatCurrency(report.promised_amount)
+                : '—',
+            },
+            {
+              label: 'Next visit date',
+              value: report.next_visit_date ? formatDisplayDate(report.next_visit_date) : '—',
+            },
+            {
+              label: 'Not available count',
+              value: report.not_available_count != null ? String(report.not_available_count) : '—',
+            },
+          ] : []),
           {
             label: 'Severity',
             value: isIncidentActivity(report.activity_type)
               ? (report.severity || '—')
               : 'Not applicable',
           },
-          { label: 'Review Status', value: <StatusBadge status={reviewStatusLabel(report.review_status)} /> },
+          { label: 'Status', value: <StatusBadge status={deskStatus} /> },
+          ...(ackBadge ? [{ label: 'BM review', value: ackBadge }] : []),
           { label: 'Reviewed At', value: report.reviewed_at ? formatDisplayDateTime(report.reviewed_at) : '—' },
           { label: 'Review Notes', value: report.review_notes || '—' },
           { label: 'Edit Reopened Until', value: report.edit_reopened_until ? formatDisplayDateTime(report.edit_reopened_until) : '—' },
@@ -868,7 +984,10 @@ export function FieldActivityReportDetailPage({
           { label: 'Submitted', value: formatDisplayDateTime(report.created_at) },
           { label: 'Last Updated', value: formatDisplayDateTime(report.updated_at || report.created_at) },
           { label: 'Device Sync Status', value: report.sync_status || '—' },
-          { label: 'Remarks', value: report.remarks || '—' },
+          {
+            label: 'Remarks',
+            value: cleanVisitOutcomeRemarks(report.remarks) || '—',
+          },
           { label: 'Photo Exception', value: report.photo_exception_reason || '—' },
         ]} />
         {(report.revision_history || []).length ? (
@@ -885,9 +1004,9 @@ export function FieldActivityReportDetailPage({
         ) : null}
       </section>
 
-      <section className="panel content-panel relative overflow-hidden">
-        <h3>Photo Evidence</h3>
-        {photoSrc ? (
+      {photoSrc ? (
+        <section className="panel content-panel relative overflow-hidden">
+          <h3>Photo Evidence</h3>
           <a href={photoSrc} target="_blank" rel="noreferrer">
             <img
               src={photoSrc}
@@ -895,18 +1014,60 @@ export function FieldActivityReportDetailPage({
               style={{ maxWidth: '100%', maxHeight: 420, borderRadius: 8, border: '1px solid #E2E8F0' }}
             />
           </a>
-        ) : (
-          <p className="muted" style={{ margin: 0 }}>
-            {report.has_photo
-              ? 'Photo could not be displayed.'
-              : (report.photo_exception_reason
-                ? `No photo. Exception: ${report.photo_exception_reason}`
-                : 'No photo attached.')}
-          </p>
-        )}
-      </section>
+        </section>
+      ) : null}
 
-      {!report.is_superseded ? (
+      {isCollectorFar && (report.follow_up_reason || openCollectionFollowUp) ? (
+        <section className="panel content-panel relative overflow-hidden">
+          <h3>Collection follow-up</h3>
+          <p className="muted" style={{ marginTop: 0 }}>
+            What the collector recorded on Today&apos;s Route. Decisions are made on Collector Dispatch
+            (Needs decision). Confirm &amp; Publish stays manual.
+          </p>
+          <DetailRowsTable rows={[
+            { label: 'Outcome', value: <StatusBadge status={visitOutcomeChip(report.activity_type)} /> },
+            { label: 'Reason for no payment', value: reasonForNoPaymentLabel(report) },
+            { label: 'Status', value: <StatusBadge status={deskStatus} /> },
+            { label: 'BM review', value: ackBadge || '—' },
+            { label: 'Follow-up reason', value: followUpReasonLabel(report.follow_up_reason) },
+            {
+              label: 'Next visit date',
+              value: report.next_visit_date ? formatDisplayDate(report.next_visit_date) : 'Waiting on BM decision',
+            },
+          ]} />
+          {openCollectionFollowUp ? (
+            <div className="flex flex-wrap gap-2" style={{ marginTop: 12 }}>
+              {!report.acknowledged_at ? (
+                <button
+                  className="button"
+                  type="button"
+                  style={{ minHeight: 44 }}
+                  disabled={ackBusy}
+                  onClick={acknowledgeFollowUpNow}
+                >
+                  Acknowledge
+                </button>
+              ) : null}
+              <button
+                className="button secondary"
+                type="button"
+                style={{ minHeight: 44 }}
+                onClick={() => navigate(collectorDispatchDeepLink(report, opsBase))}
+              >
+                Open in Collector Dispatch
+              </button>
+            </div>
+          ) : (
+            <p className="muted" style={{ marginTop: 12 }}>
+              {report.follow_up_status === 'open' && report.next_visit_date
+                ? `Waiting until ${formatDisplayDate(report.next_visit_date)} — no BM decision needed yet.`
+                : 'No open BM follow-up decision on this report.'}
+            </p>
+          )}
+        </section>
+      ) : null}
+
+      {!isCollectorFar && !report.is_superseded ? (
         <section className="panel content-panel relative overflow-hidden">
           <h3>Branch Manager Acknowledgement</h3>
           {locked ? (

@@ -13,15 +13,56 @@ import {
   routeMapPinColor,
   routeMapCompletionSummary,
 } from '../../utils/routeMapPins.js';
-import { formatCurrency, formatDisplayDate, formatPhone } from '../../utils/formatters.js';
+import { formatCurrency, formatDisplayDate, formatDisplayDateTime, formatPhone } from '../../utils/formatters.js';
 import {
   getBranchCollectorDetail,
+  getBranchStaff,
   fetchCollectorSawPriority,
   previewCollectorCollectionRoute,
   assignCollectorCollectionRoute,
   unpublishCollectorCollectionRoute,
   rebookCollectorIncompleteCollection,
+  acknowledgeCollectionFollowUp,
+  resolveCollectionFollowUp,
 } from '../../api/branchManagerService.js';
+
+function followUpReasonLabel(reason) {
+  const key = String(reason || '').toLowerCase();
+  if (key === 'ptp') return 'Promise to Pay';
+  if (key === 'retry') return 'Retry (Not Available)';
+  if (key === 'bm_review') return 'Needs BM decision';
+  if (key === 'dispute_hold') return 'Dispute hold';
+  return reason || '—';
+}
+
+function ExpandableRemarks({ text }) {
+  const [expanded, setExpanded] = useState(false);
+  const value = String(text || '').trim();
+  if (!value) return <span className="muted">—</span>;
+  const long = value.length > 120 || value.includes('\n');
+  return (
+    <div style={{ maxWidth: 280 }}>
+      <div style={{
+        whiteSpace: expanded ? 'pre-wrap' : 'nowrap',
+        overflow: expanded ? 'visible' : 'hidden',
+        textOverflow: expanded ? 'clip' : 'ellipsis',
+      }}
+      >
+        {value}
+      </div>
+      {long ? (
+        <button
+          type="button"
+          className="button ghost"
+          style={{ minHeight: 28, padding: '0 6px', marginTop: 4, fontSize: '0.78rem' }}
+          onClick={() => setExpanded((v) => !v)}
+        >
+          {expanded ? 'Show less' : 'Show more'}
+        </button>
+      ) : null}
+    </div>
+  );
+}
 
 /* ---------- small local helpers (copied from CollectorsDispatchPages.jsx) ---------- */
 
@@ -248,13 +289,22 @@ function buildMarkersFromRows(rows, {
         visitOutcome: outcome,
         visitRemarks: remarks,
         earlySettlement: Boolean(row.earlySettlement || row.early_settlement),
+        payType: row.payType || row.pay_type,
+        isSpotCash: Boolean(
+          row.isSpotCash
+          || row.is_spot_cash
+          || row.salesInvoiceId
+          || row.sales_invoice_id
+        ),
+        outstandingBalance: row.outstandingBalance ?? row.outstanding_balance,
       });
+      const statusLabel = summary || status;
       return {
         id: `m-${row[idKey] || row.visitId || row.visit_id || index}`,
         position,
         label: String(stopLabel),
         color: routeMapPinColor(pinKind),
-        popup: `#${stopLabel} ${name}${status ? ` (${status})` : ''}${summary ? `\n${summary}` : ''}`,
+        popup: `#${stopLabel} ${name}${statusLabel ? ` (${statusLabel})` : ''}`,
       };
     })
     .filter(Boolean);
@@ -426,9 +476,14 @@ export function CollectorDispatchDetailPage({
   opsBase,
   showToast,
 }) {
-  const searchDate = typeof window !== 'undefined'
-    ? new URLSearchParams(window.location.search).get('date')
+  const searchParams = typeof window !== 'undefined'
+    ? new URLSearchParams(window.location.search)
     : null;
+  const searchDate = searchParams?.get('date') || null;
+  const searchTab = searchParams?.get('tab') || null;
+  const initialTab = ['eligible', 'assigned', 'blocked', 'needs_decision', 'waiting_follow_up'].includes(searchTab)
+    ? searchTab
+    : 'eligible';
   const [scheduledDate, setScheduledDate] = useState(searchDate || manilaDateInputValue());
   const [detail, setDetail] = useState(null);
   const [sawRows, setSawRows] = useState([]);
@@ -442,7 +497,7 @@ export function CollectorDispatchDetailPage({
   const [assignBusy, setAssignBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
-  const [tab, setTab] = useState('eligible');
+  const [tab, setTab] = useState(initialTab);
   const [bookSourceFilter, setBookSourceFilter] = useState('all'); // all | own | covering
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState({ key: 'rank', dir: 'asc' });
@@ -450,14 +505,24 @@ export function CollectorDispatchDetailPage({
   const [closeoutContinued, setCloseoutContinued] = useState(false);
   const [ptpReviewed, setPtpReviewed] = useState(false);
   const [actionConfirm, setActionConfirm] = useState(null);
+  const [followUpAction, setFollowUpAction] = useState(null);
+  const [followUpNote, setFollowUpNote] = useState('');
+  const [followUpRetryDate, setFollowUpRetryDate] = useState('');
+  const [followUpReassignCollectorId, setFollowUpReassignCollectorId] = useState('');
+  const [followUpBusyId, setFollowUpBusyId] = useState(null);
+  const [photoPreview, setPhotoPreview] = useState(null);
+  const [branchCollectors, setBranchCollectors] = useState([]);
   const dragIdRef = useRef(null);
   const suppressAutoPreviewRef = useRef(false);
   const previewRequestIdRef = useRef(0);
   const [dragOverId, setDragOverId] = useState(null);
   const CAPACITY_SOFT_LIMIT = 12;
 
-  function syncDateInUrl(nextDate) {
-    navigate(`${opsBase}/field-operations/collectors/${collectorId}?date=${encodeURIComponent(nextDate)}`);
+  function syncDateInUrl(nextDate, nextTab = tab) {
+    const params = new URLSearchParams();
+    params.set('date', nextDate);
+    if (nextTab && nextTab !== 'eligible') params.set('tab', nextTab);
+    navigate(`${opsBase}/field-operations/collectors/${collectorId}?${params.toString()}`);
   }
 
   async function reload(date) {
@@ -504,6 +569,21 @@ export function CollectorDispatchDetailPage({
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [collectorId, scheduledDate]);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadStaff() {
+      const res = await getBranchStaff();
+      if (cancelled || !res.success) return;
+      const collectors = Array.isArray(res.data?.collectors) ? res.data.collectors : [];
+      setBranchCollectors(collectors.map((c) => ({
+        id: c.id ?? c.user_id,
+        name: c.name || c.full_name || [c.first_name, c.last_name].filter(Boolean).join(' ') || c.email || `Collector #${c.id}`,
+      })).filter((c) => c.id != null));
+    }
+    loadStaff();
+    return () => { cancelled = true; };
+  }, []);
 
   const profile = detail?.profile;
   const publishedRoute = useMemo(
@@ -1184,6 +1264,66 @@ export function CollectorDispatchDetailPage({
     });
   }
 
+  async function acknowledgeFollowUpRow(row) {
+    const reportId = Number(row?.report_id);
+    if (!reportId || followUpBusyId) return null;
+    if (row.acknowledged_at) return row;
+    setFollowUpBusyId(reportId);
+    const res = await acknowledgeCollectionFollowUp(reportId);
+    setFollowUpBusyId(null);
+    if (!res.success) {
+      showToast?.(res.message || 'Could not acknowledge follow-up.', 'error');
+      return null;
+    }
+    await reload(scheduledDate);
+    return { ...row, acknowledged_at: res.data?.acknowledgedAt || new Date().toISOString() };
+  }
+
+  async function openFollowUpDecision(row, action) {
+    const acked = await acknowledgeFollowUpRow(row);
+    if (!acked && !row.acknowledged_at) return;
+    setFollowUpAction({ ...(acked || row), action });
+    setFollowUpNote('');
+    setFollowUpRetryDate(action === 'retry_date' ? scheduledDate : '');
+    setFollowUpReassignCollectorId('');
+  }
+
+  async function submitFollowUpDecision() {
+    const reportId = Number(followUpAction?.report_id);
+    const action = followUpAction?.action;
+    if (!reportId || !action) return;
+    if (!String(followUpNote || '').trim()) {
+      showToast?.('A note is required for Branch Manager follow-up decisions.', 'error');
+      return;
+    }
+    if (action === 'retry_date' && !followUpRetryDate) {
+      showToast?.('Provide a retry date.', 'error');
+      return;
+    }
+    if (action === 'reassign_note' && !followUpReassignCollectorId) {
+      showToast?.('Select a collector for reassignment.', 'error');
+      return;
+    }
+    setFollowUpBusyId(reportId);
+    const res = await resolveCollectionFollowUp(reportId, {
+      action,
+      note: followUpNote.trim(),
+      retry_date: action === 'retry_date' ? followUpRetryDate : undefined,
+      reassign_collector_id: action === 'reassign_note' ? Number(followUpReassignCollectorId) : undefined,
+    });
+    setFollowUpBusyId(null);
+    if (!res.success) {
+      showToast?.(res.message || 'Could not save follow-up decision.', 'error');
+      return;
+    }
+    showToast?.(res.message || 'Follow-up decision saved.', 'success');
+    setFollowUpAction(null);
+    setFollowUpNote('');
+    setFollowUpRetryDate('');
+    setFollowUpReassignCollectorId('');
+    await reload(scheduledDate);
+  }
+
   async function executeRebook(fromDates) {
     setAssignBusy(true);
     const res = await rebookCollectorIncompleteCollection(collectorId, {
@@ -1284,8 +1424,10 @@ export function CollectorDispatchDetailPage({
   const incompletePending = sawMeta?.incompletePending || [];
   const incompletePendingCount = incompletePending.reduce((n, d) => n + Number(d.count || 0), 0);
   const excludedNoGps = sawMeta?.excludedNoGps || [];
+  const needsDecisionRows = sawMeta?.needsDecision || [];
+  const waitingFollowUpRows = sawMeta?.waitingFollowUp || [];
   const ptpUnselected = eligibleRows.filter((row) => (
-    (row.has_promise_to_pay || row.has_follow_up)
+    (row.has_promise_to_pay || row.has_follow_up || row.follow_up_chip)
     && !selectedOrder.includes(String(row.customer_id))
   ));
   const showMorningCloseout = incompletePendingCount > 0 && !closeoutContinued;
@@ -1299,6 +1441,8 @@ export function CollectorDispatchDetailPage({
     { key: 'eligible', label: 'Eligible', count: eligibleRows.length },
     { key: 'assigned', label: 'Already assigned', count: assignedRows.length },
     { key: 'blocked', label: 'Blocked', count: blockedRows.length },
+    { key: 'needs_decision', label: 'Needs decision', count: needsDecisionRows.length },
+    { key: 'waiting_follow_up', label: 'Waiting on follow-up', count: waitingFollowUpRows.length },
   ];
 
   function sortIndicator(key) {
@@ -1928,7 +2072,10 @@ export function CollectorDispatchDetailPage({
                 role="tab"
                 aria-selected={tab === t.key}
                 className={tab === t.key ? 'segment active' : 'segment'}
-                onClick={() => setTab(t.key)}
+                onClick={() => {
+                  setTab(t.key);
+                  syncDateInUrl(scheduledDate, t.key);
+                }}
               >
                 {t.label} ({t.count})
               </button>
@@ -2017,6 +2164,162 @@ export function CollectorDispatchDetailPage({
               emptyTitle="No blocked customers"
               emptyDescription="Blocked means another collector already has a same-day Collection visit, or this customer still has an earlier open Pending visit. Use Rebook incomplete / clear earlier dates first."
             />
+          ) : null}
+          {tab === 'needs_decision' ? (
+            needsDecisionRows.length ? (
+              <div className="corvex-table-wrapper">
+                <table className="corvex-table">
+                  <thead>
+                    <tr>
+                      <th>Customer</th>
+                      <th>Reason</th>
+                      <th>Status</th>
+                      <th>Collector</th>
+                      <th>Recorded</th>
+                      <th>Remarks</th>
+                      <th>Photo</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {needsDecisionRows.map((row) => (
+                      <tr key={row.report_id}>
+                        <td>
+                          <strong>{row.customer_name || 'Customer'}</strong>
+                          <div className="muted" style={{ fontSize: '0.8rem' }}>{row.customer_code || `#${row.customer_id}`}</div>
+                        </td>
+                        <td>
+                          <StatusBadge status={followUpReasonLabel(row.follow_up_reason)} />
+                          <div className="muted" style={{ fontSize: '0.8rem' }}>{row.activity_type || '—'}</div>
+                        </td>
+                        <td>
+                          <StatusBadge status={row.acknowledged_at ? 'Acknowledged' : 'New'} />
+                          {row.acknowledged_by_name ? (
+                            <div className="muted" style={{ fontSize: '0.78rem', marginTop: 4 }}>
+                              {row.acknowledged_by_name}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td>{row.collector_name || '—'}</td>
+                        <td>{formatDisplayDateTime(row.created_at)}</td>
+                        <td><ExpandableRemarks text={row.remarks} /></td>
+                        <td>
+                          {row.photo ? (
+                            <button
+                              type="button"
+                              className="button ghost"
+                              style={{ padding: 0, minHeight: 0, border: 0 }}
+                              onClick={() => setPhotoPreview({
+                                src: row.photo,
+                                title: `${row.customer_name || 'Customer'} evidence`,
+                              })}
+                              title="Preview photo"
+                            >
+                              <img src={row.photo} alt="Evidence" style={{ width: 48, height: 48, objectFit: 'cover', borderRadius: 6, display: 'block' }} />
+                            </button>
+                          ) : '—'}
+                        </td>
+                        <td className="table-actions">
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                            {!row.acknowledged_at ? (
+                              <button
+                                type="button"
+                                className="button secondary"
+                                style={{ minHeight: 36 }}
+                                disabled={followUpBusyId === row.report_id}
+                                onClick={() => acknowledgeFollowUpRow(row)}
+                              >
+                                Acknowledge
+                              </button>
+                            ) : null}
+                            <button
+                              type="button"
+                              className="button"
+                              style={{ minHeight: 36 }}
+                              disabled={followUpBusyId === row.report_id}
+                              onClick={() => openFollowUpDecision(row, 'retry_date')}
+                            >
+                              Set retry date
+                            </button>
+                            <button
+                              type="button"
+                              className="button secondary"
+                              style={{ minHeight: 36 }}
+                              disabled={followUpBusyId === row.report_id}
+                              onClick={() => openFollowUpDecision(row, 'reassign_note')}
+                            >
+                              Reassign
+                            </button>
+                            <button
+                              type="button"
+                              className="button"
+                              style={{ minHeight: 36 }}
+                              disabled={followUpBusyId === row.report_id}
+                              onClick={() => openFollowUpDecision(row, 'hold')}
+                            >
+                              Hold
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <p className="muted" style={{ marginTop: 8, fontSize: '0.82rem' }}>
+                  Acknowledge before deciding. Decisions are audit-logged. Confirm &amp; Publish stays manual — nothing is auto-assigned.
+                </p>
+              </div>
+            ) : (
+              <EmptyState
+                title="No follow-ups need a decision"
+                description="Refused, dispute, and 3× Not Available outcomes appear here until you set a retry date, reassign, or hold."
+              />
+            )
+          ) : null}
+          {tab === 'waiting_follow_up' ? (
+            waitingFollowUpRows.length ? (
+              <div className="corvex-table-wrapper">
+                <table className="corvex-table">
+                  <thead>
+                    <tr>
+                      <th>Customer</th>
+                      <th>Reason</th>
+                      <th>Return date</th>
+                      <th>Promised amount</th>
+                      <th>Recorded by</th>
+                      <th>Recorded on</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {waitingFollowUpRows.map((row) => (
+                      <tr key={row.report_id}>
+                        <td>
+                          <strong>{row.customer_name || 'Customer'}</strong>
+                          <div className="muted" style={{ fontSize: '0.8rem' }}>{row.customer_code || `#${row.customer_id}`}</div>
+                        </td>
+                        <td>{followUpReasonLabel(row.follow_up_reason)}</td>
+                        <td>{row.next_visit_date ? formatDisplayDate(row.next_visit_date) : '—'}</td>
+                        <td>
+                          {row.promised_amount != null && Number(row.promised_amount) > 0
+                            ? formatCurrency(row.promised_amount)
+                            : '—'}
+                        </td>
+                        <td>{row.recorded_by_name || row.collector_name || '—'}</td>
+                        <td>{formatDisplayDateTime(row.created_at)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <p className="muted" style={{ marginTop: 8, fontSize: '0.82rem' }}>
+                  These customers stay out of Recommended until the return date.
+                </p>
+              </div>
+            ) : (
+              <EmptyState
+                title="No customers waiting on follow-up"
+                description="Open PTP and Not Available retries with a future next-visit date are listed here."
+              />
+            )
           ) : null}
         </div>
 
@@ -2214,6 +2517,14 @@ export function CollectorDispatchDetailPage({
                     status: r.status,
                     visitOutcome: r.visitOutcome || r.visit_outcome,
                     visitRemarks: r.visitRemarks || r.visit_remarks || r.ptp_remark,
+                    payType: r.payType || r.pay_type,
+                    isSpotCash: Boolean(
+                      r.isSpotCash
+                      || r.is_spot_cash
+                      || r.salesInvoiceId
+                      || r.sales_invoice_id
+                    ),
+                    outstandingBalance: r.outstandingBalance ?? r.outstanding_balance,
                   });
                   const reasonRow = {
                     visit_reasons: r.visit_reasons || r.visitReasons,
@@ -2257,12 +2568,7 @@ export function CollectorDispatchDetailPage({
                     <td>{r.outstandingBalance != null ? formatCurrency(r.outstandingBalance) : '—'}</td>
                     <td><VisitReasonChips row={reasonRow} /></td>
                     <td>
-                      <StatusBadge status={r.status} />
-                      {completionSummary ? (
-                        <div className="muted" style={{ fontSize: '0.78rem', marginTop: 2 }}>
-                          {completionSummary}
-                        </div>
-                      ) : null}
+                      <StatusBadge status={completionSummary || r.status} />
                     </td>
                     <td>{r.visitOutcome || r.visit_outcome || '—'}</td>
                     <td>{formatDisplayDate(r.scheduledDate || scheduledDate)}</td>
@@ -2357,6 +2663,96 @@ export function CollectorDispatchDetailPage({
           }
         }}
       />
+
+      {followUpAction ? (
+        <ConfirmModal
+          open
+          title={
+            followUpAction.action === 'retry_date'
+              ? 'Set retry date'
+              : followUpAction.action === 'hold'
+                ? 'Hold follow-up'
+                : 'Reassign'
+          }
+          description={`${followUpAction.customer_name || 'Customer'} · ${followUpReasonLabel(followUpAction.follow_up_reason)}. Note required. Confirm & Publish stays manual.`}
+          confirmLabel="Save decision"
+          cancelLabel="Cancel"
+          busy={Boolean(followUpBusyId)}
+          busyLabel="Saving…"
+          onCancel={() => {
+            if (followUpBusyId) return;
+            setFollowUpAction(null);
+            setFollowUpNote('');
+            setFollowUpRetryDate('');
+            setFollowUpReassignCollectorId('');
+          }}
+          onConfirm={submitFollowUpDecision}
+        >
+          {followUpAction.action === 'retry_date' ? (
+            <label className="form-group" style={{ display: 'block', marginBottom: 12 }}>
+              <span>Retry date<span className="required">*</span></span>
+              <input
+                type="date"
+                className="filter-input"
+                value={followUpRetryDate}
+                min={scheduledDate}
+                onChange={(e) => setFollowUpRetryDate(e.target.value)}
+              />
+            </label>
+          ) : null}
+          {followUpAction.action === 'reassign_note' ? (
+            <label className="form-group" style={{ display: 'block', marginBottom: 12 }}>
+              <span>Collector<span className="required">*</span></span>
+              <select
+                className="filter-select"
+                value={followUpReassignCollectorId}
+                onChange={(e) => setFollowUpReassignCollectorId(e.target.value)}
+              >
+                <option value="">Select collector</option>
+                {branchCollectors.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          <label className="form-group" style={{ display: 'block' }}>
+            <span>Note<span className="required">*</span></span>
+            <textarea
+              rows={3}
+              className="input"
+              value={followUpNote}
+              onChange={(e) => setFollowUpNote(e.target.value)}
+              placeholder="Required decision note for the audit log"
+            />
+          </label>
+        </ConfirmModal>
+      ) : null}
+
+      {photoPreview ? (
+        <div
+          className="modal-overlay modal-overlay--elevated"
+          role="dialog"
+          aria-modal="true"
+          aria-label={photoPreview.title || 'Photo preview'}
+          onClick={() => setPhotoPreview(null)}
+        >
+          <div
+            className="modal-content"
+            style={{ maxWidth: 720, padding: 16 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h3 style={{ margin: 0 }}>{photoPreview.title || 'Photo preview'}</h3>
+              <button type="button" className="button ghost" onClick={() => setPhotoPreview(null)}>Close</button>
+            </div>
+            <img
+              src={photoPreview.src}
+              alt={photoPreview.title || 'Evidence'}
+              style={{ width: '100%', maxHeight: '70vh', objectFit: 'contain', borderRadius: 8 }}
+            />
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
