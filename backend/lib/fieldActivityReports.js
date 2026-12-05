@@ -28,12 +28,16 @@ export const SALES_ACTIVITY_TYPES = [
 
 export const FAR_REVIEW_STATUSES = ['Submitted', 'Reviewed', 'Needs Follow-up'];
 
+/** New collector posts. Collection / Partial Collection remain historical rows only. */
 export const COLLECTOR_NORMAL_ACTIVITIES = [
-  'Collection',
-  'Partial Collection',
   'Promise to Pay',
   'Customer Not Available',
   'Follow-up',
+];
+
+export const COLLECTOR_LEGACY_ACTIVITIES = [
+  'Collection',
+  'Partial Collection',
 ];
 
 export const COLLECTOR_INCIDENT_ACTIVITIES = [

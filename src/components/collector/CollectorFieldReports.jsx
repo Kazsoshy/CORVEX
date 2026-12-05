@@ -3,6 +3,7 @@ import { useLocation } from 'react-router-dom';
 import {
   fetchFieldActivityReports,
   fetchFieldActivityReportById,
+  fetchFieldActivityReportByVisit,
   fetchTodayFieldVisits,
   submitFieldActivityReport,
 } from '../../api/collectorService';
@@ -12,24 +13,26 @@ import { isBrowserOnline } from '../../offline/connection.js';
 import { saveOfflineRecord } from '../../offline/db.js';
 import { DeviceQueue, loadWaiting } from '../../offline/DeviceQueue.jsx';
 import { isCollectorAutoSyncEnabled } from '../../offline/prefs.js';
+import { NavIcon } from '../../navIcons';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
-import { RowActionMenu } from '../shared/RowActionMenu';
 import { Pagination } from '../shared/Pagination';
 import { StatusBadge } from '../StatusBadge';
-
-export const COLLECTOR_NORMAL_ACTIVITIES = [
-  'Collection',
-  'Partial Collection',
-  'Promise to Pay',
-  'Customer Not Available',
-  'Follow-up',
-];
+import {
+  visitOutcomeChip,
+  visitOutcomeDetailPath,
+  visitOutcomeListKey,
+} from '../../utils/fieldActivityReports.js';
 
 export const COLLECTOR_INCIDENT_ACTIVITIES = [
   'Payment Dispute',
   'Customer Refused',
+  'Safety / Aggression',
+  'Location Issue',
+];
+
+const INCIDENT_REPORT_TYPES = [
   'Safety / Aggression',
   'Location Issue',
 ];
@@ -46,9 +49,21 @@ function manilaToday() {
   }).format(new Date());
 }
 
+/** Calendar day in Asia/Manila. Do not use String(date).slice(0, 10) — UTC midnight shifts DATE values back a day. */
 function manilaDateKey(value) {
-  if (!value) return '';
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date(value));
+  if (value == null || value === '') return '';
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  }
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Manila',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
 }
 
 function isIncidentActivity(activityType) {
@@ -81,11 +96,14 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [listScope, setListScope] = useState('today');
+  const [incidentOpen, setIncidentOpen] = useState(false);
   const [form, setForm] = useState({
     visit_id: preVisitId,
     activity_type: '',
     severity: '',
     remarks: '',
+    promise_date: '',
+    followup_reason: '',
     photo: '',
     photoName: '',
   });
@@ -131,6 +149,18 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [preVisitId, preCustomerId]);
 
+  function composeRemarks() {
+    return [
+      form.activity_type === 'Promise to Pay' && form.promise_date
+        ? `Promised pay date: ${form.promise_date}`
+        : null,
+      form.activity_type === 'Follow-up' && String(form.followup_reason || '').trim()
+        ? `Follow-up reason: ${String(form.followup_reason).trim()}`
+        : null,
+      form.remarks.trim(),
+    ].filter(Boolean).join('\n');
+  }
+
   async function keepReportOnDevice() {
     const visit = visits.find((row) => String(row.visit_id) === String(form.visit_id));
     await saveOfflineRecord({
@@ -139,7 +169,7 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
         visit_id: Number(form.visit_id),
         activity_type: form.activity_type,
         severity: isIncidentActivity(form.activity_type) ? form.severity : undefined,
-        remarks: form.remarks.trim(),
+        remarks: composeRemarks(),
         photo: form.photo,
         customer_name: visit?.customer_name || '',
         visit_status: visit?.status || '',
@@ -156,6 +186,8 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
       activity_type: '',
       severity: '',
       remarks: '',
+      promise_date: '',
+      followup_reason: '',
       photo: '',
       photoName: '',
     });
@@ -171,6 +203,12 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
     if (!form.activity_type) nextErrors.activity_type = 'Select an activity / outcome.';
     if (isIncidentActivity(form.activity_type) && !form.severity) {
       nextErrors.severity = 'Select a severity for incident/issue activities.';
+    }
+    if (form.activity_type === 'Promise to Pay' && !form.promise_date) {
+      nextErrors.promise_date = 'Enter the promised payment date.';
+    }
+    if (form.activity_type === 'Follow-up' && !String(form.followup_reason || '').trim()) {
+      nextErrors.followup_reason = 'Enter why a follow-up is needed (e.g. customer unavailable).';
     }
     if (!form.remarks.trim()) nextErrors.remarks = 'Remarks are required.';
     if (form.remarks.trim().length > 4000) nextErrors.remarks = 'Remarks must be 4000 characters or fewer.';
@@ -188,7 +226,7 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
       visit_id: Number(form.visit_id),
       activity_type: form.activity_type,
       severity: isIncidentActivity(form.activity_type) ? form.severity : undefined,
-      remarks: form.remarks.trim(),
+      remarks: composeRemarks(),
       photo: form.photo,
     });
     setSubmitting(false);
@@ -196,7 +234,7 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
     if (result.success) {
       const reportId = result.data?.report_id;
       showToast(
-        result.message || 'Field activity report submitted successfully. Your Branch Manager can now review this report.',
+        result.message || 'Incident recorded. Your Branch Manager can review escalations from here.',
         'success'
       );
       setForm({
@@ -204,6 +242,8 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
         activity_type: '',
         severity: '',
         remarks: '',
+        promise_date: '',
+        followup_reason: '',
         photo: '',
         photoName: '',
       });
@@ -225,8 +265,7 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
     if (listScope === 'all') return reports;
     return reports.filter((report) => {
       // Operational date = visit scheduled_date (same rule as BM Today filter).
-      const workDate = String(report.scheduled_date || '').slice(0, 10);
-      const dateKey = workDate || manilaDateKey(report.created_at);
+      const dateKey = manilaDateKey(report.scheduled_date) || manilaDateKey(report.created_at);
       if (listScope === 'today') return dateKey === today;
       return dateKey && dateKey < today;
     });
@@ -241,16 +280,27 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
     <div className="page">
       <section className="panel content-panel">
         <div className="panel-section-header">
-          <h3>Field Activity Reports</h3>
-          <p className="muted">
-            Record collection outcomes and field issues for your assigned stops (photo + notes).
-            {fromContext === 'route' ? ' Opened from Today\'s Route.' : ''}
-          </p>
+          <div>
+            <h3>Visit Outcomes</h3>
+            <p className="muted">
+              Closed unpaid stops from No Payment on Today&apos;s Route. Paid stops stay in Collection Log.
+              Ordinary outcomes do not need Branch Manager approval.
+              {fromContext === 'route' ? ' Opened from Today\'s Route.' : ''}
+            </p>
+          </div>
+          <button
+            className="button secondary"
+            type="button"
+            style={{ minHeight: 44 }}
+            onClick={() => setIncidentOpen((open) => !open)}
+          >
+            {incidentOpen ? 'Hide incident form' : 'Report an incident'}
+          </button>
         </div>
 
         {deviceReports.length ? <DeviceQueue rows={deviceReports} /> : null}
 
-        <form className="field-report-form" onSubmit={handleSubmit}>
+        {incidentOpen ? <form className="field-report-form" onSubmit={handleSubmit}>
           <div className="field-report-filter-row">
             <label className="field-report-field">
               <span>Customer / Route Stop<span className="required">*</span></span>
@@ -270,7 +320,7 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
             </label>
 
             <label className="field-report-field">
-              <span>Activity / Outcome<span className="required">*</span></span>
+              <span>Incident<span className="required">*</span></span>
               <select
                 className="filter-select"
                 value={form.activity_type}
@@ -279,22 +329,20 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
                   setForm((p) => ({
                     ...p,
                     activity_type: nextType,
-                    severity: isIncidentActivity(nextType) ? p.severity : '',
+                    severity: nextType ? p.severity : '',
+                    promise_date: '',
+                    followup_reason: '',
                   }));
                 }}
               >
-                <option value="">Select activity / outcome</option>
-                <optgroup label="Normal Activities">
-                  {COLLECTOR_NORMAL_ACTIVITIES.map((type) => (
-                    <option key={type} value={type}>{type}</option>
-                  ))}
-                </optgroup>
-                <optgroup label="Incident / Issue Activities">
-                  {COLLECTOR_INCIDENT_ACTIVITIES.map((type) => (
-                    <option key={type} value={type}>{type}</option>
-                  ))}
-                </optgroup>
+                <option value="">Select incident</option>
+                {INCIDENT_REPORT_TYPES.map((type) => (
+                  <option key={type} value={type}>{type}</option>
+                ))}
               </select>
+              <p className="muted" style={{ margin: '6px 0 0' }}>
+                Safety or location only. This does not close the stop or record a payment.
+              </p>
               {errors.activity_type ? <p className="form-error">{errors.activity_type}</p> : null}
             </label>
           </div>
@@ -319,6 +367,34 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
                 ))}
               </select>
               {errors.severity ? <p className="form-error">{errors.severity}</p> : null}
+            </div>
+          ) : null}
+
+          {form.activity_type === 'Promise to Pay' ? (
+            <div className="form-group field-report-block">
+              <label>Promised pay date<span className="required">*</span></label>
+              <input
+                type="date"
+                className="input"
+                value={form.promise_date}
+                min={today}
+                onChange={(e) => setForm((p) => ({ ...p, promise_date: e.target.value }))}
+              />
+              {errors.promise_date ? <p className="form-error">{errors.promise_date}</p> : null}
+            </div>
+          ) : null}
+
+          {form.activity_type === 'Follow-up' ? (
+            <div className="form-group field-report-block">
+              <label>Follow-up reason<span className="required">*</span></label>
+              <input
+                type="text"
+                className="input"
+                value={form.followup_reason}
+                onChange={(e) => setForm((p) => ({ ...p, followup_reason: e.target.value }))}
+                placeholder="e.g. Customer unavailable, needs callback, disputed balance"
+              />
+              {errors.followup_reason ? <p className="form-error">{errors.followup_reason}</p> : null}
             </div>
           ) : null}
 
@@ -377,7 +453,7 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
               <img
                 src={form.photo}
                 alt="Report preview"
-                style={{ marginTop: 8, maxWidth: 200, maxHeight: 140, borderRadius: 8, border: '1px solid var(--border)' }}
+                style={{ marginTop: 8, maxWidth: 200, maxHeight: 140, borderRadius: 8, border: '1px solid #E2E8F0' }}
               />
             ) : null}
             {errors.photo ? <p className="form-error">{errors.photo}</p> : null}
@@ -385,15 +461,15 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
 
           <div className="flex justify-end">
             <button className="button" type="submit" disabled={submitting || !visits.length}>
-              {submitting ? 'Submitting…' : 'Submit Report'}
+              {submitting ? 'Submitting…' : 'Submit incident'}
             </button>
           </div>
-        </form>
+        </form> : null}
       </section>
 
       <section className="panel content-panel">
         <div className="list-section-header">
-          <h3>My reports</h3>
+          <h3>Closed unpaid stops</h3>
           <div className="segmented-control">
             {[
               { key: 'today', label: 'Today' },
@@ -428,47 +504,48 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {pagination.paginatedData.map((report) => (
-                    <tr
-                      key={report.report_id}
-                      className="clickable-row"
-                      onClick={() => navigate(`/collector/field-reports/${report.report_id}`)}
-                    >
-                      <td>
-                        <strong>{reportCustomerLabel(report)}</strong>
-                      </td>
-                      <td>{report.activity_type || '—'}</td>
-                      <td>{report.severity || '—'}</td>
-                      <td>
-                        {report.photo ? (
-                          <img
-                            src={report.photo}
-                            alt="Report"
-                            style={{ width: 48, height: 48, objectFit: 'cover', borderRadius: 6, border: '1px solid var(--border)' }}
-                          />
-                        ) : '—'}
-                      </td>
-                      <td>{formatDisplayDateTime(report.created_at)}</td>
-                      <td
-                        style={{ maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                        title={report.remarks}
+                  {pagination.paginatedData.map((report) => {
+                    const detailPath = visitOutcomeDetailPath(report);
+                    return (
+                      <tr
+                        key={visitOutcomeListKey(report)}
+                        className="clickable-row"
+                        onClick={() => navigate(detailPath)}
                       >
-                        {report.remarks || '—'}
-                      </td>
-                      <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                        <RowActionMenu
-                          label="Field report actions"
-                          items={[
-                            {
-                              key: 'view',
-                              label: 'View Details',
-                              onSelect: () => navigate(`/collector/field-reports/${report.report_id}`),
-                            },
-                          ]}
-                        />
-                      </td>
-                    </tr>
-                  ))}
+                        <td>
+                          <strong>{reportCustomerLabel(report)}</strong>
+                        </td>
+                        <td><StatusBadge status={visitOutcomeChip(report.activity_type || report.visit_outcome)} /></td>
+                        <td>{report.severity || '—'}</td>
+                        <td>
+                          {report.photo ? (
+                            <img
+                              src={report.photo}
+                              alt="Report"
+                              style={{ width: 48, height: 48, objectFit: 'cover', borderRadius: 6, border: '1px solid #E2E8F0' }}
+                            />
+                          ) : '—'}
+                        </td>
+                        <td>{formatDisplayDateTime(report.created_at)}</td>
+                        <td
+                          style={{ maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                          title={report.remarks}
+                        >
+                          {report.remarks || '—'}
+                        </td>
+                        <td className="table-actions" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            className="icon-action-button"
+                            type="button"
+                            title="View Details"
+                            onClick={() => navigate(detailPath)}
+                          >
+                            <NavIcon name="view" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -476,8 +553,8 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
           </>
         ) : (
           <EmptyState
-            title="No reports yet — submit after a field visit."
-            description={listScope === 'today' ? 'No reports for today.' : 'Adjust the Today / History filter or submit a new report.'}
+            title="No visit outcomes yet."
+            description={listScope === 'today' ? 'No outcomes for today.' : 'Unpaid stops are recorded with No Payment on Today\'s Route.'}
           />
         )}
       </section>
@@ -485,55 +562,63 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
   );
 }
 
-export function FieldActivityReportDetailPage({ reportId, navigate, showToast }) {
+export function FieldActivityReportDetailPage({ reportId, visitId, navigate, showToast }) {
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
   useEffect(() => {
     async function load() {
-      if (!reportId) {
-        setError('No report id provided.');
+      if (!reportId && !visitId) {
+        setError('No outcome id provided.');
         setLoading(false);
         return;
       }
       setLoading(true);
-      const result = await fetchFieldActivityReportById(reportId);
+      const result = visitId
+        ? await fetchFieldActivityReportByVisit(visitId)
+        : await fetchFieldActivityReportById(reportId);
       if (result.success && result.data) {
         setReport(result.data);
         setError(null);
       } else {
         setReport(null);
-        setError(result.message || 'Report not found.');
-        showToast?.(result.message || 'Report not found.', 'error');
+        setError(result.message || 'Outcome not found.');
+        showToast?.(result.message || 'Outcome not found.', 'error');
       }
       setLoading(false);
     }
     load();
-  }, [reportId, showToast]);
+  }, [reportId, visitId, showToast]);
 
-  if (loading) return <LoadingState message="Loading report..." />;
+  if (loading) return <LoadingState message="Loading visit outcome..." />;
   if (error || !report) {
     return (
       <EmptyState
-        title="Report not found"
-        description={error || 'This report is not on your account.'}
-        actionLabel="Back to Field Reports"
+        title="Outcome not found"
+        description={error || 'This visit outcome is not on your account.'}
+        actionLabel="Back to Visit Outcomes"
         onAction={() => navigate('/collector/field-reports')}
       />
     );
   }
 
+  const isVisitOnly = report.report_id == null;
+
   return (
     <div className="page">
       <section className="panel content-panel">
         <div className="panel-section-header">
-          <h3>Field Activity Report</h3>
-          <p className="muted">Your submitted field report — view only.</p>
+          <h3>Visit Outcome</h3>
+          <p className="muted">
+            {isVisitOnly
+              ? 'Closed from No Payment on Today\'s Route — view only. No Branch Manager approval required.'
+              : 'Recorded outcome — view only. Ordinary closes do not need Branch Manager approval.'}
+          </p>
         </div>
         <DetailRowsTable
           rows={[
-            { label: 'Report ID', value: report.report_id },
+            { label: 'Report ID', value: report.report_id ?? '—' },
             { label: 'Customer', value: report.customer_name || '—' },
             {
               label: 'Visit Date',
@@ -541,7 +626,10 @@ export function FieldActivityReportDetailPage({ reportId, navigate, showToast })
             },
             { label: 'Submitted', value: formatDisplayDateTime(report.created_at) },
             { label: 'Collector', value: report.collector_name || '—' },
-            { label: 'Activity / Outcome', value: report.activity_type || '—' },
+            {
+              label: 'Status',
+              value: <StatusBadge status={visitOutcomeChip(report.activity_type || report.visit_outcome)} />,
+            },
             { label: 'Severity', value: report.severity || '—' },
             { label: 'Route Visit', value: report.visit_id ? `#${report.visit_id}` : '—' },
             { label: 'Visit Status', value: report.visit_status || '—' },
@@ -566,7 +654,7 @@ export function FieldActivityReportDetailPage({ reportId, navigate, showToast })
             <img
               src={report.photo}
               alt="Field evidence"
-              style={{ maxWidth: '100%', maxHeight: 480, borderRadius: 8, border: '1px solid var(--border)' }}
+              style={{ maxWidth: '100%', maxHeight: 480, borderRadius: 8, border: '1px solid #E2E8F0' }}
             />
           </a>
         ) : (
@@ -576,13 +664,13 @@ export function FieldActivityReportDetailPage({ reportId, navigate, showToast })
 
       <div className="flex justify-end gap-2 mt-4">
         <button className="button secondary" type="button" onClick={() => navigate('/collector/field-reports')}>
-          Back to Field Reports
+          Back to Visit Outcomes
         </button>
         {report.customer_id ? (
           <button
             className="button ghost"
             type="button"
-            onClick={() => navigate(`/collector/account-detail/${report.customer_id}?from=route`)}
+            onClick={() => navigate(`/collector/customers/${report.customer_id}?from=route`)}
           >
             Open Customer
           </button>

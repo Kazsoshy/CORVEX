@@ -1,4 +1,4 @@
-import { osrmDrivingRoute } from './osrm.js';
+import { osrmDrivingRouteReliable } from './osrm.js';
 import { computeAssignedSawRoute } from './sawCollectionData.js';
 
 function finiteCoord(value) {
@@ -72,25 +72,21 @@ export async function buildCollectorSawRoad(pool, {
     ...stops.map((stop) => [stop.lng, stop.lat]),
   ];
 
-  let positions;
+  let positions = [];
   let distanceKm = null;
   let durationMin = null;
   let provider = 'osrm';
   try {
-    const road = await Promise.race([
-      osrmDrivingRoute(waypoints),
-      new Promise((_, reject) => {
-        setTimeout(() => reject(new Error('OSRM timeout')), 8000);
-      }),
-    ]);
-    positions = road.positions?.length ? road.positions : waypoints.map(([lng, lat]) => [lat, lng]);
+    const road = await osrmDrivingRouteReliable(waypoints, { timeoutMs: 12000 });
+    positions = road.positions || [];
     distanceKm = road.distanceKm;
     durationMin = road.durationMin;
-    if (!road.positions?.length) provider = 'straight-line-fallback';
-  } catch {
-    positions = waypoints.map(([lng, lat]) => [lat, lng]);
-    provider = 'straight-line-fallback';
+    provider = road.provider || 'osrm';
+  } catch (err) {
+    console.warn('[sawRoad] OSRM road geometry unavailable:', err?.message || err);
+    return null;
   }
+  if (positions.length < 2) return null;
 
   return {
     collectorId: Number(collectorId),

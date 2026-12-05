@@ -4,8 +4,11 @@ import {
   computeCollectorSawPriority,
   previewCollectionRoute,
   assignCollectionVisits,
+  unpublishCollectionVisits,
+  rebookIncompleteCollectionVisits,
   assignSpotCashPickupVisit,
   getCollectionAssignmentsForDate,
+  loadDispatchRosterSawHints,
   mapSawPriorityRow,
   buildVisitReasons,
   suggestCollectorsForSpotCashPickups,
@@ -48,6 +51,7 @@ import {
   assertBranchCollector,
   findOverlappingActiveCoverage,
   parseCoverageDate,
+  suggestCoveringCollectors,
 } from '../lib/collectorCoverage.js';
 import {
   listTerritoriesForCollector,
@@ -444,10 +448,23 @@ router.get('/staff', requireAuth, async (req, res) => {
       })
     );
 
+    const sawHints = await loadDispatchRosterSawHints(pool, {
+      collectorIds: collectors.map((c) => c.id),
+      workDate: dispatchDate,
+    });
+    const collectorsWithHints = collectors.map((c) => {
+      const hint = sawHints.get(Number(c.id)) || { eligibleCount: 0, hasPtpOrFollowUp: false };
+      return {
+        ...c,
+        eligibleCandidateCount: hint.eligibleCount,
+        hasPtpOrFollowUp: hint.hasPtpOrFollowUp,
+      };
+    });
+
     return res.status(200).json({
       success: true,
       data: {
-        collectors,
+        collectors: collectorsWithHints,
         salesAgents,
         dispatchDate,
         branchScoped: isBranchScoped,
@@ -1353,7 +1370,15 @@ router.get('/staff/collectors/:id/saw-priority', requireAuth, async (req, res) =
     const branchId = branchRow.rows[0]?.branch_id ?? user.branchId;
     const scheduledDate = req.query.scheduled_date || manilaDateString();
 
-    const { asOf, ranked, stats, bookStats, activeCovers } = await computeCollectorSawPriority(pool, {
+    const {
+      asOf,
+      ranked,
+      stats,
+      bookStats,
+      activeCovers,
+      excludedNoGps,
+      incompletePending,
+    } = await computeCollectorSawPriority(pool, {
       collectorId,
       branchId,
       asOfDate: scheduledDate,
@@ -1374,6 +1399,8 @@ router.get('/staff/collectors/:id/saw-priority', requireAuth, async (req, res) =
         stats,
         bookStats,
         activeCovers: activeCovers || [],
+        excludedNoGps: excludedNoGps || [],
+        incompletePending: incompletePending || [],
         scheduledDate,
         assignedCustomerIds: [...assignedIds],
         emptyBook,
@@ -1412,12 +1439,14 @@ router.post('/staff/collectors/:id/route-preview', requireAuth, async (req, res)
       return res.status(400).json({ success: false, message: 'Provide customer_ids to preview.' });
     }
 
+    const preserveOrder = Boolean(req.body.preserve_order);
     const preview = await previewCollectionRoute(pool, {
       collectorId,
       branchId,
       customerIds,
       scheduledDate,
       asOfDate: scheduledDate,
+      preserveOrder,
     });
 
     return res.status(200).json({
@@ -1428,7 +1457,12 @@ router.post('/staff/collectors/:id/route-preview', requireAuth, async (req, res)
         stats: preview.stats,
         scheduledDate: preview.scheduledDate,
         published: false,
+        preserveOrder,
         roadProvider: preview.stats?.roadProvider || null,
+        routeEstimate: preview.stats?.routeEstimate || null,
+        routePolyline: preview.routePolyline || null,
+        geometryAvailable: Boolean(preview.stats?.geometryAvailable),
+        depot: preview.depot || null,
       },
     });
   } catch (err) {
@@ -1534,16 +1568,126 @@ router.post('/staff/collectors/:id/collection-assignments', requireAuth, async (
       });
     }
 
+    const skippedEarlier = (result.skipped || []).filter((s) => s.reason === 'open_pending_earlier');
+    const skippedEligible = (result.skipped || []).filter((s) => (
+      ['not_overdue', 'no_balance', 'not_in_book', 'inactive_customer', 'not_in_branch', 'not_eligible']
+        .includes(s.reason)
+    ));
+
+    let message = 'No new visits created (selected customers were already scheduled).';
+    if (result.created.length) {
+      message = `Published ${result.created.length} collection visit(s) for ${result.scheduledDate}.`;
+      if (skippedEligible.length) {
+        message += ` ${skippedEligible.length} skipped (no longer overdue, unpaid, or in this collector's book/cover).`;
+      }
+      if (skippedEarlier.length) {
+        message += ` ${skippedEarlier.length} skipped (still have an earlier open Pending visit — clear or rebook first).`;
+      }
+    } else if (skippedEarlier.length && !otherConflicts.length) {
+      message = 'No visits published — one or more customers still have an earlier open Pending collection visit. Use Rebook incomplete or clear the earlier date first.';
+    } else if (skippedEligible.length && !otherConflicts.length) {
+      message = 'No visits published — selected customers are not eligible for SAW dispatch on this work date (must be overdue with open balance in this collector\'s book or cover).';
+    }
+
     return res.status(201).json({
       success: true,
-      message: result.created.length
-        ? `Published ${result.created.length} collection visit(s) for ${result.scheduledDate}.`
-        : 'No new visits created (selected customers were already scheduled).',
+      message,
       data: result,
     });
   } catch (err) {
     console.error('[Branch Manager] POST collection-assignments error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to assign collection visits.' });
+  }
+});
+
+// DELETE /api/branch-manager/staff/collectors/:id/collection-assignments — remove Pending general Collection stops
+router.delete('/staff/collectors/:id/collection-assignments', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const collectorId = Number(req.params.id);
+    if (!Number.isFinite(collectorId)) {
+      return res.status(400).json({ success: false, message: 'Invalid collector ID.' });
+    }
+    const allowed = await assertStaffInBranch(pool, user, collectorId, 'collector');
+    if (!allowed) {
+      return res.status(404).json({ success: false, message: 'Collector not found.' });
+    }
+
+    const scheduledDate = req.body?.scheduled_date || req.query?.scheduled_date || manilaDateString();
+    const customerIds = Array.isArray(req.body?.customer_ids) ? req.body.customer_ids : null;
+
+    const result = await unpublishCollectionVisits(pool, {
+      collectorId,
+      scheduledDate,
+      customerIds,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: result.removedCount
+        ? `Removed ${result.removedCount} pending stop(s) from ${result.scheduledDate}. Completed and Spot Cash visits were not changed.`
+        : 'No pending general Collection stops to remove for that date.',
+      data: result,
+    });
+  } catch (err) {
+    console.error('[Branch Manager] DELETE collection-assignments error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to unpublish collection visits.' });
+  }
+});
+
+// POST /api/branch-manager/staff/collectors/:id/collection-rebook-incomplete
+// Clear earlier Pending stops for this collector and return candidates for the target date (no auto-publish).
+router.post('/staff/collectors/:id/collection-rebook-incomplete', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const collectorId = Number(req.params.id);
+    if (!Number.isFinite(collectorId)) {
+      return res.status(400).json({ success: false, message: 'Invalid collector ID.' });
+    }
+    const allowed = await assertStaffInBranch(pool, user, collectorId, 'collector');
+    if (!allowed) {
+      return res.status(404).json({ success: false, message: 'Collector not found.' });
+    }
+
+    const branchRow = await pool.query(`SELECT branch_id FROM users WHERE id = $1`, [collectorId]);
+    const branchId = branchRow.rows[0]?.branch_id ?? user.branchId;
+    if (branchId == null) {
+      return res.status(400).json({ success: false, message: 'Collector has no branch assignment.' });
+    }
+
+    const targetDate = req.body?.target_date || req.body?.scheduled_date || manilaDateString();
+    const fromDates = Array.isArray(req.body?.from_dates) ? req.body.from_dates : null;
+
+    const result = await rebookIncompleteCollectionVisits(pool, {
+      collectorId,
+      branchId,
+      targetDate,
+      fromDates,
+    });
+
+    let message = 'No earlier pending stops to clear for this collector.';
+    if (result.removedCount) {
+      const handoffN = Number(result.handoffClearedCount) || 0;
+      message = handoffN > 0
+        ? `Cleared ${result.removedCount} earlier pending stop(s) (${handoffN} returned from expired cover). Ownership stays with this Primary Collector.`
+        : `Cleared ${result.removedCount} earlier pending stop(s).`;
+      if (result.candidateCustomerIds?.length) {
+        message += ` ${result.candidateCustomerIds.length} ready to select for ${result.targetDate} — review SAW order, then Confirm & Publish.`;
+      } else {
+        message += ' None are currently eligible to publish on the target date (check Blocked / eligibility).';
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      message,
+      data: result,
+    });
+  } catch (err) {
+    console.error('[Branch Manager] POST collection-rebook-incomplete error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to rebook incomplete collection visits.' });
   }
 });
 
@@ -1849,7 +1993,15 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
       const farAny = await pool.query(
         `SELECT far.customer_id,
                 BOOL_OR(far.activity_type = 'Promise to Pay') AS has_promise_to_pay,
-                BOOL_OR(far.activity_type = 'Follow-up') AS has_follow_up
+                BOOL_OR(far.activity_type = 'Follow-up') AS has_follow_up,
+                (
+                  ARRAY_AGG(far.remarks ORDER BY far.created_at DESC)
+                  FILTER (WHERE far.activity_type = 'Promise to Pay' AND NULLIF(TRIM(far.remarks), '') IS NOT NULL)
+                )[1] AS ptp_remark,
+                (
+                  ARRAY_AGG(far.remarks ORDER BY far.created_at DESC)
+                  FILTER (WHERE far.activity_type = 'Follow-up' AND NULLIF(TRIM(far.remarks), '') IS NOT NULL)
+                )[1] AS followup_remark
          FROM field_activity_reports far
          WHERE far.customer_id = ANY($1::int[])
            AND far.activity_type IN ('Promise to Pay', 'Follow-up')
@@ -1861,6 +2013,8 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
         farAny.rows.map((row) => [Number(row.customer_id), {
           has_promise_to_pay: Boolean(row.has_promise_to_pay),
           has_follow_up: Boolean(row.has_follow_up),
+          ptp_remark: row.ptp_remark || null,
+          followup_remark: row.followup_remark || null,
         }])
       );
     }
@@ -1885,6 +2039,10 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
         address: row.address,
         territoryName: row.territory_name || null,
         outstandingBalance: Number(row.outstanding_balance) || 0,
+        dueDate: row.due_date || null,
+        daysOverdue,
+        ptp_remark: flags.ptp_remark || null,
+        followup_remark: flags.followup_remark || null,
         status: row.status || 'Pending',
         visitOutcome: row.visit_outcome || null,
         visitReasons,
@@ -1925,8 +2083,48 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
         popup: `#${r.stopNumber} ${r.customerName} (${r.status})`,
       }));
 
-    // Ordered stop markers only — never invent road geometry from straight lines.
-    const polylines = [];
+    // Published route road line — OSRM only (full route, then pairwise legs). No straight connectors.
+    let polylines = [];
+    let roadProvider = null;
+    const orderedMapStops = publishedStops.filter(
+      (r) => Number.isFinite(r.lat) && Number.isFinite(r.lng) && !(r.lat === 0 && r.lng === 0)
+    );
+    if (orderedMapStops.length >= 1 && profile.branch_id != null) {
+      try {
+        const branchRes = await pool.query(
+          `SELECT latitude::float AS latitude, longitude::float AS longitude
+           FROM branches WHERE id = $1`,
+          [profile.branch_id]
+        );
+        const depotLat = Number(branchRes.rows[0]?.latitude);
+        const depotLon = Number(branchRes.rows[0]?.longitude);
+        const hasDepot = Number.isFinite(depotLat) && Number.isFinite(depotLon)
+          && !(depotLat === 0 && depotLon === 0);
+        const waypoints = [
+          ...(hasDepot ? [[depotLon, depotLat]] : []),
+          ...orderedMapStops.map((s) => [s.lng, s.lat]),
+        ];
+        if (waypoints.length >= 2) {
+          const { osrmDrivingRouteReliable } = await import('../lib/osrm.js');
+          const road = await osrmDrivingRouteReliable(waypoints, { timeoutMs: 12000 });
+          if (road?.positions?.length >= 2) {
+            polylines = [{
+              id: 'published-road-route',
+              positions: road.positions,
+              color: '#1d4ed8',
+              weight: 5,
+              opacity: 0.9,
+            }];
+            roadProvider = road.provider || 'osrm';
+          }
+        }
+      } catch (roadErr) {
+        console.warn(
+          '[Branch Manager] published route geometry unavailable:',
+          roadErr?.message || roadErr
+        );
+      }
+    }
 
     const territories = await listTerritoriesForCollector(pool, {
       collectorId,
@@ -1978,7 +2176,7 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
         })),
         mapMarkers,
         polylines,
-        roadProvider: null,
+        roadProvider,
         published: publishedStops.length > 0,
         candidateCount: null,
       },
@@ -3595,7 +3793,7 @@ router.get('/collector-book-coverage', requireAuth, async (req, res) => {
     }
     const result = await pool.query(
       `SELECT cbc.coverage_id, cbc.branch_id, cbc.primary_collector_id, cbc.covering_collector_id,
-              cbc.start_date::text AS start_date, cbc.end_date::text AS end_date,
+              cbc.zone_id, cbc.start_date::text AS start_date, cbc.end_date::text AS end_date,
               cbc.status, cbc.notes, cbc.unavailability_id,
               COALESCE(NULLIF(TRIM(CONCAT_WS(' ', p.first_name, p.last_name)), ''), p.full_name, 'Collector') AS primary_collector_name,
               COALESCE(NULLIF(TRIM(CONCAT_WS(' ', c.first_name, c.last_name)), ''), c.full_name, 'Collector') AS covering_collector_name,
@@ -3624,6 +3822,33 @@ router.get('/collector-book-coverage', requireAuth, async (req, res) => {
   }
 });
 
+router.get('/collector-book-coverage/suggestions', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const { branchScoped, bid } = scopeUser(user);
+    const branchId = branchScoped ? bid : Number(req.query.branch_id || user.branchId);
+    const primaryId = Number(req.query.primary_collector_id);
+    const workDate = parseCoverageDate(req.query.date || req.query.start_date) || manilaDateString();
+    if (!branchId || !Number.isFinite(primaryId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'branch_id and primary_collector_id are required.',
+      });
+    }
+    const data = await suggestCoveringCollectors(pool, {
+      branchId,
+      primaryCollectorId: primaryId,
+      workDate,
+      limit: 3,
+    });
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    console.error('[Branch Manager] GET /collector-book-coverage/suggestions error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load cover suggestions.' });
+  }
+});
+
 router.post('/collector-book-coverage', requireAuth, async (req, res) => {
   try {
     const pool = req.app.locals.pool;
@@ -3638,6 +3863,9 @@ router.post('/collector-book-coverage', requireAuth, async (req, res) => {
     const startDate = parseCoverageDate(req.body.start_date);
     const endDate = parseCoverageDate(req.body.end_date) || startDate;
     const notes = String(req.body.notes || '').trim().slice(0, 500) || null;
+    const zoneId = req.body.zone_id != null && req.body.zone_id !== ''
+      ? Number(req.body.zone_id)
+      : null;
     const unavailabilityId = req.body.unavailability_id != null ? Number(req.body.unavailability_id) : null;
     if (!Number.isFinite(primaryId) || !Number.isFinite(coveringId) || !startDate || !endDate) {
       return res.status(400).json({
@@ -3700,26 +3928,33 @@ router.post('/collector-book-coverage', requireAuth, async (req, res) => {
       });
     }
 
+    if (zoneId != null && !Number.isFinite(zoneId)) {
+      return res.status(400).json({ success: false, message: 'zone_id must be a valid territory id when provided.' });
+    }
+
     const overlaps = await findOverlappingActiveCoverage(pool, {
       primaryCollectorId: primaryId,
       startDate,
       endDate,
+      zoneId,
     });
     if (overlaps.length) {
       return res.status(409).json({
         success: false,
-        message: 'An active whole-book cover already overlaps these dates for this Primary Collector.',
+        message: zoneId == null
+          ? 'An active whole-book cover already overlaps these dates for this Primary Collector.'
+          : 'An active cover already overlaps these dates for this Primary Collector and zone.',
         data: { overlaps },
       });
     }
 
     const inserted = await pool.query(
       `INSERT INTO collector_book_coverage
-         (branch_id, primary_collector_id, covering_collector_id, start_date, end_date, status, notes, unavailability_id, created_by)
-       VALUES ($1, $2, $3, $4::date, $5::date, 'Active', $6, $7, $8)
-       RETURNING coverage_id, branch_id, primary_collector_id, covering_collector_id,
+         (branch_id, primary_collector_id, covering_collector_id, zone_id, start_date, end_date, status, notes, unavailability_id, created_by)
+       VALUES ($1, $2, $3, $4, $5::date, $6::date, 'Active', $7, $8, $9)
+       RETURNING coverage_id, branch_id, primary_collector_id, covering_collector_id, zone_id,
                  start_date::text AS start_date, end_date::text AS end_date, status, notes, unavailability_id`,
-      [branchId, primaryId, coveringId, startDate, endDate, notes, unavailabilityId, user.id]
+      [branchId, primaryId, coveringId, zoneId, startDate, endDate, notes, unavailabilityId, user.id]
     );
 
     await writeAuditFromReq(pool, req, {

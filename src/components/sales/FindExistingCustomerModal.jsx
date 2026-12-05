@@ -257,7 +257,7 @@ export function FindExistingCustomerModal({
   const openExistingProfile = (customerId) => {
     if (!customerId) return;
     onClose?.();
-    navigate(`/sales/customer-detail/${customerId}?from=customers`);
+    navigate(`/sales/customers/${customerId}?from=customers`);
   };
 
   const viewPossibleProfile = async (match) => {

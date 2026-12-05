@@ -24,11 +24,22 @@ export const SALES_ACTIVITY_TYPES = [
 export const FAR_REVIEW_STATUSES = ['Submitted', 'Reviewed', 'Needs Follow-up'];
 
 export const COLLECTOR_OUTCOME_TYPES = [
-  'Collection',
-  'Partial Collection',
   'Promise to Pay',
   'Customer Not Available',
   'Follow-up',
+  'No Payment',
+];
+
+/** Path to a Visit Outcomes detail row (FAR or closed unpaid visit). */
+export function visitOutcomeDetailPath(row) {
+  if (row?.report_id != null) return `/collector/field-reports/${row.report_id}`;
+  if (row?.visit_id != null) return `/collector/field-reports/visit/${row.visit_id}`;
+  return '/collector/field-reports';
+}
+
+export const COLLECTOR_LEGACY_OUTCOME_TYPES = [
+  'Collection',
+  'Partial Collection',
 ];
 
 export const COLLECTOR_INCIDENT_TYPES = [
@@ -70,6 +81,10 @@ export const FAR_ACTIVITY_FILTER_GROUPS = [
     options: COLLECTOR_OUTCOME_TYPES,
   },
   {
+    label: 'Legacy Collector Outcomes',
+    options: COLLECTOR_LEGACY_OUTCOME_TYPES,
+  },
+  {
     label: 'Collector Incidents',
     options: COLLECTOR_INCIDENT_TYPES,
   },
@@ -77,6 +92,29 @@ export const FAR_ACTIVITY_FILTER_GROUPS = [
 
 export function isIncidentActivity(activityType) {
   return COLLECTOR_INCIDENT_TYPES.includes(String(activityType || '').trim());
+}
+
+export function visitOutcomeChip(activityType) {
+  switch (String(activityType || '').trim()) {
+    case 'Promise to Pay': return 'PTP Active';
+    case 'Follow-up': return 'Follow-up';
+    case 'Customer Not Available':
+    case 'Customer Unavailable': return 'Not available';
+    case 'Customer Refused': return 'Refused';
+    case 'No Payment': return 'No Payment';
+    case 'Collection':
+    case 'Collected': return 'Collected';
+    case 'Partial Collection':
+    case 'Partial': return 'Partial';
+    default: return String(activityType || '').trim() || '—';
+  }
+}
+
+/** Stable list key for FAR rows or visit-only orphan outcomes. */
+export function visitOutcomeListKey(row) {
+  if (row?.report_id != null) return `report-${row.report_id}`;
+  if (row?.visit_id != null) return `visit-${row.visit_id}`;
+  return `row-${row?.created_at || Math.random()}`;
 }
 
 export function isSalesAssignmentOutcome(activityType) {

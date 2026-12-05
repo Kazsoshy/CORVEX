@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+﻿import { useEffect, useMemo, useRef, useState } from 'react';
 import LeafletMap, { createCustomIcon } from '../common/LeafletMap';
 import { fetchDrivingRoute, fetchRouteDepot } from '../../api/routingService';
 import { formatCurrency, formatPhone } from '../../utils/formatters.js';
@@ -19,9 +19,22 @@ function stopCoords(stop) {
   return null;
 }
 
-function stopsIdentityKey(stops) {
+/** Geometry-only key — visit status must not refetch/clear the road line. */
+function stopsGeometryKey(stops) {
   return (stops || [])
-    .map((s) => `${s.id}:${s.latitude}:${s.longitude}:${s.routeSequence ?? s.rank ?? ''}:${s.status ?? ''}`)
+    .map((s) => {
+      const lat = Number(s.latitude);
+      const lng = Number(s.longitude);
+      const latKey = Number.isFinite(lat) ? lat.toFixed(5) : '';
+      const lngKey = Number.isFinite(lng) ? lng.toFixed(5) : '';
+      return `${s.id}:${latKey}:${lngKey}:${s.routeSequence ?? s.rank ?? ''}`;
+    })
+    .join('|');
+}
+
+function stopsStatusKey(stops) {
+  return (stops || [])
+    .map((s) => `${s.id}:${s.status ?? ''}:${s.visitOutcome ?? ''}`)
     .join('|');
 }
 
@@ -39,15 +52,18 @@ export default function CollectionRouteMap({
 
   const showToastRef = useRef(showToast);
   const onRoadStatsRef = useRef(onRoadStats);
+  const lastRoadRef = useRef(null);
   showToastRef.current = showToast;
   onRoadStatsRef.current = onRoadStats;
 
-  const stopsKey = useMemo(() => stopsIdentityKey(stops), [stops]);
+  const geometryKey = useMemo(() => stopsGeometryKey(stops), [stops]);
+  const statusKey = useMemo(() => stopsStatusKey(stops), [stops]);
 
   const coordStops = useMemo(
     () => (stops || []).map((s) => ({ ...s, coords: stopCoords(s) })).filter((s) => s.coords),
+    // Keep marker status fresh without changing geometry identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [stopsKey]
+    [geometryKey, statusKey]
   );
 
   useEffect(() => {
@@ -61,10 +77,13 @@ export default function CollectionRouteMap({
     (async () => {
       if (!coordStops.length) {
         setRouteData(null);
+        lastRoadRef.current = null;
         setLoading(false);
         return;
       }
-      setLoading(true);
+      // Keep the previous road visible while a new OSRM path loads.
+      const isSoftRefresh = Boolean(lastRoadRef.current);
+      if (!isSoftRefresh) setLoading(true);
       const payload = coordStops.map((s) => ({
         id: s.id,
         customer_id: s.id,
@@ -83,16 +102,36 @@ export default function CollectionRouteMap({
       const res = await fetchDrivingRoute('recommended', payload);
       if (cancelled) return;
       if (res.success) {
-        setRouteData(res.data);
-        onRoadStatsRef.current?.(res.data?.road);
+        const next = res.data || null;
+        const roadPositions = next?.road?.positions;
+        if (Array.isArray(roadPositions) && roadPositions.length >= 2) {
+          lastRoadRef.current = roadPositions;
+        }
+        setRouteData(next);
+        onRoadStatsRef.current?.(next?.road);
       } else {
-        showToastRef.current?.(res.message || 'Route path unavailable.', 'error');
-        setRouteData(null);
+        showToastRef.current?.(res.message || 'Route path unavailable — showing stop connectors.', 'error');
+        // Keep prior successful route geometry; never wipe the line on a transient OSRM miss.
+        setRouteData((prev) => prev || {
+          orderedStops: payload.map((stop, idx) => ({
+            ...stop,
+            lat: stop.latitude,
+            lon: stop.longitude,
+            routeIndex: idx + 1,
+          })),
+          road: {
+            positions: lastRoadRef.current || [],
+            provider: 'cached-or-fallback',
+            error: res.message || 'Route path unavailable',
+          },
+        });
       }
       setLoading(false);
     })();
     return () => { cancelled = true; };
-  }, [coordStops]);
+    // Refetch only when stop coordinates / sequence change — not on Completed toggles.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [geometryKey]);
 
   const orderedStops = useMemo(() => {
     const raw = routeData?.orderedStops?.length
@@ -265,7 +304,7 @@ export default function CollectionRouteMap({
                   type="button"
                   className="button"
                   style={{ padding: '4px 10px', fontSize: '0.78rem' }}
-                  onClick={() => navigate(`/collector/account-detail/${id}?from=route`)}
+                  onClick={() => navigate(`/collector/customers/${id}?from=route`)}
                 >
                   View Details
                 </button>
@@ -278,19 +317,39 @@ export default function CollectionRouteMap({
     return list;
   }, [depot, orderedStops, selectedId, navigate]);
 
-  const roadPositions = routeData?.road?.positions?.length
-    ? routeData.road.positions
-    : fitBounds || [];
+  const connectorPositions = useMemo(() => {
+    const points = [];
+    if (depot?.latitude != null && depot?.longitude != null) {
+      points.push([Number(depot.latitude), Number(depot.longitude)]);
+    }
+    orderedStops.forEach((s) => {
+      if (Number.isFinite(s.latitude) && Number.isFinite(s.longitude)) {
+        points.push([s.latitude, s.longitude]);
+      }
+    });
+    return points.length >= 2 ? points : [];
+  }, [depot, orderedStops]);
 
-  const polylines = [
-    {
-      id: 'recommended-road',
-      positions: roadPositions,
-      color: brand,
-      weight: 4,
-      opacity: 0.85,
-    },
-  ];
+  const roadPositions = useMemo(() => {
+    const live = routeData?.road?.positions;
+    if (Array.isArray(live) && live.length >= 2) return live;
+    if (Array.isArray(lastRoadRef.current) && lastRoadRef.current.length >= 2) {
+      return lastRoadRef.current;
+    }
+    return connectorPositions;
+  }, [routeData, connectorPositions]);
+
+  const polylines = useMemo(() => (
+    roadPositions.length >= 2
+      ? [{
+        id: 'recommended-road',
+        positions: roadPositions,
+        color: brand,
+        weight: 4,
+        opacity: 0.85,
+      }]
+      : []
+  ), [roadPositions]);
 
   if (!coordStops.length) {
     return null;
@@ -340,7 +399,7 @@ export default function CollectionRouteMap({
         </div>
       </div>
 
-      {loading && !routeData ? (
+      {loading && !routeData && !lastRoadRef.current ? (
         <LoadingState variant="map" message="Loading route map…" />
       ) : (
         <LeafletMap
@@ -418,7 +477,7 @@ export default function CollectionRouteMap({
                   type="button"
                   className="button"
                   onClick={() =>
-                    navigate(`/collector/account-detail/${selectedStop.id}?from=route`)
+                    navigate(`/collector/customers/${selectedStop.id}?from=route`)
                   }
                 >
                   View Details

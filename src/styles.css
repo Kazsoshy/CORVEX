@@ -1,4 +1,4 @@
-@tailwind base;
+﻿@tailwind base;
 @tailwind components;
 @tailwind utilities;
 
@@ -8685,6 +8685,359 @@ table td.table-actions > .button:not(:first-child) {
     max-width: none;
   }
 }
+
+/* ── Shared Customer Detail shell ─────────────────────────────── */
+/* Lock page scroll: header stays put; only the panel scrolls. */
+.content:has(.customer-detail-shell) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.content:has(.customer-detail-shell) > .customer-detail-shell {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* Keep overlays from stealing flex height from the shell */
+.content:has(.customer-detail-shell) > .toast,
+.content:has(.customer-detail-shell) > .modal-overlay {
+  flex: 0 0 auto;
+}
+
+.page.customer-detail-shell,
+.customer-detail-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  height: 100%;
+  max-height: 100%;
+  overflow: hidden;
+}
+
+.customer-detail-shell__chrome {
+  flex: 0 0 auto;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--bg, #f4f7fb);
+  padding-bottom: 2px;
+}
+
+.customer-detail-shell__banner {
+  flex: 0 0 auto;
+}
+
+.customer-detail-shell__header {
+  position: relative;
+  top: auto;
+  z-index: 1;
+  margin: 0;
+  padding: 16px 18px;
+  background: var(--mint, #fff);
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.04);
+}
+
+.customer-detail-shell__identity {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+
+.customer-detail-shell__identity-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.customer-detail-shell__badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.customer-detail-shell__name {
+  margin: 0;
+  font-size: 1.35rem;
+  line-height: 1.25;
+  color: var(--palette-navy, #153450);
+}
+
+.customer-detail-shell__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 0;
+  color: var(--navy-60, #5f7385);
+  font-size: 0.88rem;
+}
+
+.customer-detail-shell__code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.84rem;
+}
+
+.customer-detail-shell__dot {
+  opacity: 0.55;
+}
+
+.customer-detail-shell__money {
+  flex: 0 0 auto;
+  text-align: right;
+  min-width: 7.5rem;
+}
+
+.customer-detail-shell__money-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--navy-60, #5f7385);
+}
+
+.customer-detail-shell__money-value {
+  margin-top: 2px;
+  font-size: 1.2rem;
+  font-weight: 800;
+  color: var(--palette-navy, #153450);
+  line-height: 1.2;
+}
+
+.customer-detail-shell__money-tone {
+  margin-top: 4px;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.customer-detail-shell__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--surface-3, #e2e8f0);
+}
+
+.customer-detail-shell__tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  flex-wrap: nowrap;
+  -webkit-overflow-scrolling: touch;
+}
+
+.customer-detail-shell__tabs .segment {
+  flex: 0 0 auto;
+  min-height: 40px;
+}
+
+.customer-detail-shell__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.customer-detail-shell__actions--desktop {
+  flex: 0 0 auto;
+}
+
+.customer-detail-shell__actions--mobile {
+  display: none;
+}
+
+.customer-detail-shell__panel {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  padding-right: 2px;
+}
+
+.customer-detail-shell__footer {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  padding-top: 2px;
+  background: var(--bg, #f4f7fb);
+}
+
+.customer-detail-shell__footer .button {
+  min-height: 44px;
+}
+
+.customer-detail-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.customer-detail-section {
+  margin: 0;
+}
+
+.customer-detail-section__title {
+  margin: 0 0 12px;
+  font-size: 1rem;
+  line-height: 1.3;
+  color: var(--palette-navy, #153450);
+}
+
+.customer-detail-profile-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 18px;
+  margin: 0;
+}
+
+.customer-detail-profile-grid__item {
+  min-width: 0;
+}
+
+.customer-detail-profile-grid__item dt {
+  margin: 0 0 4px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--navy-60, #5f7385);
+}
+
+.customer-detail-profile-grid__item dd {
+  margin: 0;
+  font-size: 0.95rem;
+  line-height: 1.45;
+  color: var(--ink, #0f172a);
+  word-break: break-word;
+}
+
+.customer-detail-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9rem;
+}
+
+.customer-detail-flag {
+  display: grid;
+  gap: 12px;
+  max-width: 36rem;
+}
+
+.customer-detail-flag .form-group {
+  margin-bottom: 0;
+}
+
+.customer-detail-flag .filter-select,
+.customer-detail-flag textarea {
+  width: 100%;
+}
+
+@media (max-width: 720px) {
+  .customer-detail-shell__identity {
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .customer-detail-shell__money {
+    text-align: left;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--surface-2, #f8fafc);
+    border: 1px solid var(--surface-3, #e2e8f0);
+    width: 100%;
+  }
+
+  .customer-detail-shell__toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .customer-detail-shell__actions--desktop {
+    display: none;
+  }
+
+  .customer-detail-shell__actions--mobile {
+    flex: 0 0 auto;
+    position: relative;
+    z-index: 6;
+    display: flex;
+    gap: 8px;
+    margin: 0;
+    padding: 8px 0 4px;
+    background: var(--bg, #f4f7fb);
+    border-top: 1px solid var(--surface-3, #e2e8f0);
+  }
+
+  .customer-detail-profile-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.visit-outcome-drawer {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  justify-content: flex-end;
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.visit-outcome-drawer__panel {
+  width: min(440px, 100%);
+  height: 100%;
+  overflow: auto;
+  background: var(--surface, #fff);
+  padding: 16px 16px 28px;
+  box-shadow: -8px 0 24px rgba(15, 23, 42, 0.12);
+}
+
+.visit-outcome-cards {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 14px;
+}
+
+.visit-outcome-card {
+  display: block;
+  width: 100%;
+  text-align: left;
+  min-height: 44px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--surface-3, #e2e8f0);
+  background: var(--surface, #fff);
+  font-weight: 700;
+  color: var(--palette-navy, #153450);
+}
+
+.visit-outcome-card.active {
+  border-color: var(--palette-navy, #153450);
+  background: var(--surface-2, #f8fafc);
+}
+
+.visit-outcome-fields {
+  display: grid;
+  gap: 8px;
+}
+
+@media (max-width: 720px) {
+  .visit-outcome-drawer__panel {
+    width: 100%;
+  }
+}
+
 
 /* =====================================================================
    Collector Dispatch — clean aligned layout, directly visible panels

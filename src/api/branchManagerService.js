@@ -147,9 +147,11 @@ export async function fetchCollectorSawPriority(collectorId, params = {}) {
 
 export async function previewCollectorCollectionRoute(collectorId, body) {
   try {
+    // Road geometry (OSRM) can exceed the default 10s client timeout.
     const response = await apiClient.post(
       `/branch-manager/staff/collectors/${collectorId}/route-preview`,
-      body
+      body,
+      { timeout: 45000 }
     );
     return response.data;
   } catch (error) {
@@ -158,6 +160,7 @@ export async function previewCollectorCollectionRoute(collectorId, body) {
       success: false,
       message: error.response?.data?.message || 'Failed to preview route.',
       data: [],
+      meta: null,
     };
   }
 }
@@ -174,6 +177,42 @@ export async function assignCollectorCollectionRoute(collectorId, body) {
     return {
       success: false,
       message: error.response?.data?.message || 'Failed to assign collection visits.',
+      data: error.response?.data?.data || null,
+    };
+  }
+}
+
+export async function unpublishCollectorCollectionRoute(collectorId, body) {
+  try {
+    const response = await apiClient.delete(
+      `/branch-manager/staff/collectors/${collectorId}/collection-assignments`,
+      { data: body }
+    );
+    return response.data;
+  } catch (error) {
+    console.error('Failed to unpublish collection route:', error);
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to unpublish collection visits.',
+      data: error.response?.data?.data || null,
+    };
+  }
+}
+
+/** Clear earlier Pending stops and return candidates for the target work date (does not publish). */
+export async function rebookCollectorIncompleteCollection(collectorId, body) {
+  try {
+    const response = await apiClient.post(
+      `/branch-manager/staff/collectors/${collectorId}/collection-rebook-incomplete`,
+      body,
+      { timeout: 45000 }
+    );
+    return response.data;
+  } catch (error) {
+    console.error('Failed to rebook incomplete collection visits:', error);
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to rebook incomplete visits.',
       data: error.response?.data?.data || null,
     };
   }
@@ -273,6 +312,19 @@ export async function fetchCollectorBookCoverage(params = {}) {
       success: false,
       message: error.response?.data?.message || 'Failed to load book coverage.',
       data: [],
+    };
+  }
+}
+
+export async function fetchCoverSuggestions(params = {}) {
+  try {
+    const response = await apiClient.get('/branch-manager/collector-book-coverage/suggestions', { params });
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to load cover suggestions.',
+      data: { suggestions: [], splitByZone: [] },
     };
   }
 }

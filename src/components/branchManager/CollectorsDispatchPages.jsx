@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { ConfirmModal } from '../shared/ConfirmModal';
 import { Pagination } from '../shared/Pagination';
 import { usePagination } from '../../hooks/usePagination';
 import { StatusBadge } from '../StatusBadge';
-import { StatsGrid } from '../shared/StatsGrid';
-import { RowActionsMenu } from '../shared/RowActionMenu';
+import { CollapsibleCard } from '../shared/CollapsibleCard';
+import { NavIcon } from '../../navIcons';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
 import { getCurrentUser } from '../../api/authService.js';
 import {
@@ -18,10 +19,10 @@ import {
   fetchCollectorBookCoverage,
   createCollectorBookCoverage,
   cancelCollectorBookCoverage,
+  fetchCoverSuggestions,
   getSpotCashPickups,
 } from '../../api/branchManagerService.js';
 import { SpotCashPickupsPanel } from './SpotCashPickupsPanel.jsx';
-import { useI18n } from '../../i18n/I18nProvider.jsx';
 
 function manilaDateInputValue() {
   return new Intl.DateTimeFormat('en-CA', {
@@ -127,26 +128,49 @@ function StageIndicator({ current }) {
 function SummaryPill({ label, value, tone = 'neutral' }) {
   const warn = tone === 'warn';
   return (
-    <span className={`dispatch-summary-pill${warn ? ' dispatch-summary-pill--warn' : ''}`}>
+    <span
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 6,
+        padding: '3px 10px',
+        borderRadius: 999,
+        fontSize: '0.85rem',
+        border: `1px solid ${warn ? 'var(--warning, #b45309)' : 'var(--border, #E2E8F0)'}`,
+        background: warn ? 'rgba(245, 158, 11, 0.14)' : 'var(--sky-08, #eef4fa)',
+        color: warn ? 'var(--warning, #b45309)' : 'var(--text, #0B2133)',
+        fontWeight: warn ? 700 : 500,
+      }}
+    >
       <strong>{value}</strong>
       {label}
     </span>
   );
 }
 
+const cardStyle = {
+  display: 'block',
+  padding: 12,
+  border: '1px solid var(--border, #E2E8F0)',
+  borderRadius: 10,
+  background: 'var(--surface, #fff)',
+};
+
 function BookCoveragePanel({
   dispatchDate,
+  onDispatchDateChange,
   collectors,
   showToast,
   onChanged,
   opsBase,
   navigate,
 }) {
-  const { t } = useI18n();
   const [unavailability, setUnavailability] = useState([]);
   const [coverage, setCoverage] = useState([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [manageOpen, setManageOpen] = useState(false);
+  const [cardOpen, setCardOpen] = useState(null);
   const [confirmRow, setConfirmRow] = useState(null);
   const [rejectRow, setRejectRow] = useState(null);
   const [cancelRow, setCancelRow] = useState(null);
@@ -160,6 +184,12 @@ function BookCoveragePanel({
     notes: '',
     unavailability_id: '',
   });
+  const [coverSuggestions, setCoverSuggestions] = useState({
+    suggestions: [],
+    all_scored: [],
+    splitByZone: [],
+  });
+  const [suggestionsBusy, setSuggestionsBusy] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -183,18 +213,55 @@ function BookCoveragePanel({
   const confirmedNeedingCover = confirmedUnavailability.filter(
     (row) => !primaryHasActiveCover(coverage, row.collector_id)
   );
+  const hasPendingWork = requestedCount > 0 || confirmedNeedingCover.length > 0;
+  const cardIsOpen = cardOpen ?? hasPendingWork;
+
+  const suggestionRank = useMemo(() => {
+    const map = new Map();
+    (coverSuggestions.suggestions || []).forEach((s, idx) => {
+      map.set(Number(s.collector_id), { ...s, rank: idx });
+    });
+    (coverSuggestions.all_scored || []).forEach((s) => {
+      if (!map.has(Number(s.collector_id))) map.set(Number(s.collector_id), s);
+    });
+    return map;
+  }, [coverSuggestions]);
 
   const coveringCandidates = useMemo(() => {
+    const primaryZones = new Set(
+      territoryNames(
+        (collectors || []).find((c) => String(c.id) === String(form.primary_collector_id))
+      ).map((n) => String(n).toLowerCase())
+    );
     const list = (collectors || [])
       .filter((c) => String(c.status || 'Active') === 'Active' && !c.unavailable)
-      .filter((c) => String(c.id) !== String(form.primary_collector_id));
+      .filter((c) => String(c.id) !== String(form.primary_collector_id))
+      .map((c) => {
+        const zones = territoryNames(c);
+        const shared = zones.filter((n) => primaryZones.has(String(n).toLowerCase()));
+        const scored = suggestionRank.get(Number(c.id));
+        return {
+          ...c,
+          _sharedZones: shared,
+          _sharedCount: scored?.shared_zone_count ?? shared.length,
+          _suggestScore: scored?.score ?? (shared.length ? shared.length / Math.max(primaryZones.size, 1) : 0),
+          _suggestReason: scored?.reason || null,
+        };
+      });
     return [...list].sort((a, b) => {
+      if (b._sharedCount !== a._sharedCount) return b._sharedCount - a._sharedCount;
+      if (b._suggestScore !== a._suggestScore) return b._suggestScore - a._suggestScore;
       const aEmpty = Number(a.todayStops || 0) === 0 ? 0 : 1;
       const bEmpty = Number(b.todayStops || 0) === 0 ? 0 : 1;
       if (aEmpty !== bEmpty) return aEmpty - bEmpty;
       return Number(a.accountBookSize || 0) - Number(b.accountBookSize || 0);
     });
-  }, [collectors, form.primary_collector_id]);
+  }, [collectors, form.primary_collector_id, suggestionRank]);
+
+  const selectedCoverSharedCount = useMemo(() => {
+    const hit = coveringCandidates.find((c) => String(c.id) === String(form.covering_collector_id));
+    return hit ? Number(hit._sharedCount || 0) : null;
+  }, [coveringCandidates, form.covering_collector_id]);
 
   useEffect(() => {
     if (!confirmedNeedingCover.length) return;
@@ -230,6 +297,43 @@ function BookCoveragePanel({
       }));
     }
   }, [confirmedNeedingCover, form.unavailability_id, form.start_date, form.end_date]);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadSuggestions() {
+      if (!form.primary_collector_id || !form.start_date) {
+        setCoverSuggestions({ suggestions: [], all_scored: [], splitByZone: [] });
+        return;
+      }
+      setSuggestionsBusy(true);
+      const res = await fetchCoverSuggestions({
+        primary_collector_id: form.primary_collector_id,
+        date: form.start_date,
+      });
+      if (cancelled) return;
+      setSuggestionsBusy(false);
+      if (res.success) {
+        const suggestions = res.data?.suggestions || [];
+        setCoverSuggestions({
+          suggestions,
+          all_scored: res.data?.all_scored || [],
+          splitByZone: res.data?.splitByZone || [],
+        });
+        // Prefill best same-zone suggestion; BM still confirms Create cover.
+        if (suggestions[0]?.collector_id != null) {
+          setForm((prev) => (
+            prev.covering_collector_id
+              ? prev
+              : { ...prev, covering_collector_id: String(suggestions[0].collector_id) }
+          ));
+        }
+      } else {
+        setCoverSuggestions({ suggestions: [], all_scored: [], splitByZone: [] });
+      }
+    }
+    loadSuggestions();
+    return () => { cancelled = true; };
+  }, [form.primary_collector_id, form.start_date]);
 
   async function refreshLists() {
     const [uRes, cRes] = await Promise.all([
@@ -272,10 +376,8 @@ function BookCoveragePanel({
         unavailability_id: String(confirmed.unavailability_id),
         covering_collector_id: '',
       }));
+      setManageOpen(true);
       await refreshLists();
-      window.setTimeout(() => {
-        assignFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }, 60);
     } else {
       showToast?.(res.message || 'Could not confirm.', 'error');
     }
@@ -325,7 +427,10 @@ function BookCoveragePanel({
     });
     setBusy(false);
     if (res.success) {
-      showToast?.(res.message || 'Coverage created.', 'success');
+      showToast?.(
+        'Coverage created. Publish a Collection route for the covering collector — cover alone does not put customers on a route.',
+        'success'
+      );
       const coveringId = form.covering_collector_id;
       setForm({
         primary_collector_id: '',
@@ -369,134 +474,124 @@ function BookCoveragePanel({
     navigate(`${opsBase}/field-operations/collectors/${collectorId}?date=${encodeURIComponent(dispatchDate)}`);
   }
 
+  const summary = (
+    <div className="flex flex-wrap gap-2 items-center">
+      <SummaryPill label="Requested" value={requestedCount} tone={requestedCount > 0 ? 'warn' : 'neutral'} />
+      <SummaryPill
+        label="Confirmed"
+        value={confirmedUnavailability.length}
+        tone={confirmedNeedingCover.length > 0 ? 'warn' : 'neutral'}
+      />
+      <SummaryPill label="Active covers" value={coverage.length} />
+      {confirmedNeedingCover.length ? (
+        <SummaryPill label="need cover" value={confirmedNeedingCover.length} tone="warn" />
+      ) : null}
+    </div>
+  );
+
   return (
     <>
-      <section className="panel content-panel collector-dispatch-panel relative overflow-hidden" aria-busy={loading}>
-        <div className="dispatch-section-header">
-          <div className="dispatch-section-heading">
-            <h3>{t('dispatch.coverage.title')}</h3>
-            <p className="dispatch-section-subtitle">
-              {formatDisplayDate(dispatchDate)} · Review collector leave requests, confirm unavailability, assign temporary whole-book cover, and publish the covering collector&apos;s route.
-            </p>
-          </div>
-          <div className="dispatch-section-actions">
-            <div className="dispatch-summary-pills">
-              <SummaryPill label="Requested" value={requestedCount} tone={requestedCount > 0 ? 'warn' : 'neutral'} />
-              <SummaryPill
-                label="Confirmed"
-                value={confirmedUnavailability.length}
-                tone={confirmedNeedingCover.length > 0 ? 'warn' : 'neutral'}
-              />
-              <SummaryPill label="Active covers" value={coverage.length} />
-              {confirmedNeedingCover.length ? (
-                <SummaryPill label="need cover" value={confirmedNeedingCover.length} tone="warn" />
-              ) : null}
-            </div>
-          </div>
-        </div>
-
+      <CollapsibleCard
+        title="Unavailability & temporary book coverage"
+        subtitle={`${formatDisplayDate(dispatchDate)} · Collectors request leave → you confirm → assign cover → publish the covering collector's route.`}
+        summary={summary}
+        open={cardIsOpen}
+        onToggle={() => setCardOpen(!cardIsOpen)}
+        actions={(
+          <button className="button secondary" type="button" disabled={loading} onClick={() => setManageOpen(true)}>
+            Manage coverage
+          </button>
+        )}
+      >
         {loading ? (
-          <LoadingState message="Loading unavailability and coverage…" />
+          <p className="muted" style={{ margin: 0 }}>Loading…</p>
+        ) : hasPendingWork ? (
+          <p style={{ margin: 0 }}>
+            {requestedCount ? `${requestedCount} request${requestedCount === 1 ? '' : 's'} awaiting your decision. ` : ''}
+            {confirmedNeedingCover.length
+              ? `${confirmedNeedingCover.length} confirmed collector${confirmedNeedingCover.length === 1 ? '' : 's'} still need a cover.`
+              : ''}
+          </p>
         ) : (
-          <>
-            {confirmedNeedingCover.length ? (
-              <div ref={assignFormRef} className="coverage-assign-box">
-                <h4 className="coverage-assign-box__title">Assign Temporary Whole-Book Cover</h4>
-                <form onSubmit={createCoverage}>
-                  <div className="coverage-assign-form">
-                    <label className="flex flex-col gap-1 text-sm">
-                      <span>Confirmed request</span>
-                      <select
-                        className="filter-select"
-                        value={form.unavailability_id}
-                        onChange={(e) => {
-                          const id = e.target.value;
-                          const row = confirmedNeedingCover.find((r) => String(r.unavailability_id) === id);
-                          setForm((p) => ({
-                            ...p,
-                            unavailability_id: id,
-                            primary_collector_id: row ? String(row.collector_id) : '',
-                            covering_collector_id: '',
-                            start_date: row?.start_date?.slice(0, 10) || '',
-                            end_date: row?.end_date?.slice(0, 10) || '',
-                          }));
-                        }}
-                      >
-                        <option value="">Select confirmed request…</option>
-                        {confirmedNeedingCover.map((row) => (
-                          <option key={row.unavailability_id} value={row.unavailability_id}>
-                            {row.collector_name}
-                            {' · '}
-                            {requestDateLabel(row)}
-                            {row.reason ? ` · ${row.reason}` : ''}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="flex flex-col gap-1 text-sm">
-                      <span>Covering collector</span>
-                      <select
-                        className="filter-select"
-                        value={form.covering_collector_id}
-                        onChange={(e) => setForm((p) => ({ ...p, covering_collector_id: e.target.value }))}
-                      >
-                        <option value="">Select collector…</option>
-                        {coveringCandidates.map((c) => {
-                          const suggested = Number(c.todayStops || 0) === 0;
-                          return (
-                            <option key={c.id} value={c.id}>
-                              {suggested ? `${c.name} (suggested — no route today)` : c.name}
-                            </option>
-                          );
-                        })}
-                      </select>
-                    </label>
-                    <label className="flex flex-col gap-1 text-sm">
-                      <span>From</span>
-                      <input type="date" className="input" value={form.start_date} readOnly />
-                    </label>
-                    <label className="flex flex-col gap-1 text-sm">
-                      <span>To</span>
-                      <input type="date" className="input" value={form.end_date} readOnly />
-                    </label>
-                    <button className="button" type="submit" disabled={busy || !form.unavailability_id}>
-                      Create cover
-                    </button>
-                  </div>
-                  <p className="dispatch-cell-meta" style={{ marginTop: 8, marginBottom: 0 }}>
-                    Dates are locked to the confirmed request. Collectors with no published route today are listed first as suggestions.
-                  </p>
-                </form>
-              </div>
-            ) : null}
+          <p className="muted" style={{ margin: 0 }}>No pending coverage work for this work date.</p>
+        )}
+      </CollapsibleCard>
 
-            <div className="coverage-grid">
-              <div className="coverage-column">
-                <div className="coverage-column__header">
-                  <h4>Collector Unavailability Requests</h4>
-                  <span className="coverage-column__count">{unavailability.length}</span>
-                </div>
-                {unavailability.length ? (
-                  <ul className="coverage-list">
-                    {unavailability.map((row) => {
-                      const coverRow = coverage.find(
-                        (c) => String(c.primary_collector_id) === String(row.collector_id)
-                      );
-                      const hasCover = Boolean(coverRow);
-                      const stage = coverageStageIndex(row, coverRow);
-                      return (
-                        <li key={row.unavailability_id} className="coverage-item-card">
-                          <div className="coverage-item-card__head">
-                            <strong>{row.collector_name}</strong>
-                            <StatusBadge status={row.status} />
-                          </div>
-                          <div style={{ marginTop: 4, fontSize: '0.86rem' }}>{requestDateLabel(row)}</div>
-                          <div className="dispatch-cell-meta">
-                            {row.reason || 'No reason given'}
-                          </div>
-                          <StageIndicator current={stage} />
-                          {(row.status === 'Requested' || (row.status === 'Confirmed' && !hasCover) || hasCover) ? (
-                            <div className="coverage-item-card__actions">
+      {manageOpen ? (
+        <div
+          className="modal-overlay modal-overlay--elevated"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="coverage-manage-title"
+          onClick={() => {
+            if (!busy && !confirmRow && !rejectRow && !cancelRow) setManageOpen(false);
+          }}
+        >
+          <div
+            className="modal-content"
+            style={{ maxWidth: 860, width: '100%', maxHeight: '90vh', overflow: 'auto' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header" style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start' }}>
+              <div>
+                <h3 id="coverage-manage-title" style={{ margin: 0 }}>Manage coverage</h3>
+                <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
+                  Work date {formatDisplayDate(dispatchDate)}
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2 items-center">
+                {onDispatchDateChange ? (
+                  <label className="flex flex-col gap-1 text-sm">
+                    <input
+                      type="date"
+                      className="input"
+                      aria-label="Work date"
+                      value={dispatchDate}
+                      disabled={busy}
+                      onChange={(e) => e.target.value && onDispatchDateChange(e.target.value)}
+                    />
+                  </label>
+                ) : null}
+                <button
+                  className="button ghost"
+                  type="button"
+                  aria-label="Close"
+                  title="Close"
+                  disabled={busy}
+                  onClick={() => setManageOpen(false)}
+                  style={{ padding: 6, lineHeight: 0 }}
+                >
+                  <NavIcon name="close" className="nav-svg" />
+                </button>
+              </div>
+            </div>
+
+            {loading ? (
+              <p className="muted">Loading…</p>
+            ) : (
+              <div className="flex flex-col gap-5">
+                <section>
+                  <h4 style={{ marginTop: 0 }}>Collector requests</h4>
+                  {unavailability.length ? (
+                    <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'grid', gap: 10 }}>
+                      {unavailability.map((row) => {
+                        const coverRow = coverage.find(
+                          (c) => String(c.primary_collector_id) === String(row.collector_id)
+                        );
+                        const hasCover = Boolean(coverRow);
+                        const stage = coverageStageIndex(row, coverRow);
+                        return (
+                          <li key={row.unavailability_id} style={cardStyle}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+                              <strong>{row.collector_name}</strong>
+                              <StatusBadge status={row.status} />
+                            </div>
+                            <div style={{ marginTop: 2 }}>{requestDateLabel(row)}</div>
+                            <div className="muted" style={{ marginTop: 2, color: 'var(--text-secondary)' }}>
+                              {row.reason || 'No reason given'}
+                            </div>
+                            <StageIndicator current={stage} />
+                            <div className="flex flex-wrap gap-2 items-center" style={{ marginTop: 10 }}>
                               {row.status === 'Requested' ? (
                                 <>
                                   <button className="button" type="button" disabled={busy} onClick={() => setConfirmRow(row)}>
@@ -521,97 +616,214 @@ function BookCoveragePanel({
                                 </button>
                               ) : null}
                               {hasCover ? (
-                                <span className="dispatch-cell-meta" style={{ marginTop: 0 }}>
-                                  Covered by <strong>{coverRow.covering_collector_name}</strong>
+                                <span className="muted" style={{ color: 'var(--text-secondary)' }}>
+                                  Covered by {coverRow.covering_collector_name}
                                 </span>
                               ) : null}
                             </div>
-                          ) : null}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                ) : (
-                  <div className="dispatch-empty-inline">
-                    <p className="dispatch-empty-inline__title">No unavailability requests</p>
-                    <p className="dispatch-empty-inline__desc">
-                      Collector leave or unavailability requests for {formatDisplayDate(dispatchDate)} will appear here.
-                    </p>
-                  </div>
-                )}
-              </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : (
+                    <p className="muted">No collector requests for this work date.</p>
+                  )}
+                </section>
 
-              <div className="coverage-column">
-                <div className="coverage-column__header">
-                  <h4>Temporary Book Coverage</h4>
-                  <span className="coverage-column__count">{coverage.length}</span>
-                </div>
-                {coverage.length ? (
-                  <ul className="coverage-list">
-                    {coverage.map((row) => {
-                      const locked = coveringRoutePublished(row);
-                      const publishedStops = Number(row.covering_published_stops || 0);
-                      return (
-                        <li key={row.coverage_id} className="coverage-item-card">
-                          <div className="coverage-item-card__head">
-                            <strong>{row.primary_collector_name}</strong>
-                            <StatusBadge status={locked ? 'Published' : 'No Route'} />
-                          </div>
-                          <div style={{ marginTop: 4, fontSize: '0.86rem' }}>
-                            Covered by <strong>{row.covering_collector_name}</strong>
-                            {' · '}
-                            {requestDateLabel(row)}
-                          </div>
-                          <div className="dispatch-cell-meta">
-                            {locked
-                              ? `Route published · ${publishedStops} stop${publishedStops === 1 ? '' : 's'}`
-                              : 'Route not published yet'}
-                          </div>
-                          {!locked ? (
-                            <p
-                              role="alert"
-                              style={{ margin: '8px 0 0', color: 'var(--warning, #b45309)', fontSize: '0.82rem', lineHeight: 1.4 }}
-                            >
-                              No published route for {row.covering_collector_name} yet — customers on this book are not on any route.
-                            </p>
-                          ) : (
-                            <p className="dispatch-cell-meta" style={{ margin: '6px 0 0' }}>
-                              Covering collector already has a published route — cancel disabled.
-                            </p>
-                          )}
-                          <div className="coverage-item-card__actions">
-                            {navigate && opsBase ? (
-                              <button
-                                className={locked ? 'button secondary' : 'button'}
-                                type="button"
-                                onClick={() => openDispatch(row.covering_collector_id)}
-                              >
-                                View {row.covering_collector_name}&apos;s dispatch
-                              </button>
-                            ) : null}
+                {confirmedNeedingCover.length ? (
+                  <section ref={assignFormRef}>
+                    <h4>Assign temporary whole-book cover</h4>
+                    <form onSubmit={createCoverage}>
+                      <div className="flex flex-wrap gap-2 items-end">
+                        <label className="flex flex-col gap-1 text-sm">
+                          Confirmed request
+                          <select
+                            className="filter-select"
+                            value={form.unavailability_id}
+                            onChange={(e) => {
+                              const id = e.target.value;
+                              const row = confirmedNeedingCover.find((r) => String(r.unavailability_id) === id);
+                              setForm((p) => ({
+                                ...p,
+                                unavailability_id: id,
+                                primary_collector_id: row ? String(row.collector_id) : '',
+                                covering_collector_id: '',
+                                start_date: row?.start_date?.slice(0, 10) || '',
+                                end_date: row?.end_date?.slice(0, 10) || '',
+                              }));
+                            }}
+                          >
+                            <option value="">Select confirmed request…</option>
+                            {confirmedNeedingCover.map((row) => (
+                              <option key={row.unavailability_id} value={row.unavailability_id}>
+                                {row.collector_name}
+                                {' · '}
+                                {requestDateLabel(row)}
+                                {row.reason ? ` · ${row.reason}` : ''}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="flex flex-col gap-1 text-sm">
+                          Covering collector
+                          <select
+                            className="filter-select"
+                            value={form.covering_collector_id}
+                            onChange={(e) => setForm((p) => ({ ...p, covering_collector_id: e.target.value }))}
+                          >
+                            <option value="">Select…</option>
+                            {coveringCandidates.map((c) => {
+                              const shared = Number(c._sharedCount || 0);
+                              const label = shared > 0
+                                ? `${c.name} · ${shared} shared zone${shared === 1 ? '' : 's'}`
+                                : `${c.name} · no shared zones`;
+                              return (
+                                <option key={c.id} value={c.id}>
+                                  {label}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </label>
+                        <label className="flex flex-col gap-1 text-sm">
+                          From
+                          <input type="date" className="input" value={form.start_date} readOnly />
+                        </label>
+                        <label className="flex flex-col gap-1 text-sm">
+                          To
+                          <input type="date" className="input" value={form.end_date} readOnly />
+                        </label>
+                        <button className="button" type="submit" disabled={busy || !form.unavailability_id}>
+                          Create cover
+                        </button>
+                      </div>
+                      {suggestionsBusy ? (
+                        <p className="muted" style={{ marginTop: 8, marginBottom: 0 }}>Loading cover suggestions…</p>
+                      ) : coverSuggestions.suggestions.length ? (
+                        <div style={{ marginTop: 10 }}>
+                          <p className="muted" style={{ margin: '0 0 6px', color: 'var(--text-secondary)' }}>
+                            Suggested covering collectors (confirm manually — never auto-assigned):
+                          </p>
+                          <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'grid', gap: 6 }}>
+                            {coverSuggestions.suggestions.map((s) => (
+                              <li key={s.collector_id}>
+                                <button
+                                  type="button"
+                                  className="button ghost"
+                                  style={{
+                                    width: '100%',
+                                    textAlign: 'left',
+                                    borderColor: String(form.covering_collector_id) === String(s.collector_id)
+                                      ? 'var(--brand, #153450)'
+                                      : undefined,
+                                  }}
+                                  disabled={busy}
+                                  onClick={() => setForm((p) => ({
+                                    ...p,
+                                    covering_collector_id: String(s.collector_id),
+                                  }))}
+                                >
+                                  <strong>{s.collector_name}</strong>
+                                  <span className="muted" style={{ display: 'block', fontSize: '0.85rem' }}>
+                                    {s.reason}
+                                  </span>
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
+                      {selectedCoverSharedCount === 0 && form.covering_collector_id ? (
+                        <p role="alert" style={{ marginTop: 8, marginBottom: 0, color: 'var(--warning, #b45309)' }}>
+                          Selected covering collector shares no roster zones with the absent collector.
+                          Prefer a same-zone suggestion when possible.
+                        </p>
+                      ) : null}
+                      {coverSuggestions.splitByZone?.length ? (
+                        <p className="muted" style={{ marginTop: 8, marginBottom: 0, color: 'var(--warning, #b45309)' }}>
+                          No single collector covers most of these zones. Consider splitting by zone:{' '}
+                          {coverSuggestions.splitByZone.map((z) => z.zone_name).join(', ')}.
+                        </p>
+                      ) : (
+                        <p className="muted" style={{ marginTop: 8, marginBottom: 0, color: 'var(--text-secondary)' }}>
+                          Dates are locked to the request. Same-zone collectors are listed first; confirm Create cover manually.
+                          Cover does not change Primary ownership — the covering collector only works stops you Confirm &amp; Publish.
+                          After cover ends, unfinished Pendings return to the Primary for rebook.
+                        </p>
+                      )}
+                    </form>
+                  </section>
+                ) : null}
+
+                <section>
+                  <h4>Active whole-book covers</h4>
+                  {coverage.length ? (
+                    <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'grid', gap: 10 }}>
+                      {coverage.map((row) => {
+                        const locked = coveringRoutePublished(row);
+                        const publishedStops = Number(row.covering_published_stops || 0);
+                        return (
+                          <li key={row.coverage_id} style={cardStyle}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+                              <strong>{row.primary_collector_name}</strong>
+                              {locked ? (
+                                <StatusBadge status="Published" />
+                              ) : (
+                                <StatusBadge status="Cover — not published" />
+                              )}
+                            </div>
+                            <div style={{ marginTop: 2 }}>
+                              Covered by <strong>{row.covering_collector_name}</strong>
+                              {' · '}
+                              {requestDateLabel(row)}
+                            </div>
+                            <div className="muted" style={{ marginTop: 2, color: 'var(--text-secondary)' }}>
+                              {locked
+                                ? `Route published · ${publishedStops} stop${publishedStops === 1 ? '' : 's'}`
+                                : 'Cover assigned — route not published'}
+                            </div>
                             {!locked ? (
-                              <button className="button danger" type="button" disabled={busy} onClick={() => setCancelRow(row)}>
-                                Cancel cover
-                              </button>
-                            ) : null}
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                ) : (
-                  <div className="dispatch-empty-inline">
-                    <p className="dispatch-empty-inline__title">No active whole-book covers</p>
-                    <p className="dispatch-empty-inline__desc">
-                      Once an unavailability request is confirmed, assign a covering collector to temporarily cover their portfolio.
-                    </p>
-                  </div>
-                )}
+                              <p
+                                role="alert"
+                                style={{ margin: '8px 0 0', color: 'var(--warning, #b45309)', fontSize: '0.9rem' }}
+                              >
+                                Cover assigned — route not published for {row.covering_collector_name}.
+                                Open their dispatch and Confirm &amp; Publish or this Primary&apos;s book stays unvisited.
+                              </p>
+                            ) : (
+                              <p className="muted" style={{ margin: '8px 0 0', color: 'var(--text-secondary)' }}>
+                                Covering collector already has a published route — cancel disabled.
+                              </p>
+                            )}
+                            <div className="flex flex-wrap gap-2 items-center" style={{ marginTop: 10 }}>
+                              {navigate && opsBase ? (
+                                <button
+                                  className={locked ? 'button ghost' : 'button'}
+                                  type="button"
+                                  onClick={() => openDispatch(row.covering_collector_id)}
+                                >
+                                  View {row.covering_collector_name}&apos;s dispatch
+                                </button>
+                              ) : null}
+                              {!locked ? (
+                                <button className="button danger" type="button" disabled={busy} onClick={() => setCancelRow(row)}>
+                                  Cancel cover
+                                </button>
+                              ) : null}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : (
+                    <p className="muted">No active whole-book covers for this work date.</p>
+                  )}
+                </section>
               </div>
-            </div>
-          </>
-        )}
-      </section>
+            )}
+          </div>
+        </div>
+      ) : null}
 
       <ConfirmModal
         open={Boolean(confirmRow)}
@@ -683,6 +895,89 @@ function BookCoveragePanel({
   );
 }
 
+function RowActionsMenu({ label, items }) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState(null);
+  const buttonRef = useRef(null);
+  const menuRef = useRef(null);
+
+  useLayoutEffect(() => {
+    if (!open || !buttonRef.current) return;
+    const rect = buttonRef.current.getBoundingClientRect();
+    const menuHeight = menuRef.current?.offsetHeight || 0;
+    const fitsBelow = rect.bottom + menuHeight + 8 < window.innerHeight;
+    setPos({
+      top: fitsBelow ? rect.bottom + 4 : Math.max(8, rect.top - menuHeight - 4),
+      right: Math.max(8, window.innerWidth - rect.right),
+    });
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const close = (event) => {
+      if (menuRef.current?.contains(event.target) || buttonRef.current?.contains(event.target)) return;
+      setOpen(false);
+    };
+    const onKey = (event) => { if (event.key === 'Escape') setOpen(false); };
+    const onScroll = () => setOpen(false);
+    document.addEventListener('mousedown', close);
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', onScroll);
+    return () => {
+      document.removeEventListener('mousedown', close);
+      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', onScroll);
+    };
+  }, [open]);
+
+  const visible = items.filter(Boolean);
+  return (
+    <>
+      <button
+        ref={buttonRef}
+        type="button"
+        className="button ghost user-row-menu-trigger"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={label}
+        onClick={(event) => { event.stopPropagation(); setOpen((v) => !v); }}
+      >
+        ⋮
+      </button>
+      {open ? createPortal(
+        <div
+          ref={menuRef}
+          role="menu"
+          className="panel user-row-menu"
+          style={{ top: pos?.top ?? -9999, right: pos?.right ?? 0 }}
+          onClick={(event) => event.stopPropagation()}
+        >
+          {visible.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              role="menuitem"
+              className="button ghost user-row-menu-item"
+              disabled={item.disabled}
+              title={item.title}
+              onClick={() => {
+                if (item.disabled) return;
+                setOpen(false);
+                item.onSelect();
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>,
+        document.body
+      ) : null}
+    </>
+  );
+}
+
 function territoryNames(collector) {
   return (collector?.territories || [])
     .map((t) => t.territory_name || t.name)
@@ -707,20 +1002,30 @@ const ROSTER_SORTERS = {
   status: (c) => String(c.status || 'Active'),
 };
 
-function SortableTh({ label, sortKey, sort, onSort, className = '' }) {
+function SortableTh({ label, sortKey, sort, onSort }) {
   const active = sort.key === sortKey;
   return (
-    <th
-      className={className || undefined}
-      aria-sort={active ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
-    >
+    <th aria-sort={active ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
       <button
         type="button"
-        className="dispatch-sort-btn"
+        className="button ghost"
         onClick={() => onSort(sortKey)}
+        style={{
+          padding: 0,
+          background: 'none',
+          border: 'none',
+          font: 'inherit',
+          fontWeight: 'inherit',
+          color: 'inherit',
+          textTransform: 'inherit',
+          letterSpacing: 'inherit',
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 4,
+        }}
       >
-        <span>{label}</span>
-        <span aria-hidden="true" className={`dispatch-sort-icon${active ? ' is-active' : ''}`}>
+        {label}
+        <span aria-hidden="true" style={{ opacity: active ? 1 : 0.35, fontSize: '0.75em' }}>
           {active ? (sort.dir === 'asc' ? '▲' : '▼') : '↕'}
         </span>
       </button>
@@ -761,7 +1066,6 @@ function openSpotCashCount(result) {
 }
 
 export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
-  const { t, ts } = useI18n();
   const currentUser = getCurrentUser();
   const orgScope = isOrgScopeUser(currentUser);
   const [dispatchDate, setDispatchDate] = useState(manilaDateInputValue);
@@ -770,6 +1074,7 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
   const [hasLoaded, setHasLoaded] = useState(false);
   const [search, setSearch] = useState('');
   const [routeStatus, setRouteStatus] = useState('all');
+  const [availabilityFilter, setAvailabilityFilter] = useState('all');
   const [activeStatus, setActiveStatus] = useState('Active');
   const [territoryFilter, setTerritoryFilter] = useState('all');
   const [sort, setSort] = useState({ key: null, dir: 'asc' });
@@ -827,29 +1132,31 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [collectors]);
 
-  const kpis = useMemo(() => {
-    const active = (collectors || []).filter((c) => String(c.status || 'Active') === 'Active');
-    const noRoute = (c) => normalizeRouteStatus(c.todayRouteStatus) === 'No Route';
-    const stats = [
-      { label: t('dispatch.kpi.available'), value: active.filter((c) => !c.unavailable).length, icon: 'users' },
-      { label: t('dispatch.kpi.published'), value: active.filter((c) => !noRoute(c)).length, icon: 'route' },
-      { label: t('dispatch.kpi.unrouted'), value: active.filter(noRoute).length, icon: 'alert-triangle' },
-    ];
-    if (!orgScope) {
-      stats.push({
-        label: t('dispatch.kpi.spotCash'),
-        value: spotCashWaiting == null ? '—' : spotCashWaiting,
-        icon: 'philippine-peso',
-        title: t('dispatch.kpi.spotCash'),
-      });
+  const alertLine = useMemo(() => {
+    const parts = [];
+    if (!orgScope && Number(spotCashWaiting) > 0) {
+      parts.push(`${spotCashWaiting} Spot Cash pickup${spotCashWaiting === 1 ? '' : 's'} waiting for assignment`);
     }
-    return stats;
-  }, [collectors, orgScope, spotCashWaiting, t]);
+    const ptpUnrouted = (collectors || []).filter((c) => {
+      if (String(c.status || 'Active') !== 'Active') return false;
+      if (c.unavailable) return false;
+      if (normalizeRouteStatus(c.todayRouteStatus) !== 'No Route') return false;
+      return Boolean(c.hasPtpOrFollowUp);
+    }).length;
+    if (ptpUnrouted > 0) {
+      parts.push(
+        `${ptpUnrouted} collector${ptpUnrouted === 1 ? '' : 's'} with Promise to Pay / Follow-up accounts still unrouted`
+      );
+    }
+    return parts;
+  }, [collectors, orgScope, spotCashWaiting]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return (collectors || []).filter((c) => {
       if (activeStatus !== 'all' && String(c.status || 'Active') !== activeStatus) return false;
+      if (availabilityFilter === 'available' && c.unavailable) return false;
+      if (availabilityFilter === 'unavailable' && !c.unavailable) return false;
       const status = normalizeRouteStatus(c.todayRouteStatus);
       if (routeStatus !== 'all') {
         const wanted = normalizeRouteStatus(routeStatus);
@@ -868,7 +1175,7 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
         .join(' ');
       return hay.includes(q);
     });
-  }, [collectors, search, routeStatus, activeStatus, territoryFilter]);
+  }, [collectors, search, routeStatus, availabilityFilter, activeStatus, territoryFilter]);
 
   const sorted = useMemo(() => {
     const getValue = sort.key ? ROSTER_SORTERS[sort.key] : null;
@@ -900,120 +1207,153 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
   }
 
   return (
-    <div className="page collector-dispatch-page" aria-busy={loading}>
-      <StatsGrid stats={kpis} />
-
+    <div className="page" aria-busy={loading}>
       <section
-        className="panel content-panel collector-dispatch-panel relative overflow-hidden"
+        className="panel content-panel relative overflow-hidden mb-4"
         style={loading ? { opacity: 0.7 } : undefined}
       >
-        <div className="dispatch-section-header dispatch-section-header--compact">
-          <div className="dispatch-section-heading">
-            <h3>{t('dispatch.rosterTitle')}</h3>
-            <p className="dispatch-section-subtitle">
-              {t('dispatch.rosterSubtitle', { date: formatDisplayDate(dispatchDate) })}
-              {' '}
+        <div className="list-section-header" style={{ alignItems: 'flex-start' }}>
+          <div>
+            <h3>Collector Dispatch</h3>
+            <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
+              Daily collection route preparation and monitoring for the selected work date.
               {orgScope
-                ? t('dispatch.orgWide')
-                : t('dispatch.branchLabel', { name: currentUser?.branch?.name || '—' })}
+                ? ' Organization-wide collectors.'
+                : ` Branch: ${currentUser?.branch?.name || 'your branch'}.`}
             </p>
+            {alertLine.length ? (
+              <p
+                style={{
+                  marginTop: 8,
+                  marginBottom: 0,
+                  fontSize: '0.9rem',
+                  color: 'var(--warning, #b45309)',
+                }}
+              >
+                {alertLine.join(' · ')}
+              </p>
+            ) : null}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              className="button secondary"
+              type="button"
+              onClick={() => navigate(`${opsBase}/field-operations/collectors/history`)}
+            >
+              Collector Route History
+            </button>
           </div>
         </div>
 
-        <div className="collector-dispatch-toolbar">
-          <input
-            className="filter-input search dispatch-filter-search"
-            type="search"
-            placeholder={t('dispatch.searchPlaceholder')}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            aria-label={t('dispatch.searchPlaceholder')}
-          />
-          <select
-            className="filter-select dispatch-filter-status"
-            value={routeStatus}
-            onChange={(e) => setRouteStatus(e.target.value)}
-            aria-label={t('dispatch.allRouteStatuses')}
-          >
-            <option value="all">{t('dispatch.allRouteStatuses')}</option>
-            <option value="No Route">{ts('No Route')}</option>
-            <option value="Published">{ts('Published')}</option>
-            <option value="In Progress">{ts('In Progress')}</option>
-            <option value="Completed">{ts('Completed')}</option>
-            <option value="Needs Attention">{ts('Needs Attention')}</option>
-          </select>
-          <select
-            className="filter-select dispatch-filter-account"
-            value={activeStatus}
-            onChange={(e) => setActiveStatus(e.target.value)}
-            aria-label={t('dispatch.activeAccounts')}
-          >
-            <option value="Active">{t('dispatch.activeAccounts')}</option>
-            <option value="Inactive">{t('dispatch.inactiveAccounts')}</option>
-            <option value="all">{t('dispatch.allAccounts')}</option>
-          </select>
-          <select
-            className="filter-select dispatch-filter-zone"
-            value={territoryFilter}
-            onChange={(e) => setTerritoryFilter(e.target.value)}
-            aria-label={t('dispatch.allZones')}
-          >
-            <option value="all">{t('dispatch.allZones')}</option>
-            <option value="none">{t('dispatch.noZonesAssigned')}</option>
-            {territoryOptions.map((zone) => (
-              <option key={zone.id} value={String(zone.id)}>{zone.name}</option>
-            ))}
-          </select>
-          <input
-            type="date"
-            className="filter-input dispatch-filter-date"
-            value={dispatchDate}
-            onChange={(e) => e.target.value && setDispatchDate(e.target.value)}
-            aria-label={t('action.today')}
-          />
-          <button
-            className="button secondary dispatch-toolbar-btn"
-            type="button"
-            disabled={dispatchDate === manilaDateInputValue()}
-            onClick={() => setDispatchDate(manilaDateInputValue())}
-          >
-            {t('action.today')}
-          </button>
-          <button
-            className="button secondary dispatch-toolbar-btn dispatch-history-btn"
-            type="button"
-            onClick={() => navigate(`${opsBase}/field-operations/collectors/history`)}
-          >
-            {t('dispatch.history')}
-          </button>
+        <div className="flex flex-wrap gap-2 items-end mb-4">
+          <label className="flex flex-col gap-1 text-sm">
+            <span>Work date</span>
+            <input
+              type="date"
+              className="input"
+              value={dispatchDate}
+              onChange={(e) => e.target.value && setDispatchDate(e.target.value)}
+            />
+          </label>
+          <div className="flex flex-col gap-1 text-sm">
+            <span aria-hidden="true">&nbsp;</span>
+            <button
+              className="button secondary"
+              type="button"
+              onClick={() => setDispatchDate(manilaDateInputValue())}
+            >
+              Today
+            </button>
+          </div>
+          <label className="flex flex-col gap-1 text-sm" style={{ minWidth: 220 }}>
+            <span>Search</span>
+            <input
+              className="input"
+              placeholder="Name, employee ID, or email"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-sm">
+            <span>Route status</span>
+            <select className="filter-select" value={routeStatus} onChange={(e) => setRouteStatus(e.target.value)}>
+              <option value="all">All</option>
+              <option value="No Route">Unrouted (No Route)</option>
+              <option value="Published">Published</option>
+              <option value="In Progress">In Progress</option>
+              <option value="Completed">Completed</option>
+              <option value="Needs Attention">Needs Attention</option>
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-sm">
+            <span>Availability</span>
+            <select
+              className="filter-select"
+              value={availabilityFilter}
+              onChange={(e) => setAvailabilityFilter(e.target.value)}
+            >
+              <option value="all">All</option>
+              <option value="available">Available</option>
+              <option value="unavailable">Unavailable</option>
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-sm">
+            <span>Account status</span>
+            <select className="filter-select" value={activeStatus} onChange={(e) => setActiveStatus(e.target.value)}>
+              <option value="Active">Active</option>
+              <option value="Inactive">Inactive</option>
+              <option value="all">All</option>
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-sm">
+            <span>Territory zone</span>
+            <select
+              className="filter-select"
+              value={territoryFilter}
+              onChange={(e) => setTerritoryFilter(e.target.value)}
+              aria-describedby="collector-dispatch-route-help"
+            >
+              <option value="all">All zones</option>
+              <option value="none">No zones assigned</option>
+              {territoryOptions.map((t) => (
+                <option key={t.id} value={String(t.id)}>{t.name}</option>
+              ))}
+            </select>
+          </label>
         </div>
+        <p id="collector-dispatch-route-help" className="muted" style={{ marginTop: 0, marginBottom: 12, fontSize: '0.85rem' }}>
+          Daily default: set work date to today, close out yesterday&apos;s Pending if needed, open a collector, publish Due today / Overdue SAW stops, then the collector works Today&apos;s Route.
+          Zones are staffing geography; Primary ownership (or Active cover) decides who can be published.
+          Spot Cash pickups are a parallel invoice visit and may coexist with a general Collection stop the same day.
+          Needs Attention = past work date still has Pending stops (they do not auto-move). Future dates are draft planning — prefer morning-of publish.
+        </p>
 
         {!filtered.length ? (
           <EmptyState
             title={collectors.length ? 'No collectors match the current filters' : 'No collectors are currently assigned to your branch'}
             description={collectors.length
-              ? 'Adjust search, route status, territory, or account status filters.'
+              ? 'Adjust search, route status, availability, territory, or account status filters.'
               : (orgScope
                 ? 'No collectors match the current filters.'
                 : 'Contact the Operating Manager to create a Collector account.')}
           />
         ) : (
           <>
-            <div className={`corvex-table-wrapper${pagination.totalPages > 1 ? '' : ' dispatch-table-flush'}`}>
-              <table className="corvex-table collector-dispatch-table">
+            <div className="corvex-table-wrapper">
+              <table className="corvex-table">
                 <thead>
                   <tr>
-                    <SortableTh label={t('dispatch.col.collector')} sortKey="name" sort={sort} onSort={toggleSort} />
-                    {orgScope ? <th>{t('shell.branch')}</th> : null}
-                    <SortableTh label={t('dispatch.col.zones')} sortKey="zones" sort={sort} onSort={toggleSort} className="col-zones" />
-                    <SortableTh label={t('dispatch.col.portfolio')} sortKey="book" sort={sort} onSort={toggleSort} className="col-num" />
-                    <SortableTh label={t('dispatch.col.availability')} sortKey="availability" sort={sort} onSort={toggleSort} className="col-availability" />
-                    <SortableTh label={t('dispatch.col.todaysRoute')} sortKey="route" sort={sort} onSort={toggleSort} />
-                    <SortableTh label={t('dispatch.col.progress')} sortKey="progress" sort={sort} onSort={toggleSort} className="col-progress" />
+                    <SortableTh label="Collector" sortKey="name" sort={sort} onSort={toggleSort} />
+                    {orgScope ? <th>Branch</th> : null}
+                    <SortableTh label="Zones" sortKey="zones" sort={sort} onSort={toggleSort} />
+                    <SortableTh label="Portfolio" sortKey="book" sort={sort} onSort={toggleSort} />
+                    <SortableTh label="Availability" sortKey="availability" sort={sort} onSort={toggleSort} />
+                    <SortableTh label="Today's Route" sortKey="route" sort={sort} onSort={toggleSort} />
+                    <SortableTh label="Progress" sortKey="progress" sort={sort} onSort={toggleSort} />
                     {showAccountStatus ? (
-                      <SortableTh label={ts('Active')} sortKey="status" sort={sort} onSort={toggleSort} />
+                      <SortableTh label="Account Status" sortKey="status" sort={sort} onSort={toggleSort} />
                     ) : null}
-                    <th className="table-actions col-actions">{t('dispatch.col.actions')}</th>
+                    <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1026,13 +1366,19 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
                     const stops = Number(c.todayStops || 0);
                     const completed = Number(c.todayCompleted || 0);
                     const pct = stops > 0 ? Math.min(100, Math.round((completed / stops) * 100)) : 0;
+                    const coveringForCount = (c.coveringFor || []).length;
                     const needsRoute = noRoute
-                      && Number(c.accountBookSize || 0) > 0
                       && String(c.status || 'Active') === 'Active'
-                      && !isUnavailable;
+                      && !isUnavailable
+                      && (Number(c.accountBookSize || 0) > 0 || coveringForCount > 0);
                     const covers = coverNotes(c, collectorsById);
                     const unavailNote = isUnavailable || c.unavailabilityRequested ? unavailabilityNote(c) : null;
                     const zones = territoryNames(c);
+                    const needsRouteLabel = coveringForCount > 0 && Number(c.accountBookSize || 0) === 0
+                      ? 'Needs cover route'
+                      : coveringForCount > 0
+                        ? 'Needs route (incl. cover)'
+                        : 'Needs route';
                     return (
                       <tr
                         key={c.id}
@@ -1043,43 +1389,73 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
                       >
                         <td>
                           <strong>{c.name}</strong>
-                          <div className="dispatch-cell-meta">{c.employeeCode || '—'}</div>
+                          <div className="text-ink/70" style={{ fontSize: '0.85rem' }}>{c.employeeCode || '—'}</div>
                         </td>
                         {orgScope ? <td>{c.branchName || '—'}</td> : null}
-                        <td className="col-zones">
+                        <td>
                           {zones.length ? (
-                            <span className="dispatch-zone-list">
+                            <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 4 }}>
                               {zones.map((name) => (
-                                <span key={name} className="dispatch-zone-chip">
+                                <span
+                                  key={name}
+                                  style={{
+                                    display: 'inline-block',
+                                    padding: '1px 8px',
+                                    borderRadius: 999,
+                                    fontSize: '0.75rem',
+                                    border: '1px solid var(--border, #E2E8F0)',
+                                    background: 'var(--sky-08, #eef4fa)',
+                                  }}
+                                >
                                   {name}
                                 </span>
                               ))}
                             </span>
                           ) : (
-                            <span className="muted" title={t('dispatch.noZonesAssigned')}>
-                              {t('dispatch.noZones')}
+                            <span className="muted" title="Assign zones in Territories or User Management">
+                              No zones
                             </span>
                           )}
                         </td>
-                        <td className="col-num">{c.accountBookSize ?? 0}</td>
-                        <td className="col-availability">
+                        <td>{c.accountBookSize ?? 0}</td>
+                        <td>
                           <StatusBadge status={avail} />
                           {unavailNote ? (
-                            <div className="dispatch-cell-meta">{unavailNote}</div>
+                            <div style={{ fontSize: '0.8rem', marginTop: 4, color: 'var(--text-secondary)' }}>
+                              {unavailNote}
+                            </div>
                           ) : null}
                           {covers.map((note) => (
-                            <div key={note} className="dispatch-cell-meta">{note}</div>
+                            <div key={note} style={{ fontSize: '0.8rem', marginTop: 2, color: 'var(--text-secondary)' }}>
+                              {note}
+                            </div>
                           ))}
                         </td>
                         <td>
                           <StatusBadge status={routeLabel} />
                           {needsRoute ? (
-                            <div>
-                              <span className="dispatch-needs-route-pill">{t('dispatch.needsRoute')}</span>
+                            <div style={{ marginTop: 4 }}>
+                              <span
+                                style={{
+                                  display: 'inline-block',
+                                  padding: '1px 8px',
+                                  borderRadius: 999,
+                                  fontSize: '0.75rem',
+                                  fontWeight: 700,
+                                  color: 'var(--warning, #b45309)',
+                                  background: 'rgba(245, 158, 11, 0.14)',
+                                  border: '1px solid var(--warning, #b45309)',
+                                }}
+                                title={coveringForCount
+                                  ? 'Temporary cover is active. Open this collector and Confirm & Publish a route for today (own book and/or covered book).'
+                                  : 'Open dispatch and Confirm & Publish today’s collection route.'}
+                              >
+                                {needsRouteLabel}
+                              </span>
                             </div>
                           ) : null}
                         </td>
-                        <td className="col-progress">
+                        <td style={{ minWidth: 110 }}>
                           {stops > 0 ? (
                             <>
                               <div style={{ fontWeight: 600 }}>{completed}/{stops}</div>
@@ -1100,22 +1476,20 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
                           )}
                         </td>
                         {showAccountStatus ? <td><StatusBadge status={c.status || 'Active'} /></td> : null}
-                        <td className="table-actions col-actions" onClick={(e) => e.stopPropagation()}>
-                          <div className="dispatch-row-actions">
-                            <button
-                              className={`${noRoute ? 'button' : 'button secondary'} dispatch-route-btn`}
-                              type="button"
-                              disabled={isUnavailable}
-                              title={isUnavailable
-                                ? 'Confirmed unavailable — assign cover to another collector'
-                                : undefined}
-                              onClick={() => navigate(dispatchPath(c.id))}
-                            >
-                              {noRoute ? t('dispatch.buildRoute') : t('dispatch.viewRoute')}
-                            </button>
+                        <td className="table-actions" onClick={(e) => e.stopPropagation()}>
+                          <div className="flex gap-2 items-center justify-end">
                             <RowActionsMenu
                               label={`More actions for ${c.name}`}
                               items={[
+                                {
+                                  key: 'route',
+                                  label: noRoute ? 'Build route' : 'View route',
+                                  disabled: isUnavailable,
+                                  title: isUnavailable
+                                    ? 'Confirmed unavailable — assign cover to another collector'
+                                    : (noRoute ? 'Open SAW priority and publish a route' : 'Open published / draft route'),
+                                  onSelect: () => navigate(dispatchPath(c.id)),
+                                },
                                 {
                                   key: 'map',
                                   label: canMap ? 'Map' : 'Map (no route)',
@@ -1159,6 +1533,7 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
       {!orgScope ? (
         <BookCoveragePanel
           dispatchDate={dispatchDate}
+          onDispatchDateChange={setDispatchDate}
           collectors={collectors}
           showToast={showToast}
           opsBase={opsBase}
@@ -1346,17 +1721,10 @@ export function CollectorRouteHistoryPage({
                       <td>{row.remaining}</td>
                       <td><StatusBadge status={normalizeRouteStatus(row.route_status)} /></td>
                       <td>{row.published_by || '—'}</td>
-                      <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                        <RowActionsMenu
-                          label={`Actions for ${row.collector_name || 'route'}`}
-                          items={[
-                            {
-                              key: 'view',
-                              label: 'View Details',
-                              onSelect: () => openDetails(row),
-                            },
-                          ]}
-                        />
+                      <td>
+                        <button className="button secondary" type="button" onClick={() => openDetails(row)}>
+                          View Details
+                        </button>
                       </td>
                     </tr>
                   ))}

@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
 import {
   fetchCustomerById,
   fetchCustomers,
@@ -12,18 +11,14 @@ import { resendCustomerPortalInvitation } from '../../api/customerPortalService.
 import { getCurrentUser, getUserAssignedLocation } from '../../api/authService.js';
 import { getUserBranchId } from '../branchManager/approvalCenterHelpers.js';
 import {
-  formatContactPersonName,
   formatCustomerDisplayId,
   formatCustomerFullName,
-  formatSecondaryContactName,
 } from '../../utils/customerDisplay';
 import { openExternalNavigation } from '../../utils/mapsNavigation';
-import { paymentStanding as sharedPaymentStanding } from '../../utils/customerStanding.js';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
 import { formatEveryNthOfMonth } from '../../utils/creditReview.js';
 import { normalizePaymentDueDay } from '../../utils/calculateSale.js';
 import { useServerPagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePagination';
-import LeafletMap from '../common/LeafletMap';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
@@ -31,6 +26,14 @@ import { Pagination } from '../shared/Pagination';
 import { RowActionMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
 import { CreditReviewRequestModal } from '../shared/CreditReviewRequestModal';
+import {
+  CustomerDetailShell,
+  OverviewPanel,
+  MoneyPanel,
+  ActivityPanel,
+  LocationPanel,
+} from '../shared/customerDetail';
+import { CUSTOMER_DETAIL_ROLES } from '../../utils/customerDetailModel.js';
 import { FindExistingCustomerModal } from './FindExistingCustomerModal';
 import { BranchTransferRequestForm } from './BranchTransferRequestForm';
 import {
@@ -72,7 +75,7 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
       {
         key: 'view',
         label: 'View',
-        onSelect: () => navigate(`/sales/customer-detail/${id}?from=customers`),
+        onSelect: () => navigate(`/sales/customers/${id}?from=customers`),
       },
       active ? {
         key: 'edit',
@@ -121,10 +124,6 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
     if (barangay && city) return `${barangay}, ${city}`;
     if (city) return city;
     return address || '—';
-  }
-
-  function paymentStanding(customer) {
-    return sharedPaymentStanding(customer);
   }
 
   function customerCreditLimit(customer) {
@@ -450,7 +449,7 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
                                   t.customer_id ? {
                                     key: 'profile',
                                     label: 'Open customer',
-                                    onSelect: () => navigate(`/sales/customer-detail/${t.customer_id}?from=customers`),
+                                    onSelect: () => navigate(`/sales/customers/${t.customer_id}?from=customers`),
                                   } : null,
                                 ].filter(Boolean)}
                               />
@@ -491,7 +490,7 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
             onOpenProfile={(customerId) => {
               persistOpenTransferId(null);
               setProgressOpen(false);
-              navigate(`/sales/customer-detail/${customerId}?from=customers`);
+              navigate(`/sales/customers/${customerId}?from=customers`);
             }}
             onCorrectLocation={(transfer) => {
               setResubmitTransfer(transfer);
@@ -551,7 +550,7 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
                         <tr
                           key={customer.customer_id}
                           className="clickable-row"
-                          onClick={() => navigate(`/sales/customer-detail/${customer.customer_id}?from=customers`)}
+                          onClick={() => navigate(`/sales/customers/${customer.customer_id}?from=customers`)}
                         >
                           <td>
                             <strong>{formatCustomerFullName(customer)}</strong>
@@ -602,7 +601,6 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
     navigate,
     showToast,
   }) {
-    const [searchParams, setSearchParams] = useSearchParams();
     const currentUser = getCurrentUser();
     const isSalesAgent = [
       currentUser?.roleSlug,
@@ -610,18 +608,6 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
       currentUser?.role?.slug,
       currentUser?.role?.name,
     ].some((value) => ['sales_staff', 'Sales Agent'].includes(String(value || '')));
-    const tabs = [
-      ['overview', 'Overview'],
-      ['address', 'Address & Territory'],
-    ];
-    const requestedTab = searchParams.get('tab');
-    const activeTab = tabs.some(([key]) => key === requestedTab) ? requestedTab : 'overview';
-    const selectTab = (tab) => {
-      const next = new URLSearchParams(searchParams);
-      if (tab === 'overview') next.delete('tab');
-      else next.set('tab', tab);
-      setSearchParams(next, { replace: true });
-    };
     const [customer, setCustomer] = useState(null);
     const [loading, setLoading] = useState(true);
     const [creditReviewOpen, setCreditReviewOpen] = useState(false);
@@ -657,13 +643,15 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
       return () => { cancelled = true; };
     }, [customerId]);
 
-    if (loading) return <LoadingState message="Loading customer details..." />;
-    if (!customer) {
+    if (loading || !customer) {
       return (
-        <EmptyState
-          title="Customer not found"
-          actionLabel="Back to Customers"
-          onAction={() => navigate('/sales/customers')}
+        <CustomerDetailShell
+          role={CUSTOMER_DETAIL_ROLES.sales}
+          customer={customer}
+          loading={loading}
+          notFound={!loading && !customer}
+          backLabel="Back to Customers"
+          onBack={() => navigate('/sales/customers')}
         />
       );
     }
@@ -671,11 +659,7 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
     const outstanding = money(customer.activity?.outstanding_balance || 0);
     const hasCredit = Boolean(customer.creditInfo);
     const creditLimit = money(customer.creditInfo?.credit_limit || 0);
-    const remaining = customer.available_credit != null
-      ? Math.max(0, money(customer.available_credit))
-      : (hasCredit ? Math.max(0, creditLimit - outstanding) : null);
 
-    // CI / credit result (read-only for Sales Agents; approved limit is set by Branch Manager).
     const ciStatus = latestCi?.status
       || (hasCredit && creditLimit > 0 ? 'Approved' : null);
     const ciApprovedLimit = ciStatus === 'Approved'
@@ -689,469 +673,299 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
       : null;
     const ciRevisionInstructions = latestCi?.decision_remarks || lastBmDecision?.remarks || null;
     const ciRejectionReason = latestCi?.rejection_reason || latestCi?.decision_remarks || null;
-    const standing = paymentStanding(customer);
-    const ownerName = formatCustomerFullName(customer);
-    const displayCode = formatCustomerDisplayId(customer);
-    const primaryContactName = formatContactPersonName(customer);
-    const secondaryName = formatSecondaryContactName(customer);
-    const pinOk = hasValidCoords(customer);
-    const agentName = customer.assigned_sales_agent_name || customer.account_manager_name || '—';
-    const sameOwner = customer.assigned_sales_agent_name
-      && customer.account_manager_name
-      && customer.assigned_sales_agent_name === customer.account_manager_name;
-
     const portalActive = String(customer.portal_status || '').toLowerCase() === 'active';
     const portalInvited = String(customer.portal_status || '').toLowerCase() === 'invited';
     const isFirstCredit = !(hasCredit && creditLimit > 0);
 
-    return (
-      <div className="page account-detail-page">
-        {activeTab === 'overview' ? <section className="panel content-panel">
-          <div className="segmented-control" role="tablist" aria-label="Customer detail sections" style={{ marginBottom: 12 }}>
-            {tabs.map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                className={activeTab === key ? 'segment active' : 'segment'}
-                role="tab"
-                aria-selected={activeTab === key}
-                onClick={() => selectTab(key)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <div className="panel-section-header panel-section-header-compact">
-            <h3>Profile</h3>
-          </div>
-          <DetailRowsTable
-            dense
-            rows={[
-              { label: 'Full Name', value: ownerName },
-              { label: 'Customer Code', value: displayCode },
-              { label: 'Business / Mobile Phone', value: customer.contact_phone || '—' },
-              {
-                label: 'Alternate Contact',
-                value: primaryContactName !== '—'
-                  ? `${primaryContactName} · ${customer.contact_person_phone || '—'} · ${customer.contact_person_relationship || '—'}`
-                  : '—',
-              },
-              ...(secondaryName ? [{
-                label: 'Secondary Contact',
-                value: `${secondaryName} · ${customer.secondary_contact_phone || '—'} · ${customer.secondary_contact_relationship || '—'}`,
-              }] : []),
-              { label: 'Address', value: customer.address || '—' },
-              { label: 'Account Status', value: <StatusBadge status={customer.status || '—'} /> },
-              { label: 'Account Eligibility', value: accountEligibilityLabel(customer) },
-              {
-                label: 'Payment Due Day',
-                value: (() => {
-                  const dueDay = normalizePaymentDueDay(
-                    customer.creditInfo?.payment_due_day
-                    ?? customer.payment_due_day
-                    ?? customer.credit_info?.payment_due_day
-                  );
-                  if (dueDay != null) return formatEveryNthOfMonth(dueDay);
-                  if (customerCreditLimit(customer) > 0) {
-                    return 'Not set — BM sets on CI approve';
-                  }
-                  return 'Not applicable';
-                })(),
-              },
-              { label: 'ID / KYC Status', value: <StatusBadge status={kycStatusLabel(customer)} /> },
-              { label: 'Government ID', value: customer.id_type ? `${customer.id_type} · ${customer.id_number || '—'}` : '—' },
-              { label: 'Credit Status', value: <StatusBadge status={creditStatusLabel(customer)} /> },
-              { label: 'Branch', value: customer.branch_name || '—' },
-              { label: 'Territory', value: customer.territory_name || '—' },
-              ...(customer.territory_override_note
-                ? [{
-                  label: 'Territory exception',
-                  value: customer.status === 'Pending Identity Review'
-                    ? `${customer.territory_override_note} · awaiting BM review`
-                    : customer.territory_override_note,
-                }]
-                : []),
-              { label: sameOwner ? 'Sales Agent' : 'Assigned Sales Agent', value: agentName },
-              ...(!sameOwner && customer.account_manager_name
-                ? [{ label: 'Account Manager / Collector', value: customer.account_manager_name }]
-                : []),
-            ]}
-          />
-          {customer.id_photo ? (
-            <div style={{ marginTop: 8 }}>
-              <p className="muted" style={{ marginBottom: 4, fontSize: 12 }}>ID Photo</p>
-              <a href={customer.id_photo} target="_blank" rel="noreferrer">
-                <img
-                  src={customer.id_photo}
-                  alt="Government ID"
-                  style={{ maxWidth: 200, maxHeight: 130, borderRadius: 6, border: '1px solid #E2E8F0' }}
-                />
-              </a>
-            </div>
-          ) : null}
+    const backTo = parentContext === 'schedule'
+      ? '/sales/schedule'
+      : parentContext === 'log-sale'
+        ? '/sales/log-sale'
+        : '/sales/customers';
 
-          <div className="panel-section-header panel-section-header-compact" style={{ marginTop: 16 }}>
-            <div>
-              <h3>Customer portal</h3>
-              <p className="muted" style={{ marginTop: 2 }}>
-                Portal needs an email. Cash sales work without it — invite only when you have a reachable address.
-              </p>
-            </div>
-          </div>
-          <DetailRowsTable
-            dense
-            rows={[
-              { label: 'Portal Email', value: customer.portal_email || '—' },
-              { label: 'Portal Status', value: <StatusBadge status={portalStatusLabel(customer.portal_status)} /> },
-            ]}
-          />
-          {!portalActive ? (
-            <div style={{ marginTop: 10 }}>
-              {!inviteOpen ? (
-                <button
-                  className="button secondary"
-                  type="button"
-                  disabled={portalBusy}
-                  onClick={() => {
-                    setInviteEmail(customer.portal_email || '');
-                    setInviteOpen(true);
-                  }}
-                >
-                  {portalInvited ? 'Resend invite' : 'Invite to portal'}
-                </button>
-              ) : (
-                <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label htmlFor="portal-invite-email">Email for invite</label>
-                  <div className="flex flex-wrap gap-2">
-                    <input
-                      id="portal-invite-email"
-                      type="email"
-                      style={{ flex: 1, minWidth: 200 }}
-                      value={inviteEmail}
-                      disabled={portalBusy}
-                      onChange={(e) => setInviteEmail(e.target.value)}
-                      placeholder="customer@email.com"
-                    />
-                    <button
-                      className="button"
-                      type="button"
-                      disabled={portalBusy || !String(inviteEmail || '').trim()}
-                      onClick={async () => {
-                        const email = String(inviteEmail || '').trim();
-                        if (!email) {
-                          showToast?.('Enter a portal email first.', 'error');
+    const portalContent = (
+      <div>
+        <h4 className="subsection-title" style={{ marginTop: 0 }}>Customer portal</h4>
+        <p className="muted" style={{ marginTop: 0 }}>
+          Portal needs an email. Cash sales work without it — invite only when you have a reachable address.
+        </p>
+        <DetailRowsTable
+          dense
+          rows={[
+            { label: 'Portal Email', value: customer.portal_email || '—' },
+            { label: 'Portal Status', value: <StatusBadge status={portalStatusLabel(customer.portal_status)} /> },
+          ]}
+        />
+        {!portalActive ? (
+          <div style={{ marginTop: 10 }}>
+            {!inviteOpen ? (
+              <button
+                className="button secondary"
+                type="button"
+                style={{ minHeight: 44 }}
+                disabled={portalBusy}
+                onClick={() => {
+                  setInviteEmail(customer.portal_email || '');
+                  setInviteOpen(true);
+                }}
+              >
+                {portalInvited ? 'Resend invite' : 'Invite to portal'}
+              </button>
+            ) : (
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label htmlFor="portal-invite-email">Email for invite</label>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    id="portal-invite-email"
+                    type="email"
+                    style={{ flex: 1, minWidth: 200 }}
+                    value={inviteEmail}
+                    disabled={portalBusy}
+                    onChange={(e) => setInviteEmail(e.target.value)}
+                    placeholder="customer@email.com"
+                  />
+                  <button
+                    className="button"
+                    type="button"
+                    style={{ minHeight: 44 }}
+                    disabled={portalBusy || !String(inviteEmail || '').trim()}
+                    onClick={async () => {
+                      const email = String(inviteEmail || '').trim();
+                      if (!email) {
+                        showToast?.('Enter a portal email first.', 'error');
+                        return;
+                      }
+                      setPortalBusy(true);
+                      const emailChanged = email.toLowerCase() !== String(customer.portal_email || '').trim().toLowerCase();
+                      if (emailChanged) {
+                        const saveRes = await updateCustomer(customer.customer_id, { portal_email: email });
+                        if (!saveRes.success) {
+                          setPortalBusy(false);
+                          showToast?.(saveRes.message || 'Could not save portal email.', 'error');
                           return;
                         }
-                        setPortalBusy(true);
-                        const emailChanged = email.toLowerCase() !== String(customer.portal_email || '').trim().toLowerCase();
-                        if (emailChanged) {
-                          const saveRes = await updateCustomer(customer.customer_id, { portal_email: email });
-                          if (!saveRes.success) {
-                            setPortalBusy(false);
-                            showToast?.(saveRes.message || 'Could not save portal email.', 'error');
-                            return;
-                          }
-                        }
-                        const inviteRes = await resendCustomerPortalInvitation(customer.customer_id, email);
-                        setPortalBusy(false);
-                        if (inviteRes.success) {
-                          showToast?.(inviteRes.message || 'Portal invitation sent.', 'success');
-                          setInviteOpen(false);
-                          setInviteEmail('');
-                          const refreshed = await fetchCustomerById(customerId);
-                          if (refreshed.success && refreshed.data) setCustomer(refreshed.data);
-                        } else {
-                          showToast?.(inviteRes.message || 'Could not send portal invitation.', 'error');
-                        }
-                      }}
-                    >
-                      {portalBusy ? 'Sending…' : 'Send invite'}
-                    </button>
-                    <button
-                      className="button secondary"
-                      type="button"
-                      disabled={portalBusy}
-                      onClick={() => {
+                      }
+                      const inviteRes = await resendCustomerPortalInvitation(customer.customer_id, email);
+                      setPortalBusy(false);
+                      if (inviteRes.success) {
+                        showToast?.(inviteRes.message || 'Portal invitation sent.', 'success');
                         setInviteOpen(false);
                         setInviteEmail('');
-                      }}
-                    >
-                      Cancel
-                    </button>
-                  </div>
+                        const refreshed = await fetchCustomerById(customerId);
+                        if (refreshed.success && refreshed.data) setCustomer(refreshed.data);
+                      } else {
+                        showToast?.(inviteRes.message || 'Could not send portal invitation.', 'error');
+                      }
+                    }}
+                  >
+                    {portalBusy ? 'Sending…' : 'Send invite'}
+                  </button>
+                  <button
+                    className="button secondary"
+                    type="button"
+                    style={{ minHeight: 44 }}
+                    disabled={portalBusy}
+                    onClick={() => {
+                      setInviteOpen(false);
+                      setInviteEmail('');
+                    }}
+                  >
+                    Cancel
+                  </button>
                 </div>
-              )}
-            </div>
-          ) : null}
-        </section> : null}
-
-        {activeTab === 'overview' ? (
-          <section className="panel content-panel">
-            <div className="account-detail-grid two-up" style={{ gap: 16 }}>
-              <div>
-                <div className="panel-section-header panel-section-header-compact">
-                  <h3>Money Status</h3>
-                  <p className="muted">Standing before sale or installment.</p>
-                </div>
-                <DetailRowsTable
-                  dense
-                  rows={[
-                    { label: 'Outstanding Balance', value: formatCurrency(outstanding) },
-                    { label: 'Credit Limit', value: hasCredit && creditLimit > 0 ? formatCurrency(creditLimit) : 'No credit on file' },
-                    { label: 'Available Credit', value: remaining == null ? '—' : formatCurrency(remaining) },
-                    { label: 'Payment Standing', value: <StatusBadge status={standing} /> },
-                    {
-                      label: 'Last Payment / Sale',
-                      value: [
-                        customer.activity?.last_collection_date
-                          ? `Collected ${formatDisplayDate(customer.activity.last_collection_date)}`
-                          : null,
-                        customer.activity?.last_sales_visit
-                          ? `Sold ${formatDisplayDate(customer.activity.last_sales_visit)}`
-                          : null,
-                      ].filter(Boolean).join(' · ') || '—',
-                    },
-                    ...(customer.unpaidInvoiceCount
-                      ? [{ label: 'Open Invoices', value: String(customer.unpaidInvoiceCount) }]
-                      : []),
-                  ]}
-                />
               </div>
-              <div>
-                <div className="panel-section-header panel-section-header-compact">
-                  <h3>Credit Investigation</h3>
-                  <p className="muted">Limits are set by Branch Manager.</p>
-                </div>
-                <DetailRowsTable
-                  dense
-                  rows={[
-                    {
-                      label: 'CI Status',
-                      value: ciStatus ? <StatusBadge status={ciStatus} /> : 'No credit review on file',
-                    },
-                    ...(latestCi?.ci_id ? [
-                      { label: 'CI Reference', value: `CI #${latestCi.ci_id}` },
-                      ...(latestCi.requested_credit_limit != null
-                        ? [{ label: 'Requested Limit', value: formatCurrency(latestCi.requested_credit_limit) }]
-                        : []),
-                    ] : []),
-                    ...(ciStatus === 'Approved' ? [
-                      { label: 'Approved Credit Limit', value: formatCurrency(ciApprovedLimit) },
-                      { label: 'Outstanding', value: formatCurrency(outstanding) },
-                      { label: 'Available Credit', value: formatCurrency(ciAvailable) },
-                      ...(ciDecidedAt ? [{ label: 'Approved On', value: formatDisplayDate(ciDecidedAt) }] : []),
-                      ...(ciDecidedBy ? [{ label: 'Approved By', value: ciDecidedBy }] : []),
-                    ] : []),
-                    ...(ciStatus === 'Rejected' ? [
-                      { label: 'Rejection Reason', value: ciRejectionReason || 'No reason recorded.' },
-                      ...(ciDecidedAt ? [{ label: 'Decided On', value: formatDisplayDate(ciDecidedAt) }] : []),
-                      ...(ciDecidedBy ? [{ label: 'Decided By', value: ciDecidedBy }] : []),
-                    ] : []),
-                    ...(ciStatus === 'Revision Requested' ? [
-                      { label: 'Revision Instructions', value: ciRevisionInstructions || 'No instructions provided.' },
-                    ] : []),
-                    ...(ciStatus === 'Pending' ? [
-                      { label: 'Next Step', value: 'Awaiting Branch Manager decision.' },
-                    ] : []),
-                  ]}
-                />
-                {latestCi?.ci_id && ['Pending', 'Revision Requested'].includes(ciStatus) ? (
-                  <div style={{ marginTop: 10 }}>
-                    <button
-                      className="button secondary"
-                      type="button"
-                      onClick={() => navigate(`/sales/credit-investigations/${latestCi.ci_id}`)}
-                    >
-                      {ciStatus === 'Revision Requested' ? 'Open CI to Revise' : 'View CI'}
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          </section>
+            )}
+          </div>
         ) : null}
+        {customer.id_photo ? (
+          <div style={{ marginTop: 12 }}>
+            <p className="muted" style={{ marginBottom: 4, fontSize: 12 }}>ID Photo</p>
+            <a href={customer.id_photo} target="_blank" rel="noreferrer">
+              <img
+                src={customer.id_photo}
+                alt="Government ID"
+                style={{ maxWidth: 200, maxHeight: 130, borderRadius: 6, border: '1px solid #E2E8F0' }}
+              />
+            </a>
+          </div>
+        ) : null}
+      </div>
+    );
 
-        {activeTab === 'address' ? <section className="panel content-panel">
-          <div className="segmented-control" role="tablist" aria-label="Customer detail sections" style={{ marginBottom: 12 }}>
-            {tabs.map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                className={activeTab === key ? 'segment active' : 'segment'}
-                role="tab"
-                aria-selected={activeTab === key}
-                onClick={() => selectTab(key)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <div className="panel-section-header panel-section-header-compact">
-            <h3>Location</h3>
-            <p className="muted">{customer.address || 'No address on file.'}</p>
-          </div>
-          {pinOk ? (
-            <LeafletMap
-              center={[Number(customer.latitude), Number(customer.longitude)]}
-              zoom={15}
-              height={300}
-              markers={[{
-                id: customer.customer_id,
-                position: [Number(customer.latitude), Number(customer.longitude)],
-                popup: `<strong>${ownerName}</strong><br/>${customer.address || ''}`,
-                color: '#0B2133',
-              }]}
-            />
-          ) : (
-            <EmptyState title="No location pin set." description="Edit the customer to drop a map pin from the field address." />
-          )}
-          <div className="flex flex-wrap gap-2" style={{ marginTop: 12 }}>
+    const creditExtra = (
+      <div>
+        <h4 className="subsection-title" style={{ marginTop: 0 }}>Credit Investigation</h4>
+        <p className="muted" style={{ marginTop: 0 }}>Limits are set by Branch Manager.</p>
+        <DetailRowsTable
+          dense
+          rows={[
+            {
+              label: 'CI Status',
+              value: ciStatus ? <StatusBadge status={ciStatus} /> : 'No credit review on file',
+            },
+            ...(latestCi?.ci_id ? [
+              { label: 'CI Reference', value: `CI #${latestCi.ci_id}` },
+              ...(latestCi.requested_credit_limit != null
+                ? [{ label: 'Requested Limit', value: formatCurrency(latestCi.requested_credit_limit) }]
+                : []),
+            ] : []),
+            ...(ciStatus === 'Approved' ? [
+              { label: 'Approved Credit Limit', value: formatCurrency(ciApprovedLimit) },
+              { label: 'Outstanding', value: formatCurrency(outstanding) },
+              { label: 'Available Credit', value: formatCurrency(ciAvailable) },
+              ...(ciDecidedAt ? [{ label: 'Approved On', value: formatDisplayDate(ciDecidedAt) }] : []),
+              ...(ciDecidedBy ? [{ label: 'Approved By', value: ciDecidedBy }] : []),
+            ] : []),
+            ...(ciStatus === 'Rejected' ? [
+              { label: 'Rejection Reason', value: ciRejectionReason || 'No reason recorded.' },
+              ...(ciDecidedAt ? [{ label: 'Decided On', value: formatDisplayDate(ciDecidedAt) }] : []),
+              ...(ciDecidedBy ? [{ label: 'Decided By', value: ciDecidedBy }] : []),
+            ] : []),
+            ...(ciStatus === 'Revision Requested' ? [
+              { label: 'Revision Instructions', value: ciRevisionInstructions || 'No instructions provided.' },
+            ] : []),
+            ...(ciStatus === 'Pending' ? [
+              { label: 'Next Step', value: 'Awaiting Branch Manager decision.' },
+            ] : []),
+            {
+              label: 'Payment Due Day',
+              value: (() => {
+                const dueDay = normalizePaymentDueDay(
+                  customer.creditInfo?.payment_due_day
+                  ?? customer.payment_due_day
+                  ?? customer.credit_info?.payment_due_day
+                );
+                if (dueDay != null) return formatEveryNthOfMonth(dueDay);
+                if (customerCreditLimit(customer) > 0) {
+                  return 'Not set — BM sets on CI approve';
+                }
+                return 'Not applicable';
+              })(),
+            },
+          ]}
+        />
+        {latestCi?.ci_id && ['Pending', 'Revision Requested'].includes(ciStatus) ? (
+          <div style={{ marginTop: 10 }}>
             <button
               className="button secondary"
               type="button"
-              disabled={!pinOk && !String(customer.address || '').trim()}
-              onClick={() => handleCustomerNavigate(customer, showToast)}
+              style={{ minHeight: 44 }}
+              onClick={() => navigate(`/sales/credit-investigations/${latestCi.ci_id}`)}
             >
-              Navigate
+              {ciStatus === 'Revision Requested' ? 'Open CI to Revise' : 'View CI'}
             </button>
           </div>
-        </section> : null}
+        ) : null}
+      </div>
+    );
 
-        {!isSalesAgent && activeTab === 'overview' ? <section className="panel content-panel">
-          <div className="panel-section-header">
-            <h3>Recent Activity</h3>
-          </div>
-          {(customer.recentSales || []).length ? (
-            <>
-              <h4 className="subsection-title">Recent sales</h4>
-              <div className="table-shell" style={{ marginBottom: 16 }}>
-                <table className="corvex-table">
-                  <thead>
-                    <tr>
-                      <th>Invoice</th>
-                      <th>Date</th>
-                      <th>Amount</th>
-                      <th>Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {customer.recentSales.map((sale) => (
-                      <tr
-                        key={sale.sales_invoices_id}
-                        className="clickable-row"
-                        onClick={() => navigate(`/sales/invoices/${encodeURIComponent(sale.invoice_number)}`)}
-                      >
-                        <td>{sale.invoice_number}</td>
-                        <td>{formatDisplayDate(sale.invoices_date)}</td>
-                        <td>{formatCurrency(sale.total_amount)}</td>
-                        <td><StatusBadge status={sale.status} /></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          ) : null}
-
-          <h4 className="subsection-title">Payments / collections</h4>
-          <div className="table-shell">
-            <table className="corvex-table">
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Receipt #</th>
-                  <th>Amount</th>
-                  <th>Method</th>
-                  <th>Collector</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {customer.paymentHistory?.length ? customer.paymentHistory.map((payment) => (
-                  <tr key={payment.payment_id || payment.receipt_number}>
-                    <td>{formatDisplayDate(payment.payment_date)}</td>
-                    <td>{payment.receipt_number || '—'}</td>
-                    <td>{formatCurrency(Number(payment.amount))}</td>
-                    <td>{payment.payment_method || '—'}</td>
-                    <td>{payment.collector_name || '—'}</td>
-                    <td><StatusBadge status={payment.payment_status || 'Completed'} /></td>
-                  </tr>
-                )) : (
-                  <tr>
-                    <td colSpan={6} style={{ textAlign: 'center', color: '#5F7385', padding: 16 }}>
-                      No recent payments
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </section> : null}
-
-        <div className="flex flex-wrap justify-end gap-2 mt-4">
-          <button
-            className="button secondary"
-            type="button"
-            onClick={() => navigate(parentContext === 'schedule' ? '/sales/schedule' : parentContext === 'log-sale' ? '/sales/log-sale' : '/sales/customers')}
-          >
-            Back
-          </button>
-          <button
-            className="button secondary"
-            type="button"
-            onClick={() => navigate(`/sales/customers/${customer.customer_id}/edit`)}
-          >
-            Edit Customer
-          </button>
-          {!isSalesAgent ? (
+    const statusNotes = (
+      <>
+        {customer.status === 'Pending Identity Review' ? (
+          <p className="muted" style={{ margin: '8px 0 0' }}>
+            {(customer.registration_profile_json?.hold_reason === 'territory_exception'
+              || customer.registration_profile_json?.territory_outside_review
+              || customer.territory_override_note)
+              ? 'Waiting for Branch Manager territory exception review — cash sales stay blocked until approved.'
+              : 'Pending Identity Review — Branch Manager must approve before cash sales or credit requests.'}
+          </p>
+        ) : null}
+        {customer.status === 'Rejected' ? (
+          <div style={{ marginTop: 8 }}>
+            <p className="muted" style={{ margin: '0 0 8px' }}>
+              Registration declined (Rejected)
+              {customer.identity_review_note ? ` — ${customer.identity_review_note}` : ''}.
+              Fix address/territory and resubmit for Branch Manager review. Do not create a new customer.
+            </p>
             <button
-              className="button secondary"
+              className="button"
               type="button"
-              onClick={() => navigate(`/sales/credit-history?customerId=${customer.customer_id}`)}
+              style={{ minHeight: 44 }}
+              onClick={() => navigate(`/sales/customers/${customer.customer_id}/edit?resubmitReview=1`)}
             >
-              View Payment History
+              Fix &amp; resubmit for review
             </button>
-          ) : null}
-          {customer.status === 'Active' ? (
+          </div>
+        ) : null}
+      </>
+    );
+
+    const primaryActions = [
+      {
+        key: 'edit',
+        label: 'Edit',
+        variant: 'secondary',
+        onClick: () => navigate(`/sales/customers/${customer.customer_id}/edit`),
+      },
+      customer.status === 'Active'
+        ? {
+          key: 'log-sale',
+          label: 'Log a Sale',
+          onClick: () => navigate(`/sales/log-sale/${customer.customer_id}`),
+        }
+        : null,
+    ].filter(Boolean);
+
+    return (
+      <>
+        <CustomerDetailShell
+          role={CUSTOMER_DETAIL_ROLES.sales}
+          customer={customer}
+          backLabel="Back"
+          onBack={() => navigate(backTo)}
+          primaryActions={primaryActions}
+          footerExtra={customer.status === 'Active' ? (
             <button
               className="button secondary"
               type="button"
+              style={{ minHeight: 44 }}
               onClick={() => setCreditReviewOpen(true)}
             >
               {hasCredit && creditLimit > 0 ? 'Apply for higher credit' : 'Apply for Credit'}
             </button>
           ) : null}
-          {customer.status === 'Pending Identity Review' ? (
-            <p className="muted" style={{ flexBasis: '100%', margin: 0 }}>
-              {(customer.registration_profile_json?.hold_reason === 'territory_exception'
-                || customer.registration_profile_json?.territory_outside_review
-                || customer.territory_override_note)
-                ? 'Waiting for Branch Manager territory exception review — cash sales stay blocked until approved.'
-                : 'Pending Identity Review — Branch Manager must approve before cash sales or credit requests.'}
-            </p>
-          ) : null}
-          {customer.status === 'Rejected' ? (
-            <div style={{ flexBasis: '100%' }}>
-              <p className="muted" style={{ margin: '0 0 8px' }}>
-                Registration declined (Rejected)
-                {customer.identity_review_note ? ` — ${customer.identity_review_note}` : ''}.
-                Fix address/territory and resubmit for Branch Manager review. Do not create a new customer.
-              </p>
-              <button
-                className="button"
-                type="button"
-                onClick={() => navigate(`/sales/customers/${customer.customer_id}/edit?resubmitReview=1`)}
-              >
-                Fix &amp; resubmit for review
-              </button>
-            </div>
-          ) : null}
-          {customer.status === 'Active' ? (
-            <button className="button" type="button" onClick={() => navigate(`/sales/log-sale/${customer.customer_id}`)}>
-              Log a Sale
-            </button>
-          ) : null}
-        </div>
+          overview={(
+            <>
+              <OverviewPanel
+                role={CUSTOMER_DETAIL_ROLES.sales}
+                customer={customer}
+                eligibilityLabel={accountEligibilityLabel(customer)}
+                portalContent={portalContent}
+              />
+              {statusNotes}
+            </>
+          )}
+          money={(
+            <MoneyPanel
+              role={CUSTOMER_DETAIL_ROLES.sales}
+              customer={customer}
+              creditExtra={creditExtra}
+            />
+          )}
+          activity={(
+            <ActivityPanel
+              role={CUSTOMER_DETAIL_ROLES.sales}
+              customer={customer}
+              supervisionLinks={!isSalesAgent ? (
+                <button
+                  className="button secondary"
+                  type="button"
+                  style={{ minHeight: 44 }}
+                  onClick={() => navigate(`/sales/credit-history?customerId=${customer.customer_id}`)}
+                >
+                  View Payment History
+                </button>
+              ) : null}
+            />
+          )}
+          location={(
+            <LocationPanel
+              role={CUSTOMER_DETAIL_ROLES.sales}
+              customer={customer}
+              onNavigate={() => handleCustomerNavigate(customer, showToast)}
+            />
+          )}
+        />
 
         <CreditReviewRequestModal
           open={creditReviewOpen}
@@ -1168,6 +982,6 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
             else navigate('/sales/credit-investigations');
           }}
         />
-      </div>
+      </>
     );
   }

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { InfoTip } from '../shared/InfoTip.jsx';
+import { ConfirmModal } from '../shared/ConfirmModal';
 import { Pagination } from '../shared/Pagination';
 import { usePagination } from '../../hooks/usePagination';
 import { StatusBadge } from '../StatusBadge';
@@ -12,6 +13,8 @@ import {
   fetchCollectorSawPriority,
   previewCollectorCollectionRoute,
   assignCollectorCollectionRoute,
+  unpublishCollectorCollectionRoute,
+  rebookCollectorIncompleteCollection,
 } from '../../api/branchManagerService.js';
 
 /* ---------- small local helpers (copied from CollectorsDispatchPages.jsx) ---------- */
@@ -46,8 +49,21 @@ function validLatLng(lat, lng) {
 }
 
 function assignmentStatusLabel(row, assignedIds) {
+  if (row.assignment_block === 'open_pending_earlier') {
+    const when = row.earlier_scheduled_date
+      ? formatDisplayDate(row.earlier_scheduled_date)
+      : 'an earlier date';
+    const who = row.assigned_collector_name ? ` (${row.assigned_collector_name})` : '';
+    return `Open Pending on ${when}${who} — clear or rebook before scheduling again`;
+  }
+  if (row.assignment_block === 'completed_on_primary') {
+    return `Already completed on ${row.assigned_collector_name || 'primary collector'}'s route for this date`;
+  }
+  if (row.assignment_block === 'covered_by_other') {
+    return `Covered by ${row.assigned_collector_name || 'another collector'} on this date`;
+  }
   if (row.assignment_block === 'assigned_to_other_collector') {
-    return `Already assigned to ${row.assigned_collector_name || 'another collector'}`;
+    return `On ${row.assigned_collector_name || 'another collector'}'s published route`;
   }
   if (row.assignment_block === 'already_scheduled' || assignedIds.has(String(row.customer_id))) {
     return 'Already on this route';
@@ -64,13 +80,138 @@ function assignmentStatusLabel(row, assignedIds) {
 
 function roadProviderNote(provider) {
   if (provider === 'osrm') return 'Visiting order uses road-network travel times.';
+  if (provider === 'osrm-route-only') {
+    return 'Route line uses road-network geometry. Order estimates may use a planning fallback matrix.';
+  }
+  if (provider === 'manual-order') {
+    return 'Visit order is your manual sequence. Drive times use the road matrix when available.';
+  }
+  if (provider === 'manual-order-haversine') {
+    return 'Visit order is manual. Road geometry unavailable — estimates use straight-line planning only (no map route line).';
+  }
   if (provider === 'haversine-fallback') {
-    return 'Road routing unavailable — visiting order uses straight-line distances.';
+    return 'Road routing unavailable — visiting order uses straight-line distances (no map route line).';
   }
   if (provider === 'priority-order' || provider === 'saw-fallback') {
     return 'Visiting order follows priority ranking until road routing is available.';
   }
   return null;
+}
+
+function formatMinutes(min) {
+  const n = Number(min);
+  if (!Number.isFinite(n)) return '—';
+  if (n < 60) return `${Math.round(n)} min`;
+  const h = Math.floor(n / 60);
+  const m = Math.round(n % 60);
+  return m ? `${h}h ${m}m` : `${h}h`;
+}
+
+function haversineKmClient(lat1, lon1, lat2, lon2) {
+  const toRad = (d) => (Number(d) * Math.PI) / 180;
+  const p1 = toRad(lat1);
+  const p2 = toRad(lat2);
+  const dlat = p2 - p1;
+  const dlon = toRad(lon2) - toRad(lon1);
+  const a = Math.sin(dlat / 2) ** 2
+    + Math.cos(p1) * Math.cos(p2) * Math.sin(dlon / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.sqrt(a));
+}
+
+/** Client fallback when API meta.routeEstimate is missing (stale server / no matrix). */
+function buildClientRouteEstimate(orderedRows, depotLat, depotLon) {
+  const stops = (orderedRows || [])
+    .map((row) => validLatLng(
+      row.latitude ?? row.cust_lat ?? row.lat,
+      row.longitude ?? row.cust_lon ?? row.lon
+    ))
+    .filter(Boolean);
+  if (!stops.length || !Number.isFinite(Number(depotLat)) || !Number.isFinite(Number(depotLon))) {
+    return null;
+  }
+  let distanceKm = 0;
+  let prev = [Number(depotLat), Number(depotLon)];
+  for (const stop of stops) {
+    distanceKm += haversineKmClient(prev[0], prev[1], stop[0], stop[1]);
+    prev = stop;
+  }
+  const distance = Math.round(distanceKm * 10) / 10;
+  const durationMin = Math.round((distance / 25) * 60 * 10) / 10;
+  const stopCount = stops.length;
+  const serviceTimeMin = stopCount * 15;
+  const fuelLiters = Math.round(distance * 0.1 * 10) / 10;
+  return {
+    roadProvider: 'haversine-fallback',
+    geometryAvailable: false,
+    distanceKm: distance,
+    durationMin,
+    driveTimeMin: durationMin,
+    serviceTimeMin,
+    serviceMinPerStop: 15,
+    totalDispatchMin: Math.round((durationMin + serviceTimeMin) * 10) / 10,
+    distanceSavedKm: null,
+    timeSavedMin: null,
+    fuelLiters,
+    fuelCostPhp: Math.round(fuelLiters * 70),
+    fuelLitersPerKm: 0.1,
+    fuelPhpPerLiter: 70,
+  };
+}
+
+/** Nudge markers that share nearly the same coordinates so stop numbers stay readable. */
+function offsetClosePositions(items, { meters = 18 } = {}) {
+  const buckets = new Map();
+  items.forEach((item, index) => {
+    const key = `${Number(item.position[0]).toFixed(5)},${Number(item.position[1]).toFixed(5)}`;
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key).push(index);
+  });
+  const next = items.map((item) => ({ ...item, position: [...item.position] }));
+  buckets.forEach((indexes) => {
+    if (indexes.length < 2) return;
+    indexes.forEach((idx, i) => {
+      const angle = (2 * Math.PI * i) / indexes.length;
+      const dLat = (meters / 111320) * Math.cos(angle);
+      const dLng = (meters / (111320 * Math.cos((next[idx].position[0] * Math.PI) / 180))) * Math.sin(angle);
+      next[idx].position = [
+        next[idx].position[0] + dLat,
+        next[idx].position[1] + dLng,
+      ];
+    });
+  });
+  return next;
+}
+
+/** Hover copy for route estimate metrics — source + how to validate. */
+function routeEstimateTip(key, estimate) {
+  const provider = estimate?.roadProvider || 'unknown';
+  const providerLabel = provider === 'osrm' || provider === 'osrm-route-only'
+    ? 'OSRM road network'
+    : provider === 'haversine-fallback' || provider === 'manual-order-haversine'
+      ? 'straight-line (Haversine) planning fallback — map route line is hidden until road geometry is available'
+      : 'priority / manual order';
+  if (key === 'distance') {
+    return `Source: road-network (or matrix) distance for the current visit order via ${providerLabel}.`;
+  }
+  if (key === 'duration' || key === 'drive') {
+    return `Drive time only (door-to-door travel) from ${providerLabel}. Does not include time spent with the customer.`;
+  }
+  if (key === 'service') {
+    const per = estimate?.serviceMinPerStop ?? 15;
+    return `Planning dwell: ${per} min × number of stops. Not measured from the field.`;
+  }
+  if (key === 'total') {
+    return 'Total dispatch ≈ drive time + customer service time. Use for day-capacity planning.';
+  }
+  if (key === 'saved') {
+    return 'SAW priority-order path totals minus the current optimized/manual path on the same matrix.';
+  }
+  if (key === 'fuel') {
+    const lpk = estimate?.fuelLitersPerKm ?? 0.1;
+    const php = estimate?.fuelPhpPerLiter ?? 70;
+    return `Planning estimate: route km × ${lpk} L/km × ₱${php}/L (not pump receipts).`;
+  }
+  return '';
 }
 
 function buildMarkersFromRows(rows, {
@@ -209,6 +350,57 @@ function visitReasonChips(row) {
   return reasons.filter(Boolean);
 }
 
+/** Short hover copy explaining why a Visit reason chip was flagged. */
+function visitReasonTooltip(reason, row = {}) {
+  const label = String(reason || '').trim();
+  const dueRaw = row.due_date ?? row.dueDate ?? null;
+  const due = dueRaw ? formatDisplayDate(String(dueRaw).slice(0, 10)) : null;
+  const days = Number(row.days_overdue ?? row.daysOverdue);
+  const bal = Number(row.outstanding_balance ?? row.outstandingBalance);
+  const balText = Number.isFinite(bal) && bal > 0
+    ? ` Outstanding ${formatCurrency(bal)}.`
+    : '';
+  if (label === 'Overdue') {
+    const dayPart = Number.isFinite(days) && days > 0
+      ? `${days} day${days === 1 ? '' : 's'} past due`
+      : 'Past due';
+    return `${dayPart}${due ? ` (due ${due})` : ''}.${balText}`.trim();
+  }
+  if (label === 'Due') {
+    return `${due ? `Open invoice due on ${due}.` : 'Open invoice with a due date and unpaid balance.'}${balText}`.trim();
+  }
+  if (label === 'Promise to Pay') {
+    const remark = String(row.ptp_remark || row.far_ptp_remark || '').trim();
+    return remark
+      ? `FAR Promise to Pay: ${remark.slice(0, 140)}`
+      : 'Flagged from a Field Activity Report — customer promised to pay; follow up on that commitment.';
+  }
+  if (label === 'Follow-up') {
+    const remark = String(row.followup_remark || row.far_followup_remark || '').trim();
+    return remark
+      ? `FAR Follow-up: ${remark.slice(0, 140)}`
+      : 'Flagged from a Field Activity Report — collector marked Follow-up; another visit is needed.';
+  }
+  if (label === 'Spot Cash') {
+    return 'Spot Cash sale awaiting cash pickup on this visit.';
+  }
+  return label || 'Visit reason';
+}
+
+function VisitReasonChips({ row, empty = '—' }) {
+  const tags = visitReasonChips(row);
+  if (!tags.length) return empty;
+  return (
+    <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 4 }}>
+      {tags.map((tag) => (
+        <span key={tag} style={CHIP_STYLE} title={visitReasonTooltip(tag, row)}>
+          {tag}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 export function CollectorDispatchDetailPage({
   collectorId,
   navigate,
@@ -226,14 +418,24 @@ export function CollectorDispatchDetailPage({
   // Ordered array of customer ids (as strings): order = visiting order.
   const [selectedOrder, setSelectedOrder] = useState([]);
   const [previewMeta, setPreviewMeta] = useState(null);
+  const [focusedCustomerId, setFocusedCustomerId] = useState(null);
+  const [routeGeometryBusy, setRouteGeometryBusy] = useState(false);
   const [assignBusy, setAssignBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
   const [tab, setTab] = useState('eligible');
+  const [bookSourceFilter, setBookSourceFilter] = useState('all'); // all | own | covering
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState({ key: 'rank', dir: 'asc' });
+  const [unpublishIds, setUnpublishIds] = useState([]);
+  const [closeoutContinued, setCloseoutContinued] = useState(false);
+  const [ptpReviewed, setPtpReviewed] = useState(false);
+  const [actionConfirm, setActionConfirm] = useState(null);
   const dragIdRef = useRef(null);
+  const suppressAutoPreviewRef = useRef(false);
+  const previewRequestIdRef = useRef(0);
   const [dragOverId, setDragOverId] = useState(null);
+  const CAPACITY_SOFT_LIMIT = 12;
 
   function syncDateInUrl(nextDate) {
     navigate(`${opsBase}/field-operations/collectors/${collectorId}?date=${encodeURIComponent(nextDate)}`);
@@ -267,6 +469,9 @@ export function CollectorDispatchDetailPage({
     }
     setPreviewMeta(null);
     setSelectedOrder([]);
+    setFocusedCustomerId(null);
+    setCloseoutContinued(false);
+    setPtpReviewed(false);
   }
 
   useEffect(() => {
@@ -288,16 +493,56 @@ export function CollectorDispatchDetailPage({
   );
   const routeStatus = normalizeRouteStatus(profile?.todayRouteStatus || 'No Route');
 
+  function isDispatchEligibleForWorkDate(row) {
+    const days = Number(row.days_overdue ?? row.daysOverdue);
+    if (Number.isFinite(days) && days < 0) return false;
+    const due = String(row.due_date || '').slice(0, 10);
+    const asOf = String(scheduledDate || '').slice(0, 10);
+    if (due && asOf) return due <= asOf;
+    return Number.isFinite(days) && days >= 0;
+  }
+
   const eligibleRows = useMemo(
-    () => sawRows.filter((row) => !row.assignment_block && !assignedIds.has(String(row.customer_id))),
-    [sawRows, assignedIds]
+    () => sawRows.filter((row) => (
+      !row.assignment_block
+      && !assignedIds.has(String(row.customer_id))
+      && isDispatchEligibleForWorkDate(row)
+    )),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sawRows, assignedIds, scheduledDate]
   );
+  const ownEligibleRows = useMemo(
+    () => eligibleRows.filter((row) => row.source !== 'covering' && row.book_status !== 'coverage'),
+    [eligibleRows]
+  );
+  const coveringEligibleRows = useMemo(
+    () => eligibleRows.filter((row) => row.source === 'covering' || row.book_status === 'coverage'),
+    [eligibleRows]
+  );
+  const filteredEligibleRows = useMemo(() => {
+    if (bookSourceFilter === 'own') return ownEligibleRows;
+    if (bookSourceFilter === 'covering') return coveringEligibleRows;
+    return eligibleRows;
+  }, [bookSourceFilter, eligibleRows, ownEligibleRows, coveringEligibleRows]);
+
+  // Drop any previously selected stops that are no longer past-due eligible.
+  useEffect(() => {
+    const allowed = new Set(eligibleRows.map((row) => String(row.customer_id)));
+    setSelectedOrder((prev) => {
+      const next = prev.filter((id) => allowed.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [eligibleRows]);
   const assignedRows = useMemo(
     () => sawRows.filter((row) => (
       row.assignment_block === 'already_scheduled'
       || (!row.assignment_block && assignedIds.has(String(row.customer_id)))
     )),
     [sawRows, assignedIds]
+  );
+  const openEarlierRows = useMemo(
+    () => sawRows.filter((row) => row.assignment_block === 'open_pending_earlier'),
+    [sawRows]
   );
   const blockedRows = useMemo(
     () => sawRows.filter((row) => row.assignment_block && row.assignment_block !== 'already_scheduled'),
@@ -316,9 +561,15 @@ export function CollectorDispatchDetailPage({
     [selectedOrder, rowById]
   );
   const selectedTotal = useMemo(
-    () => selectedRows.reduce((sum, row) => sum + (Number(row.outstanding_balance) || 0), 0),
+    () => selectedRows.reduce((sum, row) => {
+      const dueNow = Number(row.amount_due_now);
+      if (Number.isFinite(dueNow) && dueNow > 0) return sum + dueNow;
+      return sum + (Number(row.outstanding_balance) || 0);
+    }, 0),
     [selectedRows]
   );
+  const routeEstimate = previewMeta?.routeEstimate || previewMeta?.stats?.routeEstimate || null;
+  const hasPublished = publishedRoute.length > 0;
 
   const query = search.trim().toLowerCase();
   function matchesSearch(row) {
@@ -328,7 +579,7 @@ export function CollectorDispatchDetailPage({
   }
 
   const visibleEligible = useMemo(() => {
-    const filtered = eligibleRows.filter(matchesSearch);
+    const filtered = filteredEligibleRows.filter(matchesSearch);
     const dir = sort.dir === 'desc' ? -1 : 1;
     const withIndex = filtered.map((row, index) => ({ row, index }));
     withIndex.sort((a, b) => {
@@ -350,7 +601,7 @@ export function CollectorDispatchDetailPage({
     });
     return withIndex.map((entry) => entry.row);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [eligibleRows, query, sort, selectedOrder]);
+  }, [filteredEligibleRows, query, sort, selectedOrder]);
   const visibleAssigned = useMemo(
     () => assignedRows.filter(matchesSearch),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -363,9 +614,26 @@ export function CollectorDispatchDetailPage({
   );
 
   const paginationEligible = usePagination(visibleEligible, {
-    resetKey: `${query}|${sort.key}|${sort.dir}`,
+    resetKey: `${query}|${sort.key}|${sort.dir}|${bookSourceFilter}`,
   });
   const paginationRoute = usePagination(publishedRoute);
+
+  function focusCustomerOnMap(customerId) {
+    const id = String(customerId);
+    setFocusedCustomerId(id);
+    setTab('eligible');
+    const idx = visibleEligible.findIndex((row) => String(row.customer_id) === id);
+    if (idx >= 0) {
+      const pageSize = paginationEligible.pageSize || 10;
+      paginationEligible.goToPage(Math.floor(idx / pageSize) + 1);
+    }
+    window.setTimeout(() => {
+      document.querySelector(`[data-dispatch-customer="${id}"]`)?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest',
+      });
+    }, 80);
+  }
 
   /* ---------- map ---------- */
   const publishedMarkers = useMemo(
@@ -380,7 +648,25 @@ export function CollectorDispatchDetailPage({
   );
 
   const mapMarkers = useMemo(() => {
-    const markers = [...publishedMarkers];
+    const markers = [];
+    const depot = previewMeta?.depot || previewMeta?.stats?.depot || null;
+    const depotPos = depot ? validLatLng(depot.lat, depot.lon) : null;
+    if (depotPos) {
+      markers.push({
+        id: 'depot-start',
+        position: depotPos,
+        label: '●',
+        color: '#0f766e',
+        popup: 'Configured start (branch / depot)',
+        iconSize: 22,
+      });
+    }
+
+    if (!selectedOrder.length) {
+      publishedMarkers.forEach((m) => markers.push(m));
+    }
+
+    const unselected = [];
     eligibleRows.forEach((row) => {
       const id = String(row.customer_id);
       if (selectedSet.has(id)) return;
@@ -389,14 +675,18 @@ export function CollectorDispatchDetailPage({
         row.longitude ?? row.lng ?? row.customer_longitude
       );
       if (!position) return;
-      markers.push({
+      unselected.push({
         id: `e-${id}`,
+        customerId: id,
         position,
         label: '',
         color: '#9ca3af',
         popup: `${row.customer_name} · ${formatCurrency(row.outstanding_balance || 0)}`,
+        onClick: () => focusCustomerOnMap(id),
       });
     });
+
+    const selected = [];
     selectedOrder.forEach((id, index) => {
       const row = rowById.get(id);
       if (!row) return;
@@ -405,42 +695,161 @@ export function CollectorDispatchDetailPage({
         row.longitude ?? row.lng ?? row.customer_longitude
       );
       if (!position) return;
-      markers.push({
+      const focused = focusedCustomerId === id;
+      const isCover = row.source === 'covering' || row.book_status === 'coverage';
+      selected.push({
         id: `s-${id}`,
+        customerId: id,
         position,
         label: String(index + 1),
-        color: '#1d4ed8',
-        popup: `#${index + 1} ${row.customer_name} · ${formatCurrency(row.outstanding_balance || 0)}`,
+        color: focused ? '#b45309' : (isCover ? '#7c3aed' : '#1d4ed8'),
+        selected: focused || isCover,
+        iconSize: focused ? 34 : 28,
+        popup: `#${index + 1} ${row.customer_name}`
+          + (isCover ? ` · Covering ${row.covering_for || row.account_manager_name || 'primary'}` : ' · Own book')
+          + ` · Visit order (SAW #${row.rank ?? '—'}) · ${formatCurrency(row.outstanding_balance || 0)}`,
+        onClick: () => focusCustomerOnMap(id),
       });
     });
-    return markers;
-  }, [publishedMarkers, eligibleRows, selectedOrder, selectedSet, rowById]);
-  const mapBounds = useMemo(() => mapMarkers.map((m) => m.position), [mapMarkers]);
+
+    return [
+      ...markers,
+      ...offsetClosePositions(unselected),
+      ...offsetClosePositions(selected, { meters: 22 }),
+    ];
+  }, [
+    previewMeta,
+    publishedMarkers,
+    selectedOrder,
+    eligibleRows,
+    selectedSet,
+    rowById,
+    focusedCustomerId,
+  ]);
+
+  const publishedPolylines = useMemo(() => {
+    const lines = Array.isArray(detail?.polylines) ? detail.polylines : [];
+    // Road geometry only — never draw straight stop-to-stop connectors on this map.
+    return lines.filter((line) => (
+      Array.isArray(line?.positions)
+      && line.positions.length >= 2
+      && line.id !== 'published-stop-connectors'
+    ));
+  }, [detail]);
+
+  const publishedCustomerIdsKey = useMemo(
+    () => publishedRoute
+      .map((row) => Number(row.customerId ?? row.customer_id))
+      .filter((id) => Number.isFinite(id) && id > 0)
+      .join(','),
+    [publishedRoute]
+  );
+
+  // If detail arrived without OSRM geometry, fetch the same road polyline used by Optimize/preview.
+  useEffect(() => {
+    if (!collectorId || !publishedCustomerIdsKey) return undefined;
+    if (selectedOrder.length) return undefined;
+    const existing = Array.isArray(detail?.polylines)
+      ? detail.polylines.find((line) => Array.isArray(line?.positions) && line.positions.length > publishedRoute.length + 2)
+      : null;
+    if (existing) return undefined;
+    if (detail?.roadProvider === 'osrm' || detail?.roadProvider === 'osrm-legs' || detail?.roadProvider === 'osrm-route-only') {
+      const hasLine = Array.isArray(detail?.polylines)
+        && detail.polylines.some((line) => Array.isArray(line?.positions) && line.positions.length >= 2);
+      if (hasLine) return undefined;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      const customerIds = publishedCustomerIdsKey.split(',').map(Number).filter(Boolean);
+      if (!customerIds.length) return;
+      setRouteGeometryBusy(true);
+      const res = await previewCollectorCollectionRoute(collectorId, {
+        scheduled_date: scheduledDate,
+        customer_ids: customerIds,
+        preserve_order: true,
+      });
+      if (cancelled) return;
+      setRouteGeometryBusy(false);
+      const positions = res.meta?.routePolyline || res.meta?.stats?.routePolyline || null;
+      if (!res.success || !Array.isArray(positions) || positions.length < 2) return;
+      setDetail((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          polylines: [{
+            id: 'published-road-route',
+            positions,
+            color: '#1d4ed8',
+            weight: 5,
+            opacity: 0.9,
+          }],
+          roadProvider: res.meta?.roadProvider || 'osrm',
+        };
+      });
+    }, 120);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [collectorId, scheduledDate, publishedCustomerIdsKey, selectedOrder.length]);
+
+  const previewPolyline = useMemo(() => {
+    const positions = previewMeta?.routePolyline || previewMeta?.stats?.routePolyline || null;
+    if (!Array.isArray(positions) || positions.length < 2) return null;
+    return {
+      id: 'preview-road-route',
+      positions,
+      color: '#1d4ed8',
+      weight: 5,
+      opacity: 0.9,
+    };
+  }, [previewMeta]);
+
+  const mapPolylines = useMemo(() => {
+    // Live preview wins; otherwise keep the published road line visible.
+    if (previewPolyline) return [previewPolyline];
+    if (publishedPolylines.length) return publishedPolylines;
+    return [];
+  }, [previewPolyline, publishedPolylines]);
+
+  const mapBounds = useMemo(() => {
+    const pts = mapMarkers.map((m) => m.position);
+    mapPolylines.forEach((line) => {
+      (line.positions || []).forEach((p) => {
+        if (Array.isArray(p) && p.length >= 2) pts.push([p[0], p[1]]);
+      });
+    });
+    return pts;
+  }, [mapMarkers, mapPolylines]);
   const mapCenter = mapMarkers[0]?.position || null;
   const selectedMissingCoords = selectedRows.filter((row) => !validLatLng(
     row.latitude ?? row.lat ?? row.customer_latitude,
     row.longitude ?? row.lng ?? row.customer_longitude
   )).length;
+  const geometryAvailable = Boolean(
+    previewMeta?.geometryAvailable
+    ?? previewMeta?.stats?.geometryAvailable
+    ?? previewMeta?.routeEstimate?.geometryAvailable
+  );
 
   /* ---------- selection / ordering ---------- */
-  function resetPreview() {
-    setPreviewMeta(null);
-  }
-
   function toggleSelected(customerId) {
     const id = String(customerId);
     setSelectedOrder((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-    resetPreview();
+    setFocusedCustomerId((prev) => (prev === id ? null : prev));
   }
 
   function selectAllEligible() {
     setSelectedOrder(eligibleRows.map((row) => String(row.customer_id)));
-    resetPreview();
   }
 
   function clearSelection() {
     setSelectedOrder([]);
-    resetPreview();
+    setFocusedCustomerId(null);
+    setPreviewMeta(null);
   }
 
   function toggleAllVisible() {
@@ -450,7 +859,6 @@ export function CollectorDispatchDetailPage({
       if (allSelected) return prev.filter((id) => !visibleIds.includes(id));
       return [...prev, ...visibleIds.filter((id) => !prev.includes(id))];
     });
-    resetPreview();
   }
 
   function toggleSort(key) {
@@ -471,61 +879,360 @@ export function CollectorDispatchDetailPage({
       return next;
     });
     setSort({ key: 'order', dir: 'asc' });
-    resetPreview();
   }
 
-  /* ---------- preview / publish (same flows as before) ---------- */
-  async function runPreview(ids) {
+  function applyPreviewMeta(meta, orderedRows, customerIds) {
+    const ordered = (orderedRows || []).length
+      ? orderedRows
+      : customerIds.map((id) => rowById.get(String(id))).filter(Boolean);
+    let estimate = meta.routeEstimate || meta.stats?.routeEstimate || null;
+    if (!estimate?.distanceKm && !estimate?.durationMin) {
+      const depotLat = ordered[0]?.branch_lat
+        ?? ordered[0]?.branchLat
+        ?? detail?.profile?.branchLatitude
+        ?? meta.depot?.lat
+        ?? meta.stats?.depot?.lat;
+      const depotLon = ordered[0]?.branch_lon
+        ?? ordered[0]?.branchLon
+        ?? detail?.profile?.branchLongitude
+        ?? meta.depot?.lon
+        ?? meta.stats?.depot?.lon;
+      estimate = buildClientRouteEstimate(ordered, depotLat, depotLon) || estimate;
+    }
+    // Fill planning dwell fields if an older API payload omitted them.
+    if (estimate && estimate.serviceTimeMin == null && ordered.length) {
+      const serviceTimeMin = ordered.length * (estimate.serviceMinPerStop || 15);
+      const drive = estimate.driveTimeMin ?? estimate.durationMin;
+      estimate = {
+        ...estimate,
+        serviceTimeMin,
+        serviceMinPerStop: estimate.serviceMinPerStop || 15,
+        driveTimeMin: drive,
+        totalDispatchMin: Number.isFinite(Number(drive))
+          ? Math.round((Number(drive) + serviceTimeMin) * 10) / 10
+          : estimate.totalDispatchMin,
+      };
+    }
+    const routePolyline = meta.routePolyline || meta.stats?.routePolyline || null;
+    const hasPolyline = Array.isArray(routePolyline) && routePolyline.length >= 2;
+    setPreviewMeta((prev) => {
+      const keptPolyline = hasPolyline
+        ? routePolyline
+        : (Array.isArray(prev?.routePolyline) && prev.routePolyline.length >= 2
+          ? prev.routePolyline
+          : null);
+      const geometryAvailable = Boolean(keptPolyline)
+        || Boolean(
+          meta.geometryAvailable
+          ?? meta.stats?.geometryAvailable
+          ?? estimate?.geometryAvailable
+        );
+      return {
+        ...meta,
+        routeEstimate: estimate
+          ? { ...estimate, geometryAvailable }
+          : null,
+        routePolyline: keptPolyline,
+        geometryAvailable,
+        depot: meta.depot || meta.stats?.depot || null,
+        roadProvider: estimate?.roadProvider
+          || meta.roadProvider
+          || meta.stats?.roadProvider
+          || prev?.roadProvider
+          || null,
+      };
+    });
+  }
+
+  // Keep road geometry + estimates in sync with the current visit order (drag / select).
+  useEffect(() => {
+    if (suppressAutoPreviewRef.current) return undefined;
+    if (!collectorId || selectedOrder.length < 1) {
+      if (!selectedOrder.length) setPreviewMeta(null);
+      return undefined;
+    }
+    const timer = window.setTimeout(async () => {
+      const requestId = ++previewRequestIdRef.current;
+      setRouteGeometryBusy(true);
+      const res = await previewCollectorCollectionRoute(collectorId, {
+        scheduled_date: scheduledDate,
+        customer_ids: selectedOrder.map(Number),
+        preserve_order: true,
+      });
+      if (requestId !== previewRequestIdRef.current) return;
+      setRouteGeometryBusy(false);
+      if (!res.success) {
+        // Keep any previous preview / published line — do not blank the map on a transient OSRM miss.
+        setPreviewMeta((prev) => (prev ? {
+          ...prev,
+          geometryAvailable: Boolean(prev.routePolyline?.length >= 2),
+          routeEstimate: prev.routeEstimate
+            ? {
+              ...prev.routeEstimate,
+              geometryAvailable: Boolean(prev.routePolyline?.length >= 2),
+            }
+            : null,
+        } : null));
+        return;
+      }
+      applyPreviewMeta(res.meta || {}, res.data || [], selectedOrder.map(Number));
+    }, 420);
+    return () => {
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [collectorId, scheduledDate, selectedOrder.join(',')]);
+
+  /* ---------- preview / publish (ConfirmModal gates mutating actions) ---------- */
+  function closeActionConfirm() {
+    if (assignBusy) return;
+    setActionConfirm(null);
+  }
+
+  function requestActionConfirm(next) {
+    setActionConfirm({
+      confirmTone: 'primary',
+      confirmLabel: 'Confirm',
+      cancelLabel: 'Cancel',
+      details: [],
+      ...next,
+    });
+  }
+
+  async function executeOptimize(ids) {
     const customerIds = (ids || selectedOrder).map(Number);
     if (!customerIds.length) {
       showToast?.('Select customers to preview a route.', 'error');
       return;
     }
     setAssignBusy(true);
+    suppressAutoPreviewRef.current = true;
+    previewRequestIdRef.current += 1;
     const res = await previewCollectorCollectionRoute(collectorId, {
       scheduled_date: scheduledDate,
       customer_ids: customerIds,
+      preserve_order: false,
     });
     setAssignBusy(false);
+    setActionConfirm(null);
     if (res.success) {
       const optimized = (res.data || []).map((row) => String(row.customer_id));
       if (optimized.length) {
         const known = new Set(optimized);
         setSelectedOrder([
           ...optimized,
-          ...selectedOrder.filter((id) => !known.has(id)),
+          ...(ids || selectedOrder).filter((id) => !known.has(String(id))).map(String),
         ]);
         setSort({ key: 'order', dir: 'asc' });
       }
-      setPreviewMeta(res.meta || {});
+      applyPreviewMeta(res.meta || {}, res.data || [], customerIds);
       showToast?.('Route preview ready for review.', 'success');
+      setTimeout(() => {
+        document.getElementById('collector-route-estimate')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 80);
     } else {
       showToast?.(res.message || 'Could not preview route.', 'error');
     }
+    window.setTimeout(() => {
+      suppressAutoPreviewRef.current = false;
+    }, 500);
   }
 
-  async function publishRoute(ids) {
+  function runPreview(ids) {
     const customerIds = (ids || selectedOrder).map(Number);
     if (!customerIds.length) {
-      showToast?.('Select customers before publishing.', 'error');
+      showToast?.('Select customers to preview a route.', 'error');
       return;
     }
+    requestActionConfirm({
+      kind: 'optimize',
+      title: 'Optimize visit order?',
+      description: 'This reorders selected stops for a road/zone-aware preview only. Nothing is published until you Confirm & Publish.',
+      details: [
+        { label: 'Work date', value: formatDisplayDate(scheduledDate) },
+        { label: 'Stops', value: String(customerIds.length) },
+        { label: 'To collect', value: formatCurrency(selectedTotal) },
+      ],
+      confirmLabel: 'Optimize preview',
+      confirmTone: 'secondary',
+      payload: { ids: customerIds },
+    });
+  }
+
+  async function executePublish(customerIds) {
+    setCloseoutContinued(true);
+    setPtpReviewed(true);
     setAssignBusy(true);
     const res = await assignCollectorCollectionRoute(collectorId, {
       scheduled_date: scheduledDate,
       customer_ids: customerIds,
     });
     setAssignBusy(false);
+    setActionConfirm(null);
     if (res.success) {
       showToast?.(res.message || 'Route published.', 'success');
       setSelectedOrder([]);
       setPreviewMeta(null);
+      setUnpublishIds([]);
       await reload(scheduledDate);
     } else {
       showToast?.(res.message || 'Could not publish route.', 'error');
       if (res.data?.skipped?.length) {
         await reload(scheduledDate);
       }
+    }
+  }
+
+  function publishRoute(ids) {
+    const customerIds = (ids || selectedOrder).map(Number);
+    if (!customerIds.length) {
+      showToast?.('Select customers before publishing.', 'error');
+      return;
+    }
+    const incomplete = sawMeta?.incompletePending || [];
+    const incompleteCount = incomplete.reduce((n, d) => n + Number(d.count || 0), 0);
+    const ptpPending = (eligibleRows || []).filter((row) => (
+      (row.has_promise_to_pay || row.has_follow_up)
+      && !selectedOrder.includes(String(row.customer_id))
+    ));
+    const warnings = [];
+    if (incompleteCount > 0 && !closeoutContinued) {
+      warnings.push(
+        `${incompleteCount} earlier Pending stop(s) remain — they do not auto-move. Prefer Rebook first, or continue to publish only customers that are not still open earlier.`
+      );
+    }
+    if (ptpPending.length && !ptpReviewed) {
+      warnings.push(
+        `${ptpPending.length} eligible Promise to Pay / Follow-up account(s) are not selected.`
+      );
+    }
+    if (customerIds.length > CAPACITY_SOFT_LIMIT) {
+      warnings.push(
+        `Selected ${customerIds.length} stops (soft capacity guide is ${CAPACITY_SOFT_LIMIT}).`
+      );
+    }
+    requestActionConfirm({
+      kind: 'publish',
+      title: 'Confirm & Publish route?',
+      description: warnings.length
+        ? `Publishing assigns this work date’s Collection route to the collector. ${warnings.join(' ')}`
+        : 'Publishing assigns this work date’s Collection route. The collector will see these stops on Today’s Route. Ownership of customers does not change.',
+      details: [
+        { label: 'Work date', value: formatDisplayDate(scheduledDate) },
+        { label: 'Stops to publish', value: String(customerIds.length) },
+        { label: 'To collect', value: formatCurrency(selectedTotal) },
+        ...(warnings.length
+          ? [{ label: 'Notes', value: warnings.join(' · '), fullWidth: true }]
+          : []),
+      ],
+      confirmLabel: 'Confirm & Publish',
+      payload: { customerIds },
+    });
+  }
+
+  async function executeUnpublish(ids) {
+    setAssignBusy(true);
+    const res = await unpublishCollectorCollectionRoute(collectorId, {
+      scheduled_date: scheduledDate,
+      customer_ids: ids,
+    });
+    setAssignBusy(false);
+    setActionConfirm(null);
+    if (res.success) {
+      showToast?.(res.message || 'Pending stops removed.', 'success');
+      setUnpublishIds([]);
+      await reload(scheduledDate);
+    } else {
+      showToast?.(res.message || 'Could not remove pending stops.', 'error');
+    }
+  }
+
+  function unpublishPendingStops(customerIds) {
+    const ids = (customerIds || []).map(Number).filter((n) => Number.isFinite(n) && n > 0);
+    if (!ids.length) {
+      showToast?.('Select pending stops to remove.', 'error');
+      return;
+    }
+    requestActionConfirm({
+      kind: 'unpublish',
+      title: 'Remove pending stops?',
+      description: 'Completed visits and Spot Cash pickups are never removed. The collector will no longer see these Pending stops for this date.',
+      details: [
+        { label: 'Work date', value: formatDisplayDate(scheduledDate) },
+        { label: 'Pending stops', value: String(ids.length) },
+      ],
+      confirmLabel: 'Remove pending',
+      confirmTone: 'danger',
+      payload: { ids },
+    });
+  }
+
+  async function executeRebook(fromDates) {
+    setAssignBusy(true);
+    const res = await rebookCollectorIncompleteCollection(collectorId, {
+      target_date: scheduledDate,
+      scheduled_date: scheduledDate,
+      from_dates: fromDates,
+    });
+    setAssignBusy(false);
+    setActionConfirm(null);
+    if (!res.success) {
+      showToast?.(res.message || 'Could not rebook incomplete visits.', 'error');
+      return;
+    }
+    showToast?.(res.message || 'Earlier pending cleared.', 'success');
+    await reload(scheduledDate);
+    const candidates = (res.data?.candidateCustomerIds || []).map(String);
+    if (candidates.length) {
+      setSelectedOrder(candidates);
+      setSort({ key: 'order', dir: 'asc' });
+      setTab('eligible');
+    }
+    setCloseoutContinued(true);
+  }
+
+  function rebookIncompleteOntoDate(fromDates = null) {
+    const incomplete = sawMeta?.incompletePending || [];
+    const count = incomplete.reduce((n, d) => n + Number(d.count || 0), 0);
+    if (!count) {
+      showToast?.('No earlier pending stops to rebook.', 'error');
+      return;
+    }
+    const handoffCount = incomplete
+      .filter((row) => row.handoff_from_cover)
+      .reduce((n, d) => n + Number(d.count || 0), 0);
+    requestActionConfirm({
+      kind: 'rebook',
+      title: 'Rebook incomplete stops?',
+      description: 'Clears earlier open Pending visits (Completed / Spot Cash are never touched), then selects eligible candidates for this work date. You still Confirm & Publish. Ownership stays with the Primary.',
+      details: [
+        { label: 'Target date', value: formatDisplayDate(scheduledDate) },
+        { label: 'Pending to clear', value: String(count) },
+        ...(fromDates?.length
+          ? [{ label: 'From dates', value: fromDates.map(formatDisplayDate).join(', '), fullWidth: true }]
+          : []),
+        ...(handoffCount
+          ? [{ label: 'From expired cover', value: String(handoffCount), fullWidth: true }]
+          : []),
+      ],
+      confirmLabel: 'Clear & prepare for publish',
+      confirmTone: 'danger',
+      payload: { fromDates },
+    });
+  }
+
+  async function executeClearPendingDate(date) {
+    setAssignBusy(true);
+    const res = await unpublishCollectorCollectionRoute(collectorId, {
+      scheduled_date: date,
+    });
+    setAssignBusy(false);
+    setActionConfirm(null);
+    if (res.success) {
+      showToast?.(res.message || 'Pending stops cleared.', 'success');
+      await reload(scheduledDate);
+    } else {
+      showToast?.(res.message || 'Could not clear pending stops.', 'error');
     }
   }
 
@@ -542,13 +1249,29 @@ export function CollectorDispatchDetailPage({
   }
 
   const emptyBook = Boolean(sawMeta?.emptyBook);
-  const hasPublished = publishedRoute.length > 0;
   const allCompleted = hasPublished && publishedRoute.every((r) => r.status === 'Completed');
   const isUnavailable = Boolean(profile.unavailable);
   const canSelect = !allCompleted && !isUnavailable;
   const selectedCount = selectedOrder.length;
   const activeCovers = sawMeta?.activeCovers || [];
   const emailHref = profile.email ? `mailto:${profile.email}` : null;
+  const manilaToday = manilaDateInputValue();
+  const isPastWorkDate = scheduledDate < manilaToday;
+  const isFutureWorkDate = scheduledDate > manilaToday;
+  const pendingPublished = publishedRoute.filter((r) => String(r.status) === 'Pending');
+  const pendingPublishedIds = pendingPublished.map((r) => String(r.customerId || r.customer_id));
+  const unpublishSet = new Set(unpublishIds);
+  const allPendingSelected = pendingPublishedIds.length > 0
+    && pendingPublishedIds.every((id) => unpublishSet.has(id));
+  const routeNeedsAttention = isPastWorkDate && pendingPublished.length > 0;
+  const incompletePending = sawMeta?.incompletePending || [];
+  const incompletePendingCount = incompletePending.reduce((n, d) => n + Number(d.count || 0), 0);
+  const excludedNoGps = sawMeta?.excludedNoGps || [];
+  const ptpUnselected = eligibleRows.filter((row) => (
+    (row.has_promise_to_pay || row.has_follow_up)
+    && !selectedOrder.includes(String(row.customer_id))
+  ));
+  const showMorningCloseout = incompletePendingCount > 0 && !closeoutContinued;
   const visibleIds = visibleEligible.map((row) => String(row.customer_id));
   const allVisibleSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedSet.has(id));
   const noSelectionReason = 'Select at least one customer first.';
@@ -600,13 +1323,15 @@ export function CollectorDispatchDetailPage({
                   title="Select all listed customers"
                 />
               </th>
-              {sortHeader('order', 'Stop')}
-              {sortHeader('rank', 'Priority')}
+              {sortHeader('order', 'Stop (Visit Order)')}
+              {sortHeader('rank', 'Priority (SAW Rank)')}
               {sortHeader('customer_name', 'Customer')}
               <th>Contact</th>
               <th>Address</th>
               {sortHeader('outstanding_balance', 'Outstanding')}
-              <th>Last payment</th>
+              <th title="Installment monthly amount when applicable; otherwise remaining outstanding from the open sale">
+                Amount due
+              </th>
               <th>Visit reason</th>
             </tr>
           </thead>
@@ -616,16 +1341,30 @@ export function CollectorDispatchDetailPage({
               const isSelected = selectedSet.has(id);
               const stopNo = selectedOrder.indexOf(id) + 1;
               const hasPin = Boolean(validLatLng(row.latitude ?? row.lat, row.longitude ?? row.lng));
-              const lastPayment = row.last_payment_date ?? row.lastPaymentDate ?? row.last_payment_at;
-              const tags = visitReasonChips(row);
-              const bookTag = row.book_status === 'coverage'
-                ? (row.account_manager_name ? `Cover: ${row.account_manager_name}` : 'Temporary cover')
-                : null;
+              const amountDue = Number(row.amount_due_now);
+              const amountDueLabel = Number.isFinite(amountDue) && amountDue > 0
+                ? amountDue
+                : Number(row.outstanding_balance) || 0;
+              const payHint = String(row.pay_type || '').toLowerCase().includes('install')
+                ? `Monthly ${formatCurrency(row.monthly_amount || amountDueLabel)}${row.original_maturity_date ? ` · maturity ${formatDisplayDate(row.original_maturity_date)}` : ''}`
+                : (row.discount_amount > 0
+                  ? `Sale terms · discount ${formatCurrency(row.discount_amount)}`
+                  : 'Full remaining balance on open invoice');
+              const isCovering = row.source === 'covering' || row.book_status === 'coverage';
+              const coverName = row.covering_for || row.account_manager_name || 'primary';
+              const bookTag = isCovering ? `Covering ${coverName}` : null;
+              const missingCoords = Boolean(row.missing_coordinates) || !hasPin;
               const draggable = isSelected && canSelect && !assignBusy;
+              const isFocused = focusedCustomerId === id;
               return (
                 <tr
                   key={id}
+                  data-dispatch-customer={id}
                   draggable={draggable}
+                  onClick={(e) => {
+                    if (e.target.closest('input, a, button')) return;
+                    setFocusedCustomerId(id);
+                  }}
                   onDragStart={(e) => {
                     if (!draggable) return;
                     dragIdRef.current = id;
@@ -649,9 +1388,17 @@ export function CollectorDispatchDetailPage({
                     setDragOverId(null);
                   }}
                   style={{
-                    background: isSelected ? 'var(--surface-2, #f1f5f9)' : undefined,
-                    outline: dragOverId === id ? '2px dashed #1d4ed8' : undefined,
-                    cursor: draggable ? 'grab' : undefined,
+                    background: isFocused
+                      ? 'rgba(251, 191, 36, 0.22)'
+                      : isSelected
+                        ? 'var(--surface-2, #f1f5f9)'
+                        : undefined,
+                    outline: dragOverId === id
+                      ? '2px dashed #1d4ed8'
+                      : isFocused
+                        ? '2px solid #f59e0b'
+                        : undefined,
+                    cursor: draggable ? 'grab' : 'pointer',
                   }}
                 >
                   <td>
@@ -680,19 +1427,41 @@ export function CollectorDispatchDetailPage({
                   <td><PhoneLink value={row.contact_number || row.phone} /></td>
                   <td>
                     <span style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 6 }}>
-                      <span title={hasPin ? 'Map location available' : 'Missing coordinates'} style={{ flexShrink: 0, marginTop: 2 }}>
-                        <MapPinIcon active={hasPin} />
+                      <span
+                        title={missingCoords ? 'No location — excluded from map/optimize' : 'Map location available'}
+                        style={{ flexShrink: 0, marginTop: 2 }}
+                      >
+                        <MapPinIcon active={!missingCoords} />
                       </span>
-                      <span>{row.address || row.territory_name || '—'}</span>
+                      <span>
+                        {row.address || row.territory_name || '—'}
+                        {missingCoords ? (
+                          <span className="muted" style={{ display: 'block', fontSize: '0.75rem', color: '#b45309' }}>
+                            No location
+                          </span>
+                        ) : null}
+                      </span>
                     </span>
                   </td>
                   <td>{formatCurrency(row.outstanding_balance || 0)}</td>
-                  <td>{lastPayment ? formatDisplayDate(lastPayment) : '—'}</td>
+                  <td title={payHint}>{formatCurrency(amountDueLabel)}</td>
                   <td>
                     <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 4 }}>
-                      {tags.map((tag) => <span key={tag} style={CHIP_STYLE}>{tag}</span>)}
-                      {bookTag ? <span style={CHIP_STYLE}>{bookTag}</span> : null}
-                      {!tags.length && !bookTag ? '—' : null}
+                      <VisitReasonChips row={row} empty={null} />
+                      {bookTag ? (
+                        <span
+                          style={{
+                            ...CHIP_STYLE,
+                            color: '#5b21b6',
+                            borderColor: '#ddd6fe',
+                            background: '#f5f3ff',
+                          }}
+                          title="Customer is on another Primary’s book; temporary cover applies for this work date."
+                        >
+                          {bookTag}
+                        </span>
+                      ) : null}
+                      {!visitReasonChips(row).length && !bookTag ? '—' : null}
                     </span>
                   </td>
                 </tr>
@@ -739,7 +1508,7 @@ export function CollectorDispatchDetailPage({
       eligibleEmpty = (
         <EmptyState
           title="No customers meet the dispatch rules for this date"
-          description="Eligibility requires an open balance, valid coordinates, and permanent portfolio ownership. Adjust customer records or try another work date."
+          description="Eligibility requires an open invoice due today or overdue (due on or before this work date), valid coordinates, and permanent portfolio ownership (or active cover). Adjust customer records or try another work date."
           actionLabel="Open Customer Management"
           onAction={() => navigate(`${opsBase}/customers`)}
         />
@@ -761,33 +1530,43 @@ export function CollectorDispatchDetailPage({
           </button>
         </div>
         <div className="flex flex-col md:flex-row justify-between gap-4 items-start">
-          <div>
-            <h3 style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <h3 style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, margin: 0 }}>
               {profile.name}
               <StatusBadge status={profile.status || 'Active'} />
               {isUnavailable ? <StatusBadge status="Unavailable" /> : null}
             </h3>
-            <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
-              {profile.employeeCode || '—'}
-              {' · '}
-              {profile.branchName || '—'}
-              {profile.phone ? (
-                <>
-                  {' · '}
-                  <PhoneLink value={profile.phone} />
-                </>
-              ) : null}
-              {emailHref ? (
-                <>
-                  {' · '}
-                  <a href={emailHref} className="link">{profile.email}</a>
-                </>
-              ) : null}
-            </p>
-            <p className="muted" style={{ marginTop: 6, marginBottom: 0 }}>
-              Route status: <StatusBadge status={routeStatus} />
-              {' · '}
-              Portfolio: <strong>{profile.accountBookSize ?? 0}</strong>
+            <div
+              style={{
+                marginTop: 10,
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
+                gap: '8px 16px',
+                maxWidth: 560,
+              }}
+            >
+              <div>
+                <div className="muted" style={{ fontSize: '0.75rem' }}>Employee ID</div>
+                <div style={{ fontFamily: 'monospace' }}>{profile.employeeCode || '—'}</div>
+              </div>
+              <div>
+                <div className="muted" style={{ fontSize: '0.75rem' }}>Branch</div>
+                <div>{profile.branchName || '—'}</div>
+              </div>
+              <div>
+                <div className="muted" style={{ fontSize: '0.75rem' }}>Phone</div>
+                <div>{profile.phone ? <PhoneLink value={profile.phone} /> : '—'}</div>
+              </div>
+              <div>
+                <div className="muted" style={{ fontSize: '0.75rem' }}>Email</div>
+                <div>
+                  {emailHref ? <a href={emailHref} className="link">{profile.email}</a> : '—'}
+                </div>
+              </div>
+            </div>
+            <p className="muted" style={{ marginTop: 10, marginBottom: 0, display: 'flex', flexWrap: 'wrap', gap: '6px 12px', alignItems: 'center' }}>
+              <span>Route status: <StatusBadge status={routeStatus} /></span>
+              <span>Portfolio: <strong>{profile.accountBookSize ?? 0}</strong></span>
             </p>
             <p style={{ marginTop: 8, marginBottom: 0, display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
               <span className="muted">Zones:</span>
@@ -818,7 +1597,7 @@ export function CollectorDispatchDetailPage({
               </p>
             ) : null}
           </div>
-          <div className="flex flex-wrap gap-2 items-end">
+          <div className="flex flex-wrap gap-2 items-end" style={{ flexShrink: 0 }}>
             <label className="flex flex-col gap-1 text-sm">
               Work date
               <input
@@ -846,7 +1625,17 @@ export function CollectorDispatchDetailPage({
             <button
               className="button secondary"
               type="button"
-              onClick={() => navigate(`${opsBase}/field-operations/collectors/${collectorId}/history`)}
+              onClick={() => requestActionConfirm({
+                kind: 'history',
+                title: 'Open collector route history?',
+                description: 'Opens this collector’s published route history for review. No schedule changes are made.',
+                details: [
+                  { label: 'Collector', value: profile?.name || `#${collectorId}` },
+                ],
+                confirmLabel: 'Open history',
+                confirmTone: 'secondary',
+                payload: {},
+              })}
             >
               View Collector Route History
             </button>
@@ -890,6 +1679,163 @@ export function CollectorDispatchDetailPage({
         ) : null}
       </section>
 
+      {showMorningCloseout ? (
+        <section
+          className="panel content-panel relative overflow-hidden mb-4"
+          style={{ borderColor: '#fdba74', background: '#fff7ed' }}
+        >
+          <h3 style={{ marginTop: 0 }}>Earlier Pending still open</h3>
+          <p className="muted" style={{ marginTop: 4 }}>
+            This collector still has <strong>{incompletePendingCount}</strong> Pending general Collection
+            stop{incompletePendingCount === 1 ? '' : 's'} on earlier work date{incompletePending.length === 1 ? '' : 's'}.
+            They do <strong>not</strong> auto-move to {formatDisplayDate(scheduledDate)}.
+            After temporary cover ends, unfinished cover stops return to this Primary — rebook here (ownership never moved).
+            Those customers are blocked from a new publish until you rebook or clear them
+            {openEarlierRows.length ? ` (${openEarlierRows.length} listed under Blocked)` : ''}.
+          </p>
+          <ul style={{ margin: '8px 0', paddingLeft: 18 }}>
+            {incompletePending.map((row) => (
+              <li key={`${row.scheduled_date}-${row.covering_collector_id || 'own'}-${row.handoff_from_cover ? 'h' : 'o'}`}>
+                {formatDisplayDate(row.scheduled_date)} — {row.count} pending
+                {row.handoff_from_cover
+                  ? ` (expired cover · was on ${row.covering_collector_name || 'covering collector'})`
+                  : ''}
+                {' '}
+                {!row.handoff_from_cover ? (
+                  <button
+                    className="button ghost"
+                    type="button"
+                    style={{ padding: '0 6px' }}
+                    onClick={() => {
+                      setScheduledDate(row.scheduled_date);
+                      syncDateInUrl(row.scheduled_date);
+                    }}
+                  >
+                    Open date
+                  </button>
+                ) : null}
+                {' '}
+                {!row.handoff_from_cover ? (
+                <button
+                  className="button ghost"
+                  type="button"
+                  style={{ padding: '0 6px' }}
+                  disabled={assignBusy}
+                  onClick={() => requestActionConfirm({
+                    kind: 'clearPendingDate',
+                    title: 'Clear pending stops?',
+                    description: `Remove all Pending general Collection stops from ${formatDisplayDate(row.scheduled_date)}. Completed and Spot Cash visits are never removed.`,
+                    details: [
+                      { label: 'Work date', value: formatDisplayDate(row.scheduled_date) },
+                      { label: 'Pending stops', value: String(row.count) },
+                    ],
+                    confirmLabel: 'Clear pending',
+                    confirmTone: 'danger',
+                    payload: { date: row.scheduled_date },
+                  })}
+                >
+                  Clear pending
+                </button>
+                ) : null}
+                {' '}
+                <button
+                  className="button ghost"
+                  type="button"
+                  style={{ padding: '0 6px' }}
+                  disabled={assignBusy || !canSelect}
+                  onClick={() => rebookIncompleteOntoDate([row.scheduled_date])}
+                >
+                  {row.handoff_from_cover
+                    ? `Return to primary · ${formatDisplayDate(scheduledDate)}`
+                    : `Rebook onto ${formatDisplayDate(scheduledDate)}`}
+                </button>
+              </li>
+            ))}
+          </ul>
+          <div className="flex flex-wrap gap-2" style={{ marginTop: 8 }}>
+            <button
+              className="button"
+              type="button"
+              disabled={assignBusy || !canSelect}
+              onClick={() => rebookIncompleteOntoDate(null)}
+            >
+              Rebook all incomplete onto {formatDisplayDate(scheduledDate)}
+            </button>
+            <button
+              className="button secondary"
+              type="button"
+              onClick={() => requestActionConfirm({
+                kind: 'leaveHistory',
+                title: 'Leave earlier Pendings as history?',
+                description: 'Earlier open Pending stops stay on their original dates and continue to block those customers from a new publish until rebooked or cleared. Continue building today’s draft only.',
+                details: [
+                  { label: 'Earlier pending', value: String(incompletePendingCount) },
+                  { label: 'Current work date', value: formatDisplayDate(scheduledDate) },
+                ],
+                confirmLabel: 'Continue without rebooking',
+                confirmTone: 'secondary',
+                payload: {},
+              })}
+            >
+              Leave as history and continue
+            </button>
+          </div>
+        </section>
+      ) : null}
+
+      {excludedNoGps.length ? (
+        <section className="panel content-panel relative overflow-hidden mb-4">
+          <h3 style={{ marginTop: 0 }}>Excluded from SAW (no map pin)</h3>
+          <p className="muted" style={{ marginTop: 4, marginBottom: 8 }}>
+            Due today / overdue with open balance in this book or cover, but missing coordinates — cannot be ranked or mapped until fixed.
+          </p>
+          <ul style={{ margin: 0, paddingLeft: 18 }}>
+            {excludedNoGps.slice(0, 12).map((row) => (
+              <li key={row.customer_id}>
+                {row.customer_name || row.customer_code || `#${row.customer_id}`}
+                {row.due_date ? ` · due ${formatDisplayDate(row.due_date)}` : ''}
+                {' · '}
+                <button
+                  className="button ghost"
+                  type="button"
+                  style={{ padding: '0 6px' }}
+                  onClick={() => navigate(`${opsBase}/customers/${row.customer_id}`)}
+                >
+                  Open customer
+                </button>
+              </li>
+            ))}
+          </ul>
+          {excludedNoGps.length > 12 ? (
+            <p className="muted" style={{ marginBottom: 0 }}>…and {excludedNoGps.length - 12} more</p>
+          ) : null}
+        </section>
+      ) : null}
+
+      {ptpUnselected.length ? (
+        <section className="panel content-panel relative overflow-hidden mb-4">
+          <h3 style={{ marginTop: 0 }}>Promise to Pay / Follow-up not selected</h3>
+          <p className="muted" style={{ marginTop: 4 }}>
+            {ptpUnselected.length} eligible account{ptpUnselected.length === 1 ? '' : 's'} with PTP/Follow-up flags are not in your selection.
+            Review before publish (acknowledgment is required once per load).
+          </p>
+          <label className="flex items-center gap-2" style={{ marginTop: 8 }}>
+            <input
+              type="checkbox"
+              checked={ptpReviewed}
+              onChange={(e) => setPtpReviewed(e.target.checked)}
+            />
+            <span>I reviewed these PTP / Follow-up accounts</span>
+          </label>
+        </section>
+      ) : null}
+
+      {selectedCount > CAPACITY_SOFT_LIMIT ? (
+        <p className="muted mb-3" style={{ color: '#9a3412', fontSize: '0.9rem' }}>
+          Soft capacity: {selectedCount} stops selected (guide {CAPACITY_SOFT_LIMIT}). Consider splitting if cover books are stacked.
+        </p>
+      ) : null}
+
       {/* Recommended customers: list | map */}
       <section className="panel content-panel relative overflow-hidden">
         <div className="flex flex-col md:flex-row justify-between gap-3 items-start md:items-center mb-3">
@@ -897,9 +1843,14 @@ export function CollectorDispatchDetailPage({
             <h3 style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               Recommended Customers
               <InfoTip label="How customers are recommended">
-                Customers are ranked by how overdue they are, how much they owe, and how close they are.
-                The list covers this collector&apos;s own customers plus any customers temporarily covered for this date.
-                Publishing sets only this date&apos;s route — it does not change who owns a customer.
+                SAW includes Due today and Overdue (due date on or before this work date). Future dues are excluded.
+                Ranked by outstanding balance (40%), days overdue (30%), and distance from the branch (30%) — due-today rows score 0 on days overdue.
+                The list covers this collector&apos;s own book plus temporary cover for this date.
+                Publishing sets only this work date&apos;s route — it does not change who owns a customer.
+                Incomplete Pending stops stay on that date and do not auto-move.
+                Customers with an earlier open Pending are blocked from a new publish until you Rebook (clears earlier Pending, selects candidates) or clear them — then Confirm & Publish for this date.
+                Already assigned = on a collection visit for this date. Blocked = other-collector same-day conflict or earlier open Pending.
+                Spot Cash pickups are a parallel invoice visit and may coexist with a general Collection stop the same day.
               </InfoTip>
             </h3>
             <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
@@ -909,6 +1860,22 @@ export function CollectorDispatchDetailPage({
               {' · '}
               <strong>{formatCurrency(selectedTotal)}</strong> to collect
             </p>
+            <p className="muted" style={{ marginTop: 6, marginBottom: 0, fontSize: '0.85rem', maxWidth: 640 }}>
+              How this works: you select and publish here → the collector&apos;s Today&apos;s Route updates for this date →
+              they record visit outcomes (and may post payments) → next work date you review Needs Attention / SAW and publish again.
+              Optimize is a preview only until you Confirm &amp; Publish.
+            </p>
+            {isFutureWorkDate ? (
+              <p className="muted" style={{ marginTop: 6, marginBottom: 0, fontSize: '0.85rem', color: '#9a3412' }}>
+                Planning a future date — SAW ranks use {formatDisplayDate(scheduledDate)} as the as-of date (not today). Prefer publishing morning-of when possible.
+              </p>
+            ) : null}
+            {routeNeedsAttention ? (
+              <p className="muted" style={{ marginTop: 6, marginBottom: 0, fontSize: '0.85rem', color: '#9a3412' }}>
+                Needs Attention: {pendingPublished.length} pending stop{pendingPublished.length === 1 ? '' : 's'} remain on this past work date.
+                They do not move forward automatically — remove them here or leave them as history, then republish still-overdue customers on a new date.
+              </p>
+            ) : null}
           </div>
           <div className="flex flex-wrap gap-2 items-center">
             {canSelect ? (
@@ -950,6 +1917,37 @@ export function CollectorDispatchDetailPage({
               </button>
             ))}
           </div>
+          {tab === 'eligible' ? (
+            <div className="segmented-control" role="group" aria-label="Book source filter">
+              {[
+                { key: 'all', label: `All (${eligibleRows.length})` },
+                { key: 'own', label: `Own (${ownEligibleRows.length})` },
+                {
+                  key: 'covering',
+                  label: (() => {
+                    const names = [...new Set(
+                      coveringEligibleRows
+                        .map((r) => r.covering_for || r.account_manager_name)
+                        .filter(Boolean)
+                    )];
+                    const who = names.length === 1 ? names[0] : null;
+                    return who
+                      ? `Covering ${who} (${coveringEligibleRows.length})`
+                      : `Covering (${coveringEligibleRows.length})`;
+                  })(),
+                },
+              ].map((chip) => (
+                <button
+                  key={chip.key}
+                  type="button"
+                  className={bookSourceFilter === chip.key ? 'segment active' : 'segment'}
+                  onClick={() => setBookSourceFilter(chip.key)}
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
+          ) : null}
           {blockedRows.length > 0 ? (
             <button
               type="button"
@@ -957,7 +1955,7 @@ export function CollectorDispatchDetailPage({
               onClick={() => setTab('blocked')}
               title="See why these customers cannot be dispatched"
             >
-              ⚠ {blockedRows.length} blocked · View reasons
+              ⚠ {blockedRows.length} blocked · View
             </button>
           ) : null}
           <input
@@ -971,80 +1969,209 @@ export function CollectorDispatchDetailPage({
           />
         </div>
 
-        {previewMeta && roadProviderNote(previewMeta.roadProvider) ? (
+        {selectedCount > 1 && tab === 'eligible' ? (
           <p className="muted" style={{ marginTop: 0, marginBottom: 8 }}>
-            Optimized order applied. {roadProviderNote(previewMeta.roadProvider)}
-            {' '}Drag selected rows to adjust.
+            {previewMeta?.roadProvider === 'osrm' || previewMeta?.roadProvider === 'osrm-route-only'
+              ? 'Visit order is ready. '
+              : ''}
+            {roadProviderNote(previewMeta?.roadProvider) || 'Drag selected rows to change the visiting order.'}
+            {' '}Stop (Visit Order) is independent of Priority (SAW Rank).
           </p>
-        ) : selectedCount > 1 && tab === 'eligible' ? (
+        ) : selectedCount === 1 && tab === 'eligible' ? (
           <p className="muted" style={{ marginTop: 0, marginBottom: 8 }}>
-            Drag selected rows to change the visiting order.
+            Stop (Visit Order) is independent of Priority (SAW Rank). Select more stops to build a multi-stop route.
           </p>
         ) : null}
 
-        <div className="grid grid-cols-1 lg:grid-cols-5 gap-4 items-start">
-          <div className="lg:col-span-3 min-w-0">
-            {tab === 'eligible' ? (eligibleTable || eligibleEmpty) : null}
-            {tab === 'assigned' ? (
-              <ExcludedTable
-                rows={visibleAssigned}
-                assignedIds={assignedIds}
-                emptyTitle="No customers are already assigned"
-                emptyDescription="Customers already on a route for this date appear here."
-              />
-            ) : null}
-            {tab === 'blocked' ? (
-              <ExcludedTable
-                rows={visibleBlocked}
-                assignedIds={assignedIds}
-                emptyTitle="No blocked customers"
-                emptyDescription="Every customer in this book can be dispatched for this date."
-              />
-            ) : null}
-          </div>
+        <div className="min-w-0">
+          {tab === 'eligible' ? (eligibleTable || eligibleEmpty) : null}
+          {tab === 'assigned' ? (
+            <ExcludedTable
+              rows={visibleAssigned}
+              assignedIds={assignedIds}
+              emptyTitle="No customers are already assigned"
+              emptyDescription="Customers already on a route for this date appear here."
+            />
+          ) : null}
+          {tab === 'blocked' ? (
+            <ExcludedTable
+              rows={visibleBlocked}
+              assignedIds={assignedIds}
+              emptyTitle="No blocked customers"
+              emptyDescription="Blocked means another collector already has a same-day Collection visit, or this customer still has an earlier open Pending visit. Use Rebook incomplete / clear earlier dates first."
+            />
+          ) : null}
+        </div>
 
-          <div className="lg:col-span-2 min-w-0 lg:sticky lg:top-4">
-            {mapMarkers.length ? (
-              <>
+        <div className="min-w-0" style={{ marginTop: 16 }}>
+          {routeEstimate ? (
+            <div
+              id="collector-route-estimate"
+              className="panel"
+              style={{
+                marginBottom: 12,
+                padding: 12,
+                border: '1px solid var(--border-color, #e2e8f0)',
+                background: 'var(--surface-muted, #f8fafc)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
+                <strong>Route estimate</strong>
+                {routeGeometryBusy ? (
+                  <span className="muted" style={{ fontSize: '0.8rem' }}>Updating…</span>
+                ) : null}
+                <InfoTip label="About route estimates">
+                  Estimates refresh when you Optimize or change the visit order. Drive time is travel only;
+                  service time is a planning dwell per stop; total dispatch is drive + service.
+                  The map route line appears only when road-network geometry is available — never a straight-line substitute.
+                  Fuel is a planning estimate only.
+                </InfoTip>
+              </div>
+              <div className="flex flex-wrap gap-4" style={{ fontSize: '0.9rem' }}>
+                <div title={routeEstimateTip('distance', routeEstimate)}>
+                  <div className="muted">Distance</div>
+                  <strong>
+                    {routeEstimate.distanceKm != null ? `${routeEstimate.distanceKm} km` : '—'}
+                  </strong>
+                </div>
+                <div title={routeEstimateTip('drive', routeEstimate)}>
+                  <div className="muted">Drive time</div>
+                  <strong>{formatMinutes(routeEstimate.driveTimeMin ?? routeEstimate.durationMin)}</strong>
+                </div>
+                <div title={routeEstimateTip('service', routeEstimate)}>
+                  <div className="muted">Service time</div>
+                  <strong>{formatMinutes(routeEstimate.serviceTimeMin)}</strong>
+                </div>
+                <div title={routeEstimateTip('total', routeEstimate)}>
+                  <div className="muted">Total dispatch</div>
+                  <strong>{formatMinutes(routeEstimate.totalDispatchMin)}</strong>
+                </div>
+                <div title={routeEstimateTip('saved', routeEstimate)}>
+                  <div className="muted">Saved vs SAW order</div>
+                  <strong>
+                    {routeEstimate.distanceSavedKm != null || routeEstimate.timeSavedMin != null
+                      ? `${routeEstimate.distanceSavedKm != null ? `${routeEstimate.distanceSavedKm} km` : '—'} · ${formatMinutes(routeEstimate.timeSavedMin)}`
+                      : '—'}
+                  </strong>
+                </div>
+                <div title={routeEstimateTip('fuel', routeEstimate)}>
+                  <div className="muted">Fuel (est.)</div>
+                  <strong>
+                    {routeEstimate.fuelLiters != null
+                      ? `${routeEstimate.fuelLiters} L · ${formatCurrency(routeEstimate.fuelCostPhp || 0)}`
+                      : '—'}
+                  </strong>
+                </div>
+              </div>
+              {roadProviderNote(routeEstimate.roadProvider) ? (
+                <p className="muted" style={{ marginTop: 8, marginBottom: 0, fontSize: '0.8rem' }}>
+                  {roadProviderNote(routeEstimate.roadProvider)}
+                </p>
+              ) : null}
+              {selectedCount > 0 && !geometryAvailable && !routeGeometryBusy ? (
+                <p className="muted" style={{ marginTop: 6, marginBottom: 0, fontSize: '0.8rem', color: '#b45309' }}>
+                  Road geometry unavailable — map route line hidden so estimates are not shown as a misleading path.
+                </p>
+              ) : null}
+            </div>
+          ) : selectedCount > 0 ? (
+            <p className="muted" style={{ marginBottom: 12, marginTop: 0, fontSize: '0.85rem' }}>
+              {routeGeometryBusy
+                ? 'Calculating route estimates for the current visit order…'
+                : 'Select stops to load route estimates, or click Optimize to reorder by road-network travel times.'}
+            </p>
+          ) : null}
+
+          {mapMarkers.length ? (
+            <>
+              <div style={{ position: 'relative', zIndex: 0, overflow: 'hidden', borderRadius: 12 }}>
                 <LeafletMap
                   center={mapCenter}
                   zoom={13}
-                  height={440}
+                  height={360}
                   fitBounds={mapBounds}
-                  polylines={hasPublished ? (detail?.polylines || []) : []}
+                  showFullscreen
+                  polylines={mapPolylines}
                   markers={mapMarkers}
                 />
-                <p className="muted" style={{ marginTop: 8, marginBottom: 0, fontSize: '0.85rem' }}>
-                  Grey pins are eligible customers; numbered blue pins are selected stops in visiting order.
-                  {selectedMissingCoords > 0
-                    ? ` ${selectedMissingCoords} selected stop(s) have no valid coordinates and are not shown.`
-                    : ''}
-                </p>
-              </>
-            ) : (
-              <EmptyState
-                title="No map locations yet"
-                description="Customers need valid coordinates to appear on the map. The map never shows a default pin."
-              />
-            )}
-          </div>
+              </div>
+              <p className="muted" style={{ marginTop: 8, marginBottom: 0, fontSize: '0.85rem' }}>
+                Numbered pins match Visit Order (not SAW Rank). Blue = own book, purple = covering, grey = unselected eligible.
+                {routeGeometryBusy
+                  ? ' Loading road-network path…'
+                  : previewPolyline
+                    ? ' Blue line follows OpenStreetMap roads for the current sequence.'
+                    : publishedPolylines.length
+                      ? ' Blue line follows OpenStreetMap roads for the published visit order.'
+                      : selectedCount > 1 || hasPublished
+                        ? ' Road path appears when OSRM geometry is available (no straight-line substitute).'
+                        : ''}
+                {selectedMissingCoords > 0
+                  ? ` ${selectedMissingCoords} selected stop(s) have no location (excluded from map/optimize).`
+                  : ''}
+              </p>
+            </>
+          ) : (
+            <EmptyState
+              title="No map locations yet"
+              description="Customers need valid coordinates to appear on the map. The map never shows a default pin."
+            />
+          )}
         </div>
       </section>
 
-      {/* Published route (read-only) */}
+      {/* Published route */}
       {hasPublished ? (
         <section className="panel content-panel relative overflow-hidden">
-          <div className="mb-3">
-            <h3>{allCompleted ? 'Completed Route' : 'Published Route'}</h3>
-            <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
-              Published collection visits for {formatDisplayDate(scheduledDate)}. Visit completion is separate from payment posting.
-              {detail?.roadProvider ? ` ${roadProviderNote(detail.roadProvider) || ''}` : ''}
-            </p>
+          <div className="mb-3 flex flex-col md:flex-row justify-between gap-3 items-start md:items-center">
+            <div>
+              <h3 style={{ margin: 0 }}>{allCompleted ? 'Completed Route' : 'Published Route'}</h3>
+              <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
+                Published collection visits for {formatDisplayDate(scheduledDate)}. The collector sees these on Today&apos;s Route for this date.
+                Visit completion is separate from payment posting.
+                {detail?.roadProvider ? ` ${roadProviderNote(detail.roadProvider) || ''}` : ''}
+              </p>
+            </div>
+            {pendingPublished.length && !isUnavailable ? (
+              <div className="flex flex-wrap gap-2 items-center">
+                <button
+                  className="button secondary"
+                  type="button"
+                  disabled={assignBusy || !unpublishIds.length}
+                  onClick={() => unpublishPendingStops(unpublishIds)}
+                >
+                  Remove selected pending ({unpublishIds.length})
+                </button>
+                <button
+                  className="button ghost"
+                  type="button"
+                  disabled={assignBusy}
+                  onClick={() => unpublishPendingStops(pendingPublishedIds)}
+                >
+                  Clear all pending ({pendingPublished.length})
+                </button>
+              </div>
+            ) : null}
           </div>
           <div className="corvex-table-wrapper">
             <table className="corvex-table">
               <thead>
                 <tr>
+                  {pendingPublished.length ? (
+                    <th>
+                      <input
+                        type="checkbox"
+                        aria-label="Select all pending stops"
+                        checked={allPendingSelected}
+                        disabled={assignBusy || !pendingPublished.length}
+                        onChange={() => {
+                          setUnpublishIds((prev) => (
+                            allPendingSelected ? [] : [...pendingPublishedIds]
+                          ));
+                        }}
+                      />
+                    </th>
+                  ) : null}
                   <th>Stop</th>
                   <th>Customer</th>
                   <th>Book</th>
@@ -1058,9 +2185,37 @@ export function CollectorDispatchDetailPage({
               </thead>
               <tbody>
                 {paginationRoute.paginatedData.map((r) => {
-                  const reasons = visitReasonChips(r);
+                  const cid = String(r.customerId || r.customer_id);
+                  const isPending = String(r.status) === 'Pending';
+                  const reasonRow = {
+                    visit_reasons: r.visit_reasons || r.visitReasons,
+                    due_date: r.due_date || r.dueDate,
+                    days_overdue: r.days_overdue ?? r.daysOverdue,
+                    outstanding_balance: r.outstandingBalance ?? r.outstanding_balance,
+                    ptp_remark: r.ptp_remark,
+                    followup_remark: r.followup_remark,
+                  };
                   return (
                   <tr key={`${r.visitId || r.customerId}-${r.stopNumber}`}>
+                    {pendingPublished.length ? (
+                      <td>
+                        {isPending ? (
+                          <input
+                            type="checkbox"
+                            aria-label={`Select pending stop ${r.customerName || cid}`}
+                            checked={unpublishSet.has(cid)}
+                            disabled={assignBusy}
+                            onChange={() => {
+                              setUnpublishIds((prev) => (
+                                prev.includes(cid)
+                                  ? prev.filter((id) => id !== cid)
+                                  : [...prev, cid]
+                              ));
+                            }}
+                          />
+                        ) : null}
+                      </td>
+                    ) : null}
                     <td><strong>#{r.stopNumber}</strong></td>
                     <td>{r.customerName || r.account}</td>
                     <td>
@@ -1072,13 +2227,7 @@ export function CollectorDispatchDetailPage({
                     </td>
                     <td>{r.address || '—'}</td>
                     <td>{r.outstandingBalance != null ? formatCurrency(r.outstandingBalance) : '—'}</td>
-                    <td>
-                      {reasons.length ? (
-                        <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 4 }}>
-                          {reasons.map((tag) => <span key={tag} style={CHIP_STYLE}>{tag}</span>)}
-                        </span>
-                      ) : '—'}
-                    </td>
+                    <td><VisitReasonChips row={reasonRow} /></td>
                     <td><StatusBadge status={r.status} /></td>
                     <td>{r.visitOutcome || r.visit_outcome || '—'}</td>
                     <td>{formatDisplayDate(r.scheduledDate || scheduledDate)}</td>
@@ -1099,7 +2248,9 @@ export function CollectorDispatchDetailPage({
           style={{
             position: 'sticky',
             bottom: 0,
-            zIndex: 30,
+            // Above Leaflet panes/controls (typically 400–1000)
+            zIndex: 1200,
+            isolation: 'isolate',
             marginTop: 16,
             padding: '12px 16px',
             display: 'flex',
@@ -1107,6 +2258,7 @@ export function CollectorDispatchDetailPage({
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 12,
+            background: 'var(--surface, #fff)',
             boxShadow: '0 -4px 16px rgba(11, 33, 51, 0.12)',
           }}
         >
@@ -1139,6 +2291,37 @@ export function CollectorDispatchDetailPage({
           </div>
         </div>
       ) : null}
+
+      <ConfirmModal
+        open={Boolean(actionConfirm)}
+        title={actionConfirm?.title || 'Confirm'}
+        description={actionConfirm?.description || ''}
+        details={actionConfirm?.details || []}
+        confirmLabel={actionConfirm?.confirmLabel || 'Confirm'}
+        cancelLabel={actionConfirm?.cancelLabel || 'Cancel'}
+        confirmTone={actionConfirm?.confirmTone || 'primary'}
+        busy={assignBusy}
+        busyLabel="Working…"
+        onCancel={closeActionConfirm}
+        onConfirm={async () => {
+          if (!actionConfirm || assignBusy) return;
+          const { kind, payload } = actionConfirm;
+          if (kind === 'optimize') return executeOptimize(payload?.ids);
+          if (kind === 'publish') return executePublish(payload?.customerIds || []);
+          if (kind === 'unpublish') return executeUnpublish(payload?.ids || []);
+          if (kind === 'rebook') return executeRebook(payload?.fromDates ?? null);
+          if (kind === 'clearPendingDate') return executeClearPendingDate(payload?.date);
+          if (kind === 'leaveHistory') {
+            setCloseoutContinued(true);
+            setActionConfirm(null);
+            return;
+          }
+          if (kind === 'history') {
+            setActionConfirm(null);
+            navigate(`${opsBase}/field-operations/collectors/${collectorId}/history`);
+          }
+        }}
+      />
     </div>
   );
 }

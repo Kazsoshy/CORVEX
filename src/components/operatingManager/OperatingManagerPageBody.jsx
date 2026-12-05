@@ -1,7 +1,9 @@
 import { Pagination } from '../shared/Pagination';
+import { StatsGrid, Stats } from '../shared/StatsGrid';
 import { usePagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePagination';
 import { StatusBadge } from '../../components/StatusBadge';
 import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { AreaChart, Area, BarChart, Bar, LineChart, Line, RadarChart, Radar, PolarGrid, PolarAngleAxis, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
 import { AdminPageBody } from '../admin/AdminPageBody';
 import { BranchManagerPageBody } from '../branchManager/BranchManagerPageBody';
@@ -21,9 +23,15 @@ import apiClient from '../../api/apiClient';
 import { fetchCustomers, fetchCustomerById } from '../../api/salesService';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
-import { StatsGrid } from '../shared/StatsGrid';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
-import { RowActionMenu } from '../shared/RowActionMenu';
+import {
+  CustomerDetailShell,
+  OverviewPanel,
+  MoneyPanel,
+  ActivityPanel,
+  LocationPanel,
+} from '../shared/customerDetail';
+import { CUSTOMER_DETAIL_ROLES } from '../../utils/customerDetailModel.js';
 import { ChartDrilldownModal } from '../shared/ChartDrilldownModal.jsx';
 import { useChartDrilldown } from '../../hooks/useChartDrilldown.js';
 import { NavIcon } from '../../navIcons';
@@ -344,12 +352,12 @@ function DashboardPage({
           padding: 16,
           background: '#eef0f4',
           borderRadius: 10,
-          border: '1px solid var(--border)'
+          border: '1px solid #E2E8F0'
         }}>
             <span style={{
             fontSize: '0.78rem',
             fontWeight: 700,
-            color: 'var(--text-secondary)',
+            color: '#5F7385',
             textTransform: 'uppercase',
             letterSpacing: '0.06em'
           }}>
@@ -359,7 +367,7 @@ function DashboardPage({
             fontSize: '1.6rem',
             fontWeight: 800,
             margin: '6px 0 4px',
-            color: 'var(--text)'
+            color: '#0B2133'
           }}>
               {data.salesGrowthRate !== null ? `${data.salesGrowthRate >= 0 ? '+' : ''}${data.salesGrowthRate}%` : '—'}
             </div>
@@ -376,12 +384,12 @@ function DashboardPage({
           padding: 16,
           background: '#eef0f4',
           borderRadius: 10,
-          border: '1px solid var(--border)'
+          border: '1px solid #E2E8F0'
         }}>
             <span style={{
             fontSize: '0.78rem',
             fontWeight: 700,
-            color: 'var(--text-secondary)',
+            color: '#5F7385',
             textTransform: 'uppercase',
             letterSpacing: '0.06em'
           }}>
@@ -391,7 +399,7 @@ function DashboardPage({
             fontSize: '1.6rem',
             fontWeight: 800,
             margin: '6px 0 4px',
-            color: 'var(--text)'
+            color: '#0B2133'
           }}>
               {data.collectionGrowthRate !== null ? `${data.collectionGrowthRate >= 0 ? '+' : ''}${data.collectionGrowthRate}%` : '—'}
             </div>
@@ -408,12 +416,12 @@ function DashboardPage({
           padding: 16,
           background: '#eef0f4',
           borderRadius: 10,
-          border: '1px solid var(--border)'
+          border: '1px solid #E2E8F0'
         }}>
             <span style={{
             fontSize: '0.78rem',
             fontWeight: 700,
-            color: 'var(--text-secondary)',
+            color: '#5F7385',
             textTransform: 'uppercase',
             letterSpacing: '0.06em'
           }}>
@@ -423,7 +431,7 @@ function DashboardPage({
             fontSize: '1.6rem',
             fontWeight: 800,
             margin: '6px 0 4px',
-            color: 'var(--text)'
+            color: '#0B2133'
           }}>
               {data.totalCustomers}
             </div>
@@ -444,12 +452,12 @@ function DashboardPage({
           padding: 16,
           background: '#eef0f4',
           borderRadius: 10,
-          border: '1px solid var(--border)'
+          border: '1px solid #E2E8F0'
         }}>
             <span style={{
             fontSize: '0.78rem',
             fontWeight: 700,
-            color: 'var(--text-secondary)',
+            color: '#5F7385',
             textTransform: 'uppercase',
             letterSpacing: '0.06em'
           }}>
@@ -459,7 +467,7 @@ function DashboardPage({
             fontSize: '1.6rem',
             fontWeight: 800,
             margin: '6px 0 4px',
-            color: 'var(--text)'
+            color: '#0B2133'
           }}>
               {data.inventoryHealth}%
             </div>
@@ -483,7 +491,7 @@ function DashboardPage({
         <ChartCard title={`Collection Trend (${data.filters?.label || 'Selected period'})`} subtitle="TC = SUM(Ci) — Source: collection_payment">
           <ResponsiveContainer width="100%" height={220}>
             <AreaChart data={data.collectionTrend}>
-              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
               <XAxis dataKey="label" tick={{
               fontSize: 12
             }} />
@@ -492,8 +500,8 @@ function DashboardPage({
             }} tickFormatter={v => `${(v / 1000).toFixed(0)}k`} />
               <Tooltip formatter={v => formatCurrency(v)} />
               <Legend />
-              <Area type="monotone" dataKey="target" name="Target" stroke="var(--border)" fill="var(--border)" strokeWidth={2} strokeDasharray="5 5" />
-              <Area type="monotone" dataKey="amount" name="Collected" stroke="var(--brand)" fill="var(--brand)" fillOpacity={0.12} strokeWidth={2} />
+              <Area type="monotone" dataKey="target" name="Target" stroke="#E2E8F0" fill="#E2E8F0" strokeWidth={2} strokeDasharray="5 5" />
+              <Area type="monotone" dataKey="amount" name="Collected" stroke="#153450" fill="#153450" fillOpacity={0.12} strokeWidth={2} />
             </AreaChart>
           </ResponsiveContainer>
         </ChartCard>
@@ -501,7 +509,7 @@ function DashboardPage({
         <ChartCard title={`Sales Trend (${data.filters?.label || 'Selected period'})`} subtitle="TS = SUM(Si) — Source: sales_invoices">
           <ResponsiveContainer width="100%" height={220}>
             <AreaChart data={data.salesTrend}>
-              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
               <XAxis dataKey="label" tick={{
               fontSize: 12
             }} />
@@ -510,7 +518,7 @@ function DashboardPage({
             }} tickFormatter={v => `${(v / 1000).toFixed(0)}k`} />
               <Tooltip formatter={v => formatCurrency(v)} />
               <Legend />
-              <Area type="monotone" dataKey="target" name="Target" stroke="var(--border)" fill="var(--border)" strokeWidth={2} strokeDasharray="5 5" />
+              <Area type="monotone" dataKey="target" name="Target" stroke="#E2E8F0" fill="#E2E8F0" strokeWidth={2} strokeDasharray="5 5" />
               <Area type="monotone" dataKey="amount" name="Sales" stroke="#0B2133" fill="#0B2133" fillOpacity={0.12} strokeWidth={2} />
             </AreaChart>
           </ResponsiveContainer>
@@ -526,7 +534,7 @@ function DashboardPage({
           Sales: b.totalSales,
           Outstanding: b.totalOutstanding
         }))}>
-              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
               <XAxis dataKey="name" tick={{
             fontSize: 12
           }} />
@@ -535,7 +543,7 @@ function DashboardPage({
           }} tickFormatter={v => `${(v / 1000).toFixed(0)}k`} />
               <Tooltip formatter={v => formatCurrency(v)} />
               <Legend />
-              <Bar dataKey="Collections" fill="var(--brand)" radius={[4, 4, 0, 0]} />
+              <Bar dataKey="Collections" fill="#153450" radius={[4, 4, 0, 0]} />
               <Bar dataKey="Sales" fill="#0B2133" radius={[4, 4, 0, 0]} />
               <Bar dataKey="Outstanding" fill="#ef4444" radius={[4, 4, 0, 0]} />
             </BarChart>
@@ -570,7 +578,7 @@ function DashboardPage({
             <tbody>
               {data.branchSummary.length === 0 ? <tr><td colSpan={6} style={{
                 textAlign: 'center',
-                color: 'var(--text-secondary)'
+                color: '#5F7385'
               }}>No branch data available.</td></tr> : data.branchSummary.map(b => {
               const inv = data.inventoryByBranch.find(i => i.branchId === b.branchId);
               return <tr key={b.branchId}>
@@ -693,12 +701,12 @@ function DashboardPage({
           padding: 14,
           background: '#eef0f4',
           borderRadius: 10,
-          border: '1px solid var(--border)'
+          border: '1px solid #E2E8F0'
         }}>
               <span style={{
             fontSize: '0.75rem',
             fontWeight: 700,
-            color: 'var(--text-secondary)',
+            color: '#5F7385',
             textTransform: 'uppercase',
             letterSpacing: '0.05em',
             display: 'block'
@@ -788,7 +796,7 @@ function PerformanceHistoryPanel() {
       </div>
       <ResponsiveContainer width="100%" height={260}>
         <LineChart data={chartData}>
-          <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+          <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
           <XAxis dataKey="period" tick={{
           fontSize: 11
         }} />
@@ -871,7 +879,7 @@ function BranchPerformanceHub({
           {branchBarData.length > 0 && <ChartCard title="Branch Staff & Customer Overview" subtitle="Source: branches, users, customers, branch_inventory tables">
               <ResponsiveContainer width="100%" height={220}>
                 <BarChart data={branchBarData} barGap={4}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
                   <XAxis dataKey="name" tick={{
               fontSize: 12
             }} />
@@ -880,7 +888,7 @@ function BranchPerformanceHub({
             }} />
                   <Tooltip />
                   <Legend />
-                  <Bar dataKey="Staff" fill="var(--brand)" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="Staff" fill="#153450" radius={[4, 4, 0, 0]} />
                   <Bar dataKey="Customers" fill="#0B2133" radius={[4, 4, 0, 0]} />
                   <Bar dataKey="LowStock" name="Low Stock Items" fill="#ef4444" radius={[4, 4, 0, 0]} />
                 </BarChart>
@@ -913,7 +921,7 @@ function BranchPerformanceHub({
                 <tbody>
                   {branches.length === 0 ? <tr><td colSpan={8} style={{
                   textAlign: 'center',
-                  color: 'var(--text-secondary)'
+                  color: '#5F7385'
                 }}>No branches found.</td></tr> : branches.map(b => <tr key={b.branch_id ?? b.id}>
                       <td>
                         <strong>{b.branch_name}</strong>
@@ -1070,9 +1078,9 @@ function BranchDetailPage({
         <ChartCard title="KPI Profile" subtitle="Live metrics for the selected period">
           <ResponsiveContainer width="100%" height={240}>
             <RadarChart data={kpiData}>
-              <PolarGrid stroke="var(--border)" />
+              <PolarGrid stroke="#E2E8F0" />
               <PolarAngleAxis dataKey="metric" tick={{ fontSize: 12 }} />
-              <Radar name={branchName} dataKey="value" stroke="var(--brand)" fill="var(--brand)" fillOpacity={0.18} />
+              <Radar name={branchName} dataKey="value" stroke="#153450" fill="#153450" fillOpacity={0.18} />
               <Tooltip formatter={(v) => `${v}%`} />
             </RadarChart>
           </ResponsiveContainer>
@@ -1085,7 +1093,7 @@ function BranchDetailPage({
               { name: 'Sales', amount: sales },
               { name: 'Outstanding', amount: outstanding },
             ]}>
-              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
               <XAxis dataKey="name" tick={{ fontSize: 12 }} />
               <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`} />
               <Tooltip formatter={(v) => formatCurrency(v)} />
@@ -1152,14 +1160,15 @@ function AlertsPage({
                       <td>{a.type}</td><td>{a.branch}</td><td>{a.message}</td>
                       <td><SeverityBadge severity={a.severity} /></td>
                       <td>{formatDisplayDate(a.date)}</td><td><StatusBadge status={a.resolved ? 'Resolved' : 'Open'} /></td>
-                      <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                        <RowActionMenu
-                          label={`Actions for ${a.type || 'alert'}`}
-                          items={[
-                            !a.resolved ? { key: 'resolve', label: 'Resolve', onSelect: () => resolveAlert(a.id) } : null,
-                            a.branchId ? { key: 'view', label: 'View', onSelect: () => navigate(`/operating-manager/branch-performance/branch/${a.branchId}`) } : null,
-                          ]}
-                        />
+                      <td className="table-actions">
+                        {!a.resolved ? (
+                          <button className="icon-action-button" type="button" title="Resolve" onClick={() => resolveAlert(a.id)}>
+                            <NavIcon name="check" />
+                          </button>
+                        ) : null}
+                        {a.branchId ? <button className="icon-action-button" type="button" title="View" onClick={() => navigate(`/operating-manager/branch-performance/branch/${a.branchId}`)}>
+                          <NavIcon name="view" />
+                        </button> : null}
                       </td>
                     </tr>)}
                 </tbody>
@@ -1348,13 +1357,8 @@ function CustomerRecordsPage({
                     <td>{r.address}</td>
                     <td>{formatPhone(r.contact_phone)}</td>
                     <td><StatusBadge status={r.status} /></td>
-                    <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                      <RowActionMenu
-                        label={`Actions for ${r.first_name} ${r.last_name}`}
-                        items={[
-                          { key: 'view', label: 'View', onSelect: () => navigate(`/operating-manager/customers/${r.customer_id}`) },
-                        ]}
-                      />
+                    <td className="table-actions">
+                      <button className="icon-action-button" type="button" title="View" onClick={() => navigate(`/operating-manager/customers/${r.customer_id}`)}><NavIcon name="view" /></button>
                     </td>
                   </tr>)}
               </tbody>
@@ -1379,80 +1383,42 @@ function CustomerDetailPage({
       setLoading(true);
       const result = await fetchCustomerById(customerId);
       if (result.success) setCustomer(result.data);
+      else setCustomer(null);
       setLoading(false);
     }
     load();
   }, [customerId]);
-  if (loading) return <LoadingState message="Loading customer details..." />;
-  if (!customer) return <EmptyState title="Customer not found" actionLabel="Back" onAction={() => navigate('/operating-manager/customers')} />;
-  const name = `${customer.first_name} ${customer.last_name}`;
-  return <div className="page">
-      <section className="panel dashboard-greeting">
-        <div className="dashboard-greeting-main">
-          <p className="dashboard-eyebrow"><StatusBadge status={customer.status} /></p>
-          <h2>{name}</h2>
-          <p className="muted">{customer.branch_name} Branch · {customer.address}</p>
-        </div>
-      </section>
 
-      <StatsGrid stats={[{
-      label: 'Branch',
-      value: customer.branch_name || '—'
-    }, {
-      label: 'Contact Phone',
-      value: formatPhone(customer.contact_phone)
-    }, {
-      label: 'Contact Person',
-      value: `${customer.contact_person_fname} ${customer.contact_person_lname}`
-    }]} />
+  if (loading || !customer) {
+    return (
+      <CustomerDetailShell
+        role={CUSTOMER_DETAIL_ROLES.operating_manager}
+        customer={customer}
+        loading={loading}
+        notFound={!loading && !customer}
+        backLabel="Back to Customer Records"
+        onBack={() => navigate('/operating-manager/customers')}
+      />
+    );
+  }
 
-      <div className="grid two-up">
-        <section className="panel content-panel">
-          <div className="panel-section-header"><h3>Account Information</h3></div>
-          <DetailRowsTable rows={[
-            { label: 'Name', value: name },
-            { label: 'Middle Name', value: formatMiddleNameDisplay(customer.middle_name) },
-            { label: 'Address', value: customer.address || '—' },
-            { label: 'Contact Phone', value: formatPhone(customer.contact_phone) },
-            { label: 'Contact Person', value: [customer.contact_person_fname, customer.contact_person_lname].filter(Boolean).join(' ') || '—' },
-            { label: 'Contact Person Middle Name', value: formatMiddleNameDisplay(customer.contact_person_mname) },
-            { label: 'Contact Person Phone', value: customer.contact_person_phone || '—' },
-            { label: 'Status', value: <StatusBadge status={customer.status} /> },
-          ]} />
-        </section>
-
-        {customer.activity && <section className="panel content-panel">
-            <div className="panel-section-header"><h3>Account Activity</h3></div>
-            <DetailRowsTable
-              fieldHeader="Activity"
-              detailsHeader="Details"
-              rows={[
-                { label: 'Outstanding Balance', value: formatCurrency(Number(customer.activity.outstanding_balance || 0)) },
-                { label: 'Purchase Volume', value: formatCurrency(Number(customer.activity.purchase_volume || 0)) },
-                { label: 'Last Collection', value: customer.activity.last_collection_date ? formatDisplayDate(customer.activity.last_collection_date) : '—' },
-                { label: 'Last Sales Visit', value: customer.activity.last_sales_visit ? formatDisplayDate(customer.activity.last_sales_visit) : '—' },
-              ]}
-            />
-          </section>}
-      </div>
-
-      {customer.creditInfo && <section className="panel content-panel">
-          <div className="panel-section-header"><h3>Credit Information</h3></div>
-          <DetailRowsTable rows={[
-            { label: 'Credit Limit', value: formatCurrency(Number(customer.creditInfo.credit_limit || 0)) },
-            { label: 'Monthly Income', value: formatCurrency(Number(customer.creditInfo.monthly_income || 0)) },
-            { label: 'Credit Score', value: customer.creditInfo.credit_score || '—' },
-            { label: 'Employment Status', value: customer.creditInfo.employment_status || '—' },
-            { label: 'Approved Date', value: customer.creditInfo.approved_date ? formatDisplayDate(customer.creditInfo.approved_date) : '—' },
-          ]} />
-        </section>}
-
-      <PageToolbar actions={[{
-      label: 'Back to Customer Records',
-      to: '/operating-manager/customers',
-      variant: 'ghost'
-    }]} onAction={a => navigate(a.to)} />
-    </div>;
+  return (
+    <CustomerDetailShell
+      role={CUSTOMER_DETAIL_ROLES.operating_manager}
+      customer={customer}
+      backLabel="Back to Customer Records"
+      onBack={() => navigate('/operating-manager/customers')}
+      overview={(
+        <OverviewPanel
+          role={CUSTOMER_DETAIL_ROLES.operating_manager}
+          customer={customer}
+        />
+      )}
+      money={<MoneyPanel role={CUSTOMER_DETAIL_ROLES.operating_manager} customer={customer} />}
+      activity={<ActivityPanel role={CUSTOMER_DETAIL_ROLES.operating_manager} customer={customer} />}
+      location={<LocationPanel role={CUSTOMER_DETAIL_ROLES.operating_manager} customer={customer} />}
+    />
+  );
 }
 function ProfilePage({
   showToast
@@ -1873,7 +1839,7 @@ function LiveOperationsDashboardPage({
             <NavIcon name="layout-dashboard" style={{
             width: 20,
             height: 20,
-            color: 'var(--text)'
+            color: '#0B2133'
           }} />
             <div>
               <h3>Key Performance Indicators</h3>
@@ -1920,7 +1886,7 @@ function LiveOperationsDashboardPage({
             <NavIcon name="bar-chart-2" style={{
             width: 20,
             height: 20,
-            color: 'var(--text)'
+            color: '#0B2133'
           }} />
             <div>
               <h3>Period-over-Period Analysis</h3>
@@ -2008,7 +1974,7 @@ function LiveOperationsDashboardPage({
                     <NavIcon name={card.icon} style={{
                   width: 16,
                   height: 16,
-                  color: 'var(--text-secondary)'
+                  color: '#5F7385'
                 }} />
                     {card.label}
                     {card.key === 'performance' && <span className="pop-card-badge">Derived</span>}
@@ -2053,7 +2019,7 @@ function LiveOperationsDashboardPage({
               <NavIcon name="line-chart" style={{
               width: 18,
               height: 18,
-              color: 'var(--text)'
+              color: '#0B2133'
             }} />
               <div>
                 <h3>Collections Trend</h3>
@@ -2097,31 +2063,31 @@ function LiveOperationsDashboardPage({
                 );
               }}
             >
-              <CartesianGrid strokeDasharray="2 4" stroke="var(--border)" vertical={false} />
+              <CartesianGrid strokeDasharray="2 4" stroke="#E2E8F0" vertical={false} />
               <XAxis dataKey="label" tick={{
-              fill: 'var(--text-secondary)',
+              fill: '#5F7385',
               fontSize: 11
             }} axisLine={{
-              stroke: 'var(--border)'
+              stroke: '#E2E8F0'
             }} tickLine={false} minTickGap={28} />
               <YAxis tick={{
-              fill: 'var(--text-secondary)',
+              fill: '#5F7385',
               fontSize: 11
             }} tickFormatter={v => `${(v / 1000).toFixed(0)}k`} axisLine={false} tickLine={false} width={30} />
               <Tooltip contentStyle={{
-              background: 'var(--surface)',
-              border: '1px solid var(--border)',
+              background: '#ffffff',
+              border: '1px solid #E2E8F0',
               borderRadius: 4,
               fontSize: 12
             }} labelStyle={{
-              color: 'var(--text)'
+              color: '#0B2133'
             }} formatter={v => formatCurrency(v)} />
               <Legend wrapperStyle={{
               fontSize: 12,
-              color: 'var(--text-secondary)'
+              color: '#5F7385'
             }} />
-              <Line type="monotone" dataKey="amount" name="Current" stroke="var(--brand)" strokeWidth={2} dot={{ r: 3 }} activeDot={{ r: 5 }} />
-              <Line type="monotone" dataKey="previous" name="Previous" stroke="var(--text-secondary)" strokeWidth={2} strokeDasharray="5 5" dot={false} />
+              <Line type="monotone" dataKey="amount" name="Current" stroke="#153450" strokeWidth={2} dot={{ r: 3 }} activeDot={{ r: 5 }} />
+              <Line type="monotone" dataKey="previous" name="Previous" stroke="#5F7385" strokeWidth={2} strokeDasharray="5 5" dot={false} />
             </LineChart>
           </ResponsiveContainer>
           <div className="analysis-box analysis-box-blue">
@@ -2192,31 +2158,31 @@ function LiveOperationsDashboardPage({
                 );
               }}
             >
-              <CartesianGrid strokeDasharray="2 4" stroke="var(--border)" vertical={false} />
+              <CartesianGrid strokeDasharray="2 4" stroke="#E2E8F0" vertical={false} />
               <XAxis dataKey="label" tick={{
-              fill: 'var(--text-secondary)',
+              fill: '#5F7385',
               fontSize: 11
             }} axisLine={{
-              stroke: 'var(--border)'
+              stroke: '#E2E8F0'
             }} tickLine={false} minTickGap={28} />
               <YAxis tick={{
-              fill: 'var(--text-secondary)',
+              fill: '#5F7385',
               fontSize: 11
             }} tickFormatter={v => `${(v / 1000).toFixed(0)}k`} axisLine={false} tickLine={false} width={30} />
               <Tooltip contentStyle={{
-              background: 'var(--surface)',
-              border: '1px solid var(--border)',
+              background: '#ffffff',
+              border: '1px solid #E2E8F0',
               borderRadius: 4,
               fontSize: 12
             }} labelStyle={{
-              color: 'var(--text)'
+              color: '#0B2133'
             }} formatter={v => formatCurrency(v)} />
               <Legend wrapperStyle={{
               fontSize: 12,
-              color: 'var(--text-secondary)'
+              color: '#5F7385'
             }} />
-              <Line type="monotone" dataKey="amount" name="Current" stroke="var(--brand)" strokeWidth={2} dot={{ r: 3 }} activeDot={{ r: 5 }} />
-              <Line type="monotone" dataKey="previous" name="Previous" stroke="var(--text-secondary)" strokeWidth={2} strokeDasharray="5 5" dot={false} />
+              <Line type="monotone" dataKey="amount" name="Current" stroke="#153450" strokeWidth={2} dot={{ r: 3 }} activeDot={{ r: 5 }} />
+              <Line type="monotone" dataKey="previous" name="Previous" stroke="#5F7385" strokeWidth={2} strokeDasharray="5 5" dot={false} />
             </LineChart>
           </ResponsiveContainer>
           <div className="analysis-box analysis-box-green">
@@ -2244,7 +2210,7 @@ function LiveOperationsDashboardPage({
             <NavIcon name="bar-chart-3" style={{
             width: 18,
             height: 18,
-            color: 'var(--text)'
+            color: '#0B2133'
           }} />
             <div>
               <h3>Branch Comparison</h3>
@@ -2269,30 +2235,30 @@ function LiveOperationsDashboardPage({
           Sales: branch.totalSales,
           Balance: branch.totalOutstanding
         }))}>
-            <CartesianGrid strokeDasharray="2 4" stroke="var(--border)" vertical={false} />
+            <CartesianGrid strokeDasharray="2 4" stroke="#E2E8F0" vertical={false} />
             <XAxis dataKey="name" tick={{
-            fill: 'var(--text-secondary)',
+            fill: '#5F7385',
             fontSize: 11
           }} axisLine={{
-            stroke: 'var(--border)'
+            stroke: '#E2E8F0'
           }} tickLine={false} />
             <YAxis tick={{
-            fill: 'var(--text-secondary)',
+            fill: '#5F7385',
             fontSize: 11
           }} tickFormatter={v => `${(v / 1000).toFixed(0)}k`} axisLine={false} tickLine={false} width={28} />
             <Tooltip contentStyle={{
-            background: 'var(--surface)',
-            border: '1px solid var(--border)',
+            background: '#ffffff',
+            border: '1px solid #E2E8F0',
             borderRadius: 4,
             fontSize: 12
           }} labelStyle={{
-            color: 'var(--text)'
+            color: '#0B2133'
           }} formatter={v => formatCurrency(v)} />
             <Legend wrapperStyle={{
             fontSize: 12,
-            color: 'var(--text-secondary)'
+            color: '#5F7385'
           }} />
-            <Bar dataKey="Collections" fill="var(--brand)" radius={[0, 0, 0, 0]} />
+            <Bar dataKey="Collections" fill="#153450" radius={[0, 0, 0, 0]} />
             <Bar dataKey="Sales" fill="#0B2133" radius={[0, 0, 0, 0]} />
             <Bar dataKey="Balance" fill="#ef4444" radius={[2, 2, 0, 0]} />
           </BarChart>
@@ -2317,7 +2283,7 @@ function LiveOperationsDashboardPage({
               <NavIcon name="building-2" style={{
               width: 18,
               height: 18,
-              color: 'var(--text)'
+              color: '#0B2133'
             }} />
               <div>
                 <h3>Branch Summary</h3>
@@ -2428,7 +2394,7 @@ function LiveOperationsDashboardPage({
               <NavIcon name="users" style={{
               width: 18,
               height: 18,
-              color: 'var(--text)'
+              color: '#0B2133'
             }} />
               <div>
                 <h3>Top Customers</h3>
@@ -2589,7 +2555,7 @@ function LiveBranchComparisonPage({
                 if (name) openBranchMetric(name, 'Collections');
               }}
             >
-              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
               <XAxis dataKey="name" tick={{
               fontSize: 12
             }} />
@@ -2597,7 +2563,7 @@ function LiveBranchComparisonPage({
               fontSize: 11
             }} tickFormatter={v => `${(v / 1000).toFixed(0)}k`} />
               <Tooltip formatter={v => formatCurrency(v)} />
-              <Bar dataKey="value" fill="var(--brand)" radius={[4, 4, 0, 0]} />
+              <Bar dataKey="value" fill="#153450" radius={[4, 4, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </ChartCard>
@@ -2614,7 +2580,7 @@ function LiveBranchComparisonPage({
                 if (name) openBranchMetric(name, 'Sales');
               }}
             >
-              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
               <XAxis dataKey="name" tick={{
               fontSize: 12
             }} />
@@ -2622,7 +2588,7 @@ function LiveBranchComparisonPage({
               fontSize: 11
             }} tickFormatter={v => `${(v / 1000).toFixed(0)}k`} />
               <Tooltip formatter={v => formatCurrency(v)} />
-              <Bar dataKey="value" fill="var(--brand)" radius={[4, 4, 0, 0]} />
+              <Bar dataKey="value" fill="#153450" radius={[4, 4, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </ChartCard>
@@ -2917,7 +2883,7 @@ function LiveHistoricalTrendsPage() {
             ...point,
             previous: data.trends.collectionsPrevious[index]?.amount ?? 0
           }))}>
-              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
               <XAxis dataKey="label" tick={{
               fontSize: 12
             }} />
@@ -2926,8 +2892,8 @@ function LiveHistoricalTrendsPage() {
             }} tickFormatter={v => `${(v / 1000).toFixed(0)}k`} />
               <Tooltip formatter={v => formatCurrency(v)} />
               <Legend />
-              <Line type="monotone" dataKey="amount" name="Current" stroke="var(--brand)" strokeWidth={2} dot={false} />
-              <Line type="monotone" dataKey="previous" name="Previous" stroke="var(--text-secondary)" strokeWidth={2} strokeDasharray="5 5" dot={false} />
+              <Line type="monotone" dataKey="amount" name="Current" stroke="#153450" strokeWidth={2} dot={false} />
+              <Line type="monotone" dataKey="previous" name="Previous" stroke="#5F7385" strokeWidth={2} strokeDasharray="5 5" dot={false} />
             </LineChart>
           </ResponsiveContainer>
         </ChartCard>
@@ -2937,7 +2903,7 @@ function LiveHistoricalTrendsPage() {
             ...point,
             previous: data.trends.salesPrevious[index]?.amount ?? 0
           }))}>
-              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
               <XAxis dataKey="label" tick={{
               fontSize: 12
             }} />
@@ -2946,8 +2912,8 @@ function LiveHistoricalTrendsPage() {
             }} tickFormatter={v => `${(v / 1000).toFixed(0)}k`} />
               <Tooltip formatter={v => formatCurrency(v)} />
               <Legend />
-              <Line type="monotone" dataKey="amount" name="Current" stroke="var(--brand)" strokeWidth={2} dot={false} />
-              <Line type="monotone" dataKey="previous" name="Previous" stroke="var(--text-secondary)" strokeWidth={2} strokeDasharray="5 5" dot={false} />
+              <Line type="monotone" dataKey="amount" name="Current" stroke="#153450" strokeWidth={2} dot={false} />
+              <Line type="monotone" dataKey="previous" name="Previous" stroke="#5F7385" strokeWidth={2} strokeDasharray="5 5" dot={false} />
             </LineChart>
           </ResponsiveContainer>
         </ChartCard>
@@ -3104,21 +3070,13 @@ function DigitalReceiptsPage({
                     <td><StatusBadge status={r.payment_status || '—'} /></td>
                     <td>{r.generated_by_name || '—'}</td>
                     <td>{formatDisplayDateTime(r.receipt_date)}</td>
-                    <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                      <RowActionMenu
-                        label={`Actions for receipt ${r.receipt_number || r.receipts_id}`}
-                        items={[
-                          r.payment_status === 'Pending' && r.collection_id
-                            ? { key: 'confirm', label: 'Confirm', onSelect: () => confirmReceipt(r.collection_id) }
-                            : null,
-                          r.payment_status === 'Pending' && r.collection_id
-                            ? { key: 'reject', label: 'Reject', danger: true, onSelect: () => openReviewModal(r.collection_id, 'reject', r) }
-                            : null,
-                          r.payment_status === 'Completed' && r.collection_id
-                            ? { key: 'reverse', label: 'Reverse', danger: true, onSelect: () => openReviewModal(r.collection_id, 'reverse', r) }
-                            : null,
-                        ]}
-                      />
+                    <td className="table-actions">
+                      {r.payment_status === 'Pending' && r.collection_id ? <>
+                        <button className="icon-action-button" type="button" title="Confirm" onClick={() => confirmReceipt(r.collection_id)}><NavIcon name="check" /></button>
+                        <button className="icon-action-button danger" type="button" title="Reject" onClick={() => openReviewModal(r.collection_id, 'reject', r)}><NavIcon name="close" /></button>
+                      </> : null}
+                      {r.payment_status === 'Completed' && r.collection_id ? <button className="button ghost" type="button" onClick={() => openReviewModal(r.collection_id, 'reverse', r)}>Reverse</button> : null}
+                      {r.payment_status !== 'Pending' && r.payment_status !== 'Completed' ? <span className="muted">—</span> : null}
                     </td>
                   </tr>)}
               </tbody>
@@ -3241,7 +3199,7 @@ function PerformanceSummaryPage({
             }}>Sales Trend</h4>
                 <ResponsiveContainer width="100%" height={230}>
                   <AreaChart data={data}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
                     <XAxis dataKey="period" tick={{
                   fontSize: 11
                 }} />
@@ -3249,7 +3207,7 @@ function PerformanceSummaryPage({
                   fontSize: 11
                 }} tickFormatter={v => `${(v / 1000000).toFixed(1)}M`} />
                     <Tooltip formatter={v => formatCurrency(v)} />
-                    <Area type="monotone" dataKey="total_sales" name="Sales" stroke="var(--brand)" fill="var(--brand)" fillOpacity={0.08} strokeWidth={2} />
+                    <Area type="monotone" dataKey="total_sales" name="Sales" stroke="#153450" fill="#153450" fillOpacity={0.08} strokeWidth={2} />
                   </AreaChart>
                 </ResponsiveContainer>
               </div>
@@ -3259,7 +3217,7 @@ function PerformanceSummaryPage({
             }}>Collections Trend</h4>
                 <ResponsiveContainer width="100%" height={230}>
                   <AreaChart data={data}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
                     <XAxis dataKey="period" tick={{
                   fontSize: 11
                 }} />
@@ -3267,7 +3225,7 @@ function PerformanceSummaryPage({
                   fontSize: 11
                 }} tickFormatter={v => `${(v / 1000000).toFixed(1)}M`} />
                     <Tooltip formatter={v => formatCurrency(v)} />
-                    <Area type="monotone" dataKey="total_collections" name="Collections" stroke="var(--brand)" fill="var(--brand)" fillOpacity={0.08} strokeWidth={2} />
+                    <Area type="monotone" dataKey="total_collections" name="Collections" stroke="#153450" fill="#153450" fillOpacity={0.08} strokeWidth={2} />
                   </AreaChart>
                 </ResponsiveContainer>
               </div>

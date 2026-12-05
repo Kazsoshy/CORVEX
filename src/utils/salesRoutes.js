@@ -9,6 +9,8 @@ const ROUTE_DEFINITIONS = [
   { pattern: /^\/sales\/customers$/, pageType: 'customers' },
   { pattern: /^\/sales\/customers\/new$/, pageType: 'customerForm' },
   { pattern: /^\/sales\/customers\/(\d+)\/edit$/, pageType: 'customerEdit', params: ['customerId'] },
+  { pattern: /^\/sales\/customers\/(\d+)$/, pageType: 'customerDetail', params: ['customerId'] },
+  // Legacy alias — keep so old bookmarks and in-flight links still resolve
   { pattern: /^\/sales\/customer-detail\/([^/]+)$/, pageType: 'customerDetail', params: ['customerId'] },
   { pattern: /^\/sales\/visit-log\/(\d+)$/, pageType: 'visitLog', params: ['visitId'] },
   { pattern: /^\/sales\/log-sale\/(\d+)$/, pageType: 'logSale', params: ['customerId'] },
@@ -101,7 +103,7 @@ export function buildSalesBreadcrumbs(pageType, params = {}, parentContext = 'cu
       return [
         ...crumbs,
         { label: 'Customers', to: '/sales/customers' },
-        { label: customerLabel, to: `/sales/customer-detail/${params.customerId}?from=customers` },
+        { label: customerLabel, to: `/sales/customers/${params.customerId}?from=customers` },
         { label: 'Edit', to: `/sales/customers/${params.customerId}/edit` },
       ];
 
@@ -110,7 +112,7 @@ export function buildSalesBreadcrumbs(pageType, params = {}, parentContext = 'cu
         parentContext === 'schedule'
           ? { label: "Today's Schedule", to: '/sales/schedule' }
           : { label: 'Customers', to: '/sales/customers' };
-      return [...crumbs, parentCrumb, { label: customerLabel, to: `/sales/customer-detail/${params.customerId}?from=${parentContext}` }];
+      return [...crumbs, parentCrumb, { label: customerLabel, to: `/sales/customers/${params.customerId}?from=${parentContext}` }];
     }
 
     case 'visitLog':
@@ -142,7 +144,7 @@ export function buildSalesBreadcrumbs(pageType, params = {}, parentContext = 'cu
     case 'ciForm':
       return [
         ...buildSalesBreadcrumbs('customerDetail', params, parentContext).slice(0, -1),
-        { label: customerLabel, to: `/sales/customer-detail/${params.customerId}?from=${parentContext}` },
+        { label: customerLabel, to: `/sales/customers/${params.customerId}?from=${parentContext}` },
         { label: 'Request Credit Review', to: `/sales/ci-form/${params.customerId}?from=${parentContext}` },
       ];
 
@@ -249,7 +251,8 @@ export function isSalesNavActive(fullPath, navTo) {
     return pathname === '/sales/customers'
       || pathname === '/sales/customers/new'
       || /^\/sales\/customers\/\d+\/edit$/.test(pathname)
-      || pathname.startsWith('/sales/customer-detail/')
+      || pathname.startsWith('/sales/customers/')
+      || /^\/sales\/customers\/\d+$/.test(pathname)
       || fullPath.includes('from=customers');
   }
   if (navTo === '/sales/history') return pathname.startsWith('/sales/history') || pathname.startsWith('/sales/invoices');

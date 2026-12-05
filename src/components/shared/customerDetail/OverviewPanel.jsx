@@ -1,0 +1,150 @@
+import { StatusBadge } from '../../StatusBadge';
+import { formatDisplayDate, formatPhone } from '../../../utils/formatters.js';
+import {
+  CUSTOMER_DETAIL_ROLES,
+  customerCode,
+  customerDisplayName,
+  customerPrimaryContact,
+  customerSecondaryContact,
+  isTerritoryExceptionHold,
+} from '../../../utils/customerDetailModel.js';
+
+function ProfileGrid({ rows }) {
+  const visible = (rows || []).filter((row) => row && row.value != null && row.value !== '');
+  if (!visible.length) return null;
+  return (
+    <dl className="customer-detail-profile-grid">
+      {visible.map((row) => (
+        <div key={row.key || row.label} className="customer-detail-profile-grid__item">
+          <dt>{row.label}</dt>
+          <dd>{row.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+export function OverviewPanel({
+  role,
+  customer,
+  todayVisit = null,
+  territoryHoldContent = null,
+  portalContent = null,
+  flagContent = null,
+  eligibilityLabel = null,
+}) {
+  const name = customerDisplayName(customer);
+  const code = customerCode(customer);
+  const primary = customerPrimaryContact(customer);
+  const secondary = customerSecondaryContact(customer);
+  const hold = isTerritoryExceptionHold(customer);
+  const showVisit = role === CUSTOMER_DETAIL_ROLES.collector && todayVisit;
+  const showPortal = role === CUSTOMER_DETAIL_ROLES.sales && portalContent;
+  const showHold = role === CUSTOMER_DETAIL_ROLES.branch_manager && (hold || territoryHoldContent);
+  const showFlag = role === CUSTOMER_DETAIL_ROLES.collector && flagContent;
+  const isBm = role === CUSTOMER_DETAIL_ROLES.branch_manager;
+  const isSales = role === CUSTOMER_DETAIL_ROLES.sales;
+
+  const phone = customer.contact_phone || customer.phone || '';
+  const altContact = primary !== '—'
+    ? (isBm || isSales
+      ? [primary, customer.contact_person_phone, customer.contact_person_relationship].filter(Boolean).join(' · ')
+      : primary)
+    : null;
+  const secondaryContact = secondary && secondary !== '—'
+    ? (isBm || isSales
+      ? [secondary, customer.secondary_contact_phone, customer.secondary_contact_relationship].filter(Boolean).join(' · ')
+      : secondary)
+    : null;
+
+  const profileRows = [
+    { label: 'Full name', value: name },
+    { label: 'Account', value: <span className="customer-detail-mono">{code}</span> },
+    phone ? { label: 'Phone', value: formatPhone(phone) || phone } : null,
+    isBm && customer.portal_email ? { label: 'Portal email', value: customer.portal_email } : null,
+    altContact ? { label: 'Alternate contact', value: altContact } : null,
+    secondaryContact ? { label: 'Secondary contact', value: secondaryContact } : null,
+    customer.address ? { label: 'Address', value: customer.address } : null,
+    { label: 'Status', value: <StatusBadge status={customer.status || 'Active'} /> },
+    (isBm || isSales) && customer.id_verification_status
+      ? { label: 'ID / KYC', value: <StatusBadge status={customer.id_verification_status || 'Unverified'} /> }
+      : null,
+    (isBm || isSales) && customer.id_type
+      ? { label: 'Government ID', value: `${customer.id_type} · ${customer.id_number || '—'}` }
+      : null,
+    customer.branch_name ? { label: 'Branch', value: customer.branch_name } : null,
+    customer.territory_name ? { label: 'Territory', value: customer.territory_name } : null,
+    customer.territory_override_note
+      ? {
+        label: 'Territory exception',
+        value: hold
+          ? `${customer.territory_override_note} · awaiting BM decision`
+          : customer.territory_override_note,
+      }
+      : null,
+    eligibilityLabel ? { label: 'Eligibility', value: eligibilityLabel } : null,
+  ].filter(Boolean);
+
+  const staffRows = [
+    customer.assigned_sales_agent_name
+      ? { label: 'Sales agent', value: customer.assigned_sales_agent_name }
+      : null,
+    customer.account_manager_name
+      ? { label: 'Collector', value: customer.account_manager_name }
+      : null,
+  ].filter(Boolean);
+
+  return (
+    <div className="customer-detail-stack">
+      {showHold && territoryHoldContent ? (
+        <section className="panel content-panel customer-detail-section">
+          {territoryHoldContent}
+        </section>
+      ) : null}
+
+      {showVisit ? (
+        <section className="panel content-panel customer-detail-section">
+          <h3 className="customer-detail-section__title">Today&apos;s visit</h3>
+          <ProfileGrid
+            rows={[
+              { label: 'Visit status', value: <StatusBadge status={todayVisit.status || 'Pending'} /> },
+              todayVisit.visit_outcome
+                ? { label: 'Outcome', value: todayVisit.visit_outcome }
+                : null,
+              {
+                label: 'Scheduled',
+                value: todayVisit.scheduled_date
+                  ? formatDisplayDate(todayVisit.scheduled_date)
+                  : '—',
+              },
+            ].filter(Boolean)}
+          />
+        </section>
+      ) : null}
+
+      <section className="panel content-panel customer-detail-section">
+        <h3 className="customer-detail-section__title">Profile</h3>
+        <ProfileGrid rows={profileRows} />
+      </section>
+
+      {staffRows.length ? (
+        <section className="panel content-panel customer-detail-section">
+          <h3 className="customer-detail-section__title">Assigned staff</h3>
+          <ProfileGrid rows={staffRows} />
+        </section>
+      ) : null}
+
+      {showPortal ? (
+        <section className="panel content-panel customer-detail-section">
+          {portalContent}
+        </section>
+      ) : null}
+
+      {showFlag ? (
+        <section className="panel content-panel customer-detail-section">
+          {flagContent}
+        </section>
+      ) : null}
+    </div>
+  );
+}
