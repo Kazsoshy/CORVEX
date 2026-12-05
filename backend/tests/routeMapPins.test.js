@@ -36,18 +36,18 @@ test('completion summary clarifies paid full vs partial under Completed', () => 
   assert.equal(routeMapCompletionSummary({ status: 'Pending' }), null);
   assert.equal(
     routeMapCompletionSummary({ status: 'Completed', visitOutcome: 'Collected' }),
-    'Completed · Paid in full'
+    'Paid in full'
   );
   assert.equal(
     routeMapCompletionSummary({ status: 'Completed', visitOutcome: 'Partial' }),
-    'Completed · Paid partial'
+    'Paid partial'
   );
   assert.equal(
     routeMapCompletionSummary({ status: 'Completed', visitOutcome: 'Early Settlement' }),
-    'Completed · Settled in full (early discount)'
+    'Settled in full (early discount)'
   );
   assert.equal(
     routeMapCompletionSummary({ status: 'Completed', visitOutcome: 'Promise to Pay' }),
-    'Completed · Promise to pay'
+    'Promise to pay'
   );
 });
