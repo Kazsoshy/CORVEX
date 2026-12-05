@@ -48,7 +48,7 @@ function manilaToday() {
 }
 
 /**
- * Branch-wide Needs decision + Waiting on follow-up desk (FAR home).
+ * Branch-wide Needs decision + Waiting on follow-up desk (Collector Dispatch).
  * Decisions stay manual — Confirm & Publish is never auto-triggered.
  */
 export function CollectionFollowUpDesk({

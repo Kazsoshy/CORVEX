@@ -1911,7 +1911,7 @@ export function CollectorDispatchDetailPage({
             </p>
             <p className="muted" style={{ marginTop: 6, marginBottom: 0, fontSize: '0.85rem', maxWidth: 640 }}>
               How this works: you select and publish here → the collector&apos;s Today&apos;s Route updates for this date →
-              they record visit outcomes (and may post payments) → review Needs decision / Waiting on follow-up on Field Activity Reports (branch-wide), then publish again from SAW.
+              they record visit outcomes (and may post payments) → review Needs decision / Waiting on follow-up on Collector Dispatch (branch-wide), then publish again from SAW.
               Optimize is a preview only until you Confirm &amp; Publish.
             </p>
             <p className="muted" style={{ marginTop: 6, marginBottom: 0, fontSize: '0.85rem' }}>
@@ -1919,9 +1919,9 @@ export function CollectorDispatchDetailPage({
                 type="button"
                 className="button ghost"
                 style={{ minHeight: 0, padding: 0, fontSize: 'inherit' }}
-                onClick={() => navigate(`${opsBase}/field-activity-reports?desk=needs_decision`)}
+                onClick={() => navigate(`${opsBase}/field-operations/collectors?desk=needs_decision`)}
               >
-                Open Field Activity Reports → Needs decision
+                Open Collector Dispatch → Needs decision
               </button>
             </p>
             {isFutureWorkDate ? (
