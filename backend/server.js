@@ -38,6 +38,7 @@ import { startUserInactivitySweep } from './lib/userAccounts.js';
 import { startBranchStatusSweep } from './lib/branchPolicies.js';
 import { startSalesAssignmentAutoClose } from './lib/jobs/salesAssignmentAutoClose.js';
 import { startSpotCashMissedPickupJob } from './lib/jobs/spotCashMissedPickupJob.js';
+import { startSawDailyRefreshJob } from './lib/jobs/sawDailyRefreshJob.js';
 import { createSecurityRequestInspector } from './lib/security/requestInspector.js';
 import { isMailConfigured } from './lib/mail.js';
 
@@ -260,6 +261,7 @@ async function startServer() {
   startBranchStatusSweep(pool);
   startSalesAssignmentAutoClose(pool);
   startSpotCashMissedPickupJob(pool);
+  startSawDailyRefreshJob(pool);
   startSecurityMonitor(pool).catch((err) => {
     console.error('[SecurityMonitor] failed to start:', err.message);
   });
