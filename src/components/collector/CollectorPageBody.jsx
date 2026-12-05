@@ -55,6 +55,7 @@ import CollectorDayCompletePanel from './CollectorDayCompletePanel';
 import { FieldActivityReportsPage, FieldActivityReportDetailPage } from './CollectorFieldReports';
 import { fetchDrivingRoute, fetchRouteDepot } from '../../api/routingService';
 import { routeMapCompletionSummary } from '../../utils/routeMapPins.js';
+import { displayVisitReasonChips } from '../../utils/visitStopChips.js';
 import { StatusBadge } from '../StatusBadge';
 import { visitOutcomeChip } from '../../utils/fieldActivityReports.js';
 
@@ -1106,7 +1107,14 @@ function RoutePage({
                         const statusLabel = completionSummary || visitStatus;
                         const callable = hasCallablePhone(stop.phone);
                         const seqNum = stop.routeSequence ?? stop.routeIndex ?? index + 1;
-                        const reasons = Array.isArray(stop.visitReasons) ? stop.visitReasons : [];
+                        const visitStatusForChips = isRouteStopCompleted(stop) ? 'Completed' : 'Pending';
+                        const reasons = displayVisitReasonChips({
+                          status: visitStatusForChips,
+                          visitOutcome: stop.visitOutcome,
+                          visitReasons: stop.visitReasons,
+                          earlySettlement: Boolean(stop.earlySettlement || stop.early_settlement),
+                          visitRemarks: stop.visitRemarks,
+                        });
                         const dueNow = Number(stop.amountDueNow ?? stop.outstandingBalance) || 0;
                         const paymentLabel = stop.isSpotCash
                           ? 'Spot Cash'

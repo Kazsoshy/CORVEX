@@ -13,6 +13,10 @@ import {
   routeMapPinColor,
   routeMapCompletionSummary,
 } from '../../utils/routeMapPins.js';
+import {
+  displayVisitReasonChips,
+  publishedAsLabel,
+} from '../../utils/visitStopChips.js';
 import { formatCurrency, formatDisplayDate, formatPhone } from '../../utils/formatters.js';
 import {
   getBranchCollectorDetail,
@@ -371,13 +375,6 @@ const SORT_ACCESSORS = {
   days_overdue: (row) => (row.days_overdue == null ? -Infinity : Number(row.days_overdue)),
 };
 
-function visitReasonChips(row) {
-  const reasons = Array.isArray(row.visit_reasons) && row.visit_reasons.length
-    ? row.visit_reasons
-    : (Array.isArray(row.visitReasons) ? row.visitReasons : []);
-  return reasons.filter(Boolean);
-}
-
 /** Short hover copy explaining why a Visit reason chip was flagged. */
 function visitReasonTooltip(reason, row = {}) {
   const label = String(reason || '').trim();
@@ -418,18 +415,52 @@ function visitReasonTooltip(reason, row = {}) {
   if (label === 'Spot Cash') {
     return 'Spot Cash sale awaiting cash pickup on this visit.';
   }
+  if (
+    label.startsWith('Settled')
+    || label === 'Collected'
+    || label === 'Partial'
+    || label === 'Refused'
+    || label === 'Not available'
+    || label === 'Promise to Pay'
+  ) {
+    return publishedAsLabel(row) || label;
+  }
   return label || 'Visit reason';
 }
 
-function VisitReasonChips({ row, empty = '—' }) {
-  const tags = visitReasonChips(row);
+function VisitReasonChips({ row, empty = '—', onOpenDetail = null }) {
+  const tags = displayVisitReasonChips({
+    status: row.status,
+    visitOutcome: row.visitOutcome || row.visit_outcome,
+    visit_reasons: row.visit_reasons,
+    visitReasons: row.visitReasons,
+    earlySettlement: row.earlySettlement || row.early_settlement,
+    visitRemarks: row.visitRemarks || row.visit_remarks,
+  });
   if (!tags.length) return empty;
+  const completed = String(row.status || '').toLowerCase() === 'completed';
   return (
     <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 4 }}>
       {tags.map((tag) => (
-        <span key={tag} style={CHIP_STYLE} title={visitReasonTooltip(tag, row)}>
+        <button
+          key={tag}
+          type="button"
+          className="chip-button"
+          style={{
+            ...CHIP_STYLE,
+            cursor: completed && onOpenDetail ? 'pointer' : 'default',
+            border: 'none',
+            font: 'inherit',
+          }}
+          title={visitReasonTooltip(tag, row)}
+          onClick={(e) => {
+            if (!completed || !onOpenDetail) return;
+            e.stopPropagation();
+            onOpenDetail(row);
+          }}
+        >
           {tag}
-        </span>
+        </button>
       ))}
     </span>
   );
@@ -458,6 +489,7 @@ export function CollectorDispatchDetailPage({
   const [selectedOrder, setSelectedOrder] = useState([]);
   const [previewMeta, setPreviewMeta] = useState(null);
   const [focusedCustomerId, setFocusedCustomerId] = useState(null);
+  const [stopChipDetail, setStopChipDetail] = useState(null);
   const [routeGeometryBusy, setRouteGeometryBusy] = useState(false);
   const [assignBusy, setAssignBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -2269,7 +2301,10 @@ export function CollectorDispatchDetailPage({
                     outstandingBalance: r.outstandingBalance ?? r.outstanding_balance,
                   });
                   const reasonRow = {
+                    status: r.status,
+                    visitOutcome: r.visitOutcome || r.visit_outcome,
                     visit_reasons: r.visit_reasons || r.visitReasons,
+                    visitReasons: r.visit_reasons || r.visitReasons,
                     due_date: r.due_date || r.dueDate,
                     days_overdue: r.days_overdue ?? r.daysOverdue,
                     outstanding_balance: r.outstandingBalance ?? r.outstanding_balance,
@@ -2280,6 +2315,7 @@ export function CollectorDispatchDetailPage({
                     has_promise_to_pay: r.has_promise_to_pay,
                     has_follow_up: r.has_follow_up,
                     not_available_count: r.not_available_count ?? r.notAvailableCount,
+                    customerName: r.customerName || r.account,
                   };
                   return (
                   <tr key={`${r.visitId || r.customerId}-${r.stopNumber}`}>
@@ -2313,7 +2349,12 @@ export function CollectorDispatchDetailPage({
                     </td>
                     <td>{r.address || '—'}</td>
                     <td>{r.outstandingBalance != null ? formatCurrency(r.outstandingBalance) : '—'}</td>
-                    <td><VisitReasonChips row={reasonRow} /></td>
+                    <td>
+                      <VisitReasonChips
+                        row={reasonRow}
+                        onOpenDetail={(row) => setStopChipDetail(row)}
+                      />
+                    </td>
                     <td>
                       <StatusBadge status={completionSummary || r.status} />
                     </td>
@@ -2376,6 +2417,33 @@ export function CollectorDispatchDetailPage({
                 Confirm &amp; Publish
               </button>
             </span>
+          </div>
+        </div>
+      ) : null}
+
+      {stopChipDetail ? (
+        <div
+          className="modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Stop details"
+          onClick={() => setStopChipDetail(null)}
+        >
+          <div className="modal-content" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ marginTop: 0 }}>{stopChipDetail.customerName || 'Stop details'}</h3>
+            <p style={{ margin: '0 0 8px' }}>
+              <strong>Outcome:</strong>
+              {' '}
+              {displayVisitReasonChips(stopChipDetail)[0] || stopChipDetail.visitOutcome || '—'}
+            </p>
+            <p className="muted" style={{ margin: 0 }}>
+              {publishedAsLabel(stopChipDetail) || 'Published reason was not stored for this stop.'}
+            </p>
+            <div className="flex justify-end" style={{ marginTop: 12 }}>
+              <button className="button ghost" type="button" onClick={() => setStopChipDetail(null)}>
+                Close
+              </button>
+            </div>
           </div>
         </div>
       ) : null}
