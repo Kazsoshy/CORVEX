@@ -1,6 +1,6 @@
 import apiClient from './apiClient.js';
 
-/** Unassigned age cues (hours). Override with VITE_ALERT_AGE_AMBER_HOURS / VITE_ALERT_AGE_RED_HOURS. */
+/** Age cue thresholds from created time (hours). Override with VITE_ALERT_AGE_AMBER_HOURS / VITE_ALERT_AGE_RED_HOURS. */
 export const ALERT_AGE_AMBER_HOURS = Number(
   typeof import.meta !== 'undefined' && import.meta.env?.VITE_ALERT_AGE_AMBER_HOURS
 ) || 24;
@@ -82,23 +82,24 @@ export function alertListTitle(alert) {
   return String(alert?.type || 'Alert').trim() || 'Alert';
 }
 
-/** Severity label aligned with FAR desk (Critical / Warning / Info). */
+/** Severity label aligned with Field Activity Reports (Critical / High / Medium / Low). */
 export function alertSeverityLabel(severity) {
   const value = String(severity || '').trim();
-  if (value === 'Informational') return 'Info';
-  if (value === 'Critical' || value === 'Warning') return value;
-  return value || 'Warning';
+  if (value === 'Warning') return 'Medium';
+  if (value === 'Informational' || value === 'Info') return 'Low';
+  if (['Critical', 'High', 'Medium', 'Low'].includes(value)) return value;
+  return value || 'Medium';
 }
 
 /**
- * Age cue for unassigned open alerts.
+ * Age cue based on created time (not assignment). Open alerts only.
  * @returns {'amber'|'red'|null}
  */
 export function alertAgeCue(alert, {
   amberHours = ALERT_AGE_AMBER_HOURS,
   redHours = ALERT_AGE_RED_HOURS,
 } = {}) {
-  if (!alert || alert.resolved || alert.assignedTo) return null;
+  if (!alert || alert.resolved) return null;
   const hours = alert.ageHours;
   if (hours == null || !Number.isFinite(hours)) return null;
   if (hours >= redHours) return 'red';

@@ -1417,7 +1417,7 @@ function AlertsPage({
   opsBase,
   branchName,
 }) {
-  const [view, setView] = useState('open'); // open | mine | resolved
+  const [view, setView] = useState('open'); // open | escalated | resolved
   const [category, setCategory] = useState('All');
   const [search, setSearch] = useState('');
   const [alerts, setAlerts] = useState([]);
@@ -1435,10 +1435,8 @@ function AlertsPage({
     setLoadError('');
     const params = { limit: 200 };
     if (view === 'open') params.status = 'Open';
-    else if (view === 'mine') {
-      params.mine = '1';
-      params.status = 'Open';
-    } else if (view === 'resolved') params.status = 'Resolved';
+    else if (view === 'escalated') params.status = 'Escalated';
+    else if (view === 'resolved') params.status = 'Resolved';
     if (category !== 'All') params.category = category;
     if (search.trim()) params.search = search.trim();
 
@@ -1469,7 +1467,7 @@ function AlertsPage({
       String(a.title || '').toLowerCase().includes(q)
       || String(a.message || '').toLowerCase().includes(q)
       || String(a.category || '').toLowerCase().includes(q)
-      || String(a.assignedToName || '').toLowerCase().includes(q)
+      || String(a.escalationReason || '').toLowerCase().includes(q)
     ));
   }, [alerts, search]);
 
@@ -1477,14 +1475,6 @@ function AlertsPage({
     resetKey: `${view}-${category}-${search}`,
   });
   const rows = pagination.paginatedData;
-
-  const assignAlert = async (alertId) => {
-    const result = await patchOperationalAlert(alertId, { assigned_to: currentUser?.id });
-    if (result.success) {
-      showToast('Assigned to you.', 'success');
-      load();
-    } else showToast(result.message || 'Assign failed.', 'error');
-  };
 
   const submitResolve = async () => {
     if (!resolveTarget) return;
@@ -1533,18 +1523,18 @@ function AlertsPage({
 
   const emptyTitle = view === 'resolved'
     ? 'No resolved exceptions yet'
-    : view === 'mine'
-      ? 'Nothing assigned to you'
-      : 'No open exceptions';
+    : view === 'escalated'
+      ? 'No escalated exceptions'
+      : 'No urgent items';
   const emptyDesc = loadError
     ? loadError
     : view === 'resolved'
       ? 'Resolved exceptions will appear here with their resolution notes.'
-      : view === 'mine'
-        ? 'Assign an open exception to yourself to track ownership.'
+      : view === 'escalated'
+        ? 'Escalated items from this scope appear here for organization review.'
         : category !== 'All' || search.trim()
           ? 'No alerts match the selected filters.'
-          : 'Urgent exceptions without another decision page appear here.';
+          : 'No urgent items. Refused and follow-up cases are in Collector Dispatch.';
 
   return (
     <div className="page">
@@ -1569,7 +1559,7 @@ function AlertsPage({
           <div className="segmented-control" role="group" aria-label="Status">
             {[
               { key: 'open', label: 'Open' },
-              { key: 'mine', label: 'Assigned to Me' },
+              { key: 'escalated', label: 'Escalated' },
               { key: 'resolved', label: 'Resolved' },
             ].map((v) => (
               <button
@@ -1598,7 +1588,7 @@ function AlertsPage({
             className="input"
             style={{ minWidth: 200, flex: '1 1 200px' }}
             type="search"
-            placeholder="Search title, message, owner…"
+            placeholder="Search title, message…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             aria-label="Search alerts"
@@ -1618,7 +1608,6 @@ function AlertsPage({
                     <th>Severity</th>
                     <th>Created</th>
                     <th>Age</th>
-                    <th>Owner</th>
                     <th>Status</th>
                     <th>Actions</th>
                   </tr>
@@ -1649,14 +1638,16 @@ function AlertsPage({
                             ) : null}
                           </div>
                           {a.escalated ? (
-                            <div className="muted" style={{ fontSize: '0.78rem', marginTop: 2 }}>Escalated</div>
+                            <div className="muted" style={{ fontSize: '0.78rem', marginTop: 2, maxWidth: 360 }}>
+                              Escalated to OM
+                              {a.escalationReason ? `: ${a.escalationReason}` : ''}
+                            </div>
                           ) : null}
                         </td>
                         <td>{a.category || a.type || '—'}</td>
                         <td><Severity severity={alertSeverityLabel(a.severity)} /></td>
                         <td>{formatDisplayDateTime(a.time || a.date)}</td>
                         <td style={ageStyle}>{a.resolved ? '—' : a.ageLabel}</td>
-                        <td>{a.assignedToName || 'Unassigned'}</td>
                         <td>
                           <StatusBadge status={a.resolved ? 'Resolved' : (a.escalated ? 'Escalated' : (a.status || 'Open'))} />
                         </td>
@@ -1669,12 +1660,6 @@ function AlertsPage({
                                 label: 'View',
                                 onSelect: () => setDetailAlert(a),
                               },
-                              !a.resolved ? {
-                                key: 'assign',
-                                label: a.assignedTo === currentUser?.id ? 'Assigned to you' : 'Assign to Me',
-                                disabled: a.assignedTo === currentUser?.id,
-                                onSelect: () => assignAlert(a.id),
-                              } : null,
                               !a.resolved ? {
                                 key: 'resolve',
                                 label: 'Resolve',
@@ -1715,11 +1700,15 @@ function AlertsPage({
               { label: 'Category', value: detailAlert.category || detailAlert.type || '—' },
               { label: 'Severity', value: <Severity severity={alertSeverityLabel(detailAlert.severity)} /> },
               { label: 'Status', value: detailAlert.resolved ? 'Resolved' : (detailAlert.escalated ? 'Escalated' : detailAlert.status) },
-              { label: 'Owner', value: detailAlert.assignedToName || 'Unassigned' },
+              detailAlert.escalated ? {
+                label: 'Escalation',
+                value: detailAlert.escalationReason
+                  ? `Escalated to OM — ${detailAlert.escalationReason}`
+                  : 'Escalated to OM',
+              } : null,
               { label: 'Created', value: formatDisplayDateTime(detailAlert.time || detailAlert.date) },
               { label: 'Details', value: detailAlert.message || '—' },
               detailAlert.resolutionNote ? { label: 'Resolution', value: detailAlert.resolutionNote } : null,
-              detailAlert.escalationReason ? { label: 'Escalation', value: detailAlert.escalationReason } : null,
             ].filter(Boolean)}
             />
             <div className="flex flex-wrap gap-2 justify-end" style={{ marginTop: 12 }}>
