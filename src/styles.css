@@ -8818,3 +8818,118 @@ table td.table-actions > .button:not(:first-child) {
   }
 }
 
+/* Collection Log — installment settlement choices + mobile sticky actions */
+.collection-log-account {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 10px 16px;
+  align-items: flex-start;
+  margin-bottom: 12px;
+}
+
+.collection-log-account__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-top: 10px;
+  font-size: 0.9rem;
+}
+
+.collection-log-account__meta strong {
+  display: block;
+  margin-top: 2px;
+}
+
+.collection-settlement-cards {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+.collection-settlement-card {
+  display: block;
+  width: 100%;
+  text-align: left;
+  min-height: 44px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--surface-3, #e2e8f0);
+  background: var(--surface, #fff);
+  color: var(--palette-navy, #153450);
+  cursor: pointer;
+}
+
+.collection-settlement-card.active {
+  border-color: var(--palette-navy, #153450);
+  background: var(--surface-2, #f8fafc);
+  box-shadow: inset 0 0 0 1px var(--palette-navy, #153450);
+}
+
+.collection-settlement-card__title {
+  font-weight: 700;
+  margin: 0 0 4px;
+}
+
+.collection-settlement-card__amount {
+  font-size: 1.15rem;
+  font-weight: 800;
+  margin: 0;
+}
+
+.collection-settlement-card__hint {
+  margin: 4px 0 0;
+  font-size: 0.82rem;
+  color: var(--text-secondary, #64748b);
+}
+
+.collection-log-custom-amount-toggle {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0;
+  margin: 0 0 8px;
+  border: 0;
+  background: none;
+  color: var(--palette-navy, #153450);
+  font-size: 0.9rem;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.collection-log-sticky-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 20;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 16px;
+  padding: 12px 0 calc(12px + env(safe-area-inset-bottom, 0px));
+  background: linear-gradient(180deg, transparent, var(--surface, #fff) 28%);
+}
+
+.collection-log-sticky-actions .button {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+@media (max-width: 720px) {
+  .collection-log-sticky-actions {
+    margin-left: -4px;
+    margin-right: -4px;
+    padding-left: 4px;
+    padding-right: 4px;
+  }
+
+  .collection-log-sticky-actions .button {
+    flex: 1 1 calc(50% - 5px);
+  }
+
+  .page:has(.collection-log-sticky-actions) {
+    overflow-x: hidden;
+  }
+}
+
+
