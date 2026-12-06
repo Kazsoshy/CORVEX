@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -13,11 +13,12 @@ import { Pagination } from '../shared/Pagination';
 import { usePagination } from '../../hooks/usePagination';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
+import { ConfirmModal } from '../shared/ConfirmModal';
 import { RowActionMenu } from '../shared/RowActionMenu';
 import { NavIcon } from '../../navIcons';
 import { fetchSawResults, recomputeOrgSawResults } from '../../api/sawResultsService';
 import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters.js';
-import { downloadPdf } from '../../utils/dataExport.js';
+import { downloadCsv, downloadPdf } from '../../utils/dataExport.js';
 import { chartSeries } from '../../theme/palette.js';
 import { ChartDrilldownModal } from '../shared/ChartDrilldownModal.jsx';
 import { useChartDrilldown } from '../../hooks/useChartDrilldown.js';
@@ -109,39 +110,6 @@ function formatSavedMoney(value) {
   return formatCurrency(n);
 }
 
-function SawScoreCheck({ row }) {
-  const next = recomputedScore(row);
-  const matches = scoreMatchesStoredFactors(row);
-  if (next == null) {
-    return <span className="saw-factors-bad" title="Cannot recompute">—</span>;
-  }
-  const full = matches
-    ? `Recomputed ${next.toFixed(3)}`
-    : `Recomputed ${next.toFixed(3)} ≠ stored`;
-  return (
-    <span
-      className={matches ? 'saw-factors-ok' : 'saw-factors-bad'}
-      title={full}
-    >
-      {matches ? next.toFixed(3) : `${next.toFixed(3)} ≠`}
-    </span>
-  );
-}
-
-function formatSawGeneratedParts(value) {
-  if (value === null || value === undefined || value === '') {
-    return { date: '—', time: '' };
-  }
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return { date: formatDisplayDateTime(value), time: '' };
-  }
-  return {
-    date: formatDisplayDate(value),
-    time: date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }),
-  };
-}
-
 function ranksFollowScores(rows) {
   const ordered = [...rows].sort(
     (a, b) => Number(b.score) - Number(a.score) || Number(a.customer_id) - Number(b.customer_id)
@@ -149,30 +117,73 @@ function ranksFollowScores(rows) {
   return ordered.every((row, index) => Number(row.ranking) === index + 1);
 }
 
-function exportSawPdf(rows) {
-  const exportRows = rows.map((row) => ({
+function buildExportRows(rows) {
+  return rows.map((row) => ({
     Rank: row.ranking,
     Customer: row.customer_name || '',
     Branch: row.branch_name || '',
     Territory: row.territory_name || '',
     Collector: row.collector_name || '',
+    Address: row.address || '',
     Balance: finite(row.outstanding_balance) == null ? '' : formatCurrency(row.outstanding_balance),
-    'Days overdue': finite(row.days_overdue) == null ? '' : Math.round(Number(row.days_overdue)),
+    Overdue: finite(row.days_overdue) == null ? '' : `${Math.round(Number(row.days_overdue))} days`,
     'Distance km': finite(row.distance_km) == null ? '' : Number(row.distance_km).toFixed(3),
-    'Balance norm': finite(row.balance_norm) == null ? '' : Number(row.balance_norm).toFixed(2),
-    'Days norm': finite(row.days_norm) == null ? '' : Number(row.days_norm).toFixed(2),
-    'Distance norm': finite(row.distance_norm) == null ? '' : Number(row.distance_norm).toFixed(2),
-    'Recomputed score': recomputedScore(row) ?? '',
     Score: Number(row.score) || 0,
-    Latitude: row.latitude ?? '',
-    Longitude: row.longitude ?? '',
-    Generated: row.generated_at || '',
   }));
-  return downloadPdf(exportRows, {
+}
+
+function exportSawPdf(rows) {
+  return downloadPdf(buildExportRows(rows), {
     filename: `saw-priority-${new Date().toISOString().slice(0, 10)}.pdf`,
     title: 'SAW Collection Priority',
     subtitle: 'Customer prioritization ranking',
   });
+}
+
+function exportSawCsv(rows) {
+  const list = buildExportRows(rows);
+  if (!list.length) return false;
+  downloadCsv(list, `saw-priority-${new Date().toISOString().slice(0, 10)}.csv`);
+  return true;
+}
+
+function ScoreBreakdownModal({ row, open, onClose }) {
+  if (!open || !row) return null;
+  const next = recomputedScore(row);
+  const matches = scoreMatchesStoredFactors(row);
+  return (
+    <ConfirmModal
+      open={open}
+      title="Score breakdown"
+      description={`${row.customer_name || `Customer #${row.customer_id}`} · Rank #${row.ranking ?? '—'}`}
+      confirmLabel="Close"
+      cancelLabel="Back"
+      onConfirm={onClose}
+      onCancel={onClose}
+      details={[
+        { label: 'Stored score', value: finite(row.score) == null ? '—' : Number(row.score).toFixed(3) },
+        { label: 'Recomputed', value: next == null ? '—' : next.toFixed(3) },
+        { label: 'Match', value: matches == null ? 'Incomplete factors' : (matches ? 'Yes' : 'No') },
+        { label: 'Balance', value: formatSavedMoney(row.outstanding_balance), fullWidth: true },
+        { label: 'Days overdue', value: finite(row.days_overdue) == null ? '—' : Math.round(Number(row.days_overdue)) },
+        { label: 'Distance', value: finite(row.distance_km) == null ? '—' : `${Number(row.distance_km).toFixed(3)} km` },
+        {
+          label: 'Normalized',
+          value: hasStoredFactors(row)
+            ? `B ${Number(row.balance_norm).toFixed(2)} · D ${Number(row.days_norm).toFixed(2)} · Dist ${Number(row.distance_norm).toFixed(2)}`
+            : '—',
+          fullWidth: true,
+        },
+        {
+          label: 'Weights',
+          value: hasStoredFactors(row)
+            ? `${Math.round(Number(row.weight_balance) * 100)}% / ${Math.round(Number(row.weight_days) * 100)}% / ${Math.round(Number(row.weight_distance) * 100)}%`
+            : '—',
+          fullWidth: true,
+        },
+      ]}
+    />
+  );
 }
 
 export function SawResultsPage({
@@ -185,7 +196,7 @@ export function SawResultsPage({
 }) {
   const { drilldown, closeDrilldown, openLocalDrilldown } = useChartDrilldown({ showToast });
   const branchLocked = lockedBranchId != null && lockedBranchId !== '';
-  const canRecompute = allowRecompute !== false && !branchLocked;
+  const canOrgRecompute = allowRecompute !== false && !branchLocked;
   const [results, setResults] = useState([]);
   const [summary, setSummary] = useState(null);
   const [byBranch, setByBranch] = useState([]);
@@ -195,8 +206,14 @@ export function SawResultsPage({
   const [reloadKey, setReloadKey] = useState(0);
   const [search, setSearch] = useState('');
   const [branchId, setBranchId] = useState(branchLocked ? String(lockedBranchId) : 'all');
+  const [collectorFilter, setCollectorFilter] = useState('all');
   const [sortKey, setSortKey] = useState('ranking');
   const [scoreBand, setScoreBand] = useState('all');
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportFormat, setExportFormat] = useState('csv');
+  const [exportBusy, setExportBusy] = useState(false);
+  const [breakdownRow, setBreakdownRow] = useState(null);
+  const forceRefreshRef = useRef(false);
 
   useEffect(() => {
     if (branchLocked) setBranchId(String(lockedBranchId));
@@ -204,14 +221,18 @@ export function SawResultsPage({
 
   useEffect(() => {
     let cancelled = false;
+    const forceNow = forceRefreshRef.current;
     async function load() {
       setLoading(true);
+      const shouldForce = forceRefreshRef.current;
+      forceRefreshRef.current = false;
       try {
         const params = {};
         if (search.trim()) params.search = search.trim();
         if (branchLocked) params.branch_id = lockedBranchId;
         else if (branchId !== 'all') params.branch_id = branchId;
         params.limit = 5000;
+        if (shouldForce) params.force_refresh = '1';
         const result = await fetchSawResults(params);
         if (cancelled) return;
         if (result.success) {
@@ -219,6 +240,15 @@ export function SawResultsPage({
           setSummary(result.summary || null);
           setByBranch(result.byBranch || []);
           if (result.weights) setWeights(result.weights);
+          if (shouldForce) {
+            const asOf = result.summary?.calculatedFor;
+            showToast?.(
+              result.meta?.refreshedOnOpen
+                ? `SAW refreshed${asOf ? ` for ${asOf}` : ''}.`
+                : (asOf ? `SAW scores loaded for ${asOf}.` : 'SAW results updated.'),
+              'success'
+            );
+          }
         } else {
           setResults([]);
           showToast?.(result.message || 'Failed to load SAW results.', 'error');
@@ -226,9 +256,12 @@ export function SawResultsPage({
       } catch {
         if (!cancelled) showToast?.('Failed to load SAW results.', 'error');
       }
-      if (!cancelled) setLoading(false);
+      if (!cancelled) {
+        setLoading(false);
+        setRecomputing(false);
+      }
     }
-    const timer = setTimeout(load, 250);
+    const timer = setTimeout(load, forceNow ? 0 : 250);
     return () => {
       cancelled = true;
       clearTimeout(timer);
@@ -236,26 +269,43 @@ export function SawResultsPage({
   }, [search, branchId, showToast, reloadKey, branchLocked, lockedBranchId]);
 
   async function handleRecompute() {
-    if (!canRecompute) return;
     setRecomputing(true);
     try {
-      const result = await recomputeOrgSawResults();
-      if (result.success) {
-        showToast?.(result.message || 'SAW results refreshed.', 'success');
-        setReloadKey((key) => key + 1);
+      if (canOrgRecompute) {
+        const result = await recomputeOrgSawResults();
+        if (result.success) {
+          showToast?.(result.message || 'SAW results refreshed.', 'success');
+          setReloadKey((key) => key + 1);
+        } else {
+          showToast?.(result.message || 'Failed to recompute SAW.', 'error');
+        }
+        setRecomputing(false);
       } else {
-        showToast?.(result.message || 'Failed to recompute SAW.', 'error');
+        // BM: same read role — force refresh via GET (no OM POST permission change).
+        forceRefreshRef.current = true;
+        setReloadKey((key) => key + 1);
+        // recomputing cleared when the forced load finishes
       }
     } catch {
       showToast?.('Failed to recompute SAW.', 'error');
-    } finally {
       setRecomputing(false);
     }
   }
 
+  const collectorOptions = useMemo(() => {
+    const names = new Set();
+    results.forEach((row) => {
+      const name = String(row.collector_name || '').trim();
+      if (name) names.add(name);
+    });
+    return [...names].sort((a, b) => a.localeCompare(b));
+  }, [results]);
+
   const sorted = useMemo(() => {
-    // SAW includes due today (0) and overdue; drop only invalid negative days.
     let rows = results.filter((r) => Number(r.days_overdue) >= 0);
+    if (collectorFilter !== 'all') {
+      rows = rows.filter((r) => String(r.collector_name || '').trim() === collectorFilter);
+    }
     if (scoreBand === 'high') rows = rows.filter((r) => Number(r.score) >= 0.75);
     else if (scoreBand === 'mid') rows = rows.filter((r) => Number(r.score) >= 0.45 && Number(r.score) < 0.75);
     else if (scoreBand === 'low') rows = rows.filter((r) => Number(r.score) < 0.45);
@@ -268,19 +318,21 @@ export function SawResultsPage({
       rows.sort((a, b) => Number(a.ranking) - Number(b.ranking) || Number(b.score) - Number(a.score));
     }
     return rows;
-  }, [results, sortKey, scoreBand]);
+  }, [results, sortKey, scoreBand, collectorFilter]);
 
   const pagination = usePagination(sorted);
   const rows = pagination.paginatedData;
 
-  const topThree = useMemo(() => sorted.slice(0, 3), [sorted]);
-
   const bandCounts = useMemo(() => {
-    const high = results.filter((r) => Number(r.score) >= 0.75).length;
-    const mid = results.filter((r) => Number(r.score) >= 0.45 && Number(r.score) < 0.75).length;
-    const low = results.filter((r) => Number(r.score) < 0.45).length;
+    const base = results.filter((r) => {
+      if (collectorFilter === 'all') return true;
+      return String(r.collector_name || '').trim() === collectorFilter;
+    });
+    const high = base.filter((r) => Number(r.score) >= 0.75).length;
+    const mid = base.filter((r) => Number(r.score) >= 0.45 && Number(r.score) < 0.75).length;
+    const low = base.filter((r) => Number(r.score) < 0.45).length;
     return { high, mid, low };
-  }, [results]);
+  }, [results, collectorFilter]);
 
   const scoreHistogram = useMemo(() => {
     const buckets = [
@@ -289,13 +341,13 @@ export function SawResultsPage({
       { name: '0.5–0.75', min: 0.5, max: 0.75, count: 0 },
       { name: '0.75–1.0', min: 0.75, max: 1.01, count: 0 },
     ];
-    results.forEach((row) => {
+    sorted.forEach((row) => {
       const score = Number(row.score) || 0;
       const bucket = buckets.find((b) => score >= b.min && score < b.max);
       if (bucket) bucket.count += 1;
     });
     return buckets;
-  }, [results]);
+  }, [sorted]);
 
   const mapMarkers = useMemo(
     () => sorted
@@ -317,11 +369,41 @@ export function SawResultsPage({
   const missingFactors = Number(summary?.missingFactors ?? results.filter((row) => !hasStoredFactors(row)).length);
   const fullQueueLoaded = !search.trim()
     && (branchLocked || branchId === 'all')
+    && collectorFilter === 'all'
     && scoreBand === 'all'
     && results.length > 0
     && results.length === Number(summary?.total || 0);
   const scoresCheckOut = fullQueueLoaded && results.every((row) => scoreMatchesStoredFactors(row) && normsMatchCohort(row));
   const ranksCheckOut = fullQueueLoaded && ranksFollowScores(results);
+  const showMismatchWarning = results.length > 0 && fullQueueLoaded && !(scoresCheckOut && ranksCheckOut) && missingFactors === 0;
+
+  async function runExport() {
+    setExportBusy(true);
+    try {
+      const ok = exportFormat === 'pdf' ? exportSawPdf(sorted) : exportSawCsv(sorted);
+      if (ok) {
+        showToast?.(
+          exportFormat === 'pdf' ? 'SAW priority exported as PDF.' : 'SAW priority exported as CSV.',
+          'success'
+        );
+        setExportOpen(false);
+      } else {
+        showToast?.('Nothing to export for the current filters.', 'error');
+      }
+    } catch (err) {
+      console.error('[SawResults] export failed:', err);
+      showToast?.('Export failed. Please try again.', 'error');
+    } finally {
+      setExportBusy(false);
+    }
+  }
+
+  const calculatedLabel = summary?.calculatedFor
+    ? formatDisplayDate(summary.calculatedFor)
+    : (summary?.lastGeneratedAt ? formatDisplayDate(summary.lastGeneratedAt) : '—');
+  const savedLabel = summary?.savedAt || summary?.lastGeneratedAt
+    ? formatDisplayDateTime(summary.savedAt || summary.lastGeneratedAt)
+    : '—';
 
   if (loading && !results.length) return <LoadingState variant="chart" message="Loading SAW results…" />;
 
@@ -331,34 +413,43 @@ export function SawResultsPage({
         <div className="saw-hero-glow" aria-hidden="true" />
         <div className="saw-results-toolbar">
           <div>
-            <p className="saw-eyebrow">Customer Prioritization</p>
             <h3 style={{ margin: 0 }}>SAW Collection Priority</h3>
             <p className="text-ink/70" style={{ margin: '6px 0 0', fontSize: '0.88rem', maxWidth: 560 }}>
               {branchLocked
-                ? 'Branch view of persisted SAW scores for your customers. Operating Managers refresh org-wide rankings.'
-                : 'Each saved row keeps the balance, days overdue, distance, and normalized values that produced its score. Rank is the order of those scores.'}
+                ? 'Persisted collection priority for customers in your branch.'
+                : 'Persisted org-wide collection priority from the latest SAW refresh.'}
+            </p>
+            <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.85rem' }}>
+              Calculated for {calculatedLabel}
+              {' · '}
+              Saved {savedLabel}
+              {summary && summary.isFreshToday === false ? (
+                <span className="status-text status-text-warning" style={{ marginLeft: 8 }}>
+                  Not refreshed today
+                </span>
+              ) : null}
+              {missingFactors > 0 ? ` · ${missingFactors} row${missingFactors === 1 ? '' : 's'} missing factors` : ''}
             </p>
           </div>
           <div className="saw-results-actions">
-            {canRecompute ? (
             <button
               className="button"
               type="button"
               onClick={handleRecompute}
-              disabled={recomputing}
+              disabled={recomputing || loading}
             >
-              {recomputing ? 'Recomputing…' : 'Recompute Org SAW'}
+              {recomputing ? 'Recomputing…' : 'Recompute'}
             </button>
-            ) : null}
             <button
               className="button secondary"
               type="button"
               onClick={() => {
-                if (exportSawPdf(sorted)) showToast?.('SAW priority exported as PDF.', 'success');
+                setExportFormat('csv');
+                setExportOpen(true);
               }}
               disabled={!sorted.length}
             >
-              Export PDF
+              Export File
             </button>
             <button
               className="button secondary"
@@ -370,64 +461,28 @@ export function SawResultsPage({
           </div>
         </div>
 
-        <div className="saw-formula-strip">
-          <div className="saw-formula-label">Preference score</div>
-          <div className="saw-formula-eq">
-            <span className="saw-formula-term">
-              <em>{Math.round((weights.balance || 0) * 100)}%</em> Balance
-            </span>
-            <span className="saw-formula-op">+</span>
-            <span className="saw-formula-term">
-              <em>{Math.round((weights.daysOverdue || 0) * 100)}%</em> Days overdue
-            </span>
-            <span className="saw-formula-op">+</span>
-            <span className="saw-formula-term">
-              <em>{Math.round((weights.distance || 0) * 100)}%</em> Distance
-            </span>
+        {!branchLocked ? (
+          <div className="saw-formula-strip">
+            <div className="saw-formula-label">Preference score</div>
+            <div className="saw-formula-eq">
+              <span className="saw-formula-term">
+                <em>{Math.round((weights.balance || 0) * 100)}%</em> Balance
+              </span>
+              <span className="saw-formula-op">+</span>
+              <span className="saw-formula-term">
+                <em>{Math.round((weights.daysOverdue || 0) * 100)}%</em> Days overdue
+              </span>
+              <span className="saw-formula-op">+</span>
+              <span className="saw-formula-term">
+                <em>{Math.round((weights.distance || 0) * 100)}%</em> Distance
+              </span>
+            </div>
           </div>
-          <div className="saw-formula-meta">
-            Last run {summary?.lastGeneratedAt ? formatDisplayDateTime(summary.lastGeneratedAt) : '—'}
-            {missingFactors > 0 ? ` · ${missingFactors} row${missingFactors === 1 ? '' : 's'} missing factors` : ''}
-          </div>
-        </div>
-
+        ) : null}
       </section>
 
-      {topThree.length > 0 ? (
-        <section className="saw-spotlight-grid">
-          {topThree.map((row, index) => (
-            <article key={row.result_id || row.customer_id} className={`saw-spotlight rank-${index + 1}`}>
-              <div className="saw-spotlight-rank">#{index + 1}</div>
-              <div className="saw-spotlight-body">
-                <h4>{row.customer_name}</h4>
-                <p>{row.branch_name || '—'}{row.territory_name ? ` · ${row.territory_name}` : ''}</p>
-                <div className="saw-spotlight-meta">
-                  <span>{formatSavedMoney(row.outstanding_balance)}</span>
-                  <span>{finite(row.days_overdue) == null ? '—' : `${Math.round(Number(row.days_overdue))}d overdue`}</span>
-                  <span>{finite(row.distance_km) == null ? '—' : `${Number(row.distance_km).toFixed(1)} km`}</span>
-                  <span className={`saw-score-pill ${scoreTone(row.score)}`}>
-                    {Number(row.score).toFixed(3)}
-                  </span>
-                </div>
-                <div className="saw-score-meter" aria-hidden="true">
-                  <span style={{ width: `${Math.min(100, Math.max(4, Number(row.score) * 100))}%` }} />
-                </div>
-              </div>
-              <button
-                className="icon-action-button"
-                type="button"
-                title="Open customer"
-                onClick={() => navigate(`${customersBasePath}/${row.customer_id}`)}
-              >
-                <NavIcon name="view" />
-              </button>
-            </article>
-          ))}
-        </section>
-      ) : null}
-
       <section className="panel content-panel relative overflow-hidden">
-        <div className="saw-filter-bar">
+        <div className="saw-results-filter-row" role="toolbar" aria-label="SAW filters">
           <div className="search-bar saw-search">
             <NavIcon name="search" />
             <input
@@ -436,68 +491,195 @@ export function SawResultsPage({
               placeholder={branchLocked ? 'Search customer or territory…' : 'Search customer, branch, or territory…'}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
+              aria-label="Search SAW results"
             />
           </div>
           {!branchLocked ? (
-          <select className="filter-select" value={branchId} onChange={(e) => setBranchId(e.target.value)}>
-            <option value="all">All Branches</option>
-            {byBranch.map((branch) => (
-              <option key={branch.branchId} value={branch.branchId}>{branch.branchName}</option>
+            <select className="filter-select" value={branchId} onChange={(e) => setBranchId(e.target.value)} aria-label="Branch">
+              <option value="all">All Branches</option>
+              {byBranch.map((branch) => (
+                <option key={branch.branchId} value={branch.branchId}>{branch.branchName}</option>
+              ))}
+            </select>
+          ) : null}
+          <select
+            className="filter-select"
+            value={collectorFilter}
+            onChange={(e) => setCollectorFilter(e.target.value)}
+            aria-label="Collector"
+          >
+            <option value="all">All collectors</option>
+            {collectorOptions.map((name) => (
+              <option key={name} value={name}>{name}</option>
             ))}
           </select>
-          ) : null}
-          <select className="filter-select" value={sortKey} onChange={(e) => setSortKey(e.target.value)}>
-            <option value="ranking">Sort: SAW Rank</option>
-            <option value="score">Sort: Score</option>
-            <option value="balance">Sort: Outstanding</option>
-          </select>
-          <select className="filter-select" value={scoreBand} onChange={(e) => setScoreBand(e.target.value)}>
-            <option value="all">All score bands</option>
+          <select
+            className="filter-select"
+            value={scoreBand}
+            onChange={(e) => setScoreBand(e.target.value)}
+            aria-label="Score band"
+          >
+            <option value="all">All bands</option>
             <option value="high">High (≥ 0.75) · {bandCounts.high}</option>
-            <option value="mid">Mid (0.45–0.75) · {bandCounts.mid}</option>
+            <option value="mid">Medium (0.45–0.75) · {bandCounts.mid}</option>
             <option value="low">Lower (&lt; 0.45) · {bandCounts.low}</option>
+          </select>
+          <select className="filter-select" value={sortKey} onChange={(e) => setSortKey(e.target.value)} aria-label="Sort">
+            <option value="ranking">Sort: Rank</option>
+            <option value="score">Sort: Score</option>
+            <option value="balance">Sort: Balance</option>
           </select>
         </div>
 
         {!branchLocked ? (
-        <div className="org-leaflet-branch-chips">
-          <button
-            type="button"
-            className={`org-leaflet-chip${branchId === 'all' ? ' active' : ''}`}
-            onClick={() => setBranchId('all')}
-          >
-            All Branches
-          </button>
-          {byBranch.map((branch, index) => (
+          <div className="org-leaflet-branch-chips" style={{ marginBottom: 12 }}>
             <button
-              key={branch.branchId}
               type="button"
-              className={`org-leaflet-chip${String(branchId) === String(branch.branchId) ? ' active' : ''}`}
-              style={{ '--chip-accent': BRANCH_COLORS[index % BRANCH_COLORS.length] }}
-              onClick={() => setBranchId(String(branch.branchId))}
+              className={`org-leaflet-chip${branchId === 'all' ? ' active' : ''}`}
+              onClick={() => setBranchId('all')}
             >
-              <span
-                className="org-leaflet-chip-dot"
-                style={{ background: BRANCH_COLORS[index % BRANCH_COLORS.length] }}
-              />
-              {String(branch.branchName || '').replace(' Branch', '')}
-              <em>{branch.rankedCount}</em>
+              All Branches
             </button>
-          ))}
-        </div>
+            {byBranch.map((branch, index) => (
+              <button
+                key={branch.branchId}
+                type="button"
+                className={`org-leaflet-chip${String(branchId) === String(branch.branchId) ? ' active' : ''}`}
+                style={{ '--chip-accent': BRANCH_COLORS[index % BRANCH_COLORS.length] }}
+                onClick={() => setBranchId(String(branch.branchId))}
+              >
+                <span
+                  className="org-leaflet-chip-dot"
+                  style={{ background: BRANCH_COLORS[index % BRANCH_COLORS.length] }}
+                />
+                {String(branch.branchName || '').replace(' Branch', '')}
+                <em>{branch.rankedCount}</em>
+              </button>
+            ))}
+          </div>
         ) : null}
 
-        <div className="saw-band-legend">
-          <button type="button" className={`saw-band high${scoreBand === 'high' ? ' active' : ''}`} onClick={() => setScoreBand(scoreBand === 'high' ? 'all' : 'high')}>
-            High priority <em>{bandCounts.high}</em>
-          </button>
-          <button type="button" className={`saw-band mid${scoreBand === 'mid' ? ' active' : ''}`} onClick={() => setScoreBand(scoreBand === 'mid' ? 'all' : 'mid')}>
-            Medium <em>{bandCounts.mid}</em>
-          </button>
-          <button type="button" className={`saw-band low${scoreBand === 'low' ? ' active' : ''}`} onClick={() => setScoreBand(scoreBand === 'low' ? 'all' : 'low')}>
-            Lower <em>{bandCounts.low}</em>
-          </button>
+        <div className="list-section-header" style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', justifyContent: 'space-between' }}>
+          <h3 style={{ margin: 0 }}>
+            Priority Queue
+            <span className="text-ink/70" style={{ fontWeight: 400, fontSize: '0.88rem' }}>
+              {' '}({sorted.length})
+            </span>
+          </h3>
+          <div className="saw-map-legend" style={{ margin: 0 }} title="Score band colors">
+            <span className="high">High ≥ 0.75</span>
+            <span className="mid">Medium 0.45–0.75</span>
+            <span className="low">Lower &lt; 0.45</span>
+          </div>
         </div>
+
+        {missingFactors > 0 ? (
+          <p className="saw-audit-note">
+            {`${missingFactors} saved row${missingFactors === 1 ? '' : 's'} still have only a score and rank. Recompute to store factor values.`}
+          </p>
+        ) : null}
+        {showMismatchWarning ? (
+          <p className="saw-audit-note">
+            A saved score or rank does not match the stored factors. Recompute and review highlighted rows.
+          </p>
+        ) : null}
+
+        {sorted.length === 0 ? (
+          <EmptyState
+            title="No SAW results found"
+            description={branchLocked
+              ? 'Results appear after the daily SAW refresh or when you tap Recompute.'
+              : 'Results appear after org SAW refresh.'}
+          />
+        ) : (
+          <>
+            <div className="corvex-table-wrapper">
+              <table className="corvex-table corvex-table-saw">
+                <thead>
+                  <tr>
+                    <th className="saw-col-rank">Rank</th>
+                    <th className="saw-col-customer">Customer</th>
+                    {!branchLocked ? <th className="saw-col-branch">Branch</th> : null}
+                    <th className="saw-col-territory">Territory</th>
+                    <th className="saw-col-collector">Collector</th>
+                    <th className="saw-col-balance">Balance</th>
+                    <th className="saw-col-days">Overdue</th>
+                    <th className="saw-col-distance">Distance</th>
+                    <th className="saw-col-score">Score</th>
+                    <th className="saw-col-actions" title="Actions" aria-label="Actions" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((row) => {
+                    const tone = scoreTone(row.score);
+                    const pct = Math.min(100, Math.max(4, Number(row.score) * 100));
+                    const days = finite(row.days_overdue);
+                    return (
+                      <tr key={row.result_id} className={`saw-row-${tone}`}>
+                        <td className="saw-col-rank">
+                          <span className={`saw-rank-badge ${Number(row.ranking) <= 3 ? 'top' : ''}`}>
+                            #{row.ranking}
+                          </span>
+                        </td>
+                        <td className="saw-col-customer">
+                          <strong>{row.customer_name || `Customer #${row.customer_id}`}</strong>
+                          {row.address ? (
+                            <span className="saw-customer-address">
+                              {row.address}
+                            </span>
+                          ) : null}
+                        </td>
+                        {!branchLocked ? (
+                          <td className="saw-col-branch" title={row.branch_name || undefined}>{row.branch_name || '—'}</td>
+                        ) : null}
+                        <td className="saw-col-territory" title={row.territory_name || undefined}>{row.territory_name || '—'}</td>
+                        <td className="saw-col-collector" title={row.collector_name || undefined}>{row.collector_name || '—'}</td>
+                        <td className="saw-col-balance">{formatSavedMoney(row.outstanding_balance)}</td>
+                        <td className="saw-col-days">
+                          {days == null ? '—' : `${Math.round(days)} day${Math.round(days) === 1 ? '' : 's'}`}
+                        </td>
+                        <td className="saw-col-distance">{finite(row.distance_km) == null ? '—' : `${Number(row.distance_km).toFixed(1)} km`}</td>
+                        <td className="saw-col-score">
+                          <div className="saw-score-cell">
+                            <span className={`saw-score-pill ${tone}`}>
+                              {Number(row.score).toFixed(3)}
+                            </span>
+                            <div className="saw-score-meter compact" aria-hidden="true">
+                              <span style={{ width: `${pct}%` }} />
+                            </div>
+                          </div>
+                        </td>
+                        <td className="table-actions saw-col-actions" onClick={(e) => e.stopPropagation()}>
+                          <RowActionMenu
+                            label={`Actions for ${row.customer_name || 'customer'}`}
+                            items={[
+                              {
+                                key: 'breakdown',
+                                label: 'View score breakdown',
+                                onSelect: () => setBreakdownRow(row),
+                              },
+                              {
+                                key: 'map',
+                                label: 'Open on Field Map',
+                                onSelect: () => navigate(mapPath),
+                              },
+                              {
+                                key: 'customer',
+                                label: 'Open customer',
+                                onSelect: () => navigate(`${customersBasePath}/${row.customer_id}`),
+                              },
+                            ]}
+                          />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <Pagination {...pagination} />
+          </>
+        )}
       </section>
 
       <div className="saw-split-grid saw-split-2">
@@ -506,11 +688,11 @@ export function SawResultsPage({
             <div>
               <h3 style={{ margin: 0 }}>Score Distribution</h3>
               <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
-                How preference scores cluster across the queue · click a bar
+                How preference scores cluster in the current filter · click a bar
               </p>
             </div>
           </div>
-          {results.length ? (
+          {sorted.length ? (
             <ResponsiveContainer width="100%" height={220}>
               <BarChart
                 data={scoreHistogram}
@@ -519,7 +701,7 @@ export function SawResultsPage({
                   const label = state?.activeLabel;
                   const bucket = scoreHistogram.find((b) => b.name === label);
                   if (!bucket) return;
-                  const bandRows = results.filter((r) => {
+                  const bandRows = sorted.filter((r) => {
                     const score = Number(r.score) || 0;
                     return score >= bucket.min && score < bucket.max;
                   });
@@ -575,7 +757,7 @@ export function SawResultsPage({
               </div>
               <div className="saw-map-legend">
                 <span className="high">High ≥ 0.75</span>
-                <span className="mid">Mid 0.45–0.75</span>
+                <span className="mid">Medium 0.45–0.75</span>
                 <span className="low">Lower &lt; 0.45</span>
               </div>
             </>
@@ -585,121 +767,38 @@ export function SawResultsPage({
         </section>
       </div>
 
-      <section className="panel content-panel relative overflow-hidden">
-        <div className="list-section-header">
-          <h3>
-            Priority Queue
-            <span className="text-ink/70" style={{ fontWeight: 400, fontSize: '0.88rem' }}>
-              {' '}({sorted.length})
-            </span>
-          </h3>
+      <ConfirmModal
+        open={exportOpen}
+        title="Export File"
+        description="Choose a format for the currently filtered priority rows."
+        confirmLabel="Export"
+        cancelLabel="Cancel"
+        busy={exportBusy}
+        busyLabel="Exporting…"
+        onCancel={() => { if (!exportBusy) setExportOpen(false); }}
+        onConfirm={runExport}
+      >
+        <div className="form-group" style={{ marginTop: 8 }}>
+          <label className="muted" htmlFor="saw-export-format">Format</label>
+          <select
+            id="saw-export-format"
+            className="filter-select"
+            value={exportFormat}
+            onChange={(e) => setExportFormat(e.target.value)}
+            disabled={exportBusy}
+          >
+            <option value="csv">CSV</option>
+            <option value="pdf">PDF</option>
+          </select>
         </div>
-        {results.length > 0 ? (
-          <p className={`saw-audit-note${scoresCheckOut && ranksCheckOut ? ' ok' : ''}`}>
-            {missingFactors > 0
-              ? `${missingFactors} saved row${missingFactors === 1 ? '' : 's'} still have only a score and rank. Recompute Org SAW to store the balance, days overdue, distance, and normalized values.`
-              : scoresCheckOut && ranksCheckOut
-                ? 'Saved scores match the stored weights and normalized values, and the displayed ranks follow those scores.'
-                : fullQueueLoaded
-                  ? 'A saved score or rank does not match the stored factors. Recompute Org SAW and review the highlighted rows.'
-                  : 'Clear the search, branch, and score filters to check that every displayed rank follows the saved scores.'}
-          </p>
-        ) : null}
+      </ConfirmModal>
 
-        {sorted.length === 0 ? (
-          <EmptyState
-            title="No SAW results found"
-            description="Results appear after collectors recompute SAW or Branch Managers assign collection routes."
-          />
-        ) : (
-          <>
-            <div className="corvex-table-wrapper">
-              <table className="corvex-table corvex-table-saw">
-                <thead>
-                  <tr>
-                    <th className="saw-col-rank">Rank</th>
-                    <th className="saw-col-customer">Customer</th>
-                    <th className="saw-col-branch">Branch</th>
-                    <th className="saw-col-territory">Territory</th>
-                    <th className="saw-col-collector">Collector</th>
-                    <th className="saw-col-balance">Balance</th>
-                    <th className="saw-col-days">Days overdue</th>
-                    <th className="saw-col-distance">Distance</th>
-                    <th className="saw-col-score">Score</th>
-                    <th className="saw-col-generated">Generated</th>
-                    <th className="saw-col-actions">Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((row) => {
-                    const tone = scoreTone(row.score);
-                    const pct = Math.min(100, Math.max(4, Number(row.score) * 100));
-                    const generated = formatSawGeneratedParts(row.generated_at);
-                    return (
-                      <tr key={row.result_id} className={`saw-row-${tone}`}>
-                        <td className="saw-col-rank">
-                          <span className={`saw-rank-badge ${Number(row.ranking) <= 3 ? 'top' : ''}`}>
-                            #{row.ranking}
-                          </span>
-                        </td>
-                        <td className="saw-col-customer">
-                          <strong>{row.customer_name || `Customer #${row.customer_id}`}</strong>
-                          {row.address ? (
-                            <span className="saw-customer-address">
-                              {row.address}
-                            </span>
-                          ) : null}
-                        </td>
-                        <td className="saw-col-branch" title={row.branch_name || undefined}>{row.branch_name || '—'}</td>
-                        <td className="saw-col-territory" title={row.territory_name || undefined}>{row.territory_name || '—'}</td>
-                        <td className="saw-col-collector" title={row.collector_name || undefined}>{row.collector_name || '—'}</td>
-                        <td className="saw-col-balance">{formatSavedMoney(row.outstanding_balance)}</td>
-                        <td className="saw-col-days">{finite(row.days_overdue) == null ? '—' : Math.round(Number(row.days_overdue))}</td>
-                        <td className="saw-col-distance">{finite(row.distance_km) == null ? '—' : `${Number(row.distance_km).toFixed(3)} km`}</td>
-                        <td className="saw-col-score">
-                          <div className="saw-score-cell">
-                            <span className={`saw-score-pill ${tone}`}>
-                              {Number(row.score).toFixed(4)}
-                            </span>
-                            <div className="saw-score-meter compact" aria-hidden="true">
-                              <span style={{ width: `${pct}%` }} />
-                            </div>
-                            <SawScoreCheck row={row} />
-                          </div>
-                        </td>
-                        <td className="saw-col-generated" title={formatDisplayDateTime(row.generated_at)}>
-                          <span className="saw-generated-cell">
-                            <span className="saw-generated-date">{generated.date}</span>
-                            {generated.time ? <span className="saw-generated-time">{generated.time}</span> : null}
-                          </span>
-                        </td>
-                        <td className="table-actions saw-col-actions" onClick={(e) => e.stopPropagation()}>
-                          <RowActionMenu
-                            label={`Actions for ${row.customer_name || 'customer'}`}
-                            items={[
-                              {
-                                key: 'open',
-                                label: 'Open customer',
-                                onSelect: () => navigate(`${customersBasePath}/${row.customer_id}`),
-                              },
-                              {
-                                key: 'map',
-                                label: 'View map',
-                                onSelect: () => navigate(mapPath),
-                              },
-                            ]}
-                          />
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            <Pagination {...pagination} />
-          </>
-        )}
-      </section>
+      <ScoreBreakdownModal
+        row={breakdownRow}
+        open={Boolean(breakdownRow)}
+        onClose={() => setBreakdownRow(null)}
+      />
+
       <ChartDrilldownModal {...drilldown} onClose={closeDrilldown} showToast={showToast} />
     </div>
   );

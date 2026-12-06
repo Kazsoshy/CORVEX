@@ -1,4 +1,4 @@
-import { upsertOpenOperationalAlert, resolveAlertsBySourceKey } from './operationalAlerts.js';
+import { resolveAlertsBySourceKey } from './operationalAlerts.js';
 
 export const OPEN_TRANSFER_STATUSES = [
   'Pending Receiving',
@@ -413,29 +413,9 @@ export async function createBranchTransferRequest(client, {
   }
   const transfer = inserted.rows[0];
 
-  await upsertOpenOperationalAlert(client, {
-    branchId: targetBranchId,
-    alertType: 'Customer Branch Transfer',
-    severity: 'Warning',
-    title: `Incoming transfer — confirm territory & staffing: ${[row.first_name, row.last_name].filter(Boolean).join(' ')}`,
-    message: 'Receiving Branch Manager must confirm territory and assign Sales Agent + Collector, then Source BM releases ownership.',
-    sourceKey: `customer-branch-transfer-target:${transfer.transfer_id}`,
-    entityType: 'customer_branch_transfer',
-    entityId: transfer.transfer_id,
-    linkPath: `/branch-manager/approval-center?tab=branch-transfers&transferId=${transfer.transfer_id}`,
-  });
 
-  await upsertOpenOperationalAlert(client, {
-    branchId: row.branch_id,
-    alertType: 'Customer Branch Transfer',
-    severity: 'Informational',
-    title: `Outgoing transfer requested: ${[row.first_name, row.last_name].filter(Boolean).join(' ')}`,
-    message: `Transfer to ${target.rows[0].name} awaiting Receiving BM territory/staffing, then your ownership release.`,
-    sourceKey: `customer-branch-transfer:${transfer.transfer_id}`,
-    entityType: 'customer_branch_transfer',
-    entityId: transfer.transfer_id,
-    linkPath: `/branch-manager/approval-center?tab=branch-transfers&transferId=${transfer.transfer_id}`,
-  });
+
+
 
   return transfer;
 }
@@ -551,17 +531,7 @@ export async function resubmitBranchTransferBySa(client, {
     ]
   );
 
-  await upsertOpenOperationalAlert(client, {
-    branchId: row.target_branch_id,
-    alertType: 'Customer Branch Transfer',
-    severity: 'Warning',
-    title: `Incoming transfer resubmitted — confirm territory & staffing`,
-    message: 'Sales Agent corrected location. Receiving BM must re-confirm territory and assign Sales Agent + Collector.',
-    sourceKey: `customer-branch-transfer-target:${transferId}`,
-    entityType: 'customer_branch_transfer',
-    entityId: transferId,
-    linkPath: `/branch-manager/approval-center?tab=branch-transfers&transferId=${transferId}`,
-  });
+
 
   return updated.rows[0];
 }
@@ -721,17 +691,7 @@ export async function receivingBmSubmitTransfer(client, {
     resolvedBy: receivingBmId,
     resolutionNote: 'Receiving BM confirmed territory and staffing.',
   });
-  await upsertOpenOperationalAlert(client, {
-    branchId: row.source_branch_id,
-    alertType: 'Customer Branch Transfer',
-    severity: 'Warning',
-    title: 'Release ownership — branch transfer ready',
-    message: 'Receiving BM confirmed territory and staffing. Source BM must release ownership or reject.',
-    sourceKey: `customer-branch-transfer:${transferId}`,
-    entityType: 'customer_branch_transfer',
-    entityId: transferId,
-    linkPath: `/branch-manager/approval-center?tab=branch-transfers&transferId=${transferId}`,
-  });
+
 
   return updated.rows[0];
 }
@@ -839,17 +799,7 @@ export async function sourceBmSubmitTransfer(client, {
     resolvedBy: sourceBmId,
     resolutionNote: note || 'Source BM released ownership.',
   });
-  await upsertOpenOperationalAlert(client, {
-    branchId: row.target_branch_id,
-    alertType: 'Customer Branch Transfer',
-    severity: 'Informational',
-    title: 'Branch transfer awaiting OM approval',
-    message: 'Source BM released ownership. Operating Manager must approve or reject.',
-    sourceKey: `customer-branch-transfer-om:${transferId}`,
-    entityType: 'customer_branch_transfer',
-    entityId: transferId,
-    linkPath: `/operating-manager/operations/approval-center?tab=branch-transfers&transferId=${transferId}`,
-  });
+
 
   return updated.rows[0];
 }
@@ -1051,41 +1001,11 @@ export async function omDecideTransfer(client, {
     resolutionNote: note || 'Branch transfer approved and applied.',
   });
 
-  await upsertOpenOperationalAlert(client, {
-    branchId: row.target_branch_id,
-    alertType: 'Customer Branch Transfer',
-    severity: 'Informational',
-    title: 'Customer transferred into branch',
-    message: `Customer #${row.customer_id} is now in this branch with assigned SA and collector. Credit/overdue restrictions remain on the existing record.`,
-    sourceKey: `customer-branch-transfer-done:${transferId}`,
-    entityType: 'customer',
-    entityId: row.customer_id,
-    linkPath: `/branch-manager/customers?customerId=${row.customer_id}`,
-  });
 
-  await upsertOpenOperationalAlert(client, {
-    branchId: row.source_branch_id,
-    alertType: 'Customer Branch Transfer',
-    severity: 'Informational',
-    title: 'Customer transferred out of branch',
-    message: `Customer #${row.customer_id} was transferred to another branch. Historical invoices remain linked to this customer ID.`,
-    sourceKey: `customer-branch-transfer-source-done:${transferId}`,
-    entityType: 'customer',
-    entityId: row.customer_id,
-    linkPath: `/branch-manager/approval-center?tab=branch-transfers`,
-  });
 
-  await upsertOpenOperationalAlert(client, {
-    branchId: row.target_branch_id,
-    alertType: 'Customer Branch Transfer',
-    severity: 'Informational',
-    title: 'Branch transfer completed for Sales Agent',
-    message: `Existing customer #${row.customer_id} is now available under the receiving branch. Do not register again.`,
-    sourceKey: `customer-branch-transfer-sa:${transferId}`,
-    entityType: 'customer',
-    entityId: row.customer_id,
-    linkPath: `/sales/customer-detail/${row.customer_id}?from=customers`,
-  });
+
+
+
 
   return { transfer: updated.rows[0], applied: true, customerId: row.customer_id };
 }

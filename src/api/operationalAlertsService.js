@@ -1,5 +1,15 @@
 import apiClient from './apiClient.js';
 
+/** Age cue thresholds from created time (hours). Override with VITE_ALERT_AGE_AMBER_HOURS / VITE_ALERT_AGE_RED_HOURS. */
+export const ALERT_AGE_AMBER_HOURS = Number(
+  typeof import.meta !== 'undefined' && import.meta.env?.VITE_ALERT_AGE_AMBER_HOURS
+) || 24;
+export const ALERT_AGE_RED_HOURS = Number(
+  typeof import.meta !== 'undefined' && import.meta.env?.VITE_ALERT_AGE_RED_HOURS
+) || 48;
+
+export const ALERT_DESK_CATEGORIES = ['Field Incident', 'Inventory', 'Other'];
+
 export async function fetchOperationalAlerts(params = {}) {
   try {
     const response = await apiClient.get('/operational-alerts', { params });
@@ -61,16 +71,132 @@ export function mapOperationalAlertRow(row) {
     linkPath: row.link_path || null,
     sourceKey: row.source_key || null,
     ageLabel,
+    ageHours,
   };
+}
+
+/** One-line title for the list cell (no overlapping subtitle). */
+export function alertListTitle(alert) {
+  const title = String(alert?.title || '').trim();
+  if (title) return title;
+  return String(alert?.type || 'Alert').trim() || 'Alert';
+}
+
+/**
+ * Parse labeled triage lines from alert.message (Collector, Customer code, Work date, Photo, …).
+ * Unlabeled lines are remarks / description.
+ */
+export function parseAlertTriageFields(message) {
+  const lines = String(message || '').split(/\r?\n/);
+  const remarks = [];
+  const meta = {};
+  for (const line of lines) {
+    const match = String(line).match(
+      /^(Collector|Reporter|Customer code|Work date|Photo|Location|GPS|Customer ID|Report #)\s*:\s*(.*)$/i
+    );
+    if (match) {
+      const label = match[1].toLowerCase();
+      const value = String(match[2] || '').trim();
+      if (label === 'collector' || label === 'reporter') meta.collector = value;
+      else if (label === 'customer code') meta.customerCode = value;
+      else if (label === 'work date') meta.workDate = value;
+      else if (label === 'photo') meta.photo = value;
+      else if (label === 'location') meta.location = value;
+      else if (label === 'gps') meta.gps = value;
+      else if (label === 'customer id') meta.customerId = value;
+      else if (label === 'report #') meta.reportId = value;
+      continue;
+    }
+    const reportMatch = String(line).match(/^Report\s*#\s*(\d+)\s*$/i);
+    if (reportMatch) {
+      meta.reportId = reportMatch[1];
+      continue;
+    }
+    // Skip legacy duplicate meta that belonged on title/severity column.
+    if (/^Activity:\s*/i.test(line) || /^Severity:\s*/i.test(line)) continue;
+    if (String(line).trim()) remarks.push(line);
+  }
+  return {
+    remarks: remarks.join('\n').trim(),
+    collector: meta.collector || null,
+    customerCode: meta.customerCode || null,
+    workDate: meta.workDate || null,
+    photo: meta.photo || null,
+    location: meta.location || null,
+    gps: meta.gps || null,
+    customerId: meta.customerId || null,
+    reportId: meta.reportId || null,
+  };
+}
+
+/** First-line remarks teaser for the Alerts list. */
+export function alertRemarksTeaser(alert, maxLen = 120) {
+  const { remarks } = parseAlertTriageFields(alert?.message);
+  let text = remarks;
+  if (!text) {
+    const first = String(alert?.message || '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l && !/^(Activity|Severity|Collector|Reporter|Customer code|Work date|Photo|Location|GPS|Customer ID|Report)\b/i.test(l));
+    text = first || '';
+  }
+  const oneLine = String(text).replace(/\s+/g, ' ').trim();
+  if (!oneLine) return '';
+  if (oneLine.length <= maxLen) return oneLine;
+  return `${oneLine.slice(0, Math.max(0, maxLen - 1)).trimEnd()}…`;
+}
+
+/** True when View should land on Collector Dispatch Needs decision. */
+export function alertLinksToDispatch(alert) {
+  const path = String(alert?.linkPath || '').toLowerCase();
+  return path.includes('needs_decision');
+}
+
+/** Severity label aligned with Field Activity Reports (Critical / High / Medium / Low). */
+export function alertSeverityLabel(severity) {
+  const value = String(severity || '').trim();
+  if (value === 'Warning') return 'Medium';
+  if (value === 'Informational' || value === 'Info') return 'Low';
+  if (['Critical', 'High', 'Medium', 'Low'].includes(value)) return value;
+  return value || 'Medium';
+}
+
+/**
+ * Age cue based on created time (not assignment). Open alerts only.
+ * @returns {'amber'|'red'|null}
+ */
+export function alertAgeCue(alert, {
+  amberHours = ALERT_AGE_AMBER_HOURS,
+  redHours = ALERT_AGE_RED_HOURS,
+} = {}) {
+  if (!alert || alert.resolved) return null;
+  const hours = alert.ageHours;
+  if (hours == null || !Number.isFinite(hours)) return null;
+  if (hours >= redHours) return 'red';
+  if (hours >= amberHours) return 'amber';
+  return null;
 }
 
 /** Build a deep-link path under the role ops base. */
 export function alertDeepLink(alert, opsBase = '/branch-manager') {
-  if (alert?.linkPath) {
-    const path = String(alert.linkPath).replace(/^\//, '');
+  const raw = String(alert?.linkPath || '').trim();
+  if (raw) {
+    if (
+      raw.startsWith('/operating-manager')
+      || raw.startsWith('/branch-manager')
+      || raw.startsWith('/sales')
+      || raw.startsWith('/collector')
+    ) {
+      return raw;
+    }
+    const path = raw.replace(/^\//, '');
     return `${opsBase}/${path}`;
   }
   if (alert?.entityType === 'field_report' && alert.entityId) {
+    const tip = `${alert.title || ''} ${alert.type || ''}`.toLowerCase();
+    if (tip.includes('refused') || tip.includes('dispute')) {
+      return `${opsBase}/field-operations/collectors?desk=needs_decision`;
+    }
     return `${opsBase}/field-activity-reports/${alert.entityId}`;
   }
   if (alert?.entityType === 'product') {
@@ -83,8 +209,11 @@ export function alertDeepLink(alert, opsBase = '/branch-manager') {
     return `${opsBase}/customers/${alert.entityId}`;
   }
   const cat = String(alert?.category || alert?.type || '').toLowerCase();
-  if (cat.includes('field')) return `${opsBase}/field-activity-reports`;
-  if (cat.includes('inventor') || cat.includes('stock')) return `${opsBase}/branch-inventory`;
-  if (cat.includes('delinquen') || cat.includes('collection')) return `${opsBase}/customers`;
-  return null;
+  if (cat.includes('field')) {
+    return `${opsBase}/field-operations/collectors?desk=needs_decision`;
+  }
+  if (cat.includes('inventor') || cat.includes('stock')) {
+    return `${opsBase}/branch-inventory`;
+  }
+  return `${opsBase}/alerts`;
 }

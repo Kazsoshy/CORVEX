@@ -581,6 +581,21 @@ export async function acknowledgeBmFollowUp(client, { reportId, actorUserId }) {
     [reportId, actorUserId]
   );
   const out = updated.rows[0];
+
+  // Legacy sync: mark linked operational alert as owned by acknowledging BM (no UI Assign).
+  try {
+    await client.query(
+      `UPDATE operational_alerts
+       SET assigned_to = $2,
+           assigned_at = COALESCE(assigned_at, CURRENT_TIMESTAMP),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE source_key = $1
+         AND status = 'Open'
+         AND (assigned_to IS NULL OR assigned_to <> $2)`,
+      [`far:${reportId}`, actorUserId]
+    );
+  } catch { /* non-fatal */ }
+
   return {
     reportId: out.report_id,
     customerId: out.customer_id,
@@ -704,6 +719,21 @@ export async function resolveBmFollowUp(client, {
     collectorId: row.collector_id,
     reassignCollectorId: reassignId,
   };
+}
+
+/** Close linked operational alert when BM decides a Needs-decision follow-up. */
+export async function resolveLinkedFieldIncidentAlert(poolOrClient, {
+  reportId,
+  actorUserId = null,
+  action = null,
+} = {}) {
+  if (!reportId) return 0;
+  const { resolveAlertsBySourceKey } = await import('./operationalAlerts.js');
+  const actionLabel = action ? ` (${action})` : '';
+  return resolveAlertsBySourceKey(poolOrClient, `far:${reportId}`, {
+    resolvedBy: actorUserId,
+    resolutionNote: `System: BM decided follow-up on Collector Dispatch${actionLabel}.`,
+  });
 }
 
 export { DEFAULTS as FOLLOW_UP_DEFAULTS };

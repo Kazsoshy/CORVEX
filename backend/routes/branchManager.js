@@ -47,6 +47,13 @@ import {
   mapFarRow,
 } from '../lib/fieldActivityReports.js';
 import { loadStaffPerformance } from '../lib/staffPerformance.js';
+import { loadStaffPerformanceScorecard } from '../lib/staffPerformanceScorecard.js';
+import {
+  loadStaffPerformanceTargets,
+  saveStaffPerformanceTargets,
+  staffPerfTargetSettingKey,
+  validateStaffPerformanceTargets,
+} from '../lib/staffPerformanceTargets.js';
 import {
   assertBranchCollector,
   findOverlappingActiveCoverage,
@@ -99,9 +106,16 @@ router.get('/analytics', requireAuth, async (req, res) => {
       return res.status(403).json({ success: false, message: 'Assigned branch required.' });
     }
 
-    const data = await loadBranchDashboardAnalytics(pool, bid);
+    const data = await loadBranchDashboardAnalytics(pool, bid, {
+      from: req.query.from,
+      to: req.query.to,
+      preset: req.query.preset,
+    });
     return res.status(200).json({ success: true, data });
   } catch (err) {
+    if (err?.status === 400) {
+      return res.status(400).json({ success: false, message: err.message });
+    }
     console.error('[Branch Manager] GET /analytics error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to fetch analytics.' });
   }
@@ -490,11 +504,106 @@ router.get('/staff-performance', requireAuth, async (req, res) => {
       branchScoped,
       bid,
       period: req.query.period,
+      from: req.query.from,
+      to: req.query.to,
+      preset: req.query.preset,
+      sort: req.query.sort,
+      status: req.query.status,
     });
     return res.status(200).json({ success: true, data });
   } catch (err) {
-    console.error('[Branch Manager] GET /staff-performance error:', err.message);
-    return res.status(500).json({ success: false, message: 'Failed to load staff performance.' });
+    const status = err.status || 500;
+    if (status >= 500) {
+      console.error('[Branch Manager] GET /staff-performance error:', err.message);
+    }
+    return res.status(status).json({
+      success: false,
+      message: status === 400 ? err.message : 'Failed to load staff performance.',
+    });
+  }
+});
+
+// Optional BM targets for staff scorecards (system_settings JSON per branch — no new tables).
+router.get('/staff-performance/targets', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const { branchScoped, bid } = scopeUser(req.currentUser);
+    if (!branchScoped || bid == null) {
+      return res.status(400).json({ success: false, message: 'Branch assignment is required.' });
+    }
+    const targets = await loadStaffPerformanceTargets(pool, bid);
+    return res.status(200).json({ success: true, data: { branchId: bid, targets } });
+  } catch (err) {
+    console.error('[Branch Manager] GET /staff-performance/targets error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load staff performance targets.' });
+  }
+});
+
+router.put('/staff-performance/targets', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const { branchScoped, bid } = scopeUser(req.currentUser);
+    if (!branchScoped || bid == null) {
+      return res.status(400).json({ success: false, message: 'Branch assignment is required.' });
+    }
+    const validated = validateStaffPerformanceTargets(req.body?.targets ?? req.body);
+    if (validated.error) {
+      return res.status(400).json({ success: false, message: validated.error });
+    }
+    const targets = await saveStaffPerformanceTargets(pool, bid, validated.targets);
+    await writeAuditFromReq(pool, req, {
+      module: 'System Configuration',
+      activity: 'Update Staff Performance Targets',
+      action: 'Update Staff Performance Targets',
+      description: `Updated staff performance targets for branch ${bid}.`,
+      status: AUDIT_STATUS.UPDATED,
+      affectedRecord: `system_settings:${staffPerfTargetSettingKey(bid)}`,
+      branchId: bid,
+    });
+    return res.status(200).json({
+      success: true,
+      message: 'Staff performance targets saved.',
+      data: { branchId: bid, targets },
+    });
+  } catch (err) {
+    console.error('[Branch Manager] PUT /staff-performance/targets error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to save staff performance targets.' });
+  }
+});
+
+// Scorecard detail — role must be collector|sales (not "targets").
+router.get('/staff-performance/:role/:id', requireAuth, async (req, res) => {
+  try {
+    const roleRaw = String(req.params.role || '').toLowerCase();
+    if (roleRaw !== 'collector' && roleRaw !== 'sales') {
+      return res.status(404).json({ success: false, message: 'Scorecard not found.' });
+    }
+    const staffId = Number(req.params.id);
+    if (!Number.isFinite(staffId) || staffId <= 0) {
+      return res.status(400).json({ success: false, message: 'Invalid staff id.' });
+    }
+    const pool = req.app.locals.pool;
+    const { branchScoped, bid } = scopeUser(req.currentUser);
+    const data = await loadStaffPerformanceScorecard(pool, {
+      role: roleRaw,
+      staffId,
+      branchScoped,
+      bid,
+      period: req.query.period,
+      from: req.query.from,
+      to: req.query.to,
+      preset: req.query.preset,
+    });
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    const status = err.status || 500;
+    if (status !== 404 && status !== 400) {
+      console.error('[Branch Manager] GET /staff-performance/:role/:id error:', err.message);
+    }
+    return res.status(status).json({
+      success: false,
+      message: (status === 404 || status === 400) ? err.message : 'Failed to load staff scorecard.',
+    });
   }
 });
 
@@ -604,6 +713,7 @@ router.get('/map', requireAuth, async (req, res) => {
       ),
       pool.query(
         `SELECT fv.visit_id, fv.scheduled_date, fv.status, fv.visit_type,
+                fv.visit_outcome, fv.visit_remarks,
                 fv.user_id AS staff_id, fv.customer_id,
                 c.first_name || ' ' || c.last_name AS customer_name,
                 c.latitude, c.longitude, c.branch_id,
@@ -729,6 +839,8 @@ router.get('/map', requireAuth, async (req, res) => {
           visitType: row.visit_type,
           scheduledDate: row.scheduled_date,
           status,
+          visitOutcome: row.visit_outcome || null,
+          visitRemarks: row.visit_remarks || null,
           lat: Number(row.latitude),
           lng: Number(row.longitude),
           branchId: row.branch_id != null ? Number(row.branch_id) : null,
@@ -1177,21 +1289,24 @@ router.get('/audit-logs', requireAuth, async (req, res) => {
       limit: Math.min(Number(req.query.limit) || 200, 500),
     });
 
+    // listBranchActivity already presents BM-safe fields (sentence, category, no IP).
     const data = rows.map((row) => ({
       ...row,
-      activity_label: formatBranchActivityLabel(row),
+      activity_label: row.activity_label || formatBranchActivityLabel(row),
     }));
 
     return res.status(200).json({
       success: true,
       data,
       meta: {
-        moduleGroups: Object.fromEntries(
-          Object.entries(BM_ACTIVITY_MODULE_GROUPS).map(([key, value]) => [
-            key,
-            value?.label || 'All Branch Activity',
-          ])
-        ),
+        moduleGroups: {
+          all: 'All',
+          ...Object.fromEntries(
+            Object.entries(BM_ACTIVITY_MODULE_GROUPS)
+              .filter(([key]) => key !== 'all')
+              .map(([key, value]) => [key, value?.label || key])
+          ),
+        },
         scope: branchId != null ? 'branch' : 'organization',
         branchId,
       },
@@ -1370,6 +1485,22 @@ router.get('/staff/collectors/:id/saw-priority', requireAuth, async (req, res) =
     const branchId = branchRow.rows[0]?.branch_id ?? user.branchId;
     const scheduledDate = req.query.scheduled_date || manilaDateString();
 
+    // When opening today's Dispatch with stale persisted SAW, refresh before responding.
+    let sawPersistedRefresh = null;
+    if (String(scheduledDate).slice(0, 10) === manilaDateString()) {
+      try {
+        const { isSawResultsStale, ensureSawResultsFreshForManilaDate } = await import('../lib/sawRefresh.js');
+        if (await isSawResultsStale(pool)) {
+          sawPersistedRefresh = await ensureSawResultsFreshForManilaDate(pool, {
+            asOfDate: manilaDateString(),
+            force: true,
+          });
+        }
+      } catch (refreshErr) {
+        console.warn('[Branch Manager] SAW freshness refresh skipped:', refreshErr.message);
+      }
+    }
+
     const {
       asOf,
       ranked,
@@ -1418,6 +1549,7 @@ router.get('/staff/collectors/:id/saw-priority', requireAuth, async (req, res) =
           : (emptyOwnBook && hasCoverage
             ? 'This collector has no permanent book customers eligible today, but temporary whole-book coverage customers are listed below.'
             : null),
+        sawPersistedRefresh,
       },
     });
   } catch (err) {
@@ -1564,7 +1696,7 @@ router.post('/collection-follow-up/:reportId/resolve', requireAuth, async (req, 
       }
     }
 
-    const { resolveBmFollowUp } = await import('../lib/collectionFollowUp.js');
+    const { resolveBmFollowUp, resolveLinkedFieldIncidentAlert } = await import('../lib/collectionFollowUp.js');
     const result = await resolveBmFollowUp(client, {
       reportId,
       actorUserId: req.currentUser.id,
@@ -1572,6 +1704,12 @@ router.post('/collection-follow-up/:reportId/resolve', requireAuth, async (req, 
       retryDate: req.body?.retry_date || req.body?.retryDate || null,
       note: req.body?.note || req.body?.review_notes || null,
       reassignCollectorId: req.body?.reassign_collector_id || req.body?.reassignCollectorId || null,
+    });
+
+    await resolveLinkedFieldIncidentAlert(client, {
+      reportId,
+      actorUserId: req.currentUser.id,
+      action,
     });
 
     await writeAuditFromReq(client, req, {

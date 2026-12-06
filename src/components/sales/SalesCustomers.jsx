@@ -102,29 +102,29 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
         onSelect: () => handleCustomerNavigate(customer, showToast),
       } : null,
     ];
-  }
+}
 
-  function hasValidCoords(customer) {
-    const lat = Number(customer?.latitude);
-    const lng = Number(customer?.longitude);
-    return Number.isFinite(lat) && Number.isFinite(lng);
-  }
+function hasValidCoords(customer) {
+  const lat = Number(customer?.latitude);
+  const lng = Number(customer?.longitude);
+  return Number.isFinite(lat) && Number.isFinite(lng);
+}
 
-  function truncateText(value, max = 48) {
-    const text = String(value || '').trim();
-    if (!text) return '—';
-    if (text.length <= max) return text;
-    return `${text.slice(0, max - 1)}…`;
-  }
+function truncateText(value, max = 48) {
+  const text = String(value || '').trim();
+  if (!text) return '—';
+  if (text.length <= max) return text;
+  return `${text.slice(0, max - 1)}…`;
+}
 
-  function areaOrAddress(customer) {
-    const city = String(customer?.address_city || '').trim();
-    const barangay = String(customer?.address_barangay || '').trim();
-    const address = String(customer?.address || '').trim();
-    if (barangay && city) return `${barangay}, ${city}`;
-    if (city) return city;
-    return address || '—';
-  }
+function areaOrAddress(customer) {
+  const city = String(customer?.address_city || '').trim();
+  const barangay = String(customer?.address_barangay || '').trim();
+  const address = String(customer?.address || '').trim();
+  if (barangay && city) return `${barangay}, ${city}`;
+  if (city) return city;
+  return address || '—';
+}
 
   function customerCreditLimit(customer) {
     return money(
@@ -152,44 +152,44 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
     if (raw === 'active') return 'Active';
     if (raw === 'invited') return 'Invited';
     return 'None';
-  }
+}
 
-  function creditStatusLabel(customer) {
-    const outstanding = money(customer?.activity?.outstanding_balance ?? customer?.outstandingBalance ?? 0);
-    const hasCredit = Boolean(customer?.creditInfo);
-    const limit = money(customer?.creditInfo?.credit_limit || 0);
-    if (!hasCredit || limit <= 0) return 'No Credit';
-    if (outstanding > limit) return 'Over Limit';
-    return 'Has Limit';
-  }
+function creditStatusLabel(customer) {
+  const outstanding = money(customer?.activity?.outstanding_balance ?? customer?.outstandingBalance ?? 0);
+  const hasCredit = Boolean(customer?.creditInfo);
+  const limit = money(customer?.creditInfo?.credit_limit || 0);
+  if (!hasCredit || limit <= 0) return 'No Credit';
+  if (outstanding > limit) return 'Over Limit';
+  return 'Has Limit';
+}
 
-  function kycStatusLabel(customer) {
-    return customer?.id_verification_status || 'Unverified';
-  }
+function kycStatusLabel(customer) {
+  return customer?.id_verification_status || 'Unverified';
+}
 
-  function handleCustomerNavigate(customer, showToast) {
-    if (!hasValidCoords(customer) && !String(customer?.address || '').trim()) {
-      showToast?.('No location pin or address is set for navigation.', 'error');
-      return;
-    }
-    const ok = openExternalNavigation({
-      latitude: hasValidCoords(customer) ? customer.latitude : undefined,
-      longitude: hasValidCoords(customer) ? customer.longitude : undefined,
-      address: customer.address,
-    });
-    if (!ok) showToast?.('Add an address or map pin to navigate.', 'error');
+function handleCustomerNavigate(customer, showToast) {
+  if (!hasValidCoords(customer) && !String(customer?.address || '').trim()) {
+    showToast?.('No location pin or address is set for navigation.', 'error');
+    return;
   }
+  const ok = openExternalNavigation({
+    latitude: hasValidCoords(customer) ? customer.latitude : undefined,
+    longitude: hasValidCoords(customer) ? customer.longitude : undefined,
+    address: customer.address,
+  });
+  if (!ok) showToast?.('Add an address or map pin to navigate.', 'error');
+}
 
-  export function CustomersPage({ navigate, showToast }) {
-    const currentUser = getCurrentUser();
-    const [search, setSearch] = useState('');
-    const [filter, setFilter] = useState('Active');
+export function CustomersPage({ navigate, showToast }) {
+  const currentUser = getCurrentUser();
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState('Active');
     const [eligibilityFilter, setEligibilityFilter] = useState('all');
     const [sortBy, setSortBy] = useState('created_at');
     const [sortDir, setSortDir] = useState('desc');
-    const [loading, setLoading] = useState(true);
-    const [customersData, setCustomersData] = useState([]);
-    const [totalRecords, setTotalRecords] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [customersData, setCustomersData] = useState([]);
+  const [totalRecords, setTotalRecords] = useState(0);
     const [findModalOpen, setFindModalOpen] = useState(false);
     const [myTransfers, setMyTransfers] = useState([]);
     const [transfersLoading, setTransfersLoading] = useState(false);
@@ -205,11 +205,11 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
       || currentUser?.branch?.name
       || currentUser?.branch_name
       || 'Assigned branch';
-    const pagination = useServerPagination({
-      totalRecords,
-      pageSize: DEFAULT_PAGE_SIZE,
-      resetKey: filterResetKey,
-    });
+  const pagination = useServerPagination({
+    totalRecords,
+    pageSize: DEFAULT_PAGE_SIZE,
+    resetKey: filterResetKey,
+  });
 
     const openAddCustomer = () => {
       setFindModalOpen(true);
@@ -267,38 +267,38 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
       }
     };
 
-    useEffect(() => {
-      let active = true;
-      async function load() {
-        setLoading(true);
-        const params = {
-          page: pagination.currentPage,
-          limit: DEFAULT_PAGE_SIZE,
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      setLoading(true);
+      const params = {
+        page: pagination.currentPage,
+        limit: DEFAULT_PAGE_SIZE,
           sort_by: sortBy,
           sort_dir: sortDir,
-        };
-        if (search.trim()) params.search = search.trim();
-        if (filter === 'Active') params.status = 'Active';
-        else if (filter === 'Inactive') params.status = 'Inactive';
+      };
+      if (search.trim()) params.search = search.trim();
+      if (filter === 'Active') params.status = 'Active';
+      else if (filter === 'Inactive') params.status = 'Inactive';
         else if (filter === 'Pending Identity Review') params.status = 'Pending Identity Review';
         else if (filter === 'Rejected') params.status = 'Rejected';
         if (eligibilityFilter === 'cash' || eligibilityFilter === 'credit') {
           params.eligibility = eligibilityFilter;
         }
-        const res = await fetchCustomers(params);
-        if (!active) return;
-        if (res.success) {
-          setCustomersData(res.data || []);
-          setTotalRecords(Number(res.pagination?.total) || (res.data || []).length);
-        } else {
-          setCustomersData([]);
-          setTotalRecords(0);
-          showToast?.(res.message || 'Failed to load customers.', 'error');
-        }
-        setLoading(false);
+      const res = await fetchCustomers(params);
+      if (!active) return;
+      if (res.success) {
+        setCustomersData(res.data || []);
+        setTotalRecords(Number(res.pagination?.total) || (res.data || []).length);
+      } else {
+        setCustomersData([]);
+        setTotalRecords(0);
+        showToast?.(res.message || 'Failed to load customers.', 'error');
       }
-      load();
-      return () => { active = false; };
+      setLoading(false);
+    }
+    load();
+    return () => { active = false; };
     }, [pagination.currentPage, search, filter, eligibilityFilter, sortBy, sortDir, showToast]);
 
     useEffect(() => {
@@ -316,7 +316,7 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
         ? visibleCustomers.length
         : totalRecords);
 
-    return (
+  return (
       <CustomerListShell
         title="Customers"
         count={displayTotal}
@@ -473,19 +473,19 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
               Open requests only (Receiving BM → Source BM → OM). Closed transfers stay off this list.
             </p>
             {openTransfers.length ? (
-              <div className="corvex-table-wrapper">
-                <table className="corvex-table">
-                  <thead>
-                    <tr>
+            <div className="corvex-table-wrapper">
+              <table className="corvex-table">
+                <thead>
+                  <tr>
                       <th>Reference</th>
-                      <th>Customer</th>
+                    <th>Customer</th>
                       <th>From → To</th>
-                      <th>Status</th>
+                    <th>Status</th>
                       <th>Updated</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
                     {openTransfers.map((t) => {
                       const name = [t.first_name, t.last_name].filter(Boolean).join(' ')
                         || t.customer_code
@@ -560,44 +560,44 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
         )}
       >
         {visibleCustomers.map((customer) => {
-          const code = formatCustomerDisplayId(customer);
-          return (
-            <tr
-              key={customer.customer_id}
-              className="clickable-row"
+                    const code = formatCustomerDisplayId(customer);
+                    return (
+                      <tr
+                        key={customer.customer_id}
+                        className="clickable-row"
               onClick={() => navigate(`/sales/customers/${customer.customer_id}?from=customers`)}
-            >
-              <td>
-                <strong>{formatCustomerFullName(customer)}</strong>
-                {customer.branch_name ? (
-                  <div className="muted" style={{ fontSize: '0.75rem' }}>{customer.branch_name}</div>
-                ) : null}
-              </td>
+                      >
+                        <td>
+                          <strong>{formatCustomerFullName(customer)}</strong>
+                          {customer.branch_name ? (
+                            <div className="muted" style={{ fontSize: '0.75rem' }}>{customer.branch_name}</div>
+                          ) : null}
+                        </td>
               <td>{code}</td>
               <td>{customer.territory_name || areaOrAddress(customer)}</td>
-              <td>{formatCurrency(customer.outstandingBalance ?? customer.activity?.outstanding_balance ?? 0)}</td>
+                        <td>{formatCurrency(customer.outstandingBalance ?? customer.activity?.outstanding_balance ?? 0)}</td>
               <td>{formatCurrency(customerCreditLimit(customer))}</td>
               <td>{accountEligibilityLabel(customer)}</td>
-              <td><StatusBadge status={customer.status} /></td>
-              <td className="table-actions" onClick={(e) => e.stopPropagation()}>
+                        <td><StatusBadge status={customer.status} /></td>
+                        <td className="table-actions" onClick={(e) => e.stopPropagation()}>
                 <RowActionMenu
                   label={`Actions for ${formatCustomerFullName(customer)}`}
                   items={customerRowItems(customer, { navigate, showToast })}
                 />
-              </td>
-            </tr>
-          );
-        })}
+                        </td>
+                      </tr>
+                    );
+                  })}
       </CustomerListShell>
-    );
-  }
+  );
+}
 
-  export function CustomerDetailPage({
-    customerId,
-    parentContext,
-    navigate,
-    showToast,
-  }) {
+export function CustomerDetailPage({
+  customerId,
+  parentContext,
+  navigate,
+  showToast,
+}) {
     const currentUser = getCurrentUser();
     const isSalesAgent = [
       currentUser?.roleSlug,
@@ -605,29 +605,29 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
       currentUser?.role?.slug,
       currentUser?.role?.name,
     ].some((value) => ['sales_staff', 'Sales Agent'].includes(String(value || '')));
-    const [customer, setCustomer] = useState(null);
-    const [loading, setLoading] = useState(true);
-    const [creditReviewOpen, setCreditReviewOpen] = useState(false);
+  const [customer, setCustomer] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [creditReviewOpen, setCreditReviewOpen] = useState(false);
     const [latestCi, setLatestCi] = useState(null);
     const [inviteOpen, setInviteOpen] = useState(false);
     const [inviteEmail, setInviteEmail] = useState('');
     const [portalBusy, setPortalBusy] = useState(false);
 
-    useEffect(() => {
+  useEffect(() => {
       let cancelled = false;
-      async function load() {
-        setLoading(true);
+    async function load() {
+      setLoading(true);
         setLatestCi(null);
         setInviteOpen(false);
         setInviteEmail('');
-        const res = await fetchCustomerById(customerId);
+      const res = await fetchCustomerById(customerId);
         if (cancelled) return;
         if (res.success && res.data) {
           setCustomer(res.data);
         } else {
           setCustomer(null);
         }
-        setLoading(false);
+      setLoading(false);
         // CI result is secondary: load without blocking the detail view.
         const ciRes = await fetchSalesCreditInvestigations({});
         if (cancelled) return;
@@ -635,13 +635,13 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
         const forCustomer = rows.filter((row) => String(row.customer_id) === String(customerId));
         const open = forCustomer.find((row) => ['Pending', 'Revision Requested'].includes(row.status));
         setLatestCi(open || forCustomer[0] || null);
-      }
-      load();
+    }
+    load();
       return () => { cancelled = true; };
-    }, [customerId]);
+  }, [customerId]);
 
     if (loading || !customer) {
-      return (
+    return (
         <CustomerDetailShell
           role={CUSTOMER_DETAIL_ROLES.sales}
           customer={customer}
@@ -649,13 +649,13 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
           notFound={!loading && !customer}
           backLabel="Back to Customers"
           onBack={() => navigate('/sales/customers')}
-        />
-      );
-    }
+      />
+    );
+  }
 
-    const outstanding = money(customer.activity?.outstanding_balance || 0);
-    const hasCredit = Boolean(customer.creditInfo);
-    const creditLimit = money(customer.creditInfo?.credit_limit || 0);
+  const outstanding = money(customer.activity?.outstanding_balance || 0);
+  const hasCredit = Boolean(customer.creditInfo);
+  const creditLimit = money(customer.creditInfo?.credit_limit || 0);
 
     const ciStatus = latestCi?.status
       || (hasCredit && creditLimit > 0 ? 'Approved' : null);
@@ -786,7 +786,7 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
             </a>
           </div>
         ) : null}
-      </div>
+        </div>
     );
 
     const creditExtra = (
@@ -804,7 +804,7 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
               { label: 'CI Reference', value: `CI #${latestCi.ci_id}` },
               ...(latestCi.requested_credit_limit != null
                 ? [{ label: 'Requested Limit', value: formatCurrency(latestCi.requested_credit_limit) }]
-                : []),
+              : []),
             ] : []),
             ...(ciStatus === 'Approved' ? [
               { label: 'Approved Credit Limit', value: formatCurrency(ciApprovedLimit) },
@@ -843,17 +843,17 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
         />
         {latestCi?.ci_id && ['Pending', 'Revision Requested'].includes(ciStatus) ? (
           <div style={{ marginTop: 10 }}>
-            <button
-              className="button secondary"
-              type="button"
+          <button
+            className="button secondary"
+            type="button"
               style={{ minHeight: 44 }}
               onClick={() => navigate(`/sales/credit-investigations/${latestCi.ci_id}`)}
-            >
+          >
               {ciStatus === 'Revision Requested' ? 'Open CI to Revise' : 'View CI'}
-            </button>
-          </div>
+          </button>
+        </div>
         ) : null}
-      </div>
+        </div>
     );
 
     const statusNotes = (
@@ -882,7 +882,7 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
             >
               Fix &amp; resubmit for review
             </button>
-          </div>
+            </div>
         ) : null}
       </>
     );
@@ -912,14 +912,14 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
           onBack={() => navigate(backTo)}
           primaryActions={primaryActions}
           footerExtra={customer.status === 'Active' ? (
-            <button
-              className="button secondary"
-              type="button"
+        <button
+          className="button secondary"
+          type="button"
               style={{ minHeight: 44 }}
               onClick={() => setCreditReviewOpen(true)}
-            >
+        >
               {hasCredit && creditLimit > 0 ? 'Apply for higher credit' : 'Apply for Credit'}
-            </button>
+        </button>
           ) : null}
           overview={(
             <>
@@ -944,14 +944,14 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
               role={CUSTOMER_DETAIL_ROLES.sales}
               customer={customer}
               supervisionLinks={!isSalesAgent ? (
-                <button
-                  className="button secondary"
-                  type="button"
+        <button
+          className="button secondary"
+          type="button"
                   style={{ minHeight: 44 }}
                   onClick={() => navigate(`/sales/payment-history?customerId=${customer.customer_id}`)}
-                >
-                  View Payment History
-                </button>
+        >
+          View Payment History
+        </button>
               ) : null}
             />
           )}
@@ -964,21 +964,21 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
           )}
         />
 
-        <CreditReviewRequestModal
-          open={creditReviewOpen}
-          customer={customer}
+      <CreditReviewRequestModal
+        open={creditReviewOpen}
+        customer={customer}
           isFirstCredit={isFirstCredit}
           defaultReason={isFirstCredit ? 'First installment' : 'Need higher limit'}
-          onClose={() => setCreditReviewOpen(false)}
-          showToast={showToast}
+        onClose={() => setCreditReviewOpen(false)}
+        showToast={showToast}
           onSubmitted={async (ciId) => {
-            setCreditReviewOpen(false);
+          setCreditReviewOpen(false);
             const refreshed = await fetchCustomerById(customerId);
             if (refreshed.success && refreshed.data) setCustomer(refreshed.data);
-            if (ciId) navigate(`/sales/credit-investigations/${ciId}`);
-            else navigate('/sales/credit-investigations');
-          }}
-        />
+          if (ciId) navigate(`/sales/credit-investigations/${ciId}`);
+          else navigate('/sales/credit-investigations');
+        }}
+      />
       </>
-    );
-  }
+  );
+}

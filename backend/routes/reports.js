@@ -7,7 +7,14 @@ import {
   STOCK_STATUS_CASE_SQL,
   STOCK_STATUS_CASE_SQL_BI,
 } from '../lib/inventoryHealth.js';
-import { parseTargetAmount, readPerformanceTargets, savePerformanceTargets } from '../lib/performanceTargets.js';
+import { parseTargetAmount, readPerformanceTargets, savePerformanceTargets, tryReadPerformanceTargets } from '../lib/performanceTargets.js';
+import { resolveReportsRange } from '../lib/reportsDateRange.js';
+import {
+  loadCollectionReport,
+  loadSalesReport,
+  loadDelinquencyReport,
+  loadInventoryReport,
+} from '../lib/branchReports.js';
 import { readCreditExposure } from '../lib/creditExposure.js';
 import {
   OVERDUE_CUSTOMER_SQL,
@@ -485,56 +492,16 @@ router.get('/collection', requireAuth, async (req, res) => {
     const pool = req.app.locals.pool;
     const user = req.currentUser;
     const { isBranchScoped, bid } = branchScope(user, req.query.branch_id);
-
-    const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-    const result = await pool.query(
-      `SELECT 
-         TO_CHAR(payment_date, 'Dy') AS day,
-         COALESCE(SUM(amount), 0) AS amount
-       FROM collection_payment
-       WHERE payment_date >= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::DATE - INTERVAL '6 days'
-         AND status = 'Completed'
-         ${isBranchScoped ? 'AND branch_id = $1' : ''}
-       GROUP BY TO_CHAR(payment_date, 'Dy'), payment_date
-       ORDER BY MIN(payment_date)`,
-      isBranchScoped ? [bid] : []
-    );
-
-    const targets = await readPerformanceTargets(pool);
-    const daily = days.map((day) => {
-      const found = result.rows.find((r) => String(r.day || '').startsWith(day.slice(0, 2)));
-      return {
-        day,
-        amount: found ? Number(found.amount) : 0,
-        target: targets.collectionDaily,
-      };
+    const resolved = resolveReportsRange(req.query);
+    if (resolved.error) {
+      return res.status(400).json({ success: false, message: resolved.error });
+    }
+    const data = await loadCollectionReport(pool, {
+      resolved,
+      branchScoped: isBranchScoped,
+      bid,
     });
-
-    const totalCollected = daily.reduce((sum, d) => sum + d.amount, 0);
-    const totalTarget = targets.collectionDaily * 7;
-    const collectionRate = rateAgainstDailyTarget(totalCollected, targets.collectionDaily, 7);
-    const today = toManilaDateString();
-    const startDate = (() => {
-      const d = new Date(`${today}T12:00:00+08:00`);
-      d.setDate(d.getDate() - 6);
-      return toManilaDateString(d);
-    })();
-
-    return res.status(200).json({
-      success: true,
-      data: {
-        daily,
-        dateFrom: startDate,
-        dateTo: today,
-        periodLabel: 'Last 7 days',
-        summary: {
-          totalCollected,
-          totalTarget,
-          collectionRate,
-          daysWithCollections: daily.filter((d) => d.amount > 0).length,
-        },
-      },
-    });
+    return res.status(200).json({ success: true, data });
   } catch (err) {
     console.error('[Reports] GET /collection error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to fetch collection data.' });
@@ -550,58 +517,16 @@ router.get('/sales', requireAuth, async (req, res) => {
     const pool = req.app.locals.pool;
     const user = req.currentUser;
     const { isBranchScoped, bid } = branchScope(user, req.query.branch_id);
-
-    const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-    const result = await pool.query(
-      `SELECT 
-         TO_CHAR(invoices_date, 'Dy') AS day,
-         COUNT(*) AS invoices,
-         COALESCE(SUM(total_amount), 0) AS actual
-       FROM sales_invoices
-       WHERE invoices_date >= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::DATE - INTERVAL '6 days'
-         AND ${COUNTED_INVOICE_STATUS}
-         ${isBranchScoped ? 'AND branch_id = $1' : ''}
-       GROUP BY TO_CHAR(invoices_date, 'Dy'), invoices_date
-       ORDER BY MIN(invoices_date)`,
-      isBranchScoped ? [bid] : []
-    );
-
-    const targets = await readPerformanceTargets(pool);
-    const weekly = days.map((day) => {
-      const found = result.rows.find((r) => String(r.day || '').startsWith(day.slice(0, 2)));
-      return {
-        day,
-        actual: found ? Number(found.actual) : 0,
-        target: targets.salesDaily,
-        invoices: found ? Number(found.invoices) : 0,
-      };
+    const resolved = resolveReportsRange(req.query);
+    if (resolved.error) {
+      return res.status(400).json({ success: false, message: resolved.error });
+    }
+    const data = await loadSalesReport(pool, {
+      resolved,
+      branchScoped: isBranchScoped,
+      bid,
     });
-
-    const totalActual = weekly.reduce((sum, d) => sum + d.actual, 0);
-    const totalTarget = targets.salesDaily * 7;
-    const salesEfficiency = rateAgainstDailyTarget(totalActual, targets.salesDaily, 7);
-    const today = toManilaDateString();
-    const startDate = (() => {
-      const d = new Date(`${today}T12:00:00+08:00`);
-      d.setDate(d.getDate() - 6);
-      return toManilaDateString(d);
-    })();
-
-    return res.status(200).json({
-      success: true,
-      data: {
-        weekly,
-        dateFrom: startDate,
-        dateTo: today,
-        periodLabel: 'Last 7 days',
-        summary: {
-          totalActual,
-          totalTarget,
-          salesEfficiency,
-          totalInvoices: weekly.reduce((sum, d) => sum + d.invoices, 0),
-        },
-      },
-    });
+    return res.status(200).json({ success: true, data });
   } catch (err) {
     console.error('[Reports] GET /sales error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to fetch sales data.' });
@@ -617,55 +542,16 @@ router.get('/inventory', requireAuth, async (req, res) => {
     const pool = req.app.locals.pool;
     const user = req.currentUser;
     const { isBranchScoped, bid } = branchScope(user, req.query.branch_id);
-
-    const statusResult = await pool.query(
-      `SELECT
-         (${STOCK_STATUS_CASE_SQL}) AS stock_status,
-         COUNT(*) AS count
-       FROM branch_inventory
-       ${isBranchScoped ? 'WHERE branch_id = $1' : ''}
-       GROUP BY 1`,
-      isBranchScoped ? [bid] : []
-    );
-
-    const lowStockResult = await pool.query(
-      `SELECT p.name AS product_name, p.sku, bi.available_stock, bi.reorder_level,
-         (${STOCK_STATUS_CASE_SQL_BI}) AS status
-       FROM branch_inventory bi
-       JOIN products p ON p.id = bi.product_id
-       WHERE (${STOCK_STATUS_CASE_SQL_BI}) IN ('Low Stock', 'Critical Stock', 'Out of Stock')
-         ${isBranchScoped ? 'AND bi.branch_id = $1' : ''}
-       ORDER BY bi.available_stock ASC`,
-      isBranchScoped ? [bid] : []
-    );
-
-    const summary = {
-      sufficient: 0,
-      low: 0,
-      critical: 0,
-      outOfStock: 0,
-    };
-    statusResult.rows.forEach((r) => {
-      if (r.stock_status === 'Sufficient') summary.sufficient = Number(r.count);
-      else if (r.stock_status === 'Low Stock') summary.low = Number(r.count);
-      else if (r.stock_status === 'Out of Stock') summary.outOfStock = Number(r.count);
-      else if (r.stock_status === 'Critical Stock') summary.critical = Number(r.count);
+    const resolved = resolveReportsRange(req.query);
+    if (resolved.error) {
+      return res.status(400).json({ success: false, message: resolved.error });
+    }
+    const data = await loadInventoryReport(pool, {
+      resolved,
+      branchScoped: isBranchScoped,
+      bid,
     });
-
-    const totalProducts = Object.values(summary).reduce((a, b) => a + b, 0);
-    const healthPct = inventoryHealthPercent(summary.sufficient, totalProducts);
-    const alertsCount = stockAlertsCount(summary);
-
-    return res.status(200).json({
-      success: true,
-      data: {
-        summary,
-        healthPct,
-        lowStockItems: lowStockResult.rows,
-        totalProducts,
-        alertsCount,
-      },
-    });
+    return res.status(200).json({ success: true, data });
   } catch (err) {
     console.error('[Reports] GET /inventory error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to fetch inventory data.' });
@@ -681,75 +567,16 @@ router.get('/delinquency', requireAuth, async (req, res) => {
     const pool = req.app.locals.pool;
     const user = req.currentUser;
     const { isBranchScoped, bid } = branchScope(user, req.query.branch_id);
-
-    const today = toManilaDateString();
-    const delinquency = [];
-
-    // Historical weekly snapshots: distinct customers overdue as of each week-end (Manila).
-    for (let i = 6; i >= 0; i--) {
-      const asOfDate = new Date(`${today}T12:00:00+08:00`);
-      asOfDate.setDate(asOfDate.getDate() - (i * 7));
-      const asOf = toManilaDateString(asOfDate);
-      const overdueSql = overdueCustomerAsOfSql(1);
-      const params = [asOf];
-      let branchSql = '';
-      if (isBranchScoped) {
-        params.push(bid);
-        branchSql = 'AND c.branch_id = $2';
-      }
-
-      const [overdueResult, totalResult] = await Promise.all([
-        pool.query(
-          `SELECT COUNT(*)::int AS overdue_accounts
-           FROM customers c
-           WHERE c.status = 'Active'
-             AND ${overdueSql}
-             ${branchSql}`,
-          params
-        ),
-        pool.query(
-          `SELECT COUNT(*)::int AS count FROM customers c
-           WHERE c.status = 'Active' ${isBranchScoped ? 'AND c.branch_id = $1' : ''}`,
-          isBranchScoped ? [bid] : []
-        ),
-      ]);
-
-      const total = Number(totalResult.rows[0].count) || 0;
-      const overdue = Number(overdueResult.rows[0].overdue_accounts) || 0;
-      const rate = total > 0 ? Math.round((overdue / total) * 100) : 0;
-      delinquency.push({
-        week: asOf,
-        weekLabel: asOf,
-        accounts: overdue,
-        rate,
-        asOf,
-      });
+    const resolved = resolveReportsRange(req.query);
+    if (resolved.error) {
+      return res.status(400).json({ success: false, message: resolved.error });
     }
-
-    // Current overdue KPI = latest snapshot (today), NOT the sum of weekly counts.
-    const currentOverdue = delinquency.length
-      ? delinquency[delinquency.length - 1].accounts
-      : 0;
-    const currentRate = delinquency.length
-      ? delinquency[delinquency.length - 1].rate
-      : 0;
-    const prior = delinquency.length >= 2 ? delinquency[delinquency.length - 2].accounts : currentOverdue;
-    const trend = currentOverdue > prior ? 'increasing' : currentOverdue < prior ? 'decreasing' : 'stable';
-
-    return res.status(200).json({
-      success: true,
-      data: {
-        delinquency,
-        dateTo: today,
-        snapshotMode: 'historical_week_end',
-        summary: {
-          totalOverdue: currentOverdue,
-          currentOverdue,
-          avgRate: currentRate,
-          trend,
-        },
-      },
+    const data = await loadDelinquencyReport(pool, {
+      resolved,
+      branchScoped: isBranchScoped,
+      bid,
     });
+    return res.status(200).json({ success: true, data });
   } catch (err) {
     console.error('[Reports] GET /delinquency error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to fetch delinquency data.' });
@@ -840,6 +667,13 @@ router.get('/kpi', requireAuth, async (req, res) => {
     const pool = req.app.locals.pool;
     const user = req.currentUser;
     const { isBranchScoped, bid } = branchScope(user, req.query.branch_id);
+    const resolved = resolveReportsRange(req.query);
+    if (resolved.error) {
+      return res.status(400).json({ success: false, message: resolved.error });
+    }
+
+    const branchOnly = isBranchScoped ? [bid] : [];
+    const rangeBranchParams = isBranchScoped ? [resolved.start, resolved.end, bid] : [resolved.start, resolved.end];
 
     const [
       staffResult,
@@ -856,7 +690,7 @@ router.get('/kpi', requireAuth, async (req, res) => {
          JOIN roles r ON u.role_id = r.role_id
          WHERE u.status = 'Active'
            ${isBranchScoped ? 'AND u.branch_id = $1' : ''}`,
-        isBranchScoped ? [bid] : []
+        branchOnly
       ),
       pool.query(
         `SELECT
@@ -867,7 +701,7 @@ router.get('/kpi', requireAuth, async (req, res) => {
          FROM customers c
          LEFT JOIN customer_activity ca ON c.customer_id = ca.customer_id
          ${isBranchScoped ? 'WHERE c.branch_id = $1' : ''}`,
-        isBranchScoped ? [bid] : []
+        branchOnly
       ),
       pool.query(
         `SELECT
@@ -878,27 +712,29 @@ router.get('/kpi', requireAuth, async (req, res) => {
            COUNT(*) FILTER (WHERE (${STOCK_STATUS_CASE_SQL}) = 'Sufficient') AS sufficient_count
          FROM branch_inventory
          ${isBranchScoped ? 'WHERE branch_id = $1' : ''}`,
-        isBranchScoped ? [bid] : []
+        branchOnly
       ),
       pool.query(
         `SELECT
            COUNT(*) AS total_collections,
            COALESCE(SUM(amount), 0) AS total_amount_collected
          FROM collection_payment
-         WHERE payment_date >= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::DATE - INTERVAL '6 days'
+         WHERE payment_date >= $1::date
+           AND payment_date <= $2::date
            AND status = 'Completed'
-           ${isBranchScoped ? 'AND branch_id = $1' : ''}`,
-        isBranchScoped ? [bid] : []
+           ${isBranchScoped ? 'AND branch_id = $3' : ''}`,
+        rangeBranchParams
       ),
       pool.query(
         `SELECT
            COUNT(*) AS total_invoices,
            COALESCE(SUM(total_amount), 0) AS total_sales_amount
          FROM sales_invoices
-         WHERE invoices_date >= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::DATE - INTERVAL '6 days'
+         WHERE invoices_date >= $1::date
+           AND invoices_date <= $2::date
            AND ${COUNTED_INVOICE_STATUS}
-           ${isBranchScoped ? 'AND branch_id = $1' : ''}`,
-        isBranchScoped ? [bid] : []
+           ${isBranchScoped ? 'AND branch_id = $3' : ''}`,
+        rangeBranchParams
       ),
     ]);
 
@@ -908,18 +744,22 @@ router.get('/kpi', requireAuth, async (req, res) => {
     const collections = collectionResult.rows[0];
     const sales = salesResult.rows[0];
 
-    const targets = await readPerformanceTargets(pool);
+    const targets = await tryReadPerformanceTargets(pool);
     const credit = await readCreditExposure(pool, isBranchScoped ? bid : null);
-    const collectionRate = rateAgainstDailyTarget(
-      collections.total_amount_collected,
-      targets.collectionDaily,
-      7
-    );
-    const salesEfficiency = rateAgainstDailyTarget(
-      sales.total_sales_amount,
-      targets.salesDaily,
-      7
-    );
+    const collectionRate = Number.isFinite(Number(targets.collectionDaily))
+      ? rateAgainstDailyTarget(
+        collections.total_amount_collected,
+        targets.collectionDaily,
+        resolved.dayCount,
+      )
+      : null;
+    const salesEfficiency = Number.isFinite(Number(targets.salesDaily))
+      ? rateAgainstDailyTarget(
+        sales.total_sales_amount,
+        targets.salesDaily,
+        resolved.dayCount,
+      )
+      : null;
     const alerts = stockAlertsCount({
       low: inventory.low_stock_count,
       critical: inventory.critical_count,
@@ -950,8 +790,11 @@ router.get('/kpi', requireAuth, async (req, res) => {
         totalCreditLimit: credit.totalCreditLimit,
         creditUsed: credit.creditUsed,
         creditRemaining: credit.creditRemaining,
-        periodDays: 7,
-        periodLabel: 'Last 7 days',
+        periodDays: resolved.dayCount,
+        periodLabel: resolved.rangeLabel,
+        dateFrom: resolved.start,
+        dateTo: resolved.end,
+        displayRange: resolved.displayRange,
       },
     });
   } catch (err) {
@@ -1204,10 +1047,26 @@ router.get('/executive', requireAuth, async (req, res) => {
     const routeCompliance      = totalVisits > 0 ? Math.round((completedVisits / totalVisits) * 100) : 0;
     const salesVisitCompletion = salesTotal  > 0 ? Math.round((salesCompleted  / salesTotal)  * 100) : 0;
 
-    const targets = await readPerformanceTargets(pool);
+    const targets = await tryReadPerformanceTargets(pool);
     const credit = await readCreditExposure(pool, Number.isFinite(bid) ? bid : null);
-    const collectionTrend = buildDateSeries(dateWindow.startDate, dateWindow.endDate, collectionTrendResult.rows, 'amount', targets.collectionDaily);
-    const salesTrend = buildDateSeries(dateWindow.startDate, dateWindow.endDate, salesTrendResult.rows, 'amount', targets.salesDaily);
+    const collectionTrend = buildDateSeries(
+      dateWindow.startDate,
+      dateWindow.endDate,
+      collectionTrendResult.rows,
+      'amount',
+      Number.isFinite(Number(targets.collectionDaily)) && Number(targets.collectionDaily) > 0
+        ? targets.collectionDaily
+        : null,
+    );
+    const salesTrend = buildDateSeries(
+      dateWindow.startDate,
+      dateWindow.endDate,
+      salesTrendResult.rows,
+      'amount',
+      Number.isFinite(Number(targets.salesDaily)) && Number(targets.salesDaily) > 0
+        ? targets.salesDaily
+        : null,
+    );
 
     const invBranches     = inventoryBranchResult.rows;
     const totalProducts   = invBranches.reduce((s, b) => s + Number(b.product_count), 0);
@@ -1287,19 +1146,62 @@ router.get('/invoices', requireAuth, async (req, res) => {
     const pool = req.app.locals.pool;
     const user = req.currentUser;
     const { isBranchScoped, bid } = branchScope(user, req.query.branch_id);
-    const { status, page = 1, limit = 50 } = req.query;
+    const {
+      status,
+      page = 1,
+      limit = 50,
+      search,
+      sales_agent_id: salesAgentId,
+      day,
+    } = req.query;
 
     const conditions = [];
     const params = [];
     let pIdx = 1;
 
+    // Branch scope: customers.branch_id (same rule as Sales / Inventory movement).
     if (isBranchScoped) {
-      conditions.push(`si.branch_id = $${pIdx++}`);
+      conditions.push(`c.branch_id = $${pIdx++}`);
       params.push(bid);
     }
-    if (status && status !== 'All') {
+    if (status && status !== 'All' && String(status).toLowerCase() !== 'all') {
       conditions.push(`si.status = $${pIdx++}`);
       params.push(status);
+    }
+
+    const resolved = resolveReportsRange(req.query);
+    if (!resolved.error) {
+      // Optional day filter (chart click) overrides range for invoices_date equality.
+      if (day && /^\d{4}-\d{2}-\d{2}$/.test(String(day).slice(0, 10))) {
+        conditions.push(`si.invoices_date = $${pIdx++}::date`);
+        params.push(String(day).slice(0, 10));
+      } else if (req.query.from || req.query.to || req.query.preset) {
+        conditions.push(`si.invoices_date >= $${pIdx++}::date`);
+        params.push(resolved.start);
+        conditions.push(`si.invoices_date <= $${pIdx++}::date`);
+        params.push(resolved.end);
+      }
+    } else if (req.query.from || req.query.to || req.query.preset) {
+      return res.status(400).json({ success: false, message: resolved.error });
+    }
+
+    if (salesAgentId != null && String(salesAgentId).trim() !== '') {
+      const agentId = Number(salesAgentId);
+      if (Number.isFinite(agentId)) {
+        conditions.push(`si.sales_agent_id = $${pIdx++}`);
+        params.push(agentId);
+      }
+    }
+
+    const q = String(search || '').trim();
+    if (q) {
+      conditions.push(`(
+        si.invoice_number ILIKE $${pIdx}
+        OR COALESCE(c.first_name, '') || ' ' || COALESCE(c.last_name, '') ILIKE $${pIdx}
+        OR COALESCE(agent.first_name, '') || ' ' || COALESCE(agent.last_name, '') ILIKE $${pIdx}
+      )`);
+      params.push(`%${q}%`);
+      pIdx += 1;
     }
 
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -1322,17 +1224,18 @@ router.get('/invoices', requireAuth, async (req, res) => {
          si.sales_agent_id,
          si.branch_id,
          si.payment_method_id,
+         si.pay_type,
          c.first_name || ' ' || c.last_name AS customer_name,
-         agent.full_name                      AS sales_agent_name,
+         TRIM(COALESCE(agent.first_name, '') || ' ' || COALESCE(agent.last_name, '')) AS sales_agent_name,
          b.name                               AS branch_name,
          pm.method_name                       AS payment_method
        FROM sales_invoices si
-       LEFT JOIN customers c ON c.customer_id = si.customer_id
+       JOIN customers c ON c.customer_id = si.customer_id
        LEFT JOIN users agent ON agent.id = si.sales_agent_id
-       LEFT JOIN branches b ON b.id = si.branch_id
+       LEFT JOIN branches b ON b.id = c.branch_id
        LEFT JOIN payment_methods pm ON pm.payment_method_id = si.payment_method_id
        ${where}
-       ORDER BY si.invoices_date DESC
+       ORDER BY si.invoices_date DESC, si.sales_invoices_id DESC
        LIMIT $${pIdx++} OFFSET $${pIdx++}`,
       [...params, limitNum, offset]
     );
@@ -1343,7 +1246,10 @@ router.get('/invoices', requireAuth, async (req, res) => {
          COUNT(*) FILTER (WHERE si.status = 'Confirmed')::int AS confirmed,
          COUNT(*) FILTER (WHERE si.status = 'Pending Review')::int AS pending_review,
          COALESCE(SUM(si.total_amount), 0)::float AS total_value
-       FROM sales_invoices si ${where}`,
+       FROM sales_invoices si
+       JOIN customers c ON c.customer_id = si.customer_id
+       LEFT JOIN users agent ON agent.id = si.sales_agent_id
+       ${where}`,
       params
     );
     const totals = countResult.rows[0] || {};
@@ -1638,12 +1544,22 @@ router.get('/operating-manager', requireAuth, async (req, res) => {
     const routeCompliance = Number(visitResult.rows[0]?.total_visits || 0) > 0 ? Math.round((Number(visitResult.rows[0]?.completed_visits || 0) / Number(visitResult.rows[0]?.total_visits || 1)) * 100) : 0;
     const salesVisitCompletion = Number(visitResult.rows[0]?.sales_visits || 0) > 0 ? Math.round((Number(visitResult.rows[0]?.completed_sales_visits || 0) / Number(visitResult.rows[0]?.sales_visits || 1)) * 100) : 0;
 
-    const targets = await readPerformanceTargets(pool);
+    const targets = await tryReadPerformanceTargets(pool);
     const credit = await readCreditExposure(pool, Number.isFinite(branchId) ? branchId : null);
-    const collectionSeries = buildDateSeries(dateWindow.startDate, dateWindow.endDate, collectionTrendResult.rows, 'amount', targets.collectionDaily);
-    const comparisonCollectionSeries = dateWindow.comparisonEnabled ? buildDateSeries(dateWindow.compareStartDate, dateWindow.compareEndDate, collectionPreviousTrendResult.rows, 'amount', targets.collectionDaily) : [];
-    const salesSeries = buildDateSeries(dateWindow.startDate, dateWindow.endDate, salesTrendResult.rows, 'amount', targets.salesDaily);
-    const comparisonSalesSeries = dateWindow.comparisonEnabled ? buildDateSeries(dateWindow.compareStartDate, dateWindow.compareEndDate, salesPreviousTrendResult.rows, 'amount', targets.salesDaily) : [];
+    const collectionDaily = Number.isFinite(Number(targets.collectionDaily)) && Number(targets.collectionDaily) > 0
+      ? targets.collectionDaily
+      : null;
+    const salesDaily = Number.isFinite(Number(targets.salesDaily)) && Number(targets.salesDaily) > 0
+      ? targets.salesDaily
+      : null;
+    const collectionSeries = buildDateSeries(dateWindow.startDate, dateWindow.endDate, collectionTrendResult.rows, 'amount', collectionDaily);
+    const comparisonCollectionSeries = dateWindow.comparisonEnabled
+      ? buildDateSeries(dateWindow.compareStartDate, dateWindow.compareEndDate, collectionPreviousTrendResult.rows, 'amount', collectionDaily)
+      : [];
+    const salesSeries = buildDateSeries(dateWindow.startDate, dateWindow.endDate, salesTrendResult.rows, 'amount', salesDaily);
+    const comparisonSalesSeries = dateWindow.comparisonEnabled
+      ? buildDateSeries(dateWindow.compareStartDate, dateWindow.compareEndDate, salesPreviousTrendResult.rows, 'amount', salesDaily)
+      : [];
 
     const branchSummary = branchSummaryResult.rows.map((row) => {
       const collections = Number(row.total_collections || 0);

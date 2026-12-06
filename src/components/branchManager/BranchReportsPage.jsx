@@ -1,0 +1,1415 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Pie,
+  PieChart,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
+  getReportCollection,
+  getReportDelinquency,
+  getReportInventory,
+  getReportInvoices,
+  getReportSales,
+} from '../../api/reportsService.js';
+import { usePagination } from '../../hooks/usePagination.js';
+import { NavIcon } from '../../navIcons';
+import { getPresetDateRange } from '../../utils/analyticsDateRange.js';
+import { exportRows } from '../../utils/dataExport.js';
+import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
+import { DateRangePopover, REPORTS_RANGE_PRESETS } from '../shared/DateRangePopover.jsx';
+import { KpiStrip } from '../shared/KpiStrip.jsx';
+import { EmptyState } from '../shared/EmptyState';
+import { InfoTip } from '../shared/InfoTip.jsx';
+import { LoadingState } from '../shared/LoadingState';
+import { Pagination } from '../shared/Pagination';
+import { RowActionMenu } from '../shared/RowActionMenu';
+import { StatusBadge } from '../StatusBadge';
+import { InvoiceDetailsPage } from '../sales/InvoiceDetailsPage';
+import { SetBranchGoalModal } from './SetBranchGoalModal.jsx';
+
+const CHART_COLORS = ['#153450', '#0B2133', '#5F7385', '#f59e0b', '#94A3B8'];
+
+function parseReportsQuery(pageType) {
+  // Legacy /reports/invoices bookmarks land on Sales (drawer covers the list).
+  const tabFromPage = pageType === 'reportSales' || pageType === 'reportInvoices' ? 'sales'
+    : pageType === 'reportInventory' ? 'inventory'
+      : pageType === 'reportDelinquency' ? 'delinquency'
+        : 'collection';
+  try {
+    const q = new URLSearchParams(window.location.search);
+    const tabRaw = String(q.get('tab') || '').toLowerCase();
+    const tab = ['collection', 'sales', 'inventory', 'delinquency'].includes(tabRaw)
+      ? tabRaw
+      : (tabRaw === 'invoices' ? 'sales' : tabFromPage);
+    let preset = String(q.get('preset') || '').toLowerCase();
+    let from = String(q.get('from') || '').slice(0, 10);
+    let to = String(q.get('to') || '').slice(0, 10);
+    if (!preset && !from && !to) preset = 'this_month';
+    if (preset && preset !== 'custom' && (!from || !to)) {
+      const r = getPresetDateRange(preset);
+      from = r.startDate;
+      to = r.endDate;
+    }
+    if (!preset) preset = from && to ? 'custom' : 'this_month';
+    if ((!from || !to) && preset !== 'custom') {
+      const r = getPresetDateRange(preset === 'custom' ? 'this_month' : preset);
+      from = r.startDate;
+      to = r.endDate;
+      if (preset === 'custom') preset = 'this_month';
+    }
+    return { tab, preset, from, to };
+  } catch {
+    const r = getPresetDateRange('this_month');
+    return { tab: tabFromPage, preset: 'this_month', from: r.startDate, to: r.endDate };
+  }
+}
+
+function reportsPathForTab(opsBase, tab) {
+  if (tab === 'sales') return `${opsBase}/reports/sales`;
+  if (tab === 'inventory') return `${opsBase}/reports/inventory`;
+  if (tab === 'delinquency') return `${opsBase}/reports/delinquency`;
+  return `${opsBase}/reports/collection`;
+}
+
+function legendPercents(values) {
+  const nums = (values || []).map((v) => Math.max(0, Number(v) || 0));
+  const total = nums.reduce((s, n) => s + n, 0);
+  if (total <= 0) return nums.map(() => 0);
+  const raw = nums.map((n) => (n / total) * 100);
+  const floored = raw.map((n) => Math.floor(n));
+  let remain = 100 - floored.reduce((s, n) => s + n, 0);
+  const order = raw
+    .map((n, i) => ({ i, frac: n - floored[i] }))
+    .sort((a, b) => b.frac - a.frac);
+  const out = [...floored];
+  for (let k = 0; k < order.length && remain > 0; k += 1) {
+    out[order[k].i] += 1;
+    remain -= 1;
+  }
+  return out;
+}
+
+function formatAxisCurrency(v) {
+  if (!v) return '';
+  return formatCurrency(v);
+}
+
+function TrendText({ trend }) {
+  if (!trend?.label) return null;
+  if (trend.direction == null || trend.label === 'No prior data') {
+    return <span className="muted" style={{ fontSize: '0.85rem' }}>No prior data</span>;
+  }
+  const color = trend.direction === 'up'
+    ? '#047857'
+    : trend.direction === 'down'
+      ? '#b91c1c'
+      : 'var(--text-secondary)';
+  return <span style={{ fontSize: '0.85rem', color, fontWeight: 600 }}>{trend.label}</span>;
+}
+
+function CollectionsExpectedSub({ data }) {
+  const expected = data?.expectedCollection || {};
+  const y = Number(expected.branchExpected) || 0;
+  const tip = [
+    `Current due: ${formatCurrency(expected.branchCurrentDue || 0)}`,
+    `Overdue carried in: ${formatCurrency(expected.branchOverdueCarriedIn || 0)}`,
+    expected.excludedNoScheduleAccounts
+      ? `Expected unavailable for ${expected.excludedNoScheduleAccounts} accounts`
+      : null,
+    expected.footnote,
+  ].filter(Boolean).join('\n');
+  if (y <= 0) {
+    return <span className="muted" style={{ fontSize: '0.8rem' }} title={tip || undefined}>cash received</span>;
+  }
+  return (
+    <span className="muted" style={{ fontSize: '0.8rem' }} title={tip}>
+      cash received · Z% may exceed 100%
+    </span>
+  );
+}
+
+function formatCollectionsKpiValue(data) {
+  return formatCurrency(Number(data?.summary?.totalCollected) || 0);
+}
+
+function BranchGoalSub({ data, metric, onSetGoal }) {
+  if (!data?.targetsApplicable) {
+    return <span className="muted" style={{ fontSize: '0.8rem' }}>Branch goals apply to week and month views</span>;
+  }
+  const goal = data.periodTarget ?? data.branchGoal ?? data.summary?.totalTarget;
+  const label = data.branchGoalLabel
+    || data.summary?.branchGoalLabel
+    || (metric === 'cash' ? 'goal' : 'goal');
+  const emptyLabel = metric === 'cash' ? 'No branch cash goal' : 'No branch sales goal';
+  if (goal == null || !(Number(goal) > 0)) {
+    return (
+      <span className="muted" style={{ fontSize: '0.8rem' }}>
+        {emptyLabel}
+        {' · '}
+        <button
+          type="button"
+          className="button ghost"
+          style={{ padding: 0, height: 'auto', fontSize: '0.8rem', textDecoration: 'underline' }}
+          onClick={onSetGoal}
+        >
+          Set branch goal
+        </button>
+      </span>
+    );
+  }
+  const actual = metric === 'cash'
+    ? (Number(data.summary?.totalCollected) || 0)
+    : (Number(data.summary?.totalActual) || 0);
+  const pct = Math.round((actual / Number(goal)) * 1000) / 10;
+  return (
+    <span className="muted" style={{ fontSize: '0.8rem' }}>
+      {formatCurrency(actual)} of {formatCurrency(goal)} {label} · {pct}%
+    </span>
+  );
+}
+
+function ChartEmpty() {
+  return <p className="muted" style={{ margin: '24px 0', textAlign: 'center' }}>No data recorded for the selected period.</p>;
+}
+
+function DonutWithLegend({
+  data,
+  valueKey = 'amount',
+  nameKey = 'name',
+  valueFormatter = formatCurrency,
+  centerLabel = 'Total',
+}) {
+  const rows = (data || [])
+    .map((r) => ({ name: r[nameKey], value: Number(r[valueKey]) || 0 }))
+    .filter((r) => r.value > 0);
+  if (!rows.length) return <ChartEmpty />;
+  const total = rows.reduce((s, r) => s + r.value, 0);
+  const percents = legendPercents(rows.map((r) => r.value));
+  return (
+    <div className="flex flex-wrap gap-4" style={{ alignItems: 'center' }}>
+      <div style={{ position: 'relative', width: 160, height: 160, flex: '0 0 160px' }}>
+        <ResponsiveContainer>
+          <PieChart>
+            <Pie data={rows} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={50} outerRadius={72} paddingAngle={rows.length > 1 ? 2 : 0}>
+              {rows.map((r, i) => <Cell key={r.name} fill={CHART_COLORS[i % CHART_COLORS.length]} />)}
+            </Pie>
+            <Tooltip formatter={(v) => valueFormatter(v)} />
+          </PieChart>
+        </ResponsiveContainer>
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            pointerEvents: 'none',
+            textAlign: 'center',
+          }}
+        >
+          <span className="muted" style={{ fontSize: '0.7rem' }}>{centerLabel}</span>
+          <strong style={{ fontSize: '0.8rem', maxWidth: 88, lineHeight: 1.2 }}>{valueFormatter(total)}</strong>
+        </div>
+      </div>
+      <table style={{ flex: '1 1 200px', minWidth: 0, borderCollapse: 'collapse', fontSize: '0.85rem' }}>
+        <thead>
+          <tr className="muted" style={{ textAlign: 'left' }}>
+            <th style={{ padding: '4px 8px', fontWeight: 600 }}>Label</th>
+            <th style={{ padding: '4px 8px', fontWeight: 600, textAlign: 'right' }}>Value</th>
+            <th style={{ padding: '4px 8px', fontWeight: 600, textAlign: 'right' }}>%</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => (
+            <tr key={r.name} style={{ borderTop: '1px solid rgba(21, 52, 80, 0.08)' }}>
+              <td style={{ padding: '6px 8px' }}>
+                <span
+                  aria-hidden="true"
+                  style={{
+                    display: 'inline-block',
+                    width: 10,
+                    height: 10,
+                    borderRadius: 2,
+                    marginRight: 8,
+                    background: CHART_COLORS[i % CHART_COLORS.length],
+                  }}
+                />
+                {r.name}
+              </td>
+              <td style={{ padding: '6px 8px', textAlign: 'right' }}>{valueFormatter(r.value)}</td>
+              <td style={{ padding: '6px 8px', textAlign: 'right' }}>
+                {percents[i]}
+                %
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function ScorecardLink({ onClick, name }) {
+  return (
+    <button
+      type="button"
+      className="button ghost"
+      aria-label={name ? `View scorecard for ${name}` : 'View scorecard'}
+      style={{ padding: 0, height: 'auto', fontSize: '0.85rem', color: 'var(--text-secondary)' }}
+      onClick={onClick}
+    >
+      Scorecard →
+    </button>
+  );
+}
+
+function ReportCard({ children, className = '', title, headerRight, style }) {
+  return (
+    <section className={`bm-reports-card ${className}`.trim()} style={style}>
+      {(title || headerRight) ? (
+        <div className="flex justify-between gap-2 items-start" style={{ marginBottom: title ? 12 : 0 }}>
+          {title ? <h4 className="bm-reports-card__title" style={{ fontSize: '0.95rem' }}>{title}</h4> : <span />}
+          {headerRight || null}
+        </div>
+      ) : null}
+      {children}
+    </section>
+  );
+}
+
+function sortRows(rows, key, dir, getters) {
+  const mult = dir === 'asc' ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    const av = getters[key](a);
+    const bv = getters[key](b);
+    if (av == null && bv == null) return 0;
+    if (av == null) return 1;
+    if (bv == null) return -1;
+    if (typeof av === 'string') return av.localeCompare(bv) * mult;
+    return (av - bv) * mult || String(getters.name?.(a) || '').localeCompare(String(getters.name?.(b) || ''));
+  });
+}
+
+function SortTh({ label, active, dir, onClick, align = 'left' }) {
+  return (
+    <th style={{ textAlign: align }}>
+      <button
+        type="button"
+        className="button ghost"
+        onClick={onClick}
+        style={{ padding: 0, height: 'auto', fontWeight: 600 }}
+      >
+        {label}
+        {active ? (dir === 'asc' ? ' ↑' : ' ↓') : ''}
+      </button>
+    </th>
+  );
+}
+
+export function BranchReportsPage({
+  navigate,
+  showToast,
+  pageType,
+  opsBase,
+  branchName,
+}) {
+  const initialQuery = parseReportsQuery(pageType);
+  const [tab, setTab] = useState(initialQuery.tab);
+  const [preset, setPreset] = useState(initialQuery.preset);
+  const [from, setFrom] = useState(initialQuery.from);
+  const [to, setTo] = useState(initialQuery.to);
+  const [rangeOpen, setRangeOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [collectionData, setCollectionData] = useState(null);
+  const [salesData, setSalesData] = useState(null);
+  const [inventoryData, setInventoryData] = useState(null);
+  const [delinquencyData, setDelinquencyData] = useState(null);
+  const [loadErrors, setLoadErrors] = useState({});
+  const [viewingInvoiceId, setViewingInvoiceId] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [exportBusy, setExportBusy] = useState(false);
+  const [exportingInvoices, setExportingInvoices] = useState(false);
+  const [sortKey, setSortKey] = useState(initialQuery.tab === 'inventory' ? 'unitsSold' : 'primary');
+  const [sortDir, setSortDir] = useState('desc');
+  const [invoiceDrawer, setInvoiceDrawer] = useState(null); // { day?, from?, to?, salesAgentId?, title? }
+  const [drawerInvoices, setDrawerInvoices] = useState([]);
+  const [drawerSummary, setDrawerSummary] = useState(null);
+  const [drawerPagination, setDrawerPagination] = useState({ page: 1, limit: 50, total: 0, totalPages: 1 });
+  const [drawerPage, setDrawerPage] = useState(1);
+  const [drawerSearch, setDrawerSearch] = useState('');
+  const [drawerSearchInput, setDrawerSearchInput] = useState('');
+  const [drawerStatus, setDrawerStatus] = useState('All');
+  const [drawerLoading, setDrawerLoading] = useState(false);
+  const [drawerError, setDrawerError] = useState('');
+  const [goalsOpen, setGoalsOpen] = useState(false);
+
+  const syncReportsUrl = ({ nextTab = tab, nextPreset = preset, nextFrom = from, nextTo = to, replace = false } = {}) => {
+    const params = new URLSearchParams();
+    params.set('tab', nextTab);
+    params.set('preset', nextPreset);
+    if (nextFrom) params.set('from', nextFrom);
+    if (nextTo) params.set('to', nextTo);
+    navigate(`${reportsPathForTab(opsBase, nextTab)}?${params.toString()}`, { replace });
+  };
+
+  useEffect(() => {
+    const q = parseReportsQuery(pageType);
+    setTab(q.tab);
+    setPreset(q.preset);
+    setFrom(q.from);
+    setTo(q.to);
+    if (pageType === 'reports') {
+      syncReportsUrl({
+        nextTab: 'collection',
+        nextPreset: q.preset,
+        nextFrom: q.from,
+        nextTo: q.to,
+        replace: true,
+      });
+    } else if (pageType === 'reportInvoices') {
+      syncReportsUrl({
+        nextTab: 'sales',
+        nextPreset: q.preset,
+        nextFrom: q.from,
+        nextTo: q.to,
+        replace: true,
+      });
+    }
+  }, [pageType, opsBase]);
+
+  useEffect(() => {
+    setSortKey(tab === 'inventory' ? 'unitsSold' : 'primary');
+    setSortDir('desc');
+  }, [tab]);
+
+  const toggleSort = (key) => {
+    setSortKey(key);
+    setSortDir((d) => (sortKey === key && d === 'asc' ? 'desc' : 'asc'));
+  };
+
+  const tabs = [
+    { key: 'collection', label: 'Collections' },
+    { key: 'sales', label: 'Sales' },
+    { key: 'delinquency', label: 'Delinquency' },
+    { key: 'inventory', label: 'Inventory' },
+  ];
+
+  const rangeParams = useMemo(() => ({ from, to, preset }), [from, to, preset]);
+
+  const reloadCore = async (range = rangeParams) => {
+    setLoading(true);
+    setLoadErrors({});
+    const [collectionResult, salesResult, inventoryResult, delinquencyResult] = await Promise.all([
+      getReportCollection(range),
+      getReportSales(range),
+      getReportInventory(range),
+      getReportDelinquency(range),
+    ]);
+    const nextErrors = {};
+    if (collectionResult.success) setCollectionData(collectionResult.data);
+    else { setCollectionData(null); nextErrors.collection = true; }
+    if (salesResult.success) setSalesData(salesResult.data);
+    else { setSalesData(null); nextErrors.sales = true; }
+    if (inventoryResult.success) setInventoryData(inventoryResult.data);
+    else { setInventoryData(null); nextErrors.inventory = true; }
+    if (delinquencyResult.success) setDelinquencyData(delinquencyResult.data);
+    else { setDelinquencyData(null); nextErrors.delinquency = true; }
+    setLoadErrors(nextErrors);
+    setLoading(false);
+  };
+
+  const drawerRange = useMemo(() => {
+    if (!invoiceDrawer) return { from, to };
+    if (invoiceDrawer.day) return { from: invoiceDrawer.day, to: invoiceDrawer.day };
+    return {
+      from: invoiceDrawer.from || from,
+      to: invoiceDrawer.to || to,
+    };
+  }, [invoiceDrawer, from, to]);
+
+  const loadDrawerInvoices = async ({
+    page = drawerPage,
+    search = drawerSearch,
+    status = drawerStatus,
+    filter = invoiceDrawer,
+  } = {}) => {
+    if (!filter) return;
+    setDrawerLoading(true);
+    setDrawerError('');
+    const rangeFrom = filter.day || filter.from || from;
+    const rangeTo = filter.day || filter.to || to;
+    const params = {
+      page,
+      limit: 50,
+      from: rangeFrom,
+      to: rangeTo,
+    };
+    if (filter.day) params.day = filter.day;
+    if (filter.salesAgentId) params.sales_agent_id = filter.salesAgentId;
+    if (status && status !== 'All') params.status = status;
+    if (search.trim()) params.search = search.trim();
+    const res = await getReportInvoices(params);
+    if (res.success) {
+      setDrawerInvoices(res.data || []);
+      setDrawerSummary(res.summary || null);
+      setDrawerPagination(res.pagination || {
+        page, limit: 50, total: (res.data || []).length, totalPages: 1,
+      });
+    } else {
+      setDrawerInvoices([]);
+      setDrawerSummary(null);
+      setDrawerError(res.message || 'Failed to load invoices.');
+    }
+    setDrawerLoading(false);
+  };
+
+  const openInvoiceDrawer = (opts = {}) => {
+    setDrawerPage(1);
+    setDrawerSearch('');
+    setDrawerSearchInput('');
+    setDrawerStatus('All');
+    setInvoiceDrawer({
+      day: opts.day || null,
+      from: opts.from || null,
+      to: opts.to || null,
+      salesAgentId: opts.salesAgentId || null,
+      title: opts.title || 'Invoices',
+    });
+  };
+
+  const closeInvoiceDrawer = () => {
+    setInvoiceDrawer(null);
+    setDrawerInvoices([]);
+    setDrawerSummary(null);
+    setDrawerError('');
+  };
+
+  const applyDrawerSearch = () => {
+    setDrawerPage(1);
+    setDrawerSearch(drawerSearchInput.trim());
+  };
+
+  useEffect(() => { reloadCore(rangeParams); }, [from, to, preset]);
+
+  useEffect(() => {
+    if (!invoiceDrawer) return undefined;
+    loadDrawerInvoices({ page: drawerPage, search: drawerSearch, status: drawerStatus, filter: invoiceDrawer });
+    return undefined;
+  }, [drawerPage, drawerStatus, drawerSearch, invoiceDrawer]);
+
+  const periodHint = collectionData?.periodLabel || salesData?.periodLabel || 'This Month';
+  const rangeHint = collectionData?.displayRange
+    || (from && to ? `${formatDisplayDate(from)} – ${formatDisplayDate(to)}` : null);
+  const rangeButtonLabel = rangeHint || periodHint;
+
+  const selectTab = (nextTab) => {
+    setViewingInvoiceId(null);
+    setTab(nextTab);
+    syncReportsUrl({ nextTab });
+  };
+
+  const applyReportsRange = ({ preset: nextPreset, from: nextFrom, to: nextTo }) => {
+    setPreset(nextPreset);
+    setFrom(nextFrom);
+    setTo(nextTo);
+    syncReportsUrl({ nextPreset, nextFrom, nextTo });
+  };
+
+  const collectors = collectionData?.collectors || [];
+  const agents = salesData?.agents || [];
+  const overdueAccounts = delinquencyData?.accounts || [];
+  const inventoryItems = inventoryData?.items || inventoryData?.lowStockItems || [];
+
+  const sortedCollectors = useMemo(
+    () => sortRows(collectors, sortKey === 'name' ? 'name' : sortKey === 'payments' ? 'payments' : sortKey === 'last' ? 'last' : 'primary', sortDir, {
+      primary: (r) => r.collected,
+      name: (r) => r.name,
+      payments: (r) => r.paymentCount,
+      last: (r) => r.lastPaymentDate || '',
+    }),
+    [collectors, sortKey, sortDir],
+  );
+  const sortedAgents = useMemo(
+    () => sortRows(agents, sortKey === 'name' ? 'name' : sortKey === 'invoices' ? 'invoices' : sortKey === 'last' ? 'last' : 'primary', sortDir, {
+      primary: (r) => r.revenue,
+      name: (r) => r.name,
+      invoices: (r) => r.invoiceCount,
+      last: (r) => r.lastInvoiceDate || '',
+    }),
+    [agents, sortKey, sortDir],
+  );
+  const sortedOverdue = useMemo(
+    () => sortRows(
+      overdueAccounts,
+      sortKey === 'name' ? 'name'
+        : sortKey === 'outstanding' ? 'outstanding'
+          : sortKey === 'bucket' ? 'bucket'
+            : 'primary',
+      sortDir,
+      {
+        primary: (r) => r.daysOverdue,
+        name: (r) => r.customerName,
+        outstanding: (r) => r.outstanding,
+        bucket: (r) => r.bucket,
+      },
+    ),
+    [overdueAccounts, sortKey, sortDir],
+  );
+  const sortedInventory = useMemo(
+    () => sortRows(
+      inventoryItems,
+      ['name', 'category', 'unitsSold', 'revenue', 'qty'].includes(sortKey) ? sortKey : 'primary',
+      sortDir,
+      {
+        primary: (r) => ({ 'Out of Stock': 0, 'Critical Stock': 1, 'Low Stock': 2, Sufficient: 3 }[r.status] ?? 9),
+        name: (r) => r.product_name,
+        category: (r) => r.category || '',
+        unitsSold: (r) => Number(r.unitsSold) || 0,
+        revenue: (r) => Number(r.revenue) || 0,
+        qty: (r) => r.available_stock,
+      },
+    ),
+    [inventoryItems, sortKey, sortDir],
+  );
+
+  const pageCollectors = usePagination(sortedCollectors, { resetKey: `${from}-${to}-c-${sortKey}-${sortDir}` });
+  const pageAgents = usePagination(sortedAgents, { resetKey: `${from}-${to}-a-${sortKey}-${sortDir}` });
+  const pageOverdue = usePagination(sortedOverdue, { resetKey: `${from}-${to}-d-${sortKey}-${sortDir}` });
+  const pageInventory = usePagination(sortedInventory, { resetKey: `inv-${from}-${to}-${sortKey}-${sortDir}` });
+
+  const collectionSeries = collectionData?.series || collectionData?.daily || [];
+  const collectionAllZero = collectionSeries.length > 0 && collectionSeries.every((r) => !r.amount);
+  const salesSeries = salesData?.series || salesData?.weekly || [];
+  const salesAllZero = salesSeries.length > 0 && salesSeries.every((r) => !(r.amount ?? r.actual));
+  const methodSeries = collectionData?.byMethod || [];
+  const cashCredit = salesData?.cashVsCredit || [];
+  const aging = delinquencyData?.aging || [];
+  const agingAllZero = aging.every((a) => !a.amount);
+  const inventoryStatusDonut = [
+    { name: 'Sufficient', value: inventoryData?.statusDonut?.sufficient || 0 },
+    { name: 'Low', value: inventoryData?.statusDonut?.low || 0 },
+    { name: 'Out of stock', value: inventoryData?.statusDonut?.outOfStock || 0 },
+  ];
+  const inventorySellThrough = inventoryData?.sellThroughPct;
+
+  const exportBranchReport = async (format) => {
+    setExportBusy(true);
+    try {
+      let rows = [];
+      let title = `Branch ${tab} Report`;
+      let filename = `branch-${tab}-report`;
+      if (tab === 'collection') {
+        if (loadErrors.collection || !collectionData) {
+          showToast('Collections report is unavailable. Retry before exporting.', 'error');
+          return;
+        }
+        rows = sortedCollectors.map((r) => ({
+          collector: r.name,
+          collected: r.collected,
+          payments: r.paymentCount,
+          last_payment: r.lastPaymentDate || '',
+        }));
+        title = `Collections (${rangeHint || periodHint}) — ${branchName || 'Branch'}`;
+      } else if (tab === 'sales') {
+        if (loadErrors.sales || !salesData) {
+          showToast('Sales report is unavailable. Retry before exporting.', 'error');
+          return;
+        }
+        rows = sortedAgents.map((r) => ({
+          sales_agent: r.name,
+          revenue: r.revenue,
+          invoices: r.invoiceCount,
+          last_invoice: r.lastInvoiceDate || '',
+        }));
+        title = `Sales (${rangeHint || periodHint}) — ${branchName || 'Branch'}`;
+      } else if (tab === 'inventory') {
+        if (loadErrors.inventory || !inventoryData) {
+          showToast('Inventory report is unavailable. Retry before exporting.', 'error');
+          return;
+        }
+        rows = sortedInventory.map((r) => ({
+          product: r.product_name,
+          sku: r.sku,
+          category: r.category || '',
+          units_sold: r.unitsSold || 0,
+          revenue: r.revenue || 0,
+          on_hand: r.available_stock,
+          status: r.status,
+        }));
+        title = `Inventory (${rangeHint || periodHint}) — ${branchName || 'Branch'}`;
+      } else if (tab === 'delinquency') {
+        if (loadErrors.delinquency || !delinquencyData) {
+          showToast('Delinquency report is unavailable. Retry before exporting.', 'error');
+          return;
+        }
+        rows = sortedOverdue.map((r) => ({
+          customer: r.customerName,
+          collector: r.collectorName,
+          territory: r.territory,
+          outstanding: r.outstanding,
+          days_overdue: r.daysOverdue,
+          bucket: r.bucket,
+          last_payment: r.lastPaymentDate || '',
+        }));
+        title = `Delinquency as of ${formatDisplayDate(delinquencyData.asOf)} — ${branchName || 'Branch'}`;
+      } else {
+        showToast('Nothing to export for this tab.', 'error');
+        return;
+      }
+      const ok = exportRows(rows, { format, filename, title });
+      if (ok) showToast(format === 'pdf' ? 'Report exported as PDF.' : 'Excel file downloaded.', 'success');
+      else showToast('Nothing to export.', 'error');
+    } finally {
+      setExportBusy(false);
+      setExportOpen(false);
+    }
+  };
+
+  const exportDrawerInvoices = async (format) => {
+    if (!invoiceDrawer) return;
+    setExportingInvoices(true);
+    try {
+      const all = [];
+      let page = 1;
+      let totalPages = 1;
+      const paramsBase = {
+        from: drawerRange.from,
+        to: drawerRange.to,
+        search: drawerSearch.trim() || undefined,
+        status: drawerStatus !== 'All' ? drawerStatus : undefined,
+        sales_agent_id: invoiceDrawer.salesAgentId || undefined,
+      };
+      if (invoiceDrawer.day) paramsBase.day = invoiceDrawer.day;
+      do {
+        const res = await getReportInvoices({
+          page,
+          limit: 200,
+          ...paramsBase,
+        });
+        if (!res.success) {
+          showToast(res.message || 'Failed to load invoices for export.', 'error');
+          return;
+        }
+        all.push(...(res.data || []));
+        totalPages = Number(res.pagination?.totalPages) || 1;
+        page += 1;
+      } while (page <= totalPages);
+      const rows = all.map((row) => ({
+        invoice: row.invoice_number,
+        customer: row.customer_name,
+        amount: row.total_amount,
+        date: row.invoices_date,
+        status: row.status,
+        sales_agent: row.sales_agent_name || '',
+      }));
+      const ok = exportRows(rows, {
+        format,
+        filename: 'branch-invoices-report',
+        title: `Sales Invoices (${formatDisplayDate(drawerRange.from)} – ${formatDisplayDate(drawerRange.to)}) — ${branchName || 'Branch'}`,
+      });
+      if (ok) showToast(format === 'pdf' ? 'Invoices exported as PDF.' : 'Invoices Excel downloaded.', 'success');
+      else showToast('Nothing to export.', 'error');
+    } finally {
+      setExportingInvoices(false);
+    }
+  };
+
+  if (loading && !collectionData && !salesData) {
+    return <LoadingState message="Loading reports..." />;
+  }
+
+  const openScorecard = (role, id) => {
+    const params = new URLSearchParams();
+    params.set('from', from);
+    params.set('to', to);
+    params.set('preset', preset);
+    params.set('tab', role === 'sales' ? 'sales' : 'collectors');
+    navigate(`${opsBase}/staff-performance/${role}/${id}?${params.toString()}`);
+  };
+
+  return (
+    <div className="page bm-reports-page">
+      <ReportCard className="bm-reports-card--header">
+        <div className="flex flex-col md:flex-row justify-between gap-3 items-start md:items-center">
+          <div>
+            <h3 className="bm-reports-card__title" style={{ fontSize: '1.05rem' }}>Reports & Analytics</h3>
+            <p className="bm-reports-card__subtitle">
+              {branchName === 'All Branches' ? 'Organization-wide view' : (branchName || 'Branch')}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2" style={{ alignItems: 'center' }}>
+            <DateRangePopover
+              buttonLabel={rangeButtonLabel}
+              preset={preset}
+              from={from}
+              to={to}
+              presets={REPORTS_RANGE_PRESETS}
+              open={rangeOpen}
+              onOpenChange={setRangeOpen}
+              onApply={applyReportsRange}
+            />
+            <div style={{ position: 'relative' }}>
+              <button
+                className="button secondary"
+                type="button"
+                disabled={exportBusy}
+                aria-haspopup="menu"
+                aria-expanded={exportOpen}
+                onClick={() => setExportOpen((v) => !v)}
+              >
+                {exportBusy ? 'Preparing…' : 'Export'}
+              </button>
+              {exportOpen ? (
+                <div
+                  role="menu"
+                  style={{
+                    position: 'absolute',
+                    right: 0,
+                    top: 'calc(100% + 6px)',
+                    zIndex: 40,
+                    minWidth: 160,
+                    padding: 6,
+                    background: 'var(--surface, #fff)',
+                    border: '1px solid var(--border, #e2e8f0)',
+                    borderRadius: 8,
+                    boxShadow: '0 8px 24px rgba(11,33,51,0.14)',
+                  }}
+                >
+                  <button type="button" className="button ghost" role="menuitem" style={{ width: '100%', justifyContent: 'flex-start' }} onClick={() => { setExportOpen(false); exportBranchReport('pdf'); }}>Export PDF</button>
+                  <button type="button" className="button ghost" role="menuitem" style={{ width: '100%', justifyContent: 'flex-start' }} onClick={() => { setExportOpen(false); exportBranchReport('excel'); }}>Export Excel / CSV</button>
+                </div>
+              ) : null}
+            </div>
+            <button
+              className="icon-action-button"
+              type="button"
+              title="Refresh data"
+              aria-label="Refresh data"
+              onClick={() => reloadCore(rangeParams)}
+            >
+              <NavIcon name="refresh-cw" />
+            </button>
+          </div>
+        </div>
+        <div className="bm-reports-header-tabs">
+          <div className="segmented-control">
+            {tabs.map((t) => (
+              <button
+                key={t.key}
+                className={tab === t.key ? 'segment active' : 'segment'}
+                type="button"
+                onClick={() => selectTab(t.key)}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </ReportCard>
+
+      {tab === 'collection' && (
+        loadErrors.collection ? (
+          <ReportCard>
+            <EmptyState title="Collections report unavailable" description="The collections API failed for this date range." actionLabel="Retry" onAction={() => reloadCore(rangeParams)} />
+          </ReportCard>
+        ) : (
+          <>
+            <ReportCard>
+              <KpiStrip items={[
+                {
+                  label: 'Collections',
+                  value: formatCollectionsKpiValue(collectionData),
+                  sub: (
+                    <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: '0 0.35rem', alignItems: 'baseline' }}>
+                      <BranchGoalSub data={collectionData} metric="cash" onSetGoal={() => setGoalsOpen(true)} />
+                      <CollectionsExpectedSub data={collectionData} />
+                    </span>
+                  ),
+                },
+                { label: 'Avg daily', value: formatCurrency(collectionData?.summary?.avgDaily || 0) },
+                { label: 'Trend', value: <TrendText trend={collectionData?.summary?.trend} /> },
+              ]}
+              />
+            </ReportCard>
+            <div className="bm-reports-chart-row">
+              <ReportCard title={collectionData?.chartGroupBy === 'week' ? 'Collections per week' : 'Collections per day'}>
+                {!collectionSeries.length || collectionAllZero ? (
+                  <ChartEmpty />
+                ) : (
+                  <div style={{ width: '100%', height: 240, flex: 1 }}>
+                    <ResponsiveContainer>
+                      <BarChart data={collectionSeries}>
+                        <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                        <XAxis dataKey={collectionData?.chartGroupBy === 'week' ? 'weekStart' : 'day'} tick={{ fontSize: 11 }} tickFormatter={(v) => formatDisplayDate(v)} />
+                        <YAxis tick={{ fontSize: 11 }} tickFormatter={formatAxisCurrency} domain={[0, 'auto']} allowDecimals={false} width={72} />
+                        <Tooltip formatter={(v) => formatCurrency(v)} labelFormatter={(l) => formatDisplayDate(l)} />
+                        {collectionData?.summary?.targetSet ? (
+                          <ReferenceLine y={collectionData.summary.totalTarget} stroke="#94A3B8" strokeDasharray="5 5" />
+                        ) : null}
+                        <Bar dataKey="amount" name="Collected" fill="#153450" maxBarSize={48} radius={[4, 4, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
+              </ReportCard>
+              <ReportCard title="By payment method">
+                <DonutWithLegend data={methodSeries} valueKey="amount" nameKey="method" valueFormatter={formatCurrency} />
+              </ReportCard>
+            </div>
+            <ReportCard title="Collectors">
+              {!collectors.length ? (
+                <EmptyState title="No collectors" description="No active collectors for this branch." />
+              ) : (
+                <>
+                  <div className="corvex-table-wrapper">
+                    <table className="corvex-table">
+                      <thead>
+                        <tr>
+                          <SortTh label="Collector" active={sortKey === 'name'} dir={sortDir} onClick={() => toggleSort('name')} />
+                          <SortTh label="Collected" align="right" active={sortKey === 'primary'} dir={sortDir} onClick={() => toggleSort('primary')} />
+                          <th style={{ textAlign: 'right' }}>Expected</th>
+                          <SortTh label="Payments" align="right" active={sortKey === 'payments'} dir={sortDir} onClick={() => toggleSort('payments')} />
+                          <SortTh label="Last payment" align="right" active={sortKey === 'last'} dir={sortDir} onClick={() => toggleSort('last')} />
+                          <th style={{ textAlign: 'right' }}>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {pageCollectors.paginatedData.map((c) => (
+                          <tr key={c.id}>
+                            <td><strong>{c.name}</strong></td>
+                            <td style={{ textAlign: 'right' }}>{formatCurrency(c.collected)}</td>
+                            <td style={{ textAlign: 'right' }} title={[
+                              `Current due: ${formatCurrency(c.expectedCurrentDue || 0)}`,
+                              `Overdue carried in: ${formatCurrency(c.expectedOverdueCarriedIn || 0)}`,
+                              c.cashReceivedPct != null ? `Cash received: ${c.cashReceivedPct}%` : null,
+                            ].filter(Boolean).join('\n')}>
+                              {formatCurrency(c.expected || 0)}
+                            </td>
+                            <td style={{ textAlign: 'right' }}>{c.paymentCount}</td>
+                            <td style={{ textAlign: 'right' }}>{c.lastPaymentDate ? formatDisplayDate(c.lastPaymentDate) : '—'}</td>
+                            <td className="table-actions" style={{ textAlign: 'right' }}>
+                              <ScorecardLink name={c.name} onClick={() => openScorecard('collector', c.id)} />
+                            </td>
+                          </tr>
+                        ))}
+                        {collectionData?.expectedCollection?.unassigned
+                          && (Number(collectionData.expectedCollection.unassigned.expected) || 0) > 0 ? (
+                          <tr>
+                            <td><strong>Unassigned</strong></td>
+                            <td style={{ textAlign: 'right' }} className="muted">—</td>
+                            <td style={{ textAlign: 'right' }} title={[
+                              `Current due: ${formatCurrency(collectionData.expectedCollection.unassigned.currentDue || 0)}`,
+                              `Overdue carried in: ${formatCurrency(collectionData.expectedCollection.unassigned.overdueCarriedIn || 0)}`,
+                            ].join('\n')}>
+                              {formatCurrency(collectionData.expectedCollection.unassigned.expected || 0)}
+                            </td>
+                            <td style={{ textAlign: 'right' }} className="muted">—</td>
+                            <td style={{ textAlign: 'right' }} className="muted">—</td>
+                            <td />
+                          </tr>
+                        ) : null}
+                      </tbody>
+                    </table>
+                  </div>
+                  <Pagination {...pageCollectors} />
+                </>
+              )}
+            </ReportCard>
+          </>
+        )
+      )}
+
+      {tab === 'sales' && (
+        loadErrors.sales ? (
+          <ReportCard>
+            <EmptyState title="Sales report unavailable" description="The sales API failed for this date range." actionLabel="Retry" onAction={() => reloadCore(rangeParams)} />
+          </ReportCard>
+        ) : (
+          <>
+            <ReportCard>
+              <KpiStrip items={[
+                {
+                  label: 'Confirmed sales',
+                  value: formatCurrency(salesData?.summary?.totalActual || 0),
+                  sub: <BranchGoalSub data={salesData} metric="sales" onSetGoal={() => setGoalsOpen(true)} />,
+                },
+                { label: 'Invoices', value: String(salesData?.summary?.totalInvoices || 0) },
+                { label: 'Avg invoice', value: formatCurrency(salesData?.summary?.avgInvoice || 0) },
+                {
+                  label: 'Cash vs Credit',
+                  value: `${formatCurrency(salesData?.summary?.cashAmount || 0)} / ${formatCurrency(salesData?.summary?.creditAmount || 0)}`,
+                },
+              ]}
+              />
+            </ReportCard>
+            <div className="bm-reports-chart-row">
+              <ReportCard
+                title={salesData?.chartGroupBy === 'week' ? 'Confirmed sales per week' : 'Confirmed sales per day'}
+                headerRight={(
+                  <button type="button" className="button ghost" style={{ textDecoration: 'underline' }} onClick={() => openInvoiceDrawer({ title: 'Sales invoices' })}>
+                    View invoices
+                  </button>
+                )}
+              >
+                {!salesSeries.length || salesAllZero ? (
+                  <ChartEmpty />
+                ) : (
+                  <div style={{ width: '100%', height: 240, flex: 1 }}>
+                    <ResponsiveContainer>
+                      <BarChart
+                        data={salesSeries}
+                        style={{ cursor: 'pointer' }}
+                        onClick={(state) => {
+                          const label = state?.activeLabel;
+                          if (!label) return;
+                          if (salesData?.chartGroupBy === 'week') {
+                            const weekStart = String(label).slice(0, 10);
+                            const weekEndRaw = new Date(`${weekStart}T12:00:00Z`);
+                            weekEndRaw.setUTCDate(weekEndRaw.getUTCDate() + 6);
+                            const weekEnd = weekEndRaw.toISOString().slice(0, 10);
+                            const clippedEnd = to && weekEnd > to ? to : weekEnd;
+                            const clippedStart = from && weekStart < from ? from : weekStart;
+                            openInvoiceDrawer({
+                              from: clippedStart,
+                              to: clippedEnd,
+                              title: `Invoices · week of ${formatDisplayDate(weekStart)}`,
+                            });
+                            return;
+                          }
+                          const day = String(label).slice(0, 10);
+                          openInvoiceDrawer({
+                            day,
+                            title: `Invoices · ${formatDisplayDate(day)}`,
+                          });
+                        }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                        <XAxis dataKey={salesData?.chartGroupBy === 'week' ? 'weekStart' : 'day'} tick={{ fontSize: 11 }} tickFormatter={(v) => formatDisplayDate(v)} />
+                        <YAxis tick={{ fontSize: 11 }} tickFormatter={formatAxisCurrency} domain={[0, 'auto']} allowDecimals={false} width={72} />
+                        <Tooltip formatter={(v) => formatCurrency(v)} labelFormatter={(l) => formatDisplayDate(l)} />
+                        {salesData?.summary?.targetSet ? (
+                          <ReferenceLine y={salesData.summary.totalTarget} stroke="#94A3B8" strokeDasharray="5 5" />
+                        ) : null}
+                        <Bar dataKey="amount" name="Sales" fill="#153450" maxBarSize={48} radius={[4, 4, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
+              </ReportCard>
+              <ReportCard title="Cash vs Credit">
+                <DonutWithLegend data={cashCredit} valueKey="amount" nameKey="name" valueFormatter={formatCurrency} />
+              </ReportCard>
+            </div>
+            <ReportCard title="Sales agents">
+              {!agents.length ? (
+                <EmptyState title="No sales agents" description="No active sales agents for this branch." />
+              ) : (
+                <>
+                  <div className="corvex-table-wrapper">
+                    <table className="corvex-table">
+                      <thead>
+                        <tr>
+                          <SortTh label="Sales agent" active={sortKey === 'name'} dir={sortDir} onClick={() => toggleSort('name')} />
+                          <SortTh label="Confirmed revenue" align="right" active={sortKey === 'primary'} dir={sortDir} onClick={() => toggleSort('primary')} />
+                          <SortTh label="Invoices" align="right" active={sortKey === 'invoices'} dir={sortDir} onClick={() => toggleSort('invoices')} />
+                          <SortTh label="Last invoice" align="right" active={sortKey === 'last'} dir={sortDir} onClick={() => toggleSort('last')} />
+                          <th style={{ textAlign: 'right' }}>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {pageAgents.paginatedData.map((a) => (
+                          <tr key={a.id}>
+                            <td><strong>{a.name}</strong></td>
+                            <td style={{ textAlign: 'right' }}>{formatCurrency(a.revenue)}</td>
+                            <td style={{ textAlign: 'right' }}>{a.invoiceCount}</td>
+                            <td style={{ textAlign: 'right' }}>{a.lastInvoiceDate ? formatDisplayDate(a.lastInvoiceDate) : '—'}</td>
+                            <td className="table-actions" style={{ textAlign: 'right' }}>
+                              <ScorecardLink name={a.name} onClick={() => openScorecard('sales', a.id)} />
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <Pagination {...pageAgents} />
+                </>
+              )}
+            </ReportCard>
+          </>
+        )
+      )}
+
+      {tab === 'delinquency' && (
+        loadErrors.delinquency ? (
+          <ReportCard>
+            <EmptyState title="Delinquency report unavailable" description="The delinquency API failed for this date range." actionLabel="Retry" onAction={() => reloadCore(rangeParams)} />
+          </ReportCard>
+        ) : (
+          <>
+            <ReportCard>
+              <KpiStrip items={[
+                { label: 'Overdue amount', value: formatCurrency(delinquencyData?.summary?.overdueAmount || 0) },
+                { label: 'Overdue accounts', value: String(delinquencyData?.summary?.overdueAccounts || 0) },
+                { label: 'PAR %', value: `${delinquencyData?.summary?.parPct ?? 0}%` },
+                { label: 'Trend', value: <TrendText trend={delinquencyData?.summary?.trend} /> },
+              ]}
+              />
+              <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.85rem' }}>
+                As of {formatDisplayDate(delinquencyData?.asOf)} · installment invoices only
+              </p>
+            </ReportCard>
+            <div className="bm-reports-chart-row bm-reports-chart-row--single">
+              <ReportCard title="Overdue aging">
+                {agingAllZero ? (
+                  <ChartEmpty />
+                ) : (
+                  <div style={{ width: '100%', height: 240, flex: 1 }}>
+                    <ResponsiveContainer>
+                      <BarChart data={aging}>
+                        <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                        <XAxis dataKey="bucket" tick={{ fontSize: 12 }} />
+                        <YAxis tick={{ fontSize: 11 }} tickFormatter={formatAxisCurrency} domain={[0, 'auto']} allowDecimals={false} width={72} />
+                        <Tooltip formatter={(v) => formatCurrency(v)} />
+                        <Bar dataKey="amount" name="Overdue amount" fill="#ef4444" maxBarSize={56} radius={[4, 4, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
+              </ReportCard>
+            </div>
+            <ReportCard title="Overdue accounts">
+              <p className="muted" style={{ margin: '0 0 8px', fontSize: '0.85rem' }}>
+                Collector, territory and status are current values.
+              </p>
+              {!overdueAccounts.length ? (
+                <EmptyState title="No overdue accounts" description="No installment accounts are overdue as of the range end." />
+              ) : (
+                <>
+                  <div className="corvex-table-wrapper">
+                    <table className="corvex-table">
+                      <thead>
+                        <tr>
+                          <SortTh label="Customer" active={sortKey === 'name'} dir={sortDir} onClick={() => toggleSort('name')} />
+                          <th>Collector</th>
+                          <th>Territory</th>
+                          <SortTh label="Outstanding" align="right" active={sortKey === 'outstanding'} dir={sortDir} onClick={() => toggleSort('outstanding')} />
+                          <SortTh label="Days overdue" align="right" active={sortKey === 'primary'} dir={sortDir} onClick={() => toggleSort('primary')} />
+                          <SortTh label="Bucket" active={sortKey === 'bucket'} dir={sortDir} onClick={() => toggleSort('bucket')} />
+                          <th>Last payment</th>
+                          <th style={{ textAlign: 'right' }}>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {pageOverdue.paginatedData.map((r) => (
+                          <tr key={r.customerId}>
+                            <td><strong>{r.customerName}</strong></td>
+                            <td>{r.collectorName}</td>
+                            <td>{r.territory}</td>
+                            <td style={{ textAlign: 'right' }}>{formatCurrency(r.outstanding)}</td>
+                            <td style={{ textAlign: 'right' }}>{r.daysOverdue}</td>
+                            <td>{r.bucket}</td>
+                            <td>{r.lastPaymentDate ? formatDisplayDate(r.lastPaymentDate) : '—'}</td>
+                            <td className="table-actions" style={{ textAlign: 'right' }}>
+                              <button
+                                type="button"
+                                className="button ghost"
+                                style={{ padding: 0, height: 'auto', fontSize: '0.85rem' }}
+                                onClick={() => navigate(`${opsBase}/customers/${r.customerId}`)}
+                              >
+                                View customer →
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <Pagination {...pageOverdue} />
+                </>
+              )}
+            </ReportCard>
+          </>
+        )
+      )}
+
+      {tab === 'inventory' && (
+        loadErrors.inventory ? (
+          <ReportCard>
+            <EmptyState title="Inventory report unavailable" description="The inventory API failed." actionLabel="Retry" onAction={() => reloadCore(rangeParams)} />
+          </ReportCard>
+        ) : (
+          <>
+            <ReportCard
+              title="Inventory movement and valuation"
+              headerRight={(
+                <button
+                  type="button"
+                  className="button ghost"
+                  style={{ textDecoration: 'underline' }}
+                  onClick={() => navigate(`${opsBase}/branch-inventory`)}
+                >
+                  Manage live stock in Branch Inventory
+                </button>
+              )}
+            >
+              <KpiStrip items={[
+                { label: 'Total stock value', value: formatCurrency(inventoryData?.stockValue || 0) },
+                { label: 'Units sold', value: String(inventoryData?.unitsSold || 0) },
+                {
+                  label: 'Sell-through rate',
+                  info: <InfoTip label="Sell-through formula" text="units sold ÷ (units sold + units on hand)" />,
+                  value: inventorySellThrough == null ? '—' : `${inventorySellThrough}%`,
+                },
+                { label: 'Out of stock', value: String(inventoryData?.outOfStock ?? inventoryData?.summary?.outOfStock ?? 0) },
+              ]}
+              />
+              {inventoryData?.rangeNote ? (
+                <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.85rem' }}>
+                  {inventoryData.rangeNote}
+                </p>
+              ) : null}
+            </ReportCard>
+            <div className="bm-reports-chart-row">
+              <ReportCard title="Stock value by category">
+                <DonutWithLegend
+                  data={inventoryData?.stockValueByCategory || []}
+                  valueKey="amount"
+                  nameKey="name"
+                  valueFormatter={formatCurrency}
+                />
+              </ReportCard>
+              <ReportCard title="Stock status">
+                <DonutWithLegend
+                  data={inventoryStatusDonut}
+                  valueKey="value"
+                  nameKey="name"
+                  valueFormatter={(v) => String(v)}
+                  centerLabel="Products"
+                />
+                <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.8rem' }}>Low includes Critical</p>
+              </ReportCard>
+            </div>
+            <ReportCard title="Product movement">
+              {!inventoryItems.length ? (
+                <EmptyState title="No inventory" description="No monitored stock products for this branch." />
+              ) : (
+                <>
+                  <div className="corvex-table-wrapper">
+                    <table className="corvex-table">
+                      <thead>
+                        <tr>
+                          <SortTh label="Product" active={sortKey === 'name'} dir={sortDir} onClick={() => toggleSort('name')} />
+                          <SortTh label="Category" active={sortKey === 'category'} dir={sortDir} onClick={() => toggleSort('category')} />
+                          <SortTh label="Units sold" align="right" active={sortKey === 'unitsSold'} dir={sortDir} onClick={() => toggleSort('unitsSold')} />
+                          <SortTh label="Revenue" align="right" active={sortKey === 'revenue'} dir={sortDir} onClick={() => toggleSort('revenue')} />
+                          <SortTh label="On hand" align="right" active={sortKey === 'qty'} dir={sortDir} onClick={() => toggleSort('qty')} />
+                          <SortTh label="Status" active={sortKey === 'primary'} dir={sortDir} onClick={() => toggleSort('primary')} />
+                          <th>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {pageInventory.paginatedData.map((item) => (
+                          <tr key={`${item.sku}-${item.productId || item.product_name}`}>
+                            <td>
+                              <strong>{item.product_name}</strong>
+                              <div className="muted" style={{ fontSize: '0.75rem' }}>{item.sku}</div>
+                            </td>
+                            <td>{item.category || '—'}</td>
+                            <td style={{ textAlign: 'right' }}>{item.unitsSold || 0}</td>
+                            <td style={{ textAlign: 'right' }}>{formatCurrency(item.revenue || 0)}</td>
+                            <td style={{ textAlign: 'right' }}>{item.available_stock}</td>
+                            <td><StatusBadge status={item.status} /></td>
+                            <td className="table-actions" style={{ textAlign: 'right' }}>
+                              <button
+                                type="button"
+                                className="button ghost"
+                                style={{ padding: 0, height: 'auto', fontSize: '0.85rem' }}
+                                onClick={() => navigate(`${opsBase}/branch-inventory`)}
+                              >
+                                Open inventory →
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <Pagination {...pageInventory} />
+                </>
+              )}
+            </ReportCard>
+          </>
+        )
+      )}
+
+      {invoiceDrawer ? (
+        <div className="drawer-overlay" role="presentation" onClick={closeInvoiceDrawer}>
+          <aside
+            className="invoice-review-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="reports-invoice-drawer-title"
+            style={{ width: 'min(860px, 100vw)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="invoice-review-drawer__header">
+              <div>
+                <h3 id="reports-invoice-drawer-title" style={{ margin: 0 }}>{invoiceDrawer.title || 'Invoices'}</h3>
+                <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
+                  {formatDisplayDate(drawerRange.from)}
+                  {drawerRange.from !== drawerRange.to ? ` – ${formatDisplayDate(drawerRange.to)}` : ''}
+                  {invoiceDrawer.salesAgentId ? ' · filtered by sales agent' : ''}
+                </p>
+              </div>
+              <div className="flex gap-2" style={{ alignItems: 'center' }}>
+                <button
+                  type="button"
+                  className="button ghost"
+                  disabled={exportingInvoices || drawerLoading}
+                  onClick={() => exportDrawerInvoices('excel')}
+                >
+                  {exportingInvoices ? 'Exporting…' : 'Export'}
+                </button>
+                <button type="button" className="button ghost" onClick={closeInvoiceDrawer}>Close</button>
+              </div>
+            </div>
+
+            <div className="invoice-review-drawer__body">
+              <div className="flex flex-wrap gap-2" style={{ marginBottom: 12, alignItems: 'center' }}>
+                <input
+                  type="search"
+                  className="input"
+                  placeholder="Search invoice #, customer, agent"
+                  value={drawerSearchInput}
+                  onChange={(e) => setDrawerSearchInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') applyDrawerSearch();
+                  }}
+                  style={{ flex: '1 1 220px', minWidth: 180 }}
+                  aria-label="Search invoices"
+                />
+                <select
+                  className="input"
+                  value={drawerStatus}
+                  onChange={(e) => {
+                    setDrawerPage(1);
+                    setDrawerStatus(e.target.value);
+                  }}
+                  aria-label="Filter by status"
+                  style={{ flex: '0 0 auto' }}
+                >
+                  <option value="All">All statuses</option>
+                  <option value="Confirmed">Confirmed</option>
+                  <option value="Pending Review">Pending Review</option>
+                  <option value="Draft">Draft</option>
+                  <option value="Cancelled">Cancelled</option>
+                </select>
+                <button type="button" className="button secondary" onClick={applyDrawerSearch}>Search</button>
+              </div>
+
+              <div style={{ marginBottom: 12 }}>
+                <KpiStrip items={[
+                  { label: 'Total', value: String(drawerSummary?.total ?? drawerPagination.total ?? 0) },
+                  { label: 'Confirmed', value: String(drawerSummary?.confirmed ?? 0) },
+                  { label: 'Pending Review', value: String(drawerSummary?.pendingReview ?? 0) },
+                  { label: 'Total value', value: formatCurrency(drawerSummary?.totalValue ?? 0) },
+                ]}
+                />
+              </div>
+
+              {drawerLoading ? (
+                <LoadingState message="Loading invoices…" />
+              ) : drawerError ? (
+                <EmptyState
+                  title="Invoice list unavailable"
+                  description={drawerError}
+                  actionLabel="Retry"
+                  onAction={() => loadDrawerInvoices()}
+                />
+              ) : !drawerInvoices.length ? (
+                <EmptyState title="No invoices found" description="No sales invoices match this filter and date range." />
+              ) : (
+                <>
+                  <div className="corvex-table-wrapper">
+                    <table className="corvex-table">
+                      <thead>
+                        <tr>
+                          <th>Invoice #</th>
+                          <th>Customer</th>
+                          <th>Sales agent</th>
+                          <th>Invoice Date</th>
+                          <th style={{ textAlign: 'right' }}>Total Amount</th>
+                          <th>Status</th>
+                          <th>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {drawerInvoices.map((inv) => {
+                          const invoiceKey = inv.invoice_number || inv.sales_invoices_id;
+                          return (
+                            <tr key={inv.sales_invoices_id}>
+                              <td style={{ fontFamily: 'monospace', fontSize: '0.82rem' }}>{inv.invoice_number}</td>
+                              <td>{inv.customer_name || '—'}</td>
+                              <td>{inv.sales_agent_name || '—'}</td>
+                              <td>{formatDisplayDate(inv.invoices_date)}</td>
+                              <td style={{ textAlign: 'right', fontWeight: 600 }}>{formatCurrency(Number(inv.total_amount))}</td>
+                              <td><StatusBadge status={inv.status} /></td>
+                              <td className="table-actions">
+                                <RowActionMenu
+                                  label={`Actions for ${inv.invoice_number}`}
+                                  items={[
+                                    { key: 'view', label: 'View invoice', onSelect: () => setViewingInvoiceId(invoiceKey) },
+                                  ]}
+                                />
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                  <Pagination
+                    currentPage={drawerPagination.page || drawerPage}
+                    totalPages={drawerPagination.totalPages || 1}
+                    totalRecords={drawerPagination.total || 0}
+                    pageSize={drawerPagination.limit || 50}
+                    startRecord={((drawerPagination.page || drawerPage) - 1) * (drawerPagination.limit || 50) + 1}
+                    endRecord={Math.min((drawerPagination.page || drawerPage) * (drawerPagination.limit || 50), drawerPagination.total || 0)}
+                    nextPage={() => setDrawerPage((p) => Math.min((drawerPagination.totalPages || 1), p + 1))}
+                    prevPage={() => setDrawerPage((p) => Math.max(1, p - 1))}
+                    goToPage={(page) => setDrawerPage(page)}
+                  />
+                </>
+              )}
+            </div>
+          </aside>
+        </div>
+      ) : null}
+
+      {viewingInvoiceId ? (
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="Sales invoice details" onClick={() => setViewingInvoiceId(null)}>
+          <div className="modal-content" style={{ maxWidth: 880, width: 'min(880px, 100%)', maxHeight: 'calc(100vh - 48px)', overflowY: 'auto' }} onClick={(e) => e.stopPropagation()}>
+            <InvoiceDetailsPage invoiceId={viewingInvoiceId} onClose={() => setViewingInvoiceId(null)} />
+          </div>
+        </div>
+      ) : null}
+
+      <SetBranchGoalModal
+        open={goalsOpen}
+        onClose={() => setGoalsOpen(false)}
+        showToast={showToast}
+        initialPeriod={preset === 'this_month' || preset === 'last_month' || preset === 'month' ? 'month' : 'week'}
+        onSaved={() => { void reloadCore(rangeParams); }}
+      />
+    </div>
+  );
+}

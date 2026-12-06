@@ -10,6 +10,7 @@ import {
   customerDeadlineDate,
   overdueTone,
 } from '../../utils/customerDetailModel.js';
+import { completedStopOutcomeChip, publishedAsLabel } from '../../utils/visitStopChips.js';
 
 /** Temporary until branch setting ptp_max_days_ahead (Step 3). */
 const PTP_MAX_DAYS_AHEAD = 7;
@@ -287,7 +288,20 @@ export function VisitOutcomeDrawer({ stop, onClose, onSaved, showToast }) {
 
         {stopAlreadyClosed ? (
           <div role="status" style={{ padding: '12px 14px', borderRadius: 8, border: '1px solid #86efac', background: '#f0fdf4' }}>
-            <strong>Stop closed · {closedOutcome}</strong>
+            <strong>
+              Stop closed ·
+              {' '}
+              {completedStopOutcomeChip({
+                status: 'Completed',
+                visitOutcome: closedOutcome,
+                earlySettlement: Boolean(stop?.earlySettlement || stop?.early_settlement),
+              }) || closedOutcome}
+            </strong>
+            {publishedAsLabel({ visitReasons: stop?.visitReasons }) ? (
+              <p className="muted" style={{ margin: '6px 0 0' }}>
+                {publishedAsLabel({ visitReasons: stop?.visitReasons })}
+              </p>
+            ) : null}
             <p className="muted" style={{ margin: '6px 0 0' }}>
               No Payment is not available for a completed stop.
             </p>

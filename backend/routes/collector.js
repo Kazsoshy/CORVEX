@@ -101,12 +101,12 @@ function normalizeCollectorSeverity(value) {
   return match || null;
 }
 
+/** Store FAR severity scale on operational_alerts (Critical / High / Medium / Low). */
 function mapIncidentSeverity(severity) {
-  const value = String(severity || 'Medium').toLowerCase();
-  if (value === 'critical' || value === 'high') return 'Critical';
-  if (value === 'low') return 'Informational';
-  return 'Warning';
+  return normalizeCollectorSeverity(severity) || 'Medium';
 }
+
+const FAR_ALERT_ACTIVITIES = new Set(['Safety / Aggression', 'Location Issue']);
 
 // All routes here require the collector role
 router.use(requireRole(['collector']));
@@ -1167,10 +1167,14 @@ router.post('/field-reports', async (req, res) => {
   try {
     await client.query('BEGIN');
     const visitCheck = await client.query(
-      `SELECT visit_id, customer_id, status, visit_outcome,
-              sales_invoice_id
-       FROM field_visits
-       WHERE visit_id = $1 AND user_id = $2
+      `SELECT fv.visit_id, fv.customer_id, fv.status, fv.visit_outcome,
+              fv.sales_invoice_id,
+              fv.scheduled_date::text AS scheduled_date,
+              c.customer_code,
+              TRIM(CONCAT_WS(' ', c.first_name, c.last_name)) AS customer_name
+       FROM field_visits fv
+       JOIN customers c ON c.customer_id = fv.customer_id
+       WHERE fv.visit_id = $1 AND fv.user_id = $2
        FOR UPDATE`,
       [Number(visit_id), userId]
     );
@@ -1258,26 +1262,58 @@ router.post('/field-reports', async (req, res) => {
     const report = result.rows[0];
     report.follow_up_toast = plan.toastMessage || null;
 
-    // Exception-desk alert for field incidents (deduped by report id).
-    if (incident && req.currentUser?.branchId != null) {
+    // Exception desk: safety/location only. Refused/Dispute live on Collector Dispatch (notify only).
+    if (incident && FAR_ALERT_ACTIVITIES.has(activity) && req.currentUser?.branchId != null) {
       try {
-        const { upsertOpenOperationalAlert } = await import('../lib/operationalAlerts.js');
+        const {
+          upsertOpenOperationalAlert,
+          buildFieldIncidentAlertMessage,
+        } = await import('../lib/operationalAlerts.js');
+        const customerLabel = String(visitRow.customer_name || '').trim() || `Customer #${customerId}`;
+        const customerCode = String(visitRow.customer_code || '').trim() || null;
+        const workDate = String(visitRow.scheduled_date || '').slice(0, 10) || null;
+        const collectorName = [
+          req.currentUser.firstName,
+          req.currentUser.lastName,
+        ].filter(Boolean).join(' ').trim()
+          || req.currentUser.fullName
+          || req.currentUser.email
+          || 'Collector';
+        let linkPath = `field-activity-reports/${report.report_id}`;
+        // If this customer already has an open Needs-decision follow-up, one desk — Dispatch.
+        try {
+          const openDecision = await pool.query(
+            `SELECT 1
+             FROM field_activity_reports far
+             WHERE far.customer_id = $1
+               AND far.follow_up_status = 'open'
+               AND far.follow_up_reason IN ('bm_review', 'dispute_hold')
+               AND COALESCE(far.is_superseded, FALSE) = FALSE
+             LIMIT 1`,
+            [customerId]
+          );
+          if (openDecision.rows.length) {
+            linkPath = 'field-operations/collectors?desk=needs_decision';
+          }
+        } catch { /* keep FAR detail link */ }
         await upsertOpenOperationalAlert(pool, {
           branchId: req.currentUser.branchId,
           alertType: 'Field Incident',
           severity: mapIncidentSeverity(normalizedSeverity),
-          title: `Field incident: ${activity}`,
-          message: [
-            remarksText,
-            `Activity: ${activity}`,
-            `Severity: ${normalizedSeverity}`,
-            customerId ? `Customer ID: ${customerId}` : null,
-            `Report #${report.report_id}`,
-          ].filter(Boolean).join('\n'),
+          title: `${activity}: ${customerLabel}`.slice(0, 200),
+          message: buildFieldIncidentAlertMessage({
+            remarks: remarksText,
+            collectorName,
+            customerCode,
+            workDate,
+            hasPhoto: Boolean(photoValue),
+            reportId: report.report_id,
+            customerId,
+          }),
           sourceKey: `far:${report.report_id}`,
           entityType: 'field_report',
           entityId: report.report_id,
-          linkPath: `field-activity-reports/${report.report_id}`,
+          linkPath,
         });
       } catch (alertErr) {
         console.error('[Collector] FAR operational alert:', alertErr.message);
@@ -2090,25 +2126,50 @@ router.post('/incidents', async (req, res) => {
     return res.status(403).json({ success: false, message: 'No branch assigned.' });
   }
 
-  const title = `Field incident: ${String(incidentType).trim()}`;
-  const messageParts = [
-    String(description).trim(),
-    location ? `Location: ${String(location).trim()}` : null,
-    gps ? `GPS: ${String(gps).trim()}` : null,
-    customerId ? `Customer ID: ${customerId}` : null,
-  ].filter(Boolean);
+  const incidentLabel = String(incidentType).trim();
+  let customerLabel = customerId ? `Customer #${customerId}` : 'Field report';
+  let customerCode = null;
+  if (customerId) {
+    const nameRes = await pool.query(
+      `SELECT customer_code,
+              TRIM(CONCAT_WS(' ', first_name, last_name)) AS customer_name
+       FROM customers WHERE customer_id = $1`,
+      [customerId]
+    );
+    if (nameRes.rows[0]?.customer_name) customerLabel = nameRes.rows[0].customer_name;
+    customerCode = String(nameRes.rows[0]?.customer_code || '').trim() || null;
+  }
+  const reporterName = [
+    user.firstName,
+    user.lastName,
+  ].filter(Boolean).join(' ').trim()
+    || user.fullName
+    || user.email
+    || 'Collector';
+  const title = `${incidentLabel}: ${customerLabel}`.slice(0, 200);
 
   try {
-    const { upsertOpenOperationalAlert } = await import('../lib/operationalAlerts.js');
+    const {
+      upsertOpenOperationalAlert,
+      buildFieldIncidentAlertMessage,
+    } = await import('../lib/operationalAlerts.js');
     const sourceKey = customerId
-      ? `incident:${branchId}:${customerId}:${String(incidentType).trim().slice(0, 40)}`
+      ? `incident:${branchId}:${customerId}:${incidentLabel.slice(0, 40)}`
       : `incident:${branchId}:${user.id}:${Date.now()}`;
+    // Ad-hoc Report Incident has no FAR/Dispatch stop decision — always alert.
     const { row, created } = await upsertOpenOperationalAlert(pool, {
       branchId,
       alertType: 'Field Incident',
       severity: mapIncidentSeverity(severity),
       title,
-      message: messageParts.join('\n'),
+      message: buildFieldIncidentAlertMessage({
+        remarks: String(description).trim(),
+        collectorName: reporterName,
+        customerCode,
+        location: location ? String(location).trim() : null,
+        gps: gps ? String(gps).trim() : null,
+        customerId: customerId != null && Number.isFinite(customerId) ? customerId : null,
+      }),
       sourceKey,
       entityType: customerId ? 'customer' : 'other',
       entityId: customerId || null,

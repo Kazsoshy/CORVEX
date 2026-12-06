@@ -22,7 +22,7 @@ function assert(cond, msg) {
 
 assert(formatBranchActivityLabel({ activity: 'Collection reversed' }) === 'Collection Reversed', 'reverse label');
 assert(formatBranchActivityLabel({ activity: 'Approve Invoice' }) === 'Invoice Approved', 'invoice label');
-assert(BM_ACTIVITY_MODULE_GROUPS.credit.label === 'Credit Approvals', 'credit group');
+assert(BM_ACTIVITY_MODULE_GROUPS.credit.label === 'Credit', 'credit group');
 
 const pool = new Pool({
   user: process.env.DB_USER || 'postgres',

@@ -18,6 +18,15 @@ function money(value) {
   return Math.round(Number(value) * 100) / 100;
 }
 
+/** Drop persisted SAW row when the account is fully settled. Partial pays wait for next compute. */
+export async function clearSawResultIfZeroBalance(client, customerId, remainingBalance) {
+  if (money(remainingBalance) > 0.009) return { deleted: false };
+  const id = Number(customerId);
+  if (!Number.isFinite(id) || id <= 0) return { deleted: false };
+  await client.query(`DELETE FROM saw_results WHERE customer_id = $1`, [id]);
+  return { deleted: true };
+}
+
 /** Label only. Does not change allocation. Collected when the cash covers this period's amount due. */
 async function collectionVisitOutcomeLabel(client, customerId, amount, previousBalance, { earlySettlement = false } = {}) {
   if (earlySettlement) return 'Early Settlement';
@@ -964,6 +973,12 @@ async function applyEarlySettlementCollection(client, payment, earlyPlan, author
     console.warn('[collectionPayment] follow-up reset skipped:', fuErr.message);
   }
 
+  try {
+    await clearSawResultIfZeroBalance(client, payment.customer_id, remainingBalance);
+  } catch (sawErr) {
+    console.warn('[collectionPayment] saw_results zero-balance cleanup skipped:', sawErr.message);
+  }
+
   return { previousBalance, remainingBalance, earlySettlement: earlyPlan };
 }
 
@@ -1072,6 +1087,11 @@ async function applyConfirmedCollection(client, payment) {
     await resetFollowUpCountersOnPayment(client, payment.customer_id);
   } catch (fuErr) {
     console.warn('[collectionPayment] follow-up reset skipped:', fuErr.message);
+  }
+  try {
+    await clearSawResultIfZeroBalance(client, payment.customer_id, remainingBalance);
+  } catch (sawErr) {
+    console.warn('[collectionPayment] saw_results zero-balance cleanup skipped:', sawErr.message);
   }
   return { previousBalance, remainingBalance };
 }

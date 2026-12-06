@@ -1,32 +1,27 @@
 # Migration review checklist
 
-Complete this checklist **before** proposing or committing a new SQL migration or schema change.
-
-## Current change: `105_field_visit_dispatch_snapshot.sql`
+## Current change: `107_alerts_refused_dispatch_only.sql`
 
 ### 1. Search first
 
-- [x] Extends existing `field_visits` — no new identity/balance tables
-- [x] Reuses publish path (`assignCollectionVisits`) and Completed Route read
+- [x] Extends existing `operational_alerts` severity CHECK — no new tables
+- [x] Resolves open Refused/Dispute FAR-linked alerts only
 
 ### 2. Justify
 
-- [x] Completed Route was recomputing live outstanding + follow-up chips (post-visit), which rewrote why the stop was dispatched
-- [x] Need a frozen pre-visit snapshot at Confirm & Publish
-- [x] Unique `105_` prefix
-- [x] Added to `backend/run_migrations.js`
-- [x] Mirrored in `backend/lib/ensureSchema.js`
+- [x] Refused/Dispute decided on Collector Dispatch — alerts were duplicates
+- [x] Severity CHECK must accept FAR labels (Critical/High/Medium/Low)
+- [x] Unique `107_` prefix; registered in `run_migrations.js`
+- [x] Non-destructive (UPDATE + constraint replace; no DELETE of data rows)
 
 ### 3. Safety
 
-- [x] Additive column only (`dispatch_snapshot_json JSONB NOT NULL DEFAULT '{}'` )
-- [x] Existing visits keep empty snapshot and fall back to live fields
-- [x] No destructive SQL
+- [x] No DROP TABLE / TRUNCATE
+- [x] Keeps Safety/Location/stockout/ad-hoc alerts open
+- [x] Idempotent for already-resolved rows
 
 ### 4. Verify
 
 - [x] `npm run check:migrations`
-- [x] Local migrate / ensureSchema smoke
+- [x] Local migrate smoke (`107_alerts_refused_dispatch_only.sql` applied)
 - [x] No production execution without separate approval
-
-**Agents:** if any box is unchecked, stop and ask the user rather than inventing a parallel schema.

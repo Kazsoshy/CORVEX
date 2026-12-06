@@ -15,7 +15,11 @@ export async function getReportCollection(branchId) {
     return response.data;
   } catch (error) {
     console.error('Failed to fetch collection report:', error);
-    return { success: false, data: null };
+    return {
+      success: false,
+      data: null,
+      message: error.response?.data?.message || 'Failed to load collection report.',
+    };
   }
 }
 
@@ -26,7 +30,11 @@ export async function getReportSales(branchId) {
     return response.data;
   } catch (error) {
     console.error('Failed to fetch sales report:', error);
-    return { success: false, data: null };
+    return {
+      success: false,
+      data: null,
+      message: error.response?.data?.message || 'Failed to load sales report.',
+    };
   }
 }
 
@@ -48,7 +56,11 @@ export async function getReportDelinquency(branchId) {
     return response.data;
   } catch (error) {
     console.error('Failed to fetch delinquency report:', error);
-    return { success: false, data: null };
+    return {
+      success: false,
+      data: null,
+      message: error.response?.data?.message || 'Failed to load delinquency report.',
+    };
   }
 }
 
@@ -70,7 +82,11 @@ export async function getReportKPI(branchId) {
     return response.data;
   } catch (error) {
     console.error('Failed to fetch KPI report:', error);
-    return { success: false, data: null };
+    return {
+      success: false,
+      data: null,
+      message: error.response?.data?.message || 'Failed to load KPI report.',
+    };
   }
 }
 

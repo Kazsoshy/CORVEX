@@ -21,7 +21,7 @@ import {
   notifyTerritoryReviewSubmitted,
   writeCustomerAudit,
 } from '../lib/customerNotifications.js';
-import { upsertOpenOperationalAlert, resolveAlertsBySourceKey } from '../lib/operationalAlerts.js';
+import { resolveAlertsBySourceKey } from '../lib/operationalAlerts.js';
 import {
   OVERDUE_CUSTOMER_SQL,
   paymentStandingFromFlags,
@@ -1989,19 +1989,7 @@ router.post('/', async (req, res) => {
       );
     }
 
-    if (territoryHold) {
-      await upsertOpenOperationalAlert(client, {
-        branchId: resolvedBranchId,
-        alertType: 'Territory Exception Review',
-        severity: 'Warning',
-        title: 'Territory exception review',
-        message: `${resolvedFirstName} ${resolvedLastName} was registered outside territory coverage. Review address and assignment before activating.`,
-        sourceKey: `customer-territory-review:${customerId}`,
-        entityType: 'customer',
-        entityId: customerId,
-        linkPath: `/branch-manager/customers/${customerId}`,
-      });
-    }
+    // Territory exception is decided in Approval Center / customer review — no operational_alerts row.
 
     await client.query('COMMIT');
 
@@ -2179,12 +2167,7 @@ router.post('/:id/identity-review', allow(ROLE_SETS.branchOps), async (req, res)
       [customerId, nextStatus, note, req.currentUser.id, clearHold]
     );
 
-    await resolveAlertsBySourceKey(client, `customer-identity-review:${customerId}`, {
-      resolvedBy: req.currentUser.id,
-      resolutionNote: decision === 'approve'
-        ? (note || 'Identity review approved — customer activated.')
-        : (note || 'Identity review rejected — registration declined (Rejected).'),
-    });
+    // Close any legacy territory-exception alert rows (writers no longer create these).
     if (isTerritoryHold) {
       await resolveAlertsBySourceKey(client, `customer-territory-review:${customerId}`, {
         resolvedBy: req.currentUser.id,
@@ -2439,19 +2422,7 @@ router.post('/:id/identity-review/resubmit', allow(ROLE_SETS.customerWrite), asy
       params
     );
 
-    if (territoryHold) {
-      await upsertOpenOperationalAlert(client, {
-        branchId: customer.branch_id,
-        alertType: 'Territory Exception Review',
-        severity: 'Warning',
-        title: 'Territory exception review',
-        message: `${[customer.first_name, customer.last_name].filter(Boolean).join(' ') || 'Customer'} was resubmitted outside territory coverage. Review before activating.`,
-        sourceKey: `customer-territory-review:${customerId}`,
-        entityType: 'customer',
-        entityId: customerId,
-        linkPath: `/branch-manager/customers/${customerId}`,
-      });
-    }
+    // Territory exception is decided in Approval Center / customer review — no operational_alerts row.
 
     await client.query('COMMIT');
 

@@ -1,8 +1,8 @@
 import apiClient, { getApiErrorMessage } from './apiClient.js';
 
-export async function getBranchAnalytics() {
+export async function getBranchAnalytics(params = {}) {
   try {
-    const response = await apiClient.get('/branch-manager/analytics');
+    const response = await apiClient.get('/branch-manager/analytics', { params });
     return response.data;
   } catch (error) {
     console.error('Failed to fetch branch analytics:', error);
@@ -24,7 +24,7 @@ export async function getBranchStaff(params = {}) {
   }
 }
 
-/** Period-scoped evaluation metrics. period: 'week' | 'month' */
+/** Period-scoped evaluation metrics. Supports from/to/preset (and legacy period). */
 export async function getStaffPerformance(params = {}) {
   try {
     const response = await apiClient.get('/branch-manager/staff-performance', { params });
@@ -34,6 +34,50 @@ export async function getStaffPerformance(params = {}) {
     return {
       success: false,
       message: error.response?.data?.message || 'Failed to load staff performance.',
+      data: null,
+    };
+  }
+}
+
+/** Optional BM targets (system_settings JSON per branch). */
+export async function getStaffPerformanceTargets() {
+  try {
+    const response = await apiClient.get('/branch-manager/staff-performance/targets');
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to load staff performance targets.',
+      data: null,
+    };
+  }
+}
+
+export async function saveStaffPerformanceTargets(targets) {
+  try {
+    const response = await apiClient.put('/branch-manager/staff-performance/targets', { targets });
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to save staff performance targets.',
+      data: null,
+    };
+  }
+}
+
+/** Scorecard detail for one staff member. role: 'collector' | 'sales' */
+export async function getStaffPerformanceScorecard(role, staffId, params = {}) {
+  try {
+    const response = await apiClient.get(
+      `/branch-manager/staff-performance/${encodeURIComponent(role)}/${encodeURIComponent(staffId)}`,
+      { params },
+    );
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to load staff scorecard.',
       data: null,
     };
   }

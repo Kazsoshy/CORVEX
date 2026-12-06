@@ -1,8 +1,10 @@
+import { createPortal } from 'react-dom';
 import { useEffect, useId } from 'react';
 import { useI18n } from '../../i18n/I18nProvider.jsx';
 
 /**
  * Shared confirmation dialog using CORVEX modal-overlay patterns.
+ * Portaled to document.body so page transforms cannot offset centering.
  */
 export function ConfirmModal({
   open,
@@ -30,10 +32,15 @@ export function ConfirmModal({
       if (event.key === 'Escape' && !busy) onCancel?.();
     }
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = prevOverflow;
+    };
   }, [open, busy, onCancel]);
 
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
   const confirmClass = confirmTone === 'danger'
     ? 'button danger'
@@ -41,7 +48,7 @@ export function ConfirmModal({
       ? 'button secondary'
       : 'button';
 
-  return (
+  return createPortal(
     <div
       className="modal-overlay modal-overlay--elevated"
       role="dialog"
@@ -100,6 +107,7 @@ export function ConfirmModal({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
