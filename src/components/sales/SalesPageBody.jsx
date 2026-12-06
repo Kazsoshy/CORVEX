@@ -1,11 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useLocation } from 'react-router-dom';
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Pagination } from '../shared/Pagination';
 import { usePagination, useServerPagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePagination';
-import { ChartDrilldownModal } from '../shared/ChartDrilldownModal.jsx';
-import { useChartDrilldown } from '../../hooks/useChartDrilldown.js';
-import { formatCurrency as formatMoney } from '../../utils/formatters.js';
 import {
   fetchFieldVisits,
   fetchFieldVisitById,
@@ -47,6 +43,7 @@ import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
 import { RowActionMenu } from '../shared/RowActionMenu';
+import { StatsGrid } from '../shared/StatsGrid';
 import { StatusBadge } from '../StatusBadge';
 import LeafletMap from '../common/LeafletMap';
 import { CreditHistoryListPage, CreditHistoryDetailPage } from '../shared/CreditHistoryPages';
@@ -95,26 +92,25 @@ function AreaProgressRing({ completed = 0, total = 0 }) {
 
 function DashboardPage({
   navigate,
-  showToast,
 }) {
   const currentUser = getCurrentUser();
   const todayIso = manilaTodayIso();
   const todayLabel = formatDisplayDate(todayIso);
-  const { drilldown, closeDrilldown, openApiDrilldown } = useChartDrilldown({ showToast });
   const [dashboard, setDashboard] = useState(null);
-  const [unreadCount, setUnreadCount] = useState(0);
+  const [notifications, setNotifications] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [showPerformance, setShowPerformance] = useState(false);
 
   useEffect(() => {
     async function load() {
       setLoading(true);
-      // Same two calls as before — no extra endpoints.
       const [dashRes, notifRes] = await Promise.all([fetchSalesDashboard(), fetchNotifications()]);
       if (dashRes.success) setDashboard(dashRes.data);
       if (notifRes.success) {
-        const rows = notifRes.data || [];
-        setUnreadCount(rows.filter((n) => n.status !== 'Read' && !n.read).length);
+        setNotifications((notifRes.data || []).map((row) => mapNotificationRow(row, {
+          opsBase: '/sales',
+          orgBase: '/sales',
+          roleKey: 'sales',
+        })));
       }
       setLoading(false);
     }
@@ -124,17 +120,23 @@ function DashboardPage({
   const summary = dashboard?.summary || {};
   const analytics = dashboard?.analytics || {};
   const assignments = dashboard?.todayAssignments || [];
-  const lowStockItems = dashboard?.lowStockItems || [];
   const creditAttention = dashboard?.creditReviewsNeedingAttention || [];
-  const recentSales = (dashboard?.recentSales || []).slice(0, 5);
+  const recentSales = (dashboard?.recentSales || []).slice(0, 6);
   const areasAssigned = summary.areasAssignedToday ?? summary.accountsToVisit ?? 0;
   const areasCompleted = summary.areasCompletedToday ?? summary.completedVisits ?? 0;
   const pendingCredits = summary.creditInvestigationsPending ?? 0;
   const salesLogged = summary.salesLogged ?? 0;
+  const pendingReviewInvoices = summary.pendingReviewInvoices ?? 0;
   const dailyRevenue = Number(analytics.dailyRevenue || 0);
+  const weeklyRevenue = Number(analytics.weeklyRevenue || 0);
+  const monthlyRevenue = Number(analytics.monthlyRevenue || 0);
   const agentName = currentUser?.fullName || 'Sales Agent';
   const historyTodayPath = `/sales/history?start_date=${todayIso}&end_date=${todayIso}`;
   const firstCredit = creditAttention[0] || null;
+  const unreadNotifications = notifications
+    .filter((n) => n.status !== 'Read' && !n.read)
+    .slice(0, 5);
+  const unreadCount = unreadNotifications.length;
 
   if (loading) return <LoadingState message="Loading dashboard…" />;
 
@@ -142,12 +144,19 @@ function DashboardPage({
     <div className="page sa-dashboard">
       <OfflineBanner />
 
-      {/* GLANCE */}
       <section className="panel dashboard-greeting">
         <div className="dashboard-greeting-main">
           <p className="dashboard-eyebrow">{greetingForNow()}</p>
           <h2>{agentName}</h2>
-          <p className="muted">{todayLabel}</p>
+          <p className="muted">{todayLabel} · Your daily sales workspace</p>
+        </div>
+        <div className="dashboard-actions sa-greeting-actions">
+          <button className="button" type="button" onClick={() => navigate('/sales/log-sale')}>
+            Log a Sale
+          </button>
+          <button className="button secondary" type="button" onClick={() => navigate('/sales/schedule')}>
+            Today&apos;s Schedule
+          </button>
         </div>
       </section>
 
@@ -169,24 +178,23 @@ function DashboardPage({
         </button>
       ) : null}
 
-      {lowStockItems.length ? (
+      {pendingReviewInvoices > 0 ? (
         <button
           type="button"
-          className="sa-alert-banner sa-alert-banner--stock"
-          onClick={() => navigate('/sales/inventory')}
+          className="sa-alert-banner"
+          onClick={() => navigate('/sales/history?status=Pending%20Review')}
         >
           <span className="sa-alert-banner-copy">
-            <strong>{lowStockItems.length} product{lowStockItems.length === 1 ? '' : 's'} low or out</strong>
-            <span className="muted">
-              {lowStockItems.slice(0, 2).map((item) => item.name).join(' · ')}
-              {lowStockItems.length > 2 ? ` · +${lowStockItems.length - 2} more` : ''}
-            </span>
+            <strong>
+              {pendingReviewInvoices} sale{pendingReviewInvoices === 1 ? '' : 's'} awaiting Branch Head review
+            </strong>
+            <span className="muted">Submitted invoices still pending confirmation</span>
           </span>
-          <span className="sa-alert-banner-cta">Inventory</span>
+          <span className="sa-alert-banner-cta">History</span>
         </button>
       ) : null}
 
-      <div className="sa-glance-kpis">
+      <div className="sa-glance-kpis sa-glance-kpis--four">
         <button
           type="button"
           className="sa-kpi-card sa-kpi-card--areas"
@@ -196,7 +204,9 @@ function DashboardPage({
           <AreaProgressRing completed={areasCompleted} total={areasAssigned} />
           <div className="sa-kpi-copy">
             <span className="sa-kpi-label">Areas today</span>
-            <strong className="sa-kpi-value">{areasCompleted} done · {Math.max(0, areasAssigned - areasCompleted)} left</strong>
+            <strong className="sa-kpi-value">
+              {areasCompleted} done · {Math.max(0, areasAssigned - areasCompleted)} left
+            </strong>
           </div>
         </button>
 
@@ -207,8 +217,8 @@ function DashboardPage({
           title="Open today’s sales history"
         >
           <div className="sa-kpi-copy">
-            <span className="sa-kpi-label">Sales today</span>
-            <strong className="sa-kpi-value">{salesLogged} logged</strong>
+            <span className="sa-kpi-label">Today&apos;s sales</span>
+            <strong className="sa-kpi-value">{salesLogged} transaction{salesLogged === 1 ? '' : 's'}</strong>
             <span className="sa-kpi-sub">{formatCurrency(dailyRevenue)}</span>
           </div>
         </button>
@@ -216,22 +226,62 @@ function DashboardPage({
         <button
           type="button"
           className="sa-kpi-card"
-          onClick={() => navigate('/sales/credit-investigations?filter=Needs%20BM')}
-          title="Credit reviews waiting on Branch Manager"
+          onClick={() => navigate('/sales/history')}
+          title="Open sales history"
         >
           <div className="sa-kpi-copy">
-            <span className="sa-kpi-label">Pending credit reviews</span>
+            <span className="sa-kpi-label">This week</span>
+            <strong className="sa-kpi-value">{formatCurrency(weeklyRevenue)}</strong>
+            <span className="sa-kpi-sub">Month to date {formatCurrency(monthlyRevenue)}</span>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          className="sa-kpi-card"
+          onClick={() => navigate('/sales/credit-investigations')}
+          title="Credit reviews"
+        >
+          <div className="sa-kpi-copy">
+            <span className="sa-kpi-label">Credit reviews</span>
             <strong className="sa-kpi-value">{pendingCredits}</strong>
-            <span className="sa-kpi-sub">Needs BM</span>
+            <span className="sa-kpi-sub">
+              {creditAttention.length ? `${creditAttention.length} need attention` : 'Pending with BM'}
+            </span>
           </div>
         </button>
       </div>
 
-      {/* ACT */}
+      <section className="panel content-panel sa-period-panel">
+        <div className="panel-section-header">
+          <div>
+            <h3>Sales performance</h3>
+            <p className="list-section-subtitle">Your recorded sales totals for the current periods.</p>
+          </div>
+        </div>
+        <div className="sa-period-grid">
+          <button type="button" className="sa-period-card" onClick={() => navigate(historyTodayPath)}>
+            <span className="muted">Today</span>
+            <strong>{formatCurrency(dailyRevenue)}</strong>
+            <span className="sa-kpi-sub">{salesLogged} sale{salesLogged === 1 ? '' : 's'}</span>
+          </button>
+          <button type="button" className="sa-period-card" onClick={() => navigate('/sales/history')}>
+            <span className="muted">Last 7 days</span>
+            <strong>{formatCurrency(weeklyRevenue)}</strong>
+            <span className="sa-kpi-sub">Including today</span>
+          </button>
+          <button type="button" className="sa-period-card" onClick={() => navigate('/sales/history')}>
+            <span className="muted">This month</span>
+            <strong>{formatCurrency(monthlyRevenue)}</strong>
+            <span className="sa-kpi-sub">Month to date</span>
+          </button>
+        </div>
+      </section>
+
       <section className="panel content-panel sa-act-panel">
         <div className="panel-section-header sa-act-header">
           <div>
-            <h3>Today&apos;s Assignments</h3>
+            <h3>Today&apos;s assignments</h3>
             <p className="list-section-subtitle">Your area canvass for today.</p>
           </div>
           <div className="dashboard-actions sa-act-actions">
@@ -245,12 +295,9 @@ function DashboardPage({
               className="button ghost"
               type="button"
               onClick={() => navigate('/sales/customers')}
-              title="Open a customer, then request a credit review"
+              title="Open customers to request a credit review"
             >
-              Credit Review
-            </button>
-            <button className="button ghost" type="button" onClick={() => navigate('/sales/inventory')}>
-              Inventory
+              Customers
             </button>
           </div>
         </div>
@@ -282,180 +329,110 @@ function DashboardPage({
         ) : (
           <EmptyState
             title="No area assigned for today"
-            description="No area assigned for today — ask your Branch Head."
+            description="Ask your Branch Head to assign today’s schedule."
           />
         )}
       </section>
 
-      {/* REVIEW — recent sales always visible; charts mount only when expanded */}
-      <section className="panel content-panel sa-review-panel">
-          <div className="panel-section-header">
-          <div>
-            <h3>Performance</h3>
-            <p className="list-section-subtitle">Recent activity and optional analytics.</p>
-          </div>
-          <button
-            className="button ghost"
-            type="button"
-            onClick={() => setShowPerformance((open) => !open)}
-            aria-expanded={showPerformance}
-          >
-            {showPerformance ? 'Hide charts' : 'Show charts'}
-          </button>
-        </div>
-
-        <div className="sa-review-grid">
-          <section className="panel dashboard-panel-compact sa-review-feed">
-            <div className="dashboard-panel-heading">
-              <h4>Recent Sales</h4>
-              <button className="button secondary" type="button" onClick={() => navigate('/sales/history')}>
-                History
-              </button>
+      <div className="sa-review-grid sa-review-grid--practical">
+        <section className="panel content-panel sa-review-feed">
+          <div className="dashboard-panel-heading">
+            <div>
+              <h3>Recent sales</h3>
+              <p className="list-section-subtitle">Latest invoices you recorded.</p>
             </div>
-            {recentSales.length ? (
-          <ul className="widget-list">
-                {recentSales.map((sale) => (
+            <button className="button secondary" type="button" onClick={() => navigate('/sales/history')}>
+              Sales History
+            </button>
+          </div>
+          {recentSales.length ? (
+            <ul className="widget-list">
+              {recentSales.map((sale) => (
+                <li
+                  key={sale.id || sale.invoiceNumber}
+                  className="clickable-row"
+                  style={{ cursor: 'pointer' }}
+                  onClick={() => {
+                    if (!sale.invoiceNumber) return;
+                    navigate(`/sales/invoices/${encodeURIComponent(sale.invoiceNumber)}`);
+                  }}
+                >
+                  <div>
+                    <strong>{sale.customerName}</strong>
+                    <span className="muted">
+                      {sale.invoiceNumber || 'Invoice'} · {formatDisplayDate(sale.date)}
+                    </span>
+                  </div>
+                  <div className="sa-recent-sale-meta">
+                    <StatusBadge status={sale.status} />
+                    <strong>{formatCurrency(sale.totalAmount)}</strong>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <EmptyState
+              title="No recent sales yet"
+              description="Log a sale from the field to see it here."
+              actionLabel="Log a Sale"
+              onAction={() => navigate('/sales/log-sale')}
+            />
+          )}
+        </section>
+
+        <section className="panel content-panel">
+          <div className="dashboard-panel-heading">
+            <div>
+              <h3>Notifications</h3>
+              <p className="list-section-subtitle">
+                {unreadCount ? `${unreadCount} unread for your account` : 'Updates relevant to your work'}
+              </p>
+            </div>
+            <button className="button ghost" type="button" onClick={() => navigate('/sales/notifications')}>
+              View all
+            </button>
+          </div>
+          {unreadNotifications.length ? (
+            <ul className="widget-list">
+              {unreadNotifications.map((item) => {
+                const id = item.notification_id ?? item.id;
+                return (
                   <li
-                    key={sale.id || sale.invoiceNumber}
+                    key={id}
                     className="clickable-row"
                     style={{ cursor: 'pointer' }}
                     onClick={() => {
-                      if (!sale.invoiceNumber) return;
-                      navigate(`/sales/invoices/${encodeURIComponent(sale.invoiceNumber)}`);
+                      const resolved = resolveNotificationNavForRole(item, 'sales');
+                      if (id) markNotificationRead(id);
+                      if (resolved?.path) {
+                        navigateWithHighlight(navigate, resolved.path, {
+                          id: resolved.id,
+                          notificationId: id,
+                        });
+                        return;
+                      }
+                      navigate('/sales/notifications');
                     }}
                   >
-                <div>
-                      <strong>{sale.customerName}</strong>
+                    <div>
+                      <strong>{item.title || item.category || 'Notification'}</strong>
                       <span className="muted">
-                        {sale.invoiceNumber || 'Invoice'} · {formatDisplayDate(sale.date)}
+                        {(item.message || '').slice(0, 90)}
+                        {(item.message || '').length > 90 ? '…' : ''}
                       </span>
-                </div>
-                    <span>{formatCurrency(sale.totalAmount)}</span>
+                    </div>
                   </li>
-                ))}
-          </ul>
-            ) : (
-              <p className="dashboard-empty muted">No recent sales yet.</p>
-            )}
-          </section>
-
-          {showPerformance ? (
-            <div className="sa-review-charts">
-              <section className="panel dashboard-panel-compact">
-            <div className="panel-section-header">
-                  <h4>Revenue by Period</h4>
-                  <p className="muted" style={{ margin: 0, fontSize: '0.82rem' }}>Click a bar for invoices</p>
-            </div>
-                <ResponsiveContainer width="100%" height={180}>
-              <BarChart
-                data={[
-                      { period: 'Today', amount: dailyRevenue, key: 'daily' },
-                  { period: 'Weekly', amount: Number(analytics.weeklyRevenue || 0), key: 'weekly' },
-                  { period: 'Monthly', amount: Number(analytics.monthlyRevenue || 0), key: 'monthly' },
-                ]}
-                style={{ cursor: 'pointer' }}
-                onClick={(state) => {
-                  const label = state?.activeLabel;
-                  const point = state?.activePayload?.[0]?.payload;
-                  if (!point?.key) return;
-                  openApiDrilldown(
-                    { type: 'sales_period', period: point.key },
-                    {
-                      title: 'Sales invoices',
-                      category: label || point.period,
-                      dateRange: point.key,
-                      columnSet: 'sales',
-                      legend: [{ label: 'Revenue', value: formatMoney(point.amount || 0) }],
-                      filenameBase: `sales-${point.key}`,
-                    }
-                  );
-                }}
-              >
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                <XAxis dataKey="period" tick={{ fontSize: 12 }} />
-                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`} />
-                <Tooltip formatter={(v) => formatCurrency(v)} />
-                    <Bar dataKey="amount" name="Revenue" fill="#153450" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </section>
-
-              <section className="panel dashboard-panel-compact">
-            <div className="panel-section-header">
-                  <h4>Top Products</h4>
-                  <p className="muted" style={{ margin: 0, fontSize: '0.82rem' }}>Last 30 days</p>
-            </div>
-                <ResponsiveContainer width="100%" height={180}>
-              <BarChart
-                data={analytics.topProducts || []}
-                style={{ cursor: 'pointer' }}
-                onClick={(state) => {
-                  const name = state?.activeLabel || state?.activePayload?.[0]?.payload?.name;
-                  if (!name) return;
-                  openApiDrilldown(
-                    { type: 'sales_product', name },
-                    {
-                      title: 'Invoices for product',
-                      category: name,
-                      dateRange: 'Last 30 days',
-                      columnSet: 'sales',
-                      filenameBase: `product-${String(name).slice(0, 24)}`,
-                    }
-                  );
-                }}
-              >
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                    <XAxis dataKey="name" tick={{ fontSize: 11 }} interval={0} angle={-15} textAnchor="end" height={50} />
-                <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
-                <Tooltip />
-                    <Bar dataKey="units" name="Units" fill="#153450" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </section>
-
-              <section className="panel dashboard-panel-compact">
-        <div className="panel-section-header">
-                  <h4>Top Customers</h4>
-                  <p className="muted" style={{ margin: 0, fontSize: '0.82rem' }}>Last 90 days</p>
-        </div>
-                <ResponsiveContainer width="100%" height={180}>
-          <BarChart
-            data={analytics.topCustomers || []}
-            style={{ cursor: 'pointer' }}
-            onClick={(state) => {
-              const name = state?.activeLabel || state?.activePayload?.[0]?.payload?.name;
-              if (!name) return;
-              openApiDrilldown(
-                { type: 'sales_customer', name },
-                {
-                  title: 'Invoices for customer',
-                  category: name,
-                  dateRange: 'Last 90 days',
-                  columnSet: 'sales',
-                  filenameBase: `customer-${String(name).slice(0, 24)}`,
-                }
-              );
-            }}
-          >
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                    <XAxis dataKey="name" tick={{ fontSize: 11 }} interval={0} angle={-15} textAnchor="end" height={50} />
-            <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`} />
-            <Tooltip formatter={(v) => formatCurrency(v)} />
-                    <Bar dataKey="revenue" name="Revenue" fill="#153450" radius={[4, 4, 0, 0]} />
-          </BarChart>
-        </ResponsiveContainer>
-      </section>
-        </div>
+                );
+              })}
+            </ul>
           ) : (
-            <p className="dashboard-empty muted sa-review-hint">
-              Charts stay hidden until you need them — tap Show charts to load analytics.
+            <p className="dashboard-empty muted" style={{ margin: 0 }}>
+              No unread notifications right now.
             </p>
           )}
-        </div>
-      </section>
-
-      <ChartDrilldownModal {...drilldown} onClose={closeDrilldown} showToast={showToast} />
-          </div>
+        </section>
+      </div>
+    </div>
   );
 }
 function VisitLogPage({
@@ -985,17 +962,19 @@ export function SalesHistoryPage({
   getInvoiceDetailPath = (invoiceNumber) => `/sales/invoices/${encodeURIComponent(invoiceNumber)}`,
 }) {
   const location = useLocation();
-  const initialDates = useMemo(() => {
+  const initialFilters = useMemo(() => {
     const params = new URLSearchParams(location.search || '');
+    const status = params.get('status') || 'All';
     return {
       from: params.get('start_date') || params.get('dateFrom') || '',
       to: params.get('end_date') || params.get('dateTo') || '',
+      status: ['All', 'Confirmed', 'Pending Review', 'Draft', 'Cancelled'].includes(status) ? status : 'All',
     };
   }, [location.search]);
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('All');
-  const [dateFrom, setDateFrom] = useState(initialDates.from);
-  const [dateTo, setDateTo] = useState(initialDates.to);
+  const [statusFilter, setStatusFilter] = useState(initialFilters.status);
+  const [dateFrom, setDateFrom] = useState(initialFilters.from);
+  const [dateTo, setDateTo] = useState(initialFilters.to);
   const [invoices, setInvoices] = useState([]);
   const [serverTotal, setServerTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -1009,9 +988,10 @@ export function SalesHistoryPage({
   });
 
   useEffect(() => {
-    setDateFrom(initialDates.from);
-    setDateTo(initialDates.to);
-  }, [initialDates.from, initialDates.to]);
+    setDateFrom(initialFilters.from);
+    setDateTo(initialFilters.to);
+    setStatusFilter(initialFilters.status);
+  }, [initialFilters.from, initialFilters.to, initialFilters.status]);
 
   useEffect(() => {
     let active = true;
@@ -1109,9 +1089,20 @@ export function SalesHistoryPage({
                         items={[
                           {
                             key: 'view',
-                            label: 'View',
+                            label: 'View Details',
                             onSelect: () => navigate(getInvoiceDetailPath(item.invoice_number)),
                           },
+                          item.payment_receipt_number ? {
+                            key: 'receipt',
+                            label: 'View Receipt',
+                            onSelect: () => navigate(getInvoiceDetailPath(item.invoice_number)),
+                            title: `Receipt ${item.payment_receipt_number}`,
+                          } : null,
+                          item.customer_id ? {
+                            key: 'customer',
+                            label: 'Open Customer',
+                            onSelect: () => navigate(`/sales/customers/${item.customer_id}?from=history`),
+                          } : null,
                         ]}
                       />
                     </td>
@@ -1501,7 +1492,7 @@ export function SalesPageBody({
         <CreditHistoryListPage
           navigate={navigate}
           showToast={showToast}
-          basePath="/sales/credit-history"
+          basePath="/sales/payment-history"
           customerBasePath="/sales/customers"
           variant="sales"
         />
@@ -1512,7 +1503,7 @@ export function SalesPageBody({
           creditId={page.params?.creditId}
           navigate={navigate}
           showToast={showToast}
-          basePath="/sales/credit-history"
+          basePath="/sales/payment-history"
           customerBasePath="/sales/customers"
           variant="sales"
         />

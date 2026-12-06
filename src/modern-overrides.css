@@ -3887,6 +3887,72 @@ input[type="search"]::-webkit-search-results-decoration {
   gap: 10px;
 }
 
+.sa-glance-kpis--four {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.sa-greeting-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.sa-period-panel {
+  margin-top: 0 !important;
+}
+
+.sa-period-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.sa-period-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: var(--radius-md, 12px);
+  border: 1px solid var(--border);
+  background: rgba(26, 65, 98, 0.03);
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+}
+
+.sa-period-card:hover {
+  border-color: rgba(26, 65, 98, 0.35);
+  background: rgba(26, 65, 98, 0.05);
+}
+
+.sa-period-card strong {
+  font-size: 1.15rem;
+  color: var(--palette-navy, #153450);
+}
+
+.sa-review-grid--practical {
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+}
+
+.sa-recent-sale-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  text-align: right;
+}
+
+.dashboard-greeting {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
 .sa-kpi-card {
   display: flex;
   align-items: center;
@@ -4020,12 +4086,21 @@ input[type="search"]::-webkit-search-results-decoration {
   padding: 8px 2px;
 }
 
+@media (max-width: 1100px) {
+  .sa-glance-kpis--four {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 900px) {
-  .sa-glance-kpis {
+  .sa-glance-kpis,
+  .sa-glance-kpis--four,
+  .sa-period-grid {
     grid-template-columns: 1fr;
   }
 
   .sa-review-grid,
+  .sa-review-grid--practical,
   .sa-review-charts {
     grid-template-columns: 1fr;
   }
@@ -4040,6 +4115,14 @@ input[type="search"]::-webkit-search-results-decoration {
   }
 
   .sa-act-actions .button {
+    flex: 1 1 auto;
+  }
+
+  .sa-greeting-actions {
+    width: 100%;
+  }
+
+  .sa-greeting-actions .button {
     flex: 1 1 auto;
   }
 }

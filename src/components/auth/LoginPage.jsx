@@ -164,29 +164,29 @@ export function LoginPage() {
         </aside>
 
         <div className="login-form-panel">
+          <div className="login-language-bar" role="group" aria-label={t('login.language')}>
+            {LANGUAGE_OPTIONS.map((option) => {
+              const selected = language === option.code;
+              return (
+                <button
+                  key={option.code}
+                  type="button"
+                  className={selected ? 'login-language-btn is-selected' : 'login-language-btn'}
+                  aria-pressed={selected}
+                  onClick={() => setLanguage(option.code)}
+                >
+                  {option.shortLabel}
+                </button>
+              );
+            })}
+          </div>
+
           <motion.div
             className="login-form-inner"
             initial={{ opacity: 0, y: 16 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
           >
-            <div className="login-language-bar" role="group" aria-label={t('login.language')}>
-              {LANGUAGE_OPTIONS.map((option) => {
-                const selected = language === option.code;
-                return (
-                  <button
-                    key={option.code}
-                    type="button"
-                    className={selected ? 'login-language-btn is-selected' : 'login-language-btn'}
-                    aria-pressed={selected}
-                    onClick={() => setLanguage(option.code)}
-                  >
-                    {option.shortLabel}
-                  </button>
-                );
-              })}
-            </div>
-
             <div className="login-form-header">
               <h1 className="login-heading">{mustChange ? t('login.setPassword') : t('login.welcome')}</h1>
               <p className="login-subtitle">

@@ -139,9 +139,9 @@ export function runSawPipeline(eligibleRows, { asOfDate } = {}) {
     ),
   }));
 
-  // Final gate: due today + overdue (due_date <= asOf). Future dues already filtered out.
+  // Final gate: due today + overdue, OR follow-up return (PTP/NA retry due today).
   const kept = withFeatures.filter((r) => r.distance_km > 0 && Number(r.days_overdue) >= 0
-    && dueDateOnOrBefore(r.due_date, asOf));
+    && (Boolean(r.follow_up_return) || dueDateOnOrBefore(r.due_date, asOf)));
   const scored = computeSawScores(kept);
   const meta = new Map(kept.map((k) => [Number(k.customer_id), k]));
 
@@ -182,7 +182,10 @@ function isSawEligibleRow(row, { requireCollectorId, asOfDate } = {}) {
   const inv = String(row.invoice_status || row.invoices_status || '');
   if (!['Unpaid', 'Partial'].includes(inv)) return false;
   if (!row.due_date) return false;
-  if (asOfDate && !dueDateOnOrBefore(row.due_date, asOfDate)) return false;
+  // Open PTP/NA retry return date can pull a customer back even when the next
+  // installment due_date is still in the future (balance remains unpaid).
+  const followUpReturn = Boolean(row.follow_up_return);
+  if (asOfDate && !followUpReturn && !dueDateOnOrBefore(row.due_date, asOfDate)) return false;
   // Exclude precomputed future dues if days_overdue was set oddly; due-today (0) is allowed.
   if (Number.isFinite(Number(row.days_overdue)) && Number(row.days_overdue) < 0) return false;
   if (row.cust_lat == null || row.cust_lon == null) return false;

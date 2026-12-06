@@ -44,6 +44,9 @@ const ROUTE_DEFINITIONS = [
   { pattern: /^\/branch-manager\/staff-performance\/collectors$/, pageType: 'staffCollectors' },
   { pattern: /^\/branch-manager\/staff-performance\/sales$/, pageType: 'staffSales' },
   { pattern: /^\/branch-manager\/staff-performance\/scorecards$/, pageType: 'staffScorecards' },
+  { pattern: /^\/branch-manager\/payment-history$/, pageType: 'creditHistory' },
+  { pattern: /^\/branch-manager\/payment-history\/([^/]+)$/, pageType: 'creditDetail', params: ['creditId'] },
+  // Legacy aliases kept for matchers; App redirects /credit-history → /payment-history.
   { pattern: /^\/branch-manager\/credit-history$/, pageType: 'creditHistory' },
   { pattern: /^\/branch-manager\/credit-history\/([^/]+)$/, pageType: 'creditDetail', params: ['creditId'] },
   { pattern: /^\/branch-manager\/alerts$/, pageType: 'alerts' },
@@ -76,7 +79,7 @@ export function buildBranchManagerBreadcrumbs(pageType, params = {}) {
   const leafletCrumbs = [{ label: 'Field Map', to: '/branch-manager/leaflet' }];
   const reportsCrumbs = [{ label: 'Reports & Analytics', to: '/branch-manager/reports' }];
   const staffCrumbs = [{ label: 'Staff Performance', to: '/branch-manager/staff-performance?period=week&tab=collectors' }];
-  const creditCrumbs = [{ label: 'Payment History', to: '/branch-manager/credit-history' }];
+  const creditCrumbs = [{ label: 'Payment History', to: '/branch-manager/payment-history' }];
 
   switch (pageType) {
     case 'dashboard': return [{ label: 'Dashboard', to: '/branch-manager/dashboard' }];
@@ -90,7 +93,7 @@ export function buildBranchManagerBreadcrumbs(pageType, params = {}) {
     case 'userForm': return [...crumbs, { label: 'User Management', to: '/branch-manager/users' }, { label: params.userId ? 'Edit User' : 'Add User', to: params.userId ? `/branch-manager/users/${params.userId}` : '/branch-manager/users/add' }];
     case 'sawResults': return [...crumbs, { label: 'SAW Results', to: '/branch-manager/saw-results' }];
     case 'creditHistory': return [...crumbs, ...creditCrumbs];
-    case 'creditDetail': return [...crumbs, ...creditCrumbs, { label: 'Payment Details', to: `/branch-manager/credit-history/${params.creditId}` }];
+    case 'creditDetail': return [...crumbs, ...creditCrumbs, { label: 'Payment Details', to: `/branch-manager/payment-history/${params.creditId}` }];
     case 'fieldActivityReports': return [...crumbs, { label: 'Field Activity Reports', to: '/branch-manager/field-activity-reports' }];
     case 'fieldActivityReportDetail': return [...crumbs, { label: 'Field Activity Reports', to: '/branch-manager/field-activity-reports' }, { label: 'Report Detail', to: `/branch-manager/field-activity-reports/${params.reportId}` }];
     case 'branchInventory': return [...crumbs, { label: 'Branch Inventory', to: '/branch-manager/branch-inventory' }];
@@ -210,7 +213,10 @@ export function isBranchManagerNavActive(fullPath, navTo) {
   if (navTo === '/branch-manager/leaflet') return pathname.startsWith('/branch-manager/leaflet');
   if (navTo === '/branch-manager/reports') return pathname.startsWith('/branch-manager/reports');
   if (navTo === '/branch-manager/staff-performance') return pathname.startsWith('/branch-manager/staff-performance');
-  if (navTo === '/branch-manager/credit-history') return pathname.startsWith('/branch-manager/credit-history');
+  if (navTo === '/branch-manager/payment-history' || navTo === '/branch-manager/credit-history') {
+    return pathname.startsWith('/branch-manager/payment-history')
+      || pathname.startsWith('/branch-manager/credit-history');
+  }
   if (navTo === '/branch-manager/approval-center') return pathname === '/branch-manager/approval-center';
   if (navTo === '/branch-manager/alerts') return pathname === '/branch-manager/alerts';
   if (navTo === '/branch-manager/audit-log') return pathname === '/branch-manager/audit-log';

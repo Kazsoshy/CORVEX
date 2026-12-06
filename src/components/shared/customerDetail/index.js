@@ -1,6 +1,7 @@
 export { CustomerDetailShell } from './CustomerDetailShell.jsx';
 export { OverviewPanel } from './OverviewPanel.jsx';
 export { MoneyPanel } from './MoneyPanel.jsx';
+export { InvoiceTermsModal } from './InvoiceTermsModal.jsx';
 export { ActivityPanel } from './ActivityPanel.jsx';
 export { LocationPanel } from './LocationPanel.jsx';
 export {

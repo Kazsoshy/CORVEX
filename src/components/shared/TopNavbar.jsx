@@ -4,6 +4,7 @@ import { NavIcon } from '../../navIcons.jsx';
 import {
   NOTIFICATIONS_EVENT,
   countUnreadNotifications,
+  countUrgentUnreadNotifications,
   fetchNotifications,
   markAllNotificationsRead,
   markNotificationRead,
@@ -87,6 +88,10 @@ export function TopNavbar({
 
   const unreadCount = useMemo(
     () => countUnreadNotifications(notifications),
+    [notifications]
+  );
+  const urgentUnreadCount = useMemo(
+    () => countUrgentUnreadNotifications(notifications),
     [notifications]
   );
 
@@ -185,15 +190,26 @@ export function TopNavbar({
           type="button"
           className={`top-navbar__icon-btn${notificationsOpen || isNotificationsPage ? ' is-active' : ''}`}
           onClick={toggleNotifications}
-          aria-label={unreadCount > 0 ? `${t('action.notifications')} (${unreadCount})` : t('action.notifications')}
+          aria-label={
+            urgentUnreadCount > 0
+              ? `${t('action.notifications')} (${urgentUnreadCount} urgent, ${unreadCount} unread)`
+              : unreadCount > 0
+                ? `${t('action.notifications')} (${unreadCount} unread)`
+                : t('action.notifications')
+          }
           aria-haspopup="dialog"
           aria-expanded={notificationsOpen}
           title={t('action.notifications')}
         >
           <NavIcon name="bell" />
           {unreadCount > 0 ? (
-            <span className="top-navbar__badge" aria-hidden="true">
-              {unreadCount > 99 ? '99+' : unreadCount}
+            <span
+              className={`top-navbar__badge${urgentUnreadCount > 0 ? ' is-urgent' : ''}`}
+              aria-hidden="true"
+            >
+              {urgentUnreadCount > 0
+                ? (urgentUnreadCount > 99 ? '99+' : urgentUnreadCount)
+                : (unreadCount > 99 ? '99+' : unreadCount)}
             </span>
           ) : null}
         </button>

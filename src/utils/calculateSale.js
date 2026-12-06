@@ -82,6 +82,131 @@ export function computeInstallmentPreview(totalAmount, downPayment, termMonths) 
   return { total, down, financed, months, monthly, lastPayment };
 }
 
+/** Mirrors backend/lib/salesPricingPolicy.js determineInstallmentTerm. */
+export function determineInstallmentTerm(total) {
+  const amount = money(total);
+  if (amount < 1000) return null;
+  if (amount < 3000) return 4;
+  if (amount < 5000) return 5;
+  if (amount < 7000) return 6;
+  return 7;
+}
+
+function earlySettlementOptions(termMonths) {
+  const matrix = {
+    4: [
+      { rate: 0.20, timing: 'Within 1 month' },
+      { rate: 0.15, timing: 'Within 2 months' },
+      { rate: 0.10, timing: 'Within 3 months' },
+      { rate: 0.05, timing: 'Original maturity date', maturity: true },
+    ],
+    5: [
+      { rate: 0.25, timing: 'Within 1 month' },
+      { rate: 0.20, timing: 'Within 2 months' },
+      { rate: 0.15, timing: 'Within 3 months' },
+      { rate: 0.10, timing: 'Within 4 months' },
+      { rate: 0.05, timing: 'Original maturity date', maturity: true },
+    ],
+    6: [
+      { rate: 0.25, timing: 'Within 1 month' },
+      { rate: 0.20, timing: 'Within 2 months' },
+      { rate: 0.15, timing: 'Within 3 months' },
+      { rate: 0.10, timing: '4th or 5th month' },
+      { rate: 0.05, timing: 'Original maturity date', maturity: true },
+    ],
+    7: [
+      { rate: 0.25, timing: 'Within 1 month' },
+      { rate: 0.20, timing: 'Within 2 months' },
+      { rate: 0.15, timing: '3rd or 4th month' },
+      { rate: 0.10, timing: '5th or 6th month' },
+      { rate: 0.05, timing: 'Original maturity date', maturity: true },
+    ],
+  };
+  return (matrix[Number(termMonths)] || []).map((option) => ({
+    ...option,
+    ratePercent: option.rate * 100,
+  }));
+}
+
+/**
+ * Local display mirror of POST /sales/pricing/calculate.
+ * Server response remains authoritative for submit.
+ */
+export function buildLocalSalesPricing({
+  total,
+  arrangement,
+  invoiceDate,
+  firstDueDate,
+}) {
+  const originalTotal = money(total);
+  const normalizedArrangement = arrangement === 'spot_cash' || arrangement === 'full'
+    ? 'spot_cash'
+    : 'installment';
+
+  if (normalizedArrangement === 'spot_cash') {
+    const discountAmount = money(Math.round(originalTotal * 100 * 0.3) / 100);
+    return {
+      policyVersion: 'local-preview',
+      arrangement: normalizedArrangement,
+      originalTotal,
+      discountRate: 0.3,
+      discountAmount,
+      finalObligation: money(originalTotal - discountAmount),
+      termMonths: null,
+      monthlyAmount: null,
+      schedule: [],
+      settlementOptions: [],
+      localPreview: true,
+    };
+  }
+
+  const termMonths = determineInstallmentTerm(originalTotal);
+  if (!termMonths) {
+    return {
+      policyVersion: 'local-preview',
+      arrangement: normalizedArrangement,
+      originalTotal,
+      error: originalTotal > 0
+        ? 'Installment purchases must be at least ₱1,000.'
+        : 'Add products (at least ₱1,000) to see installment terms.',
+      schedule: [],
+      settlementOptions: [],
+      localPreview: true,
+    };
+  }
+
+  const totalCents = Math.round(originalTotal * 100);
+  const baseCents = Math.floor(totalCents / termMonths);
+  const remainder = totalCents - (baseCents * termMonths);
+  const schedule = Array.from({ length: termMonths }, (_, index) => {
+    const due = firstDueDate || invoiceDate || null;
+    return {
+      installmentNumber: index + 1,
+      dueDate: due ? addCalendarMonths(due, index) || null : null,
+      amount: money((baseCents + (index === termMonths - 1 ? remainder : 0)) / 100),
+    };
+  });
+
+  return {
+    policyVersion: 'local-preview',
+    arrangement: normalizedArrangement,
+    originalTotal,
+    discountRate: 0,
+    discountAmount: 0,
+    finalObligation: originalTotal,
+    termMonths,
+    monthlyAmount: money(baseCents / 100),
+    schedule,
+    maturityDate: schedule.at(-1)?.dueDate || null,
+    settlementOptions: earlySettlementOptions(termMonths).map((option) => ({
+      ...option,
+      discountAmount: money(Math.round(totalCents * option.rate) / 100),
+      discountedObligation: money((totalCents - Math.round(totalCents * option.rate)) / 100),
+    })),
+    localPreview: true,
+  };
+}
+
 /** Spot cash 30% of original total (display fallback; prefer server pricing). */
 export function computeSpotCashPreview(originalTotal) {
   const original = money(originalTotal);

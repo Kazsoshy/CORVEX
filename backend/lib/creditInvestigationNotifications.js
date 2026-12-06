@@ -6,13 +6,15 @@ export async function insertUserNotification(pool, {
   status = 'Unread',
   relatedEntity = null,
   relatedId = null,
+  priority = 'normal',
 }) {
   const entity = relatedEntity ? String(relatedEntity).trim().toLowerCase() : null;
   const related = relatedId == null || relatedId === '' ? null : String(relatedId).trim();
+  const pri = String(priority || 'normal').toLowerCase() === 'urgent' ? 'urgent' : 'normal';
   await pool.query(
     `INSERT INTO notifications (
-       user_id, title, message, status, category, related_entity, related_id, created_at
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP)`,
+       user_id, title, message, status, category, related_entity, related_id, priority, created_at
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CURRENT_TIMESTAMP)`,
     [
       userId,
       title,
@@ -21,6 +23,7 @@ export async function insertUserNotification(pool, {
       category,
       entity || null,
       related || null,
+      pri,
     ]
   );
 }

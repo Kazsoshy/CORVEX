@@ -6,22 +6,26 @@ import {
   formatCustomerFullName,
 } from '../../utils/customerDisplay';
 import { openExternalNavigation } from '../../utils/mapsNavigation';
-import { formatCurrency } from '../../utils/formatters.js';
+import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
 import { useServerPagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePagination';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
-import { Pagination } from '../shared/Pagination';
+import { CustomerListShell } from '../shared/CustomerListShell';
+import { RowActionMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
-import { NavIcon } from '../../navIcons';
 import {
   CustomerDetailShell,
   OverviewPanel,
   MoneyPanel,
   ActivityPanel,
   LocationPanel,
-  customerDetailPath,
 } from '../shared/customerDetail';
-import { CUSTOMER_DETAIL_ROLES } from '../../utils/customerDetailModel.js';
+import {
+  CUSTOMER_DETAIL_ROLES,
+  customerDaysOverdue,
+  customerDeadlineDate,
+  overdueTone,
+} from '../../utils/customerDetailModel.js';
 
 function money(value) {
   return Math.round(Number(value || 0) * 100) / 100;
@@ -49,17 +53,6 @@ function areaOrAddress(customer) {
   return address || '—';
 }
 
-function daysOverdueValue(customer) {
-  if (Number.isFinite(Number(customer?.daysOverdue))) return Number(customer.daysOverdue);
-  const outstanding = money(customer?.activity?.outstanding_balance ?? customer?.outstandingBalance ?? 0);
-  const earliest = customer?.earliestDueDate;
-  if (outstanding <= 0 || !earliest) return 0;
-  const manilaToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date());
-  const asOf = new Date(`${manilaToday}T12:00:00`);
-  const due = new Date(earliest);
-  return Math.max(0, Math.floor((asOf - due) / 86400000));
-}
-
 function handleCustomerNavigate(customer, showToast) {
   if (!hasValidCoords(customer) && !String(customer?.address || '').trim()) {
     showToast?.('No location pin or address is set for navigation.', 'error');
@@ -77,7 +70,7 @@ export function AccountsPage({ navigate, showToast }) {
   const currentUser = getCurrentUser();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('Active');
-  const [standingFilter, setStandingFilter] = useState('All Standing');
+  const [standingFilter, setStandingFilter] = useState('Assigned Today');
   const [loading, setLoading] = useState(true);
   const [customersData, setCustomersData] = useState([]);
   const [totalRecords, setTotalRecords] = useState(0);
@@ -122,127 +115,125 @@ export function AccountsPage({ navigate, showToast }) {
   const clearFilters = () => {
     setSearch('');
     setStatusFilter('Active');
-    setStandingFilter('All Standing');
+    setStandingFilter('Assigned Today');
   };
 
-  if (loading) return <LoadingState message="Loading customers..." />;
-
   return (
-    <div className="page">
-      <section className="panel content-panel relative overflow-hidden">
-        <div className="list-section-header">
-          <h3>Customers <span className="text-ink/70">({totalRecords})</span></h3>
-          <p className="muted" style={{ margin: '4px 0 0' }}>
-            Accounts assigned to your branch in {getUserAssignedLocation(currentUser)} — check balance and standing before visiting or logging a collection.
-          </p>
-        </div>
-        <div className="list-section-toolbar">
-          <div className="list-section-controls">
-            <input
-              className="filter-input search"
-              type="search"
-              placeholder="Search name, phone, code, or address"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-            <select
-              className="filter-select"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              aria-label="Customer account status"
-            >
-              {['Active', 'Inactive', 'All'].map((option) => (
-                <option key={option} value={option}>{option === 'All' ? 'All Customers' : option}</option>
-              ))}
-            </select>
-            <select
-              className="filter-select"
-              value={standingFilter}
-              onChange={(e) => setStandingFilter(e.target.value)}
-              aria-label="Collection standing"
-            >
-              {['All Standing', 'Assigned Today', 'Overdue', 'With Balance'].map((option) => (
-                <option key={option} value={option}>{option}</option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        {totalRecords ? (
-          <>
-            <div className="corvex-table-wrapper">
-              <table className="corvex-table">
-                <thead>
-                  <tr>
-                    <th>Customer</th>
-                    <th>Phone</th>
-                    <th>Area / Address</th>
-                    <th>Outstanding</th>
-                    <th>Days Overdue</th>
-                    <th>Status</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {customersData.map((customer) => {
-                    const code = formatCustomerDisplayId(customer);
-                    const canNavigate = hasValidCoords(customer) || Boolean(String(customer.address || '').trim());
-                    const detailPath = `/collector/customers/${customer.customer_id || customer.id}?from=accounts`;
-                    return (
-                      <tr
-                        key={customer.customer_id || customer.id}
-                        className="clickable-row"
-                        onClick={() => navigate(detailPath)}
-                      >
-                        <td>
-                          <strong>{formatCustomerFullName(customer) !== '—' ? formatCustomerFullName(customer) : customer.customerName}</strong>
-                          {code !== '—' ? (
-                            <div className="muted" style={{ fontSize: '0.78rem' }}>{code}</div>
-                          ) : null}
-                        </td>
-                        <td>{customer.contact_phone || customer.phone || '—'}</td>
-                        <td title={areaOrAddress(customer)}>{truncateText(areaOrAddress(customer), 56)}</td>
-                        <td>{formatCurrency(customer.outstandingBalance ?? customer.activity?.outstanding_balance ?? 0)}</td>
-                        <td>{daysOverdueValue(customer)}</td>
-                        <td><StatusBadge status={customer.status || 'Active'} /></td>
-                        <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                          <button
-                            className="icon-action-button"
-                            type="button"
-                            title="View"
-                            onClick={() => navigate(detailPath)}
-                          >
-                            <NavIcon name="view" />
-                          </button>
-                          {canNavigate ? (
-                            <button
-                              className="icon-action-button"
-                              type="button"
-                              title="Navigate"
-                              onClick={() => handleCustomerNavigate(customer, showToast)}
-                            >
-                              <NavIcon name="map" />
-                            </button>
-                          ) : null}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            <Pagination {...pagination} />
-          </>
-        ) : (
-          <EmptyState
-            title="No customers found"
-            description="Adjust your search or filters."
-            actionLabel="Clear filters"
-            onAction={clearFilters}
+    <CustomerListShell
+      title="Customers"
+      count={totalRecords}
+      subtitle={`Your own customers and today's assigned stops in ${getUserAssignedLocation(currentUser)}.`}
+      loading={loading}
+      loadingMessage="Loading customers..."
+      hasRows={totalRecords > 0}
+      pagination={pagination}
+      emptyTitle="No customers found"
+      emptyDescription="Adjust your search or filters."
+      onEmptyAction={clearFilters}
+      filters={(
+        <>
+          <input
+            className="filter-input search"
+            type="search"
+            placeholder="Search name, phone, code, or address"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            aria-label="Search customers"
           />
-        )}
-      </section>
-    </div>
+          <select
+            className="filter-select"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            aria-label="Customer account status"
+          >
+            {['Active', 'Inactive', 'All'].map((option) => (
+              <option key={option} value={option}>{option === 'All' ? 'All Customers' : option}</option>
+            ))}
+          </select>
+          <select
+            className="filter-select"
+            value={standingFilter}
+            onChange={(e) => setStandingFilter(e.target.value)}
+            aria-label="Collection standing"
+          >
+            {['All Standing', 'Assigned Today', 'Overdue', 'With Balance'].map((option) => (
+              <option key={option} value={option}>{option}</option>
+            ))}
+          </select>
+        </>
+      )}
+      tableHead={(
+        <tr>
+          <th>Customer</th>
+          <th>Phone</th>
+          <th>Area / Address</th>
+          <th>Outstanding</th>
+          <th>Deadline Date</th>
+          <th>Standing</th>
+          <th>Actions</th>
+        </tr>
+      )}
+    >
+      {customersData.map((customer) => {
+        const code = formatCustomerDisplayId(customer);
+        const canNavigate = hasValidCoords(customer) || Boolean(String(customer.address || '').trim());
+        const detailPath = `/collector/customers/${customer.customer_id || customer.id}?from=accounts`;
+        const displayName = formatCustomerFullName(customer) !== '—'
+          ? formatCustomerFullName(customer)
+          : customer.customerName;
+        const deadline = customerDeadlineDate(customer);
+        const days = customerDaysOverdue(customer);
+        const tone = overdueTone(days);
+        const standing = customer.paymentStanding
+          || customer.delinquencyStatus
+          || (money(customer.outstandingBalance ?? customer.activity?.outstanding_balance ?? 0) <= 0
+            ? 'Current'
+            : (days > 0 ? 'Overdue' : 'Has Balance'));
+        return (
+          <tr
+            key={customer.customer_id || customer.id}
+            className="clickable-row"
+            onClick={() => navigate(detailPath)}
+          >
+            <td>
+              <strong>{displayName}</strong>
+              {code !== '—' ? (
+                <div className="muted" style={{ fontSize: '0.78rem' }}>{code}</div>
+              ) : null}
+            </td>
+            <td>{customer.contact_phone || customer.phone || '—'}</td>
+            <td title={areaOrAddress(customer)}>{truncateText(areaOrAddress(customer), 56)}</td>
+            <td>{formatCurrency(customer.outstandingBalance ?? customer.activity?.outstanding_balance ?? 0)}</td>
+            <td>
+              {deadline ? formatDisplayDate(deadline) : '—'}
+              {days > 0 ? (
+                <div className="muted" style={{ fontSize: '0.75rem', color: tone.color }}>
+                  {tone.label}
+                </div>
+              ) : null}
+            </td>
+            <td><StatusBadge status={standing} /></td>
+            <td className="table-actions" onClick={(e) => e.stopPropagation()}>
+              <RowActionMenu
+                label={`Actions for ${displayName}`}
+                items={[
+                  {
+                    key: 'view',
+                    label: 'View Details',
+                    onSelect: () => navigate(detailPath),
+                  },
+                  canNavigate ? {
+                    key: 'navigate',
+                    label: 'Navigate',
+                    onSelect: () => handleCustomerNavigate(customer, showToast),
+                  } : null,
+                ]}
+              />
+            </td>
+          </tr>
+        );
+      })}
+    </CustomerListShell>
   );
 }
 
@@ -270,8 +261,12 @@ export function AccountDetailPage({
     load();
   }, [accountId]);
 
-  const onRouteToday = Boolean(customer?.todayVisit);
-  const canCollect = isFromRoute && onRouteToday;
+  const todayVisit = customer?.todayVisit || null;
+  const onRouteToday = Boolean(todayVisit);
+  const visitClosed = String(todayVisit?.status || '') === 'Completed';
+  const canCollect = isFromRoute && onRouteToday && !visitClosed;
+  const closedOutcome = String(todayVisit?.visit_outcome || todayVisit?.visitOutcome || '').trim()
+    || 'Completed';
   const backTo = isFromRoute ? '/collector/route' : '/collector/accounts';
   const backLabel = isFromRoute ? 'Back to Route' : 'Back to Customers';
 
@@ -288,11 +283,6 @@ export function AccountDetailPage({
 
   const outstanding = money(customer.activity?.outstanding_balance ?? customer.outstandingBalance ?? 0);
   const customerId = customer.customer_id || customer.id;
-  const detailPath = (opts = {}) => customerDetailPath(
-    CUSTOMER_DETAIL_ROLES.collector,
-    customerId,
-    { from: parentContext, ...opts }
-  );
 
   const flagContent = (
     <div className="customer-detail-flag">
@@ -359,25 +349,6 @@ export function AccountDetailPage({
     </div>
   );
 
-  const routeBanner = !isFromRoute && onRouteToday ? (
-    <div className="flex flex-wrap items-center justify-between gap-2" style={{ marginBottom: 12 }}>
-      <div>
-        <strong>On Today&apos;s Route</strong>
-        <p className="muted" style={{ margin: '4px 0 0' }}>
-          Directory view is read-only for collect actions. Open the stop from Today&apos;s Route to log.
-        </p>
-      </div>
-      <button
-        className="button"
-        type="button"
-        style={{ minHeight: 44 }}
-        onClick={() => navigate(detailPath({ from: 'route' }))}
-      >
-        Open Stop
-      </button>
-    </div>
-  ) : null;
-
   const primaryActions = [
     {
       key: 'navigate',
@@ -396,6 +367,25 @@ export function AccountDetailPage({
       : null,
   ].filter(Boolean);
 
+  const closedBanner = isFromRoute && visitClosed ? (
+    <div
+      role="status"
+      style={{
+        marginBottom: 12,
+        padding: '12px 14px',
+        borderRadius: 8,
+        border: '1px solid #86efac',
+        background: '#f0fdf4',
+        fontWeight: 600,
+      }}
+    >
+      Stop closed · {closedOutcome}
+      <div className="muted" style={{ marginTop: 4, fontWeight: 400, fontSize: '0.85rem' }}>
+        Collect / Log Collection / No Payment are hidden for this stop. Open Visit Outcomes to review the record.
+      </div>
+    </div>
+  ) : null;
+
   return (
     <CustomerDetailShell
       role={CUSTOMER_DETAIL_ROLES.collector}
@@ -403,7 +393,7 @@ export function AccountDetailPage({
       backLabel={backLabel}
       onBack={() => navigate(backTo)}
       primaryActions={primaryActions}
-      banner={routeBanner}
+      banner={closedBanner}
       footerExtra={canCollect ? (
         <button
           className="button ghost"
@@ -411,18 +401,31 @@ export function AccountDetailPage({
           style={{ minHeight: 44 }}
           onClick={() => navigate(
             `/collector/field-reports?customer=${customerId}${
-              customer.todayVisit?.visit_id ? `&visitId=${customer.todayVisit.visit_id}` : ''
+              todayVisit?.visit_id ? `&visitId=${todayVisit.visit_id}` : ''
             }&from=route`
           )}
         >
             Report an incident
         </button>
-      ) : null}
+      ) : (isFromRoute && visitClosed ? (
+        <button
+          className="button ghost"
+          type="button"
+          style={{ minHeight: 44 }}
+          onClick={() => navigate(
+            todayVisit?.visit_id
+              ? `/collector/field-reports/visit/${todayVisit.visit_id}`
+              : '/collector/field-reports'
+          )}
+        >
+          View visit outcome
+        </button>
+      ) : null)}
       overview={(
         <OverviewPanel
           role={CUSTOMER_DETAIL_ROLES.collector}
           customer={customer}
-          todayVisit={canCollect ? customer.todayVisit : null}
+          todayVisit={isFromRoute ? todayVisit : null}
           flagContent={flagContent}
         />
       )}

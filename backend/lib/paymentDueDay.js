@@ -50,3 +50,22 @@ export function ordinalDueDayLabel(day) {
     : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th');
   return `${n}${suffix}`;
 }
+
+/** Calendar day after isoDate (YYYY-MM-DD). */
+export function addOneCalendarDay(isoDate) {
+  if (!isIsoDate(isoDate)) return null;
+  const [y, m, d] = String(isoDate).split('-').map(Number);
+  const next = new Date(Date.UTC(y, m - 1, d + 1));
+  return next.toISOString().slice(0, 10);
+}
+
+/**
+ * Next installment due date after a collection payment.
+ * Uses BM payment_due_day; starts searching from the day after paymentDate
+ * so a payment on the due day rolls to the following cycle.
+ */
+export function nextInstallmentDueAfterPayment(paymentDate, paymentDueDay) {
+  const start = addOneCalendarDay(paymentDate);
+  if (!start) return null;
+  return nextPaymentDueDate(start, paymentDueDay);
+}

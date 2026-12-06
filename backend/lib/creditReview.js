@@ -107,18 +107,19 @@ export async function buildCustomerCreditEvidence(client, customerId) {
   );
 
   const invoicesRes = await client.query(
-    `SELECT si.sales_invoices_id, si.invoice_number, si.total_amount, si.status, si.invoices_date, si.due_date,
+    `SELECT si.sales_invoices_id, si.invoice_number, si.total_amount, si.final_obligation,
+            si.status, si.invoices_date, si.due_date,
             si.pay_type, si.down_payment, si.term_months, si.monthly_amount, si.first_due_date,
             COALESCE((
               SELECT SUM(ch.payment_amount) FROM credit_history ch WHERE ch.sales_id = si.sales_invoices_id
             ), 0)::float AS amount_paid,
-            COALESCE((
-              SELECT ch.remaining_balance
-              FROM credit_history ch
-              WHERE ch.sales_id = si.sales_invoices_id
-              ORDER BY ch.transaction_date DESC, ch.credit_id DESC
-              LIMIT 1
-            ), si.total_amount)::float AS remaining_balance
+            GREATEST(
+              0,
+              COALESCE(si.final_obligation, si.total_amount)
+                - COALESCE((
+                  SELECT SUM(ch.payment_amount) FROM credit_history ch WHERE ch.sales_id = si.sales_invoices_id
+                ), 0)
+            )::float AS remaining_balance
      FROM sales_invoices si
      WHERE si.customer_id = $1
        AND si.status NOT IN ('Cancelled', 'Draft')
@@ -129,13 +130,15 @@ export async function buildCustomerCreditEvidence(client, customerId) {
 
   // Open = still unpaid. Status alone is not enough: Spot Cash Cash pickups stay
   // Confirmed/Pending Review after settlement with remaining_balance 0.
+  // remaining_balance uses final_obligation so early-settlement write-downs clear open/overdue.
   const openInvoices = invoicesRes.rows.filter((row) => {
     const status = String(row.status || '');
     if (['Paid', 'Completed', 'Cancelled', 'Draft'].includes(status)) return false;
+    const obligation = Number(row.final_obligation ?? row.total_amount ?? 0);
     const remaining = money(
       row.remaining_balance != null
         ? row.remaining_balance
-        : (Number(row.total_amount || 0) - Number(row.amount_paid || 0))
+        : (obligation - Number(row.amount_paid || 0))
     );
     return remaining > 0.009;
   });

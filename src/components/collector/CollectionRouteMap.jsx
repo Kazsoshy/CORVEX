@@ -9,8 +9,15 @@ import {
 } from '../../utils/mapsNavigation';
 import { StatusBadge } from '../StatusBadge';
 import { LoadingState } from '../shared/LoadingState';
+import { RouteMapLegend } from '../shared/RouteMapLegend';
 import { NavIcon } from '../../navIcons';
-import { brand, brandDark, brandHover, textMuted } from '../../theme/palette.js';
+import { brand, brandDark, textMuted } from '../../theme/palette.js';
+import {
+  resolveRouteMapPinKind,
+  routeMapPinColor,
+  routeMapCompletionSummary,
+  ROUTE_MAP_PIN,
+} from '../../utils/routeMapPins.js';
 
 function stopCoords(stop) {
   const lat = Number(stop.latitude);
@@ -84,22 +91,28 @@ export default function CollectionRouteMap({
       // Keep the previous road visible while a new OSRM path loads.
       const isSoftRefresh = Boolean(lastRoadRef.current);
       if (!isSoftRefresh) setLoading(true);
-      const payload = coordStops.map((s) => ({
-        id: s.id,
-        customer_id: s.id,
-        latitude: s.coords.lat,
-        longitude: s.coords.lng,
-        rank: s.sawRank ?? s.rank,
-        saw_score: s.sawScore,
-        customer_name: s.customerName,
-        address: s.address,
-        outstanding_balance: s.outstandingBalance,
-        days_overdue: s.daysOverdue,
-        status: s.status === 'Completed' ? 'Completed' : 'Pending',
-        visit_outcome: s.visitOutcome || null,
-        phone: s.phone,
-      }));
-      const res = await fetchDrivingRoute('recommended', payload);
+      const payload = [...coordStops]
+        .sort((a, b) => (Number(a.routeSequence) || 0) - (Number(b.routeSequence) || 0)
+          || String(a.id).localeCompare(String(b.id)))
+        .map((s, index) => ({
+          id: s.id,
+          customer_id: s.id,
+          latitude: s.coords.lat,
+          longitude: s.coords.lng,
+          rank: s.sawRank ?? s.rank,
+          saw_score: s.sawScore,
+          route_sequence: s.routeSequence ?? s.routeIndex ?? (index + 1),
+          routeSequence: s.routeSequence ?? s.routeIndex ?? (index + 1),
+          customer_name: s.customerName,
+          address: s.address,
+          outstanding_balance: s.outstandingBalance,
+          days_overdue: s.daysOverdue,
+          status: s.status === 'Completed' ? 'Completed' : 'Pending',
+          visit_outcome: s.visitOutcome || null,
+          phone: s.phone,
+        }));
+      // Keep Confirm & Publish order (same # as BM / Today's Route list).
+      const res = await fetchDrivingRoute('published', payload);
       if (cancelled) return;
       if (res.success) {
         const next = res.data || null;
@@ -117,7 +130,7 @@ export default function CollectionRouteMap({
             ...stop,
             lat: stop.latitude,
             lon: stop.longitude,
-            routeIndex: idx + 1,
+            routeIndex: stop.route_sequence ?? stop.routeSequence ?? (idx + 1),
           })),
           road: {
             positions: lastRoadRef.current || [],
@@ -166,17 +179,20 @@ export default function CollectionRouteMap({
       setSelectedId(null);
       return;
     }
-    if (selectedId && orderedStops.some((s) => String(s.id) === String(selectedId))) {
-      return;
+    const nextPending = orderedStops.find((s) => s.status !== 'Completed') || null;
+    // Never keep focus on a completed stop — hide it from the action card by advancing.
+    if (selectedId) {
+      const current = orderedStops.find((s) => String(s.id) === String(selectedId));
+      if (current && current.status !== 'Completed') return;
     }
-    const nextPending = orderedStops.find((s) => s.status !== 'Completed') || orderedStops[0];
-    setSelectedId(String(nextPending.id));
+    setSelectedId(nextPending ? String(nextPending.id) : null);
   }, [orderedStops, selectedId]);
 
-  const selectedStop = useMemo(
-    () => orderedStops.find((s) => String(s.id) === String(selectedId)) || null,
-    [orderedStops, selectedId]
-  );
+  const selectedStop = useMemo(() => {
+    const hit = orderedStops.find((s) => String(s.id) === String(selectedId)) || null;
+    if (!hit || hit.status === 'Completed') return null;
+    return hit;
+  }, [orderedStops, selectedId]);
 
   const nextStop = useMemo(
     () => orderedStops.find((s) => s.status !== 'Completed') || null,
@@ -226,7 +242,7 @@ export default function CollectionRouteMap({
         id: 'depot',
         position: [depot.latitude, depot.longitude],
         label: 'B',
-        color: brand,
+        color: ROUTE_MAP_PIN.depot,
         popupContent: (
           <div style={{ minWidth: 180 }}>
             <strong>{depot.name || 'Branch Starting Point'}</strong>
@@ -241,7 +257,18 @@ export default function CollectionRouteMap({
       if (!Number.isFinite(stop.latitude) || !Number.isFinite(stop.longitude)) return;
       const id = String(stop.id);
       const selected = String(selectedId) === id;
-      const markerColor = selected ? brandDark : stop.status === 'Completed' ? brandHover : brand;
+      const pinFields = {
+        status: stop.status,
+        visitOutcome: stop.visitOutcome,
+        visitRemarks: stop.visitRemarks,
+        earlySettlement: Boolean(stop.earlySettlement || stop.early_settlement),
+        payType: stop.payType,
+        isSpotCash: stop.isSpotCash,
+        outstandingBalance: stop.outstandingBalance,
+      };
+      const pinKind = resolveRouteMapPinKind(pinFields);
+      const completionSummary = routeMapCompletionSummary(pinFields);
+      const markerColor = routeMapPinColor(pinKind, { selected });
       const callable = hasCallablePhone(stop.phone);
 
       list.push({
@@ -260,7 +287,8 @@ export default function CollectionRouteMap({
               <strong>Balance:</strong> {formatCurrency(stop.outstandingBalance)}
             </div>
             <div style={{ marginTop: 4, fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: 6 }}>
-              <strong>Status:</strong> <StatusBadge status={stop.status} />
+              <strong>Status:</strong>{' '}
+              <StatusBadge status={completionSummary || stop.status} />
             </div>
             {stop.phone && stop.phone !== '—' ? (
               <div style={{ marginTop: 4, fontSize: '0.82rem', color: textMuted }}>
@@ -413,7 +441,19 @@ export default function CollectionRouteMap({
         />
       )}
 
-      {selectedStop ? (
+      <RouteMapLegend note="Selected stop uses a darker navy pin. Green means the stop is finished for today." />
+
+      {selectedStop ? (() => {
+        const selectedSummary = routeMapCompletionSummary({
+          status: selectedStop.status,
+          visitOutcome: selectedStop.visitOutcome,
+          visitRemarks: selectedStop.visitRemarks,
+          earlySettlement: Boolean(selectedStop.earlySettlement || selectedStop.early_settlement),
+          payType: selectedStop.payType,
+          isSpotCash: selectedStop.isSpotCash,
+          outstandingBalance: selectedStop.outstandingBalance,
+        });
+        return (
         <div
           className="panel"
           style={{
@@ -429,12 +469,7 @@ export default function CollectionRouteMap({
                 <span style={{ fontWeight: 700, fontSize: '1rem', color: brandDark }}>
                   Stop #{selectedStop.routeIndex} · {selectedStop.customerName}
                 </span>
-                <StatusBadge status={selectedStop.status} />
-                {selectedStop.visitOutcome ? (
-                  <span className="muted" style={{ fontSize: '0.82rem' }}>
-                    ({selectedStop.visitOutcome})
-                  </span>
-                ) : null}
+                <StatusBadge status={selectedSummary || selectedStop.status} />
               </div>
               <div
                 className="flex flex-wrap gap-4 mt-1.5"
@@ -486,7 +521,8 @@ export default function CollectionRouteMap({
             </div>
           </div>
         </div>
-      ) : null}
+        );
+      })() : null}
     </div>
   );
 }

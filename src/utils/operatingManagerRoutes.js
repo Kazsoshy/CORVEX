@@ -226,6 +226,13 @@ export function isOperatingManagerNavActive(fullPath, navTo) {
   if (navTo === '/operating-manager/sales-history') {
     return pathname.startsWith('/operating-manager/sales-history');
   }
+  if (
+    navTo === '/operating-manager/operations/payment-history'
+    || navTo === '/operating-manager/operations/credit-history'
+  ) {
+    return pathname.startsWith('/operating-manager/operations/payment-history')
+      || pathname.startsWith('/operating-manager/operations/credit-history');
+  }
   return pathname === navTo;
 }
 
@@ -251,6 +258,7 @@ const OPERATION_TITLES = {
   auditLog: 'Audit Log',
   customers: 'Customers',
   customerDetail: 'Customer Detail',
+  // Management label; field portals call the same records Visit Outcomes.
   fieldActivityReports: 'Field Activity Reports',
   fieldActivityReportDetail: 'Field Activity Report',
   fieldOperations: 'Field Operations',

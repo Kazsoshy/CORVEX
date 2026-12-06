@@ -268,7 +268,6 @@ router.get('/dashboard', salesStaffOnly, async (req, res) => {
     const pool = req.app.locals.pool;
     const user = req.currentUser;
     const userId = user.id;
-    const branchId = user.branchId;
     const today = manilaTodayString();
 
     const [
@@ -277,7 +276,6 @@ router.get('/dashboard', salesStaffOnly, async (req, res) => {
       recentSales,
       topProducts,
       topCustomers,
-      lowStock,
       ciCounts,
       actionableCredits,
     ] = await Promise.all([
@@ -299,10 +297,12 @@ router.get('/dashboard', salesStaffOnly, async (req, res) => {
       ),
       pool.query(
         `SELECT
-           COALESCE(SUM(total_amount) FILTER (WHERE invoices_date = $2::date), 0) AS daily,
-           COALESCE(SUM(total_amount) FILTER (WHERE invoices_date >= $2::date - 6), 0) AS weekly,
-           COALESCE(SUM(total_amount) FILTER (WHERE invoices_date >= date_trunc('month', $2::date)::date), 0) AS monthly,
-           COUNT(*) FILTER (WHERE invoices_date = $2::date)::int AS sales_logged_today
+           COALESCE(SUM(total_amount) FILTER (WHERE invoices_date = $2::date AND status IN ('Pending Review', 'Confirmed')), 0) AS daily,
+           COALESCE(SUM(total_amount) FILTER (WHERE invoices_date >= $2::date - 6 AND status IN ('Pending Review', 'Confirmed')), 0) AS weekly,
+           COALESCE(SUM(total_amount) FILTER (WHERE invoices_date >= date_trunc('month', $2::date)::date AND status IN ('Pending Review', 'Confirmed')), 0) AS monthly,
+           COUNT(*) FILTER (WHERE invoices_date = $2::date AND status IN ('Pending Review', 'Confirmed'))::int AS sales_logged_today,
+           COUNT(*) FILTER (WHERE status = 'Pending Review')::int AS pending_review_total,
+           COUNT(*) FILTER (WHERE status = 'Draft')::int AS draft_total
          FROM sales_invoices
          WHERE sales_agent_id = $1
            AND status IN ('Pending Review', 'Confirmed', 'Cancelled', 'Draft')`,
@@ -341,38 +341,6 @@ router.get('/dashboard', salesStaffOnly, async (req, res) => {
          LIMIT 5`,
         [userId, today]
       ),
-      branchId
-        ? pool.query(
-            `SELECT
-               p.id,
-               p.name,
-               p.sku,
-               COALESCE(bi.available_stock, bi.quantity, 0)::int AS stock,
-               bi.reorder_level,
-               b.name AS branch,
-               CASE
-                 WHEN COALESCE(bi.available_stock, bi.quantity, 0) <= 0 THEN 'Out'
-                 WHEN COALESCE(bi.reorder_level, 0) > 0
-                   AND COALESCE(bi.available_stock, bi.quantity, 0) <= COALESCE(bi.reorder_level, 0)
-                   THEN 'Low'
-                 ELSE 'Sufficient'
-               END AS status
-             FROM branch_inventory bi
-             JOIN products p ON p.id = bi.product_id AND p.status = 'Active'
-             JOIN branches b ON b.id = bi.branch_id
-             WHERE bi.branch_id = $1
-               AND (
-                 COALESCE(bi.available_stock, bi.quantity, 0) <= 0
-                 OR (
-                   COALESCE(bi.reorder_level, 0) > 0
-                   AND COALESCE(bi.available_stock, bi.quantity, 0) <= COALESCE(bi.reorder_level, 0)
-                 )
-               )
-             ORDER BY COALESCE(bi.available_stock, bi.quantity, 0) ASC
-             LIMIT 8`,
-            [branchId]
-          )
-        : Promise.resolve({ rows: [] }),
       pool.query(
         `SELECT
            COUNT(*)::int AS total,
@@ -418,6 +386,8 @@ router.get('/dashboard', salesStaffOnly, async (req, res) => {
           areasInProgressToday: areasInProgress,
           areaProgress: areasAssigned > 0 ? Math.round((areasDone / areasAssigned) * 100) : 0,
           salesLogged: Number(sp.sales_logged_today) || 0,
+          pendingReviewInvoices: Number(sp.pending_review_total) || 0,
+          draftInvoices: Number(sp.draft_total) || 0,
           creditInvestigationsPending: Number(ciRow.pending) || 0,
           creditInvestigationsNeedsAction: Number(ciRow.needs_action) || 0,
           creditInvestigationsTotal: Number(ciRow.total) || 0,
@@ -454,15 +424,8 @@ router.get('/dashboard', salesStaffOnly, async (req, res) => {
           status: r.status,
           date: r.invoices_date,
         })),
-        lowStockItems: lowStock.rows.map((r) => ({
-          id: r.id,
-          name: r.name,
-          sku: r.sku,
-          stock: r.stock,
-          status: r.status,
-          branch: r.branch,
-          reorderLevel: r.reorder_level,
-        })),
+        // Warehouse low-stock monitoring belongs to Inventory Staff; keep empty for older clients.
+        lowStockItems: [],
         creditReviewsNeedingAttention: actionableCredits.rows.map((r) => ({
           id: r.ci_id,
           status: r.status,
@@ -817,7 +780,12 @@ router.post('/pricing/calculate', salesStaffOnly, async (req, res) => {
     if (prices.size !== new Set(ids).size) {
       return res.status(400).json({ success: false, message: 'One or more products are unavailable.' });
     }
-    const total = items.reduce((sum, item) => sum + (prices.get(Number(item.product_id)) * Number(item.quantity || 0)), 0);
+    const total = items.reduce((sum, item) => {
+      const unitPrice = Number(prices.get(Number(item.product_id)));
+      const quantity = Number(item.quantity || 0);
+      if (!Number.isFinite(unitPrice) || !Number.isFinite(quantity)) return sum;
+      return sum + (unitPrice * quantity);
+    }, 0);
     const arrangement = req.body.payment_arrangement || req.body.pay_type;
     const isInstallment = arrangement === 'installment' || arrangement === 'monthly';
     let firstDueDate = req.body.first_due_date;
@@ -1062,6 +1030,7 @@ router.get('/invoices', salesStaffOrOperatingManager, async (req, res) => {
          si.monthly_amount,
          si.first_due_date::text AS first_due_date,
          pm.method_name AS payment_method,
+         pay.receipt_number AS payment_receipt_number,
          ARRAY(
            SELECT DISTINCT p.name
            FROM sales_invoice_items sii
@@ -1076,6 +1045,15 @@ router.get('/invoices', salesStaffOrOperatingManager, async (req, res) => {
        LEFT JOIN users agent ON agent.id = si.sales_agent_id
        LEFT JOIN branches b ON b.id = si.branch_id
        LEFT JOIN payment_methods pm ON pm.payment_method_id = si.payment_method_id
+       LEFT JOIN LATERAL (
+         SELECT cp.receipt_number
+         FROM credit_history ch
+         JOIN collection_payment cp ON cp.collectionpayment_id = ch.collection_id
+         WHERE ch.sales_id = si.sales_invoices_id
+           AND cp.status <> 'Cancelled'
+         ORDER BY ch.credit_id DESC
+         LIMIT 1
+       ) pay ON TRUE
        ${where}
        ORDER BY si.invoices_date DESC, si.sales_invoices_id DESC
        LIMIT $${pIdx++} OFFSET $${pIdx++}`,

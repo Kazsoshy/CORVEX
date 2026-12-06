@@ -441,6 +441,69 @@ export async function reopenFieldActivityReportEdit(reportId, body = {}) {
   }
 }
 
+export async function getCollectionFollowUpNeedsDecision(params = {}) {
+  try {
+    const response = await apiClient.get('/branch-manager/collection-follow-up/needs-decision', {
+      params,
+    });
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to load Needs decision list.',
+      data: [],
+      count: 0,
+    };
+  }
+}
+
+export async function getCollectionFollowUpWaiting(params = {}) {
+  try {
+    const response = await apiClient.get('/branch-manager/collection-follow-up/waiting', {
+      params,
+    });
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to load Waiting follow-up list.',
+      data: [],
+      count: 0,
+    };
+  }
+}
+
+export async function acknowledgeCollectionFollowUp(reportId) {
+  try {
+    const response = await apiClient.post(
+      `/branch-manager/collection-follow-up/${reportId}/acknowledge`
+    );
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to acknowledge follow-up.',
+      data: null,
+    };
+  }
+}
+
+export async function resolveCollectionFollowUp(reportId, body = {}) {
+  try {
+    const response = await apiClient.post(
+      `/branch-manager/collection-follow-up/${reportId}/resolve`,
+      body
+    );
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to save follow-up decision.',
+      data: null,
+    };
+  }
+}
+
 export async function getBranchSalesAgentDetail(agentId, params = {}) {
   try {
     const response = await apiClient.get(`/branch-manager/staff/sales/${agentId}`, { params });
@@ -589,6 +652,82 @@ export async function assignSpotCashPickup(invoiceId, body) {
       success: false,
       message: error?.response?.data?.message || 'Failed to assign pickup.',
       data: error?.response?.data?.data || null,
+    };
+  }
+}
+
+export async function getMissedSpotCashPickups() {
+  try {
+    const response = await apiClient.get('/branch-manager/spot-cash-missed');
+    return response.data;
+  } catch (error) {
+    console.error('Failed to load missed Spot Cash pickups:', error);
+    return {
+      success: false,
+      message: error?.response?.data?.message || 'Failed to load missed Spot Cash pickups.',
+      data: [],
+    };
+  }
+}
+
+export async function getMissedSpotCashReport() {
+  try {
+    const response = await apiClient.get('/branch-manager/spot-cash-missed/report');
+    return response.data;
+  } catch (error) {
+    console.error('Failed to load missed Spot Cash report:', error);
+    return {
+      success: false,
+      message: error?.response?.data?.message || 'Failed to load report.',
+      data: { by_cause: [], by_collector: [] },
+    };
+  }
+}
+
+export async function reassignMissedSpotCash(invoiceId, body) {
+  try {
+    const response = await apiClient.post(
+      `/branch-manager/spot-cash-missed/${invoiceId}/reassign`,
+      body
+    );
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error?.response?.data?.message || 'Failed to reassign.',
+      data: null,
+    };
+  }
+}
+
+export async function scheduleNextDayMissedSpotCash(invoiceId, body) {
+  try {
+    const response = await apiClient.post(
+      `/branch-manager/spot-cash-missed/${invoiceId}/schedule-next-day`,
+      body
+    );
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error?.response?.data?.message || 'Failed to schedule next-day pickup.',
+      data: null,
+    };
+  }
+}
+
+export async function voidMissedSpotCash(invoiceId, body) {
+  try {
+    const response = await apiClient.post(
+      `/branch-manager/spot-cash-missed/${invoiceId}/void`,
+      body
+    );
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error?.response?.data?.message || 'Failed to void Spot Cash sale.',
+      data: null,
     };
   }
 }

@@ -20,6 +20,7 @@ import { ensureSchema } from '../lib/ensureSchema.js';
 import { chargeCustomerForSale } from '../lib/salesInvoiceWrite.js';
 import { manilaDateString } from '../lib/sawCollection.js';
 import { computeOrgSawPriority, persistSawResults } from '../lib/sawCollectionData.js';
+import { calculateSalesPricing } from '../lib/salesPricingPolicy.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.join(__dirname, '..', '..', '.env') });
@@ -359,25 +360,45 @@ async function createInvoiceBundle(client, {
 }) {
   const unit = money(product.price);
   const total = money(unit * qty);
+  // Collection demo invoices are installment — bare pay_type=full is Spot Cash only
+  // (see seed_spot_cash_demo). Avoid seeding "Balance due" full-pay leftovers.
+  const invoiceDate = addDays(asOf, -20);
+  const firstDue = dueDate || invoiceDate;
+  const pricing = calculateSalesPricing({
+    total,
+    arrangement: 'installment',
+    invoiceDate,
+    firstDueDate: firstDue,
+  });
+  if (pricing.error) {
+    throw new Error(`Demo invoice pricing failed for seq ${seq}: ${pricing.error}`);
+  }
   const year = new Date().getFullYear();
   const invoiceNumber = `INV-${year}-D${String(seq).padStart(5, '0')}`;
 
   const inv = await client.query(
     `INSERT INTO sales_invoices (
        invoice_number, customer_id, sales_agent_id, branch_id,
-       invoices_date, due_date, total_amount, status, payment_method_id, pay_type, notes
-     ) VALUES ($1,$2,$3,$4,$5::date,$6::date,$7,'Confirmed',$8,'full',$9)
+       invoices_date, due_date, total_amount, status, payment_method_id, pay_type, notes,
+       term_months, monthly_amount, first_due_date, payment_arrangement,
+       original_total_amount, discount_rate, discount_amount, final_obligation
+     ) VALUES (
+       $1,$2,$3,$4,$5::date,$6::date,$7,'Confirmed',$8,'installment',$9,
+       $10,$11,$6::date,'installment',$7,0,0,$7
+     )
      RETURNING sales_invoices_id`,
     [
       invoiceNumber,
       customerId,
       salesAgentId,
       branchId,
-      addDays(asOf, -20),
-      dueDate,
-      total,
+      invoiceDate,
+      firstDue,
+      pricing.finalObligation,
       paymentMethodId,
-      'Operational demo invoice',
+      'Operational demo installment invoice',
+      pricing.termMonths,
+      pricing.monthlyAmount,
     ]
   );
   const invoiceId = inv.rows[0].sales_invoices_id;
@@ -388,9 +409,23 @@ async function createInvoiceBundle(client, {
     [invoiceId, product.id, qty, unit, total]
   );
 
-  await chargeCustomerForSale(client, { customerId, amount: total, purchaseAmount: total });
+  for (const installment of pricing.schedule || []) {
+    await client.query(
+      `INSERT INTO sales_invoice_installments
+         (invoice_id, installment_number, due_date, scheduled_amount)
+       VALUES ($1, $2, $3::date, $4)`,
+      [invoiceId, installment.installmentNumber, installment.dueDate || firstDue, installment.amount]
+    );
+  }
 
-  const paid = money(total * payFraction);
+  await chargeCustomerForSale(client, {
+    customerId,
+    amount: pricing.finalObligation,
+    purchaseAmount: pricing.finalObligation,
+  });
+
+  const obligation = money(pricing.finalObligation);
+  const paid = money(obligation * payFraction);
   if (paid > 0) {
     const receiptNumber = `RCP-DEMO-${String(seq).padStart(6, '0')}`;
     const pay = await client.query(
@@ -410,7 +445,7 @@ async function createInvoiceBundle(client, {
         'Demo collection payment',
       ]
     );
-    const remaining = money(total - paid);
+    const remaining = money(obligation - paid);
     const paymentStatus = remaining <= 0 ? 'Paid' : 'Partial';
     await client.query(
       `INSERT INTO credit_history (
@@ -421,7 +456,7 @@ async function createInvoiceBundle(client, {
         customerId,
         invoiceId,
         pay.rows[0].collectionpayment_id,
-        total,
+        obligation,
         paid,
         remaining,
         paymentStatus,
@@ -438,7 +473,7 @@ async function createInvoiceBundle(client, {
     );
   }
 
-  return { invoiceId, total, paid };
+  return { invoiceId, total: obligation, paid, monthlyAmount: pricing.monthlyAmount };
 }
 
 async function seedCustomers(client, {

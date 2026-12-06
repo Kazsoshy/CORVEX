@@ -50,7 +50,10 @@ export const ROLE_SETS = {
 };
 
 export function canViewCustomerFinancialDetails(roleSlug) {
-  return ['super_admin', 'operating_manager', 'branch_manager', 'collector'].includes(String(roleSlug || ''));
+  // Sales needs invoice / payment history on customer Money + Log a Sale credit gates.
+  return ['super_admin', 'operating_manager', 'branch_manager', 'collector', 'sales_staff'].includes(
+    String(roleSlug || '')
+  );
 }
 
 function authSecret() {

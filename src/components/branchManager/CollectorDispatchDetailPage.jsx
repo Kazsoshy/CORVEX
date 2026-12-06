@@ -7,6 +7,12 @@ import { Pagination } from '../shared/Pagination';
 import { usePagination } from '../../hooks/usePagination';
 import { StatusBadge } from '../StatusBadge';
 import LeafletMap from '../common/LeafletMap';
+import { RouteMapLegend } from '../shared/RouteMapLegend';
+import {
+  resolveRouteMapPinKind,
+  routeMapPinColor,
+  routeMapCompletionSummary,
+} from '../../utils/routeMapPins.js';
 import { formatCurrency, formatDisplayDate, formatPhone } from '../../utils/formatters.js';
 import {
   getBranchCollectorDetail,
@@ -219,7 +225,6 @@ function buildMarkersFromRows(rows, {
   labelKey = 'route_sequence',
   nameKey = 'customer_name',
   statusKey = 'status',
-  color = '#093850',
 } = {}) {
   return (rows || [])
     .map((row, index) => {
@@ -230,12 +235,35 @@ function buildMarkersFromRows(rows, {
       const stopLabel = row[labelKey] || row.stopNumber || row.stop_number || (index + 1);
       const name = row[nameKey] || row.customerName || row.account || 'Stop';
       const status = row[statusKey] || row.visit_status || '';
+      const outcome = row.visitOutcome || row.visit_outcome || null;
+      const remarks = row.visitRemarks || row.visit_remarks || row.ptp_remark || null;
+      const pinKind = resolveRouteMapPinKind({
+        status,
+        visitOutcome: outcome,
+        visitRemarks: remarks,
+        earlySettlement: Boolean(row.earlySettlement || row.early_settlement),
+      });
+      const summary = routeMapCompletionSummary({
+        status,
+        visitOutcome: outcome,
+        visitRemarks: remarks,
+        earlySettlement: Boolean(row.earlySettlement || row.early_settlement),
+        payType: row.payType || row.pay_type,
+        isSpotCash: Boolean(
+          row.isSpotCash
+          || row.is_spot_cash
+          || row.salesInvoiceId
+          || row.sales_invoice_id
+        ),
+        outstandingBalance: row.outstandingBalance ?? row.outstanding_balance,
+      });
+      const statusLabel = summary || status;
       return {
         id: `m-${row[idKey] || row.visitId || row.visit_id || index}`,
         position,
         label: String(stopLabel),
-        color: status === 'Completed' ? '#10b981' : color,
-        popup: `#${stopLabel} ${name}${status ? ` (${status})` : ''}`,
+        color: routeMapPinColor(pinKind),
+        popup: `#${stopLabel} ${name}${statusLabel ? ` (${statusLabel})` : ''}`,
       };
     })
     .filter(Boolean);
@@ -369,8 +397,14 @@ function visitReasonTooltip(reason, row = {}) {
   if (label === 'Due') {
     return `${due ? `Open invoice due on ${due}.` : 'Open invoice with a due date and unpaid balance.'}${balText}`.trim();
   }
-  if (label === 'Promise to Pay') {
+  if (label === 'Promise to Pay' || label === 'Promise to Pay Today' || label === 'PTP due today') {
     const remark = String(row.ptp_remark || row.far_ptp_remark || '').trim();
+    const promise = row.promise_date ? String(row.promise_date).slice(0, 10) : null;
+    if (label === 'Promise to Pay Today' || label === 'PTP due today') {
+      return promise
+        ? `Promise to pay is due today (${promise}).`
+        : 'Promise to pay is due today — collect the promised amount.';
+    }
     return remark
       ? `FAR Promise to Pay: ${remark.slice(0, 140)}`
       : 'Flagged from a Field Activity Report — customer promised to pay; follow up on that commitment.';
@@ -407,9 +441,14 @@ export function CollectorDispatchDetailPage({
   opsBase,
   showToast,
 }) {
-  const searchDate = typeof window !== 'undefined'
-    ? new URLSearchParams(window.location.search).get('date')
+  const searchParams = typeof window !== 'undefined'
+    ? new URLSearchParams(window.location.search)
     : null;
+  const searchDate = searchParams?.get('date') || null;
+  const searchTab = searchParams?.get('tab') || null;
+  const initialTab = ['eligible', 'assigned', 'blocked'].includes(searchTab)
+    ? searchTab
+    : 'eligible';
   const [scheduledDate, setScheduledDate] = useState(searchDate || manilaDateInputValue());
   const [detail, setDetail] = useState(null);
   const [sawRows, setSawRows] = useState([]);
@@ -423,7 +462,7 @@ export function CollectorDispatchDetailPage({
   const [assignBusy, setAssignBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
-  const [tab, setTab] = useState('eligible');
+  const [tab, setTab] = useState(initialTab);
   const [bookSourceFilter, setBookSourceFilter] = useState('all'); // all | own | covering
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState({ key: 'rank', dir: 'asc' });
@@ -437,8 +476,11 @@ export function CollectorDispatchDetailPage({
   const [dragOverId, setDragOverId] = useState(null);
   const CAPACITY_SOFT_LIMIT = 12;
 
-  function syncDateInUrl(nextDate) {
-    navigate(`${opsBase}/field-operations/collectors/${collectorId}?date=${encodeURIComponent(nextDate)}`);
+  function syncDateInUrl(nextDate, nextTab = tab) {
+    const params = new URLSearchParams();
+    params.set('date', nextDate);
+    if (nextTab && nextTab !== 'eligible') params.set('tab', nextTab);
+    navigate(`${opsBase}/field-operations/collectors/${collectorId}?${params.toString()}`);
   }
 
   async function reload(date) {
@@ -496,8 +538,17 @@ export function CollectorDispatchDetailPage({
   function isDispatchEligibleForWorkDate(row) {
     const days = Number(row.days_overdue ?? row.daysOverdue);
     if (Number.isFinite(days) && days < 0) return false;
-    const due = String(row.due_date || '').slice(0, 10);
     const asOf = String(scheduledDate || '').slice(0, 10);
+    // PTP / NA retry return day: still unpaid, even if next installment due_date is later.
+    if (row.follow_up_return || row.followUpReturn) return true;
+    const chip = String(row.follow_up_chip || row.followUpChip || '');
+    if (chip.startsWith('Retry') || chip === 'PTP due today' || chip === 'Broken promise') return true;
+    const nextVisit = String(row.next_visit_date || row.nextVisitDate || '').slice(0, 10);
+    const fuReason = String(row.follow_up_reason || row.followUpReason || '').toLowerCase();
+    if (asOf && nextVisit && nextVisit <= asOf && (fuReason === 'ptp' || fuReason === 'retry')) {
+      return true;
+    }
+    const due = String(row.due_date || row.dueDate || '').slice(0, 10);
     if (due && asOf) return due <= asOf;
     return Number.isFinite(days) && days >= 0;
   }
@@ -637,14 +688,12 @@ export function CollectorDispatchDetailPage({
 
   /* ---------- map ---------- */
   const publishedMarkers = useMemo(
-    () => (detail?.mapMarkers?.length
-      ? detail.mapMarkers.filter((m) => validLatLng(m.position?.[0], m.position?.[1]))
-      : buildMarkersFromRows(publishedRoute, {
-        idKey: 'customerId',
-        labelKey: 'stopNumber',
-        nameKey: 'customerName',
-      })).map((m, i) => ({ ...m, id: `p-${m.id ?? i}` })),
-    [detail, publishedRoute]
+    () => buildMarkersFromRows(publishedRoute, {
+      idKey: 'customerId',
+      labelKey: 'stopNumber',
+      nameKey: 'customerName',
+    }).map((m, i) => ({ ...m, id: `p-${m.id ?? i}` })),
+    [publishedRoute]
   );
 
   const mapMarkers = useMemo(() => {
@@ -1268,7 +1317,7 @@ export function CollectorDispatchDetailPage({
   const incompletePendingCount = incompletePending.reduce((n, d) => n + Number(d.count || 0), 0);
   const excludedNoGps = sawMeta?.excludedNoGps || [];
   const ptpUnselected = eligibleRows.filter((row) => (
-    (row.has_promise_to_pay || row.has_follow_up)
+    (row.has_promise_to_pay || row.has_follow_up || row.follow_up_chip)
     && !selectedOrder.includes(String(row.customer_id))
   ));
   const showMorningCloseout = incompletePendingCount > 0 && !closeoutContinued;
@@ -1862,8 +1911,18 @@ export function CollectorDispatchDetailPage({
             </p>
             <p className="muted" style={{ marginTop: 6, marginBottom: 0, fontSize: '0.85rem', maxWidth: 640 }}>
               How this works: you select and publish here → the collector&apos;s Today&apos;s Route updates for this date →
-              they record visit outcomes (and may post payments) → next work date you review Needs Attention / SAW and publish again.
+              they record visit outcomes (and may post payments) → review Needs decision / Waiting on follow-up on Collector Dispatch (branch-wide), then publish again from SAW.
               Optimize is a preview only until you Confirm &amp; Publish.
+            </p>
+            <p className="muted" style={{ marginTop: 6, marginBottom: 0, fontSize: '0.85rem' }}>
+              <button
+                type="button"
+                className="button ghost"
+                style={{ minHeight: 0, padding: 0, fontSize: 'inherit' }}
+                onClick={() => navigate(`${opsBase}/field-operations/collectors?desk=needs_decision`)}
+              >
+                Open Collector Dispatch → Needs decision
+              </button>
             </p>
             {isFutureWorkDate ? (
               <p className="muted" style={{ marginTop: 6, marginBottom: 0, fontSize: '0.85rem', color: '#9a3412' }}>
@@ -1911,7 +1970,10 @@ export function CollectorDispatchDetailPage({
                 role="tab"
                 aria-selected={tab === t.key}
                 className={tab === t.key ? 'segment active' : 'segment'}
-                onClick={() => setTab(t.key)}
+                onClick={() => {
+                  setTab(t.key);
+                  syncDateInUrl(scheduledDate, t.key);
+                }}
               >
                 {t.label} ({t.count})
               </button>
@@ -2095,21 +2157,27 @@ export function CollectorDispatchDetailPage({
                   markers={mapMarkers}
                 />
               </div>
-              <p className="muted" style={{ marginTop: 8, marginBottom: 0, fontSize: '0.85rem' }}>
-                Numbered pins match Visit Order (not SAW Rank). Blue = own book, purple = covering, grey = unselected eligible.
-                {routeGeometryBusy
-                  ? ' Loading road-network path…'
-                  : previewPolyline
-                    ? ' Blue line follows OpenStreetMap roads for the current sequence.'
-                    : publishedPolylines.length
-                      ? ' Blue line follows OpenStreetMap roads for the published visit order.'
-                      : selectedCount > 1 || hasPublished
-                        ? ' Road path appears when OSRM geometry is available (no straight-line substitute).'
-                        : ''}
-                {selectedMissingCoords > 0
-                  ? ` ${selectedMissingCoords} selected stop(s) have no location (excluded from map/optimize).`
-                  : ''}
-              </p>
+              {hasPublished && !selectedOrder.length ? (
+                <RouteMapLegend
+                  note="Numbered pins match Visit Order (not SAW Rank). Completed pins use outcome colors below."
+                />
+              ) : (
+                <p className="muted" style={{ marginTop: 8, marginBottom: 0, fontSize: '0.85rem' }}>
+                  Numbered pins match Visit Order (not SAW Rank). Blue = own book, purple = covering, grey = unselected eligible.
+                  {routeGeometryBusy
+                    ? ' Loading road-network path…'
+                    : previewPolyline
+                      ? ' Blue line follows OpenStreetMap roads for the current sequence.'
+                      : publishedPolylines.length
+                        ? ' Blue line follows OpenStreetMap roads for the published visit order.'
+                        : selectedCount > 1 || hasPublished
+                          ? ' Road path appears when OSRM geometry is available (no straight-line substitute).'
+                          : ''}
+                  {selectedMissingCoords > 0
+                    ? ` ${selectedMissingCoords} selected stop(s) have no location (excluded from map/optimize).`
+                    : ''}
+                </p>
+              )}
             </>
           ) : (
             <EmptyState
@@ -2176,8 +2244,8 @@ export function CollectorDispatchDetailPage({
                   <th>Customer</th>
                   <th>Book</th>
                   <th>Address</th>
-                  <th>Outstanding</th>
-                  <th>Visit reason</th>
+                  <th title="Balance when this stop was published (why the collector was sent)">Outstanding</th>
+                  <th title="Why this stop was published — frozen at Confirm & Publish">Visit reason</th>
                   <th>Visit Status</th>
                   <th>Visit Outcome</th>
                   <th>Scheduled Date</th>
@@ -2187,6 +2255,19 @@ export function CollectorDispatchDetailPage({
                 {paginationRoute.paginatedData.map((r) => {
                   const cid = String(r.customerId || r.customer_id);
                   const isPending = String(r.status) === 'Pending';
+                  const completionSummary = routeMapCompletionSummary({
+                    status: r.status,
+                    visitOutcome: r.visitOutcome || r.visit_outcome,
+                    visitRemarks: r.visitRemarks || r.visit_remarks || r.ptp_remark,
+                    payType: r.payType || r.pay_type,
+                    isSpotCash: Boolean(
+                      r.isSpotCash
+                      || r.is_spot_cash
+                      || r.salesInvoiceId
+                      || r.sales_invoice_id
+                    ),
+                    outstandingBalance: r.outstandingBalance ?? r.outstanding_balance,
+                  });
                   const reasonRow = {
                     visit_reasons: r.visit_reasons || r.visitReasons,
                     due_date: r.due_date || r.dueDate,
@@ -2194,6 +2275,11 @@ export function CollectorDispatchDetailPage({
                     outstanding_balance: r.outstandingBalance ?? r.outstanding_balance,
                     ptp_remark: r.ptp_remark,
                     followup_remark: r.followup_remark,
+                    follow_up_chip: r.follow_up_chip || r.followUpChip,
+                    follow_up_reason: r.follow_up_reason || r.followUpReason,
+                    has_promise_to_pay: r.has_promise_to_pay,
+                    has_follow_up: r.has_follow_up,
+                    not_available_count: r.not_available_count ?? r.notAvailableCount,
                   };
                   return (
                   <tr key={`${r.visitId || r.customerId}-${r.stopNumber}`}>
@@ -2228,7 +2314,9 @@ export function CollectorDispatchDetailPage({
                     <td>{r.address || '—'}</td>
                     <td>{r.outstandingBalance != null ? formatCurrency(r.outstandingBalance) : '—'}</td>
                     <td><VisitReasonChips row={reasonRow} /></td>
-                    <td><StatusBadge status={r.status} /></td>
+                    <td>
+                      <StatusBadge status={completionSummary || r.status} />
+                    </td>
                     <td>{r.visitOutcome || r.visit_outcome || '—'}</td>
                     <td>{formatDisplayDate(r.scheduledDate || scheduledDate)}</td>
                   </tr>

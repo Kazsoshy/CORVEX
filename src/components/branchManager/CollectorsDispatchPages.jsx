@@ -21,8 +21,12 @@ import {
   cancelCollectorBookCoverage,
   fetchCoverSuggestions,
   getSpotCashPickups,
+  getCollectionFollowUpNeedsDecision,
+  getCollectionFollowUpWaiting,
 } from '../../api/branchManagerService.js';
 import { SpotCashPickupsPanel } from './SpotCashPickupsPanel.jsx';
+import { MissedSpotCashPanel } from './MissedSpotCashPanel.jsx';
+import { CollectionFollowUpDesk } from './CollectionFollowUpDesk.jsx';
 
 function manilaDateInputValue() {
   return new Intl.DateTimeFormat('en-CA', {
@@ -590,6 +594,20 @@ function BookCoveragePanel({
                             <div className="muted" style={{ marginTop: 2, color: 'var(--text-secondary)' }}>
                               {row.reason || 'No reason given'}
                             </div>
+                            {row.evidence_photo ? (
+                              <div style={{ marginTop: 8 }}>
+                                <a href={row.evidence_photo} target="_blank" rel="noreferrer" className="muted" style={{ fontSize: '0.85rem' }}>
+                                  View evidence
+                                </a>
+                                <div>
+                                  <img
+                                    src={row.evidence_photo}
+                                    alt="Request evidence"
+                                    style={{ marginTop: 6, maxWidth: 160, maxHeight: 100, objectFit: 'cover', borderRadius: 6, border: '1px solid var(--border, #E2E8F0)' }}
+                                  />
+                                </div>
+                              </div>
+                            ) : null}
                             <StageIndicator current={stage} />
                             <div className="flex flex-wrap gap-2 items-center" style={{ marginTop: 10 }}>
                               {row.status === 'Requested' ? (
@@ -1079,6 +1097,25 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
   const [territoryFilter, setTerritoryFilter] = useState('all');
   const [sort, setSort] = useState({ key: null, dir: 'asc' });
   const [spotCashWaiting, setSpotCashWaiting] = useState(null);
+  const deskFromQuery = typeof window !== 'undefined'
+    ? (new URLSearchParams(window.location.search).get('desk') || 'roster')
+    : 'roster';
+  const initialDesk = ['roster', 'needs_decision', 'waiting_follow_up'].includes(deskFromQuery)
+    ? deskFromQuery
+    : 'roster';
+  const [deskTab, setDeskTab] = useState(initialDesk);
+  const [needsDecisionRows, setNeedsDecisionRows] = useState([]);
+  const [waitingFollowUpRows, setWaitingFollowUpRows] = useState([]);
+  const [followUpLoading, setFollowUpLoading] = useState(false);
+  const [followUpReloadKey, setFollowUpReloadKey] = useState(0);
+
+  function syncDeskInUrl(nextDesk) {
+    const params = new URLSearchParams(window.location.search);
+    if (nextDesk && nextDesk !== 'roster') params.set('desk', nextDesk);
+    else params.delete('desk');
+    const qs = params.toString();
+    navigate(`${opsBase}/field-operations/collectors${qs ? `?${qs}` : ''}`);
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -1112,6 +1149,37 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
     });
     return () => { cancelled = true; };
   }, [orgScope]);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadFollowUps() {
+      setFollowUpLoading(true);
+      const [needsRes, waitingRes] = await Promise.all([
+        getCollectionFollowUpNeedsDecision({ limit: 100 }),
+        getCollectionFollowUpWaiting({ limit: 100, as_of: manilaDateInputValue() }),
+      ]);
+      if (cancelled) return;
+      setNeedsDecisionRows(needsRes.success ? (needsRes.data || []) : []);
+      setWaitingFollowUpRows(waitingRes.success ? (waitingRes.data || []) : []);
+      if (!needsRes.success && deskTab === 'needs_decision') {
+        showToast?.(needsRes.message || 'Failed to load Needs decision.', 'error');
+      }
+      if (!waitingRes.success && deskTab === 'waiting_follow_up') {
+        showToast?.(waitingRes.message || 'Failed to load Waiting follow-up.', 'error');
+      }
+      setFollowUpLoading(false);
+    }
+    loadFollowUps();
+    return () => { cancelled = true; };
+  }, [deskTab, followUpReloadKey, showToast]);
+
+  const branchCollectors = useMemo(
+    () => (collectors || []).map((c) => ({
+      id: c.id ?? c.user_id,
+      name: c.name || c.full_name || [c.first_name, c.last_name].filter(Boolean).join(' ') || c.email || `Collector #${c.id}`,
+    })).filter((c) => c.id != null),
+    [collectors]
+  );
 
   const collectorsById = useMemo(
     () => new Map((collectors || []).map((c) => [String(c.id), c])),
@@ -1245,6 +1313,48 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
           </div>
         </div>
 
+        <div className="segmented-control" role="tablist" aria-label="Collector Dispatch desk" style={{ marginBottom: 12 }}>
+          {[
+            { key: 'roster', label: 'Collectors' },
+            { key: 'needs_decision', label: 'Needs decision', count: needsDecisionRows.length },
+            { key: 'waiting_follow_up', label: 'Waiting on follow-up', count: waitingFollowUpRows.length },
+          ].map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              role="tab"
+              aria-selected={deskTab === item.key}
+              className={deskTab === item.key ? 'segment active' : 'segment'}
+              onClick={() => {
+                setDeskTab(item.key);
+                syncDeskInUrl(item.key);
+              }}
+            >
+              {item.label}
+              {item.count != null ? ` (${item.count})` : ''}
+            </button>
+          ))}
+        </div>
+
+        {deskTab !== 'roster' ? (
+          followUpLoading && !needsDecisionRows.length && !waitingFollowUpRows.length ? (
+            <LoadingState message="Loading follow-up desk..." />
+          ) : (
+            <CollectionFollowUpDesk
+              deskTab={deskTab}
+              needsDecisionRows={needsDecisionRows}
+              waitingFollowUpRows={waitingFollowUpRows}
+              branchCollectors={branchCollectors}
+              navigate={navigate}
+              opsBase={opsBase}
+              showToast={showToast}
+              onChanged={async () => setFollowUpReloadKey((k) => k + 1)}
+            />
+          )
+        ) : null}
+
+        {deskTab === 'roster' ? (
+        <>
         <div className="flex flex-wrap gap-2 items-end mb-4">
           <label className="flex flex-col gap-1 text-sm">
             <span>Work date</span>
@@ -1519,9 +1629,11 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
             {pagination.totalPages > 1 ? <Pagination {...pagination} /> : null}
           </>
         )}
+        </>
+        ) : null}
       </section>
 
-      {!orgScope ? (
+      {deskTab === 'roster' && !orgScope ? (
         <SpotCashPickupsPanel
           showToast={showToast}
           navigate={navigate}
@@ -1530,7 +1642,14 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
           onChanged={refreshSpotCashCount}
         />
       ) : null}
-      {!orgScope ? (
+      {deskTab === 'roster' && !orgScope ? (
+        <MissedSpotCashPanel
+          showToast={showToast}
+          dispatchDate={dispatchDate}
+          onChanged={refreshSpotCashCount}
+        />
+      ) : null}
+      {deskTab === 'roster' && !orgScope ? (
         <BookCoveragePanel
           dispatchDate={dispatchDate}
           onDispatchDateChange={setDispatchDate}

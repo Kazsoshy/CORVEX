@@ -638,7 +638,7 @@ export function CreditInvestigationDetailPage({
       ? `/sales/customers/${id}?from=customers`
       : `${opsBase}/customers/${id}`));
   const resolvePaymentHistoryPath = paymentHistoryPath
-    || ((id) => `${opsBase}/credit-history?customerId=${id}`);
+    || ((id) => `${opsBase}/payment-history?customerId=${id}`);
   const loadInvestigation = fetchById
     || (isSalesView ? fetchSalesCreditInvestigationById : fetchCreditInvestigationById);
 

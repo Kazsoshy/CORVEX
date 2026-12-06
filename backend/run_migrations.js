@@ -112,6 +112,11 @@ const MIGRATIONS = [
   { file: '097_collector_unavailability_reject.sql', label: '097_collector_unavailability_reject.sql' },
   { file: '098_bm_user_management_permissions.sql', label: '098_bm_user_management_permissions.sql' },
   { file: '100_collection_early_settlement.sql', label: '100_collection_early_settlement.sql' },
+  { file: '101_spot_cash_missed_pickup.sql', label: '101_spot_cash_missed_pickup.sql' },
+  { file: '102_collection_follow_up.sql', label: '102_collection_follow_up.sql' },
+  { file: '103_unavailability_evidence.sql', label: '103_unavailability_evidence.sql' },
+  { file: '104_field_outcome_bm_review.sql', label: '104_field_outcome_bm_review.sql' },
+  { file: '105_field_visit_dispatch_snapshot.sql', label: '105_field_visit_dispatch_snapshot.sql' },
 ];
 
 async function ensureMigrationsTable() {

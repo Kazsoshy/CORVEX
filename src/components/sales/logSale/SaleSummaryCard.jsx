@@ -35,17 +35,24 @@ export function SaleSummaryCard({
   return (
     <aside className={`panel content-panel log-sale-summary-card${stickyMobile ? ' log-sale-summary-card--mobile' : ''}`}>
       <h3 style={{ marginTop: 0 }}>Sale summary</h3>
+      <p className="muted" style={{ marginTop: -4, marginBottom: 12, fontSize: '0.82rem' }}>
+        Review totals before you submit. Stock is deducted after confirmation.
+      </p>
       <div className="log-sale-summary-rows">
         <div>
           <span className="muted">Customer</span>
-          <strong>{customer ? customerLabel(customer) : '—'}</strong>
+          <strong>{customer ? customerLabel(customer) : 'Select a customer'}</strong>
         </div>
         <div>
-          <span className="muted">Items</span>
-          <strong>{itemCount} · {formatCurrency(invoiceTotal)}</strong>
+          <span className="muted">Products</span>
+          <strong>{itemCount} item{itemCount === 1 ? '' : 's'}</strong>
         </div>
         <div>
-          <span className="muted">Arrangement</span>
+          <span className="muted">Subtotal</span>
+          <strong>{formatCurrency(invoiceTotal)}</strong>
+        </div>
+        <div>
+          <span className="muted">Payment</span>
           <strong>
             {arrangement}
             {amountDue != null ? ` · ${formatCurrency(amountDue)}${payType === 'installment' ? '/mo' : ' due'}` : ''}
@@ -89,7 +96,7 @@ export function SaleSummaryCard({
           onClick={onSubmit}
           title={submitBlockedReason || undefined}
         >
-          {submitting ? 'Submitting…' : 'Submit Sale'}
+          {submitting ? 'Submitting…' : 'Review & Submit'}
         </button>
         <button className="button secondary" type="button" disabled={submitting} onClick={onCancel}>
           Cancel

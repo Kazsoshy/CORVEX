@@ -1,4 +1,8 @@
-/** Shared Field Activity Report labels for BM / Sales / Collector UIs. */
+/**
+ * Shared field-report helpers for BM / Sales / Collector UIs.
+ * Field portals (Collector + Sales) label these as Visit Outcomes;
+ * BM / OM keep Field Activity Reports as the management review name.
+ */
 
 export const SALES_LEGACY_ACTIVITY_TYPES = [
   'Canvassing',
@@ -108,6 +112,108 @@ export function visitOutcomeChip(activityType) {
     case 'Partial': return 'Partial';
     default: return String(activityType || '').trim() || '—';
   }
+}
+
+/** Human label for field_activity_reports.follow_up_reason (DB codes). */
+export function followUpReasonLabel(reason) {
+  switch (String(reason || '').trim().toLowerCase()) {
+    case 'ptp': return 'Promise to Pay';
+    case 'retry': return 'Retry (Not Available)';
+    case 'bm_review': return 'Needs Branch Manager decision';
+    case 'dispute_hold': return 'Dispute hold';
+    default: return String(reason || '').trim() || '—';
+  }
+}
+
+/** Visit id formatted like other CORVEX codes (e.g. FV-000023). */
+export function formatVisitCode(visitId) {
+  const n = Number(visitId);
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  return `FV-${String(Math.trunc(n)).padStart(6, '0')}`;
+}
+
+export function parseRefusalReasonFromRemarks(remarks = '') {
+  const match = String(remarks || '').match(/Refusal reason:\s*(.+)/i);
+  return match?.[1]?.trim() || null;
+}
+
+/** Strip GPS / captured-at lines from stored remarks for display. */
+export function cleanVisitOutcomeRemarks(remarks = '') {
+  return String(remarks || '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => {
+      if (!line) return false;
+      if (/^GPS:\s*/i.test(line)) return false;
+      if (/^Captured at:\s*/i.test(line)) return false;
+      if (/^Suggested next attempt:\s*/i.test(line)) return false;
+      return true;
+    })
+    .join('\n')
+    .trim();
+}
+
+/**
+ * Second list column: follow-up / reason for no payment (not the outcome itself).
+ */
+export function reasonForNoPaymentLabel(report = {}) {
+  const status = String(report.follow_up_status || '').toLowerCase();
+  const reason = String(report.follow_up_reason || '').toLowerCase();
+  const na = Number(report.not_available_count);
+  if (status === 'broken') return 'Broken promise';
+  if (reason === 'ptp') {
+    const date = report.promise_date ? String(report.promise_date).slice(0, 10) : null;
+    return date ? `Promise date ${date}` : 'Promise to Pay';
+  }
+  if (reason === 'retry') {
+    return Number.isFinite(na) && na > 0 ? `Retry (${na} of 3)` : 'Retry (Not Available)';
+  }
+  if (reason === 'bm_review') return 'Needs Branch Manager decision';
+  if (reason === 'dispute_hold') return 'Dispute hold';
+  const refusal = parseRefusalReasonFromRemarks(report.remarks);
+  if (refusal) return refusal;
+  return '—';
+}
+
+export function isOpenCollectionFollowUp(report = {}) {
+  const status = String(report.follow_up_status || '').toLowerCase();
+  const reason = String(report.follow_up_reason || '').toLowerCase();
+  return status === 'open'
+    && ['bm_review', 'dispute_hold'].includes(reason)
+    && !report.is_superseded;
+}
+
+/**
+ * Collector follow-up status for BM FAR + Dispatch — exactly three labels.
+ * Needs BM decision / Waiting on follow-up / Resolved.
+ */
+export function collectionFollowUpDeskStatus(report = {}) {
+  const reason = String(report.follow_up_reason || '').toLowerCase();
+  const status = String(report.follow_up_status || '').toLowerCase();
+
+  if (status === 'open' && (reason === 'bm_review' || reason === 'dispute_hold')) {
+    return 'Needs BM decision';
+  }
+  if (status === 'open') return 'Waiting on follow-up';
+  if (status === 'resolved' || status === 'kept' || status === 'broken') {
+    return 'Resolved';
+  }
+  return null;
+}
+
+/** Collector list/detail Status column: always one of the three Dispatch labels. */
+export function collectorFarStatusLabel(report = {}) {
+  return collectionFollowUpDeskStatus(report) || 'Resolved';
+}
+
+export function collectionFollowUpAckBadge(report = {}) {
+  if (!isOpenCollectionFollowUp(report)) return null;
+  if (report.acknowledged_at) {
+    return report.acknowledged_by_name
+      ? `Acknowledged · ${report.acknowledged_by_name}`
+      : 'Acknowledged';
+  }
+  return 'New';
 }
 
 /** Stable list key for FAR rows or visit-only orphan outcomes. */

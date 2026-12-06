@@ -145,6 +145,8 @@ export function buildCollectionTermsPayload({
       is_installment: false,
       pay_type: 'full',
       is_spot_cash_pickup: Boolean(spotPickup),
+      spot_cash_missed_kind: spotPickup?.spot_cash_missed_kind || null,
+      delay_fault: spotPickup?.delay_fault || null,
       monthly_amount: null,
       amount_due_this_period: spotDue > 0
         ? Math.min(spotDue, outstanding > 0 ? outstanding : spotDue)
@@ -227,6 +229,8 @@ export async function loadOpenInvoicesForCollectionTerms(pool, customerId) {
     `SELECT si.sales_invoices_id,
             si.pay_type,
             si.spot_cash_settlement,
+            si.spot_cash_missed_kind,
+            si.delay_fault,
             si.monthly_amount,
             si.term_months,
             si.invoices_date::text AS invoices_date,

@@ -76,6 +76,9 @@ export function LineItemsTable({
                       />
                       <div className="log-sale-line-product__text">
                         <strong>{product.product_name}</strong>
+                        <div className="muted" style={{ fontSize: '0.78rem' }}>
+                          {product.sku || product.product_code || 'No SKU'}
+                        </div>
                         {overStock ? (
                           <div className="form-error" style={{ margin: 0, fontSize: '0.75rem' }}>
                             Exceeds available stock ({stock})

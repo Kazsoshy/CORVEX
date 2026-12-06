@@ -13,9 +13,14 @@ export function ActivityPanel({
   const showPayments = !hidePayments
     && role !== CUSTOMER_DETAIL_ROLES.operating_manager;
   const lightOm = role === CUSTOMER_DETAIL_ROLES.operating_manager;
+  const isCollector = role === CUSTOMER_DETAIL_ROLES.collector;
+  const activity = customer?.activity || {};
+  const lastCollection = activity.last_collection_date
+    || customer?.lastFieldVisitDate
+    || null;
+  const lastSalesVisit = activity.last_sales_visit || null;
 
   if (lightOm) {
-    const activity = customer?.activity || {};
     return (
       <section className="panel content-panel customer-detail-section">
         <h3 className="customer-detail-section__title">Activity</h3>
@@ -33,8 +38,73 @@ export function ActivityPanel({
 
   return (
     <div className="customer-detail-stack">
+      {isCollector ? (
+        <section className="panel content-panel customer-detail-section">
+          <h3 className="customer-detail-section__title">Field activity</h3>
+          <dl className="customer-detail-profile-grid">
+            <div className="customer-detail-profile-grid__item">
+              <dt>Last collection</dt>
+              <dd>{lastCollection ? formatDisplayDate(lastCollection) : '—'}</dd>
+            </div>
+            <div className="customer-detail-profile-grid__item">
+              <dt>Last sales visit</dt>
+              <dd>{lastSalesVisit ? formatDisplayDate(lastSalesVisit) : '—'}</dd>
+            </div>
+          </dl>
+          <p className="muted" style={{ margin: '10px 0 0', fontSize: '0.82rem' }}>
+            Visit outcomes and follow-ups for this stop are recorded under Visit Outcomes on Today&apos;s Route.
+          </p>
+        </section>
+      ) : null}
+
+      {showPayments ? (
+        <section className="panel content-panel customer-detail-section">
+          <h3 className="customer-detail-section__title">
+            {isCollector ? 'Collection history' : 'Recent collections'}
+          </h3>
+          {payments.length ? (
+            <div className="corvex-table-wrapper" style={{ marginBottom: 0 }}>
+              <table className="corvex-table">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Amount</th>
+                    <th>Method</th>
+                    {isCollector ? <th>Receipt</th> : null}
+                    <th>Collector</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {payments.slice(0, 12).map((pay, index) => {
+                    const dateVal = pay.payment_date || pay.date;
+                    const method = pay.payment_method || pay.method || '—';
+                    const collector = pay.collector_name || pay.collector || '—';
+                    const receipt = pay.receipt_number || pay.receipt || '—';
+                    return (
+                      <tr key={pay.receipt || pay.receipt_number || pay.collectionpayment_id || `${dateVal}-${index}`}>
+                        <td>{dateVal ? formatDisplayDate(dateVal) : '—'}</td>
+                        <td style={{ fontWeight: 600 }}>{formatCurrency(Number(pay.amount) || 0)}</td>
+                        <td>{method}</td>
+                        {isCollector ? (
+                          <td className="customer-detail-mono">{receipt}</td>
+                        ) : null}
+                        <td>{collector}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <EmptyState title="No collections yet" description="No payment history on file." />
+          )}
+        </section>
+      ) : null}
+
       <section className="panel content-panel customer-detail-section">
-        <h3 className="customer-detail-section__title">Recent sales</h3>
+        <h3 className="customer-detail-section__title">
+          {isCollector ? 'Sales history' : 'Recent sales'}
+        </h3>
         {sales.length ? (
           <div className="corvex-table-wrapper" style={{ marginBottom: 0 }}>
             <table className="corvex-table">
@@ -62,43 +132,6 @@ export function ActivityPanel({
           <EmptyState title="No sales yet" description="No recent sales invoices for this customer." />
         )}
       </section>
-
-      {showPayments ? (
-        <section className="panel content-panel customer-detail-section">
-          <h3 className="customer-detail-section__title">Recent collections</h3>
-          {payments.length ? (
-            <div className="corvex-table-wrapper" style={{ marginBottom: 0 }}>
-              <table className="corvex-table">
-                <thead>
-                  <tr>
-                    <th>Date</th>
-                    <th>Amount</th>
-                    <th>Method</th>
-                    <th>Collector</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {payments.slice(0, 10).map((pay, index) => {
-                    const dateVal = pay.payment_date || pay.date;
-                    const method = pay.payment_method || pay.method || '—';
-                    const collector = pay.collector_name || pay.collector || '—';
-                    return (
-                      <tr key={pay.receipt || pay.receipt_number || pay.collectionpayment_id || `${dateVal}-${index}`}>
-                        <td>{dateVal ? formatDisplayDate(dateVal) : '—'}</td>
-                        <td style={{ fontWeight: 600 }}>{formatCurrency(Number(pay.amount) || 0)}</td>
-                        <td>{method}</td>
-                        <td>{collector}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <EmptyState title="No collections yet" description="No payment history on file." />
-          )}
-        </section>
-      ) : null}
 
       {supervisionLinks ? (
         <section className="panel content-panel customer-detail-section">

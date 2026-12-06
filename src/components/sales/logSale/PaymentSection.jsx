@@ -23,6 +23,7 @@ export function PaymentSection({
   paymentDueDay = null,
   paymentDueDayLabel = '',
   pricing,
+  cartTotal = 0,
   errors = {},
   creditLimitExceeded,
   overBy,
@@ -186,6 +187,7 @@ export function PaymentSection({
         <>
           <InstallmentSummary
             pricing={pricing}
+            cartTotal={cartTotal}
             firstDueDate={firstDueDate}
             onOpenSchedule={onOpenSchedule}
             onOpenSettlement={onOpenSettlement}

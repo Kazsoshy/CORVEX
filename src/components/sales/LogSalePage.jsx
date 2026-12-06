@@ -14,6 +14,7 @@ import { DeviceQueue, loadWaiting } from '../../offline/DeviceQueue.jsx';
 import { isSalesAutoSyncEnabled, isSalesOfflineEnabled } from '../../offline/prefs.js';
 import {
   addCalendarMonths,
+  buildLocalSalesPricing,
   clearLogSaleDraft,
   computeInstallmentPreview,
   createIdempotencyKey,
@@ -114,7 +115,31 @@ export function LogSalePage({
     [totalAmount, form.downPayment, form.termMonths]
   );
 
-  const pricingMatchesTotal = pricing && Math.abs(Number(pricing.originalTotal) - money(totalAmount)) < 0.01;
+  const localPricing = useMemo(
+    () => buildLocalSalesPricing({
+      total: totalAmount,
+      arrangement: form.payType,
+      invoiceDate: form.invoicesDate,
+      firstDueDate: form.firstDueDate,
+    }),
+    [totalAmount, form.payType, form.invoicesDate, form.firstDueDate]
+  );
+
+  const pricingMatchesTotal = pricing
+    && !pricing.error
+    && Math.abs(Number(pricing.originalTotal) - money(totalAmount)) < 0.01;
+  // Prefer authoritative server pricing; fall back to local policy mirror so the
+  // installment summary still renders when the calculate call fails or is slow.
+  const displayPricing = pricingMatchesTotal ? pricing : localPricing;
+
+  useEffect(() => {
+    if (form.payType !== 'installment') return;
+    const months = displayPricing?.termMonths;
+    if (!months) return;
+    setForm((prev) => (
+      String(prev.termMonths) === String(months) ? prev : { ...prev, termMonths: String(months) }
+    ));
+  }, [form.payType, displayPricing?.termMonths]);
   const creditLimit = money(customerDetail?.creditInfo?.credit_limit || 0);
   const paymentDueDay = normalizePaymentDueDay(customerDetail?.creditInfo?.payment_due_day);
   // Prefer customer-detail hasOverdueInvoice (OVERDUE_CUSTOMER_SQL). Credit-context
@@ -340,14 +365,40 @@ export function LogSalePage({
           first_due_date: form.firstDueDate,
           items,
         });
-        if (!cancelled && response.data?.success) {
+        if (cancelled) return;
+        if (response.data?.success && response.data.data) {
           setPricing(response.data.data);
           if (response.data.data.termMonths) {
             setForm((prev) => ({ ...prev, termMonths: String(response.data.data.termMonths) }));
           }
+          return;
         }
+        // Non-throwing failure payloads (if any) — keep structured data when present.
+        setPricing(response.data?.data || {
+          error: response.data?.message || 'Could not calculate sale pricing.',
+          originalTotal: money(totalAmount),
+        });
       } catch (error) {
-        if (!cancelled) setPricing(null);
+        if (cancelled) return;
+        const payload = error.response?.data;
+        if (payload?.data) {
+          setPricing(payload.data);
+          if (payload.data.termMonths) {
+            setForm((prev) => ({ ...prev, termMonths: String(payload.data.termMonths) }));
+          }
+        } else {
+          // Keep prior good pricing if cart total still matches; otherwise clear so
+          // displayPricing can use the local policy mirror.
+          setPricing((prev) => {
+            if (prev && !prev.error && Math.abs(Number(prev.originalTotal) - money(totalAmount)) < 0.01) {
+              return prev;
+            }
+            return {
+              error: payload?.message || error.message || 'Could not calculate sale pricing.',
+              originalTotal: money(totalAmount),
+            };
+          });
+        }
         console.error('[LogSale] pricing calculation error:', error.message);
       }
     }, 200);
@@ -355,7 +406,7 @@ export function LogSalePage({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [form.customerId, form.payType, form.invoicesDate, form.firstDueDate, lineItems]);
+  }, [form.customerId, form.payType, form.invoicesDate, form.firstDueDate, lineItems, totalAmount]);
 
   useEffect(() => {
     async function load() {
@@ -737,7 +788,7 @@ export function LogSalePage({
     itemCount,
     invoiceTotal: totalAmount,
     payType: form.payType,
-    pricing,
+    pricing: displayPricing,
     creditEval,
     creditLimit,
     canSubmit,
@@ -833,7 +884,8 @@ export function LogSalePage({
             firstDueDate={form.firstDueDate}
             paymentDueDay={paymentDueDay}
             paymentDueDayLabel={ordinalDueDayLabel(paymentDueDay)}
-            pricing={pricing}
+            pricing={displayPricing}
+            cartTotal={totalAmount}
             errors={errors}
             creditLimitExceeded={creditLimitExceeded}
             overBy={creditEval.overBy}
@@ -948,20 +1000,24 @@ export function LogSalePage({
               </div>
             </div>
             <div className="form-group">
-              <label htmlFor="log-sale-notes">Notes</label>
+              <label htmlFor="log-sale-notes">
+                Notes
+                <span className="muted" style={{ fontWeight: 500 }}> (optional)</span>
+              </label>
               <textarea
                 id="log-sale-notes"
                 placeholder="Delivery notes or extra terms…"
                 value={notes}
+                rows={3}
                 onChange={(e) => {
                   setNotes(e.target.value);
                   markDirty();
                 }}
               />
             </div>
-            {form.payType === 'full' && pricing ? (
+            {form.payType === 'full' && displayPricing && !displayPricing.error ? (
               <div className="log-sale-review-cash muted">
-                Amount due: <strong>{formatCurrency(pricing.finalObligation)}</strong>
+                Amount due: <strong>{formatCurrency(displayPricing.finalObligation)}</strong>
                 {' · '}
                 {selectedMethodName === 'gcash'
                   ? `GCash ref will be recorded on submit${gcashReference.trim() ? ` (${gcashReference.trim()})` : ''}`
@@ -1000,13 +1056,13 @@ export function LogSalePage({
 
       <ScheduleModal
         open={scheduleOpen}
-        schedule={pricing?.schedule}
+        schedule={displayPricing?.schedule}
         onClose={() => setScheduleOpen(false)}
       />
 
       <EarlySettlementModal
         open={settlementOpen}
-        options={pricing?.settlementOptions}
+        options={displayPricing?.settlementOptions}
         onClose={() => setSettlementOpen(false)}
       />
 
@@ -1016,7 +1072,7 @@ export function LogSalePage({
         itemCount={itemCount}
         invoiceTotal={totalAmount}
         payType={form.payType}
-        pricing={pricing}
+        pricing={displayPricing}
         busy={submitting}
         onCancel={() => !submitting && setConfirmOpen(false)}
         onConfirm={handleConfirmedSubmit}

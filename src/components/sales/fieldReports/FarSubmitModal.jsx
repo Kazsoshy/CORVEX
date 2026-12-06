@@ -141,7 +141,7 @@ export function FarSubmitModal({
       >
         <div className="modal-header">
           <h3 id="far-modal-title" style={{ margin: 0 }}>
-            {editingId ? 'Edit Field Activity Report' : 'Submit Field Activity Report'}
+            {editingId ? 'Edit Visit Outcome' : 'Submit Visit Outcome'}
           </h3>
           <button aria-label="Close" className="button secondary" type="button" onClick={onClose}>✕</button>
         </div>
@@ -369,7 +369,7 @@ export function FarSubmitModal({
       </div>
       <CameraCaptureModal
         open={cameraOpen}
-        title="Capture FAR evidence photo"
+        title="Capture visit outcome evidence photo"
         onClose={() => setCameraOpen(false)}
         onCapture={(dataUrl) => {
           setTouchedField('photo');

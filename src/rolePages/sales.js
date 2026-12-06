@@ -17,7 +17,7 @@ export const salesRole = {
       items: [
         { label: "Today's Schedule", to: '/sales/schedule' },
         { label: 'Log a Sale', to: '/sales/log-sale' },
-        { label: 'Field Activity Reports', to: '/sales/field-reports' },
+        { label: 'Visit Outcomes', to: '/sales/field-reports' },
       ],
     },
     {
@@ -47,7 +47,7 @@ export const salesRole = {
     { label: 'Dashboard', to: '/sales/dashboard' },
     { label: "Today's Schedule", to: '/sales/schedule' },
     { label: 'Log a Sale', to: '/sales/log-sale' },
-    { label: 'Field Activity Reports', to: '/sales/field-reports' },
+    { label: 'Visit Outcomes', to: '/sales/field-reports' },
     { label: 'Customers', to: '/sales/customers' },
     { label: 'Credit Reviews', to: '/sales/credit-investigations' },
     { label: 'Sales History', to: '/sales/history' },

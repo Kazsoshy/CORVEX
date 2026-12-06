@@ -232,6 +232,7 @@
 
 /* ── Right-Side Authentication Section ───────────────────────── */
 .login-form-panel {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -252,10 +253,13 @@
 }
 
 .login-language-bar {
+  position: absolute;
+  top: 24px;
+  right: 24px;
+  z-index: 2;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-bottom: 18px;
   padding: 3px;
   border-radius: 10px;
   border: 1px solid rgba(26, 65, 98, 0.16);
@@ -697,10 +701,17 @@ html[data-theme="dark"] .login-visual {
   }
 
   .login-page--split .login-form-panel {
-    align-items: flex-start;
-    padding: 36px 24px 44px;
+    flex-direction: column;
+    align-items: stretch;
+    padding: 20px 24px 44px;
     border-left: none;
     background: var(--cvx-pure-white);
+  }
+
+  .login-language-bar {
+    position: static;
+    align-self: flex-end;
+    margin-bottom: 16px;
   }
 
   .login-page--split .login-form-inner {

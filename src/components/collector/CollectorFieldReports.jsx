@@ -7,23 +7,121 @@ import {
   fetchTodayFieldVisits,
   submitFieldActivityReport,
 } from '../../api/collectorService';
-import { formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters.js';
+import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters.js';
 import { usePagination } from '../../hooks/usePagination';
 import { isBrowserOnline } from '../../offline/connection.js';
 import { saveOfflineRecord } from '../../offline/db.js';
 import { DeviceQueue, loadWaiting } from '../../offline/DeviceQueue.jsx';
 import { isCollectorAutoSyncEnabled } from '../../offline/prefs.js';
-import { NavIcon } from '../../navIcons';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
 import { Pagination } from '../shared/Pagination';
+import { RowActionMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
 import {
+  cleanVisitOutcomeRemarks,
+  formatVisitCode,
+  followUpReasonLabel,
+  reasonForNoPaymentLabel,
+  reportPhotoSrc,
   visitOutcomeChip,
   visitOutcomeDetailPath,
   visitOutcomeListKey,
 } from '../../utils/fieldActivityReports.js';
+
+function VisitOutcomeDetailBody({ report, navigate }) {
+  const isVisitOnly = report.report_id == null;
+  const photoSrc = reportPhotoSrc(report.photo);
+  const remarksText = cleanVisitOutcomeRemarks(report.remarks) || '—';
+
+  return (
+    <>
+      <p className="muted" style={{ marginTop: 0 }}>
+        {isVisitOnly
+          ? 'Closed from No Payment on Today\'s Route — view only.'
+          : 'Recorded outcome — view only. Ordinary closes do not need Branch Manager approval.'}
+      </p>
+      <DetailRowsTable
+        rows={[
+          { label: 'Report ID', value: report.report_id != null ? `FAR-${String(report.report_id).padStart(6, '0')}` : '—' },
+          { label: 'Route visit', value: formatVisitCode(report.visit_id) },
+          { label: 'Customer', value: report.customer_name || '—' },
+          {
+            label: 'Visit date',
+            value: report.scheduled_date ? formatDisplayDate(report.scheduled_date) : '—',
+          },
+          { label: 'Submitted', value: formatDisplayDateTime(report.created_at) },
+          {
+            label: 'Outcome',
+            value: <StatusBadge status={visitOutcomeChip(report.activity_type || report.visit_outcome)} />,
+          },
+          {
+            label: 'Reason for no payment',
+            value: reasonForNoPaymentLabel(report),
+          },
+          {
+            label: 'Follow-up reason',
+            value: followUpReasonLabel(report.follow_up_reason),
+          },
+          {
+            label: 'Promise date',
+            value: report.promise_date ? formatDisplayDate(report.promise_date) : '—',
+          },
+          {
+            label: 'Promised amount',
+            value: report.promised_amount != null && Number(report.promised_amount) > 0
+              ? formatCurrency(report.promised_amount)
+              : '—',
+          },
+          {
+            label: 'Next visit date',
+            value: report.next_visit_date ? formatDisplayDate(report.next_visit_date) : '—',
+          },
+          {
+            label: 'Not available count',
+            value: report.not_available_count != null ? String(report.not_available_count) : '—',
+          },
+          { label: 'Visit status', value: report.visit_status || '—' },
+        ]}
+      />
+
+      <div style={{ marginTop: 16 }}>
+        <h4 style={{ margin: '0 0 8px' }}>Remarks</h4>
+        <p style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{remarksText}</p>
+      </div>
+
+      {photoSrc ? (
+        <div style={{ marginTop: 16 }}>
+          <h4 style={{ margin: '0 0 8px' }}>Photo evidence</h4>
+          <a href={photoSrc} target="_blank" rel="noreferrer">
+            <img
+              src={photoSrc}
+              alt="Field evidence"
+              style={{ maxWidth: '100%', maxHeight: 320, borderRadius: 8, border: '1px solid #E2E8F0' }}
+            />
+          </a>
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap justify-end gap-2 mt-4">
+        <button className="button secondary" type="button" style={{ minHeight: 44 }} onClick={() => navigate('/collector/field-reports')}>
+          Back to Visit Outcomes
+        </button>
+        {report.customer_id ? (
+          <button
+            className="button ghost"
+            type="button"
+            style={{ minHeight: 44 }}
+            onClick={() => navigate(`/collector/customers/${report.customer_id}?from=route`)}
+          >
+            Open customer
+          </button>
+        ) : null}
+      </div>
+    </>
+  );
+}
 
 export const COLLECTOR_INCIDENT_ACTIVITIES = [
   'Payment Dispute',
@@ -74,14 +172,6 @@ function visitLabel(visit) {
   if (!visit) return '—';
   const date = visit.scheduled_date ? formatDisplayDate(visit.scheduled_date) : '';
   return [visit.customer_name, date, visit.status].filter(Boolean).join(' · ');
-}
-
-function reportCustomerLabel(report) {
-  if (report.customer_name) {
-    const date = report.scheduled_date ? formatDisplayDate(report.scheduled_date) : null;
-    return [report.customer_name, date].filter(Boolean).join(' · ');
-  }
-  return '—';
 }
 
 export function FieldActivityReportsPage({ navigate, showToast }) {
@@ -494,18 +584,20 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
               <table className="corvex-table">
                 <thead>
                   <tr>
-                    <th>Customer / Visit Date</th>
-                    <th>Activity / Outcome</th>
-                    <th>Severity</th>
-                    <th>Photo</th>
-                    <th>Submitted</th>
-                    <th>Remarks</th>
+                    <th>Customer</th>
+                    <th>Visit date</th>
+                    <th>Outcome</th>
+                    <th>Reason for no payment</th>
+                    <th>Next visit date</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {pagination.paginatedData.map((report) => {
                     const detailPath = visitOutcomeDetailPath(report);
+                    const visitDate = report.scheduled_date
+                      ? formatDisplayDate(report.scheduled_date)
+                      : (report.created_at ? formatDisplayDate(report.created_at) : '—');
                     return (
                       <tr
                         key={visitOutcomeListKey(report)}
@@ -513,35 +605,39 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
                         onClick={() => navigate(detailPath)}
                       >
                         <td>
-                          <strong>{reportCustomerLabel(report)}</strong>
+                          <strong>{report.customer_name || 'Customer'}</strong>
+                          <div className="muted" style={{ fontSize: '0.8rem' }}>
+                            {formatVisitCode(report.visit_id)}
+                          </div>
                         </td>
-                        <td><StatusBadge status={visitOutcomeChip(report.activity_type || report.visit_outcome)} /></td>
-                        <td>{report.severity || '—'}</td>
+                        <td>{visitDate}</td>
                         <td>
-                          {report.photo ? (
-                            <img
-                              src={report.photo}
-                              alt="Report"
-                              style={{ width: 48, height: 48, objectFit: 'cover', borderRadius: 6, border: '1px solid #E2E8F0' }}
-                            />
-                          ) : '—'}
+                          <StatusBadge status={visitOutcomeChip(report.activity_type || report.visit_outcome)} />
                         </td>
-                        <td>{formatDisplayDateTime(report.created_at)}</td>
-                        <td
-                          style={{ maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                          title={report.remarks}
-                        >
-                          {report.remarks || '—'}
+                        <td>{reasonForNoPaymentLabel(report)}</td>
+                        <td>
+                          {report.next_visit_date
+                            ? formatDisplayDate(report.next_visit_date)
+                            : '—'}
                         </td>
                         <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                          <button
-                            className="icon-action-button"
-                            type="button"
-                            title="View Details"
-                            onClick={() => navigate(detailPath)}
-                          >
-                            <NavIcon name="view" />
-                          </button>
+                          <RowActionMenu
+                            label={`Actions for ${report.customer_name || 'outcome'}`}
+                            items={[
+                              {
+                                key: 'view',
+                                label: 'View',
+                                onSelect: () => navigate(detailPath),
+                              },
+                              report.customer_id
+                                ? {
+                                  key: 'customer',
+                                  label: 'Open customer (read-only)',
+                                  onSelect: () => navigate(`/collector/customers/${report.customer_id}?from=route`),
+                                }
+                                : null,
+                            ]}
+                          />
                         </td>
                       </tr>
                     );
@@ -558,6 +654,7 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
           />
         )}
       </section>
+
     </div>
   );
 }
@@ -603,79 +700,14 @@ export function FieldActivityReportDetailPage({ reportId, visitId, navigate, sho
     );
   }
 
-  const isVisitOnly = report.report_id == null;
-
   return (
     <div className="page">
       <section className="panel content-panel">
         <div className="panel-section-header">
           <h3>Visit Outcome</h3>
-          <p className="muted">
-            {isVisitOnly
-              ? 'Closed from No Payment on Today\'s Route — view only. No Branch Manager approval required.'
-              : 'Recorded outcome — view only. Ordinary closes do not need Branch Manager approval.'}
-          </p>
         </div>
-        <DetailRowsTable
-          rows={[
-            { label: 'Report ID', value: report.report_id ?? '—' },
-            { label: 'Customer', value: report.customer_name || '—' },
-            {
-              label: 'Visit Date',
-              value: report.scheduled_date ? formatDisplayDate(report.scheduled_date) : '—',
-            },
-            { label: 'Submitted', value: formatDisplayDateTime(report.created_at) },
-            { label: 'Collector', value: report.collector_name || '—' },
-            {
-              label: 'Status',
-              value: <StatusBadge status={visitOutcomeChip(report.activity_type || report.visit_outcome)} />,
-            },
-            { label: 'Severity', value: report.severity || '—' },
-            { label: 'Route Visit', value: report.visit_id ? `#${report.visit_id}` : '—' },
-            { label: 'Visit Status', value: report.visit_status || '—' },
-            { label: 'Sync Status', value: <StatusBadge status={report.sync_status || 'Synced'} /> },
-          ]}
-        />
+        <VisitOutcomeDetailBody report={report} navigate={navigate} />
       </section>
-
-      <section className="panel content-panel">
-        <div className="panel-section-header">
-          <h3>Remarks</h3>
-        </div>
-        <p style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{report.remarks || '—'}</p>
-      </section>
-
-      <section className="panel content-panel">
-        <div className="panel-section-header">
-          <h3>Photo Evidence</h3>
-        </div>
-        {report.photo ? (
-          <a href={report.photo} target="_blank" rel="noreferrer">
-            <img
-              src={report.photo}
-              alt="Field evidence"
-              style={{ maxWidth: '100%', maxHeight: 480, borderRadius: 8, border: '1px solid #E2E8F0' }}
-            />
-          </a>
-        ) : (
-          <p className="muted">No photo attached.</p>
-        )}
-      </section>
-
-      <div className="flex justify-end gap-2 mt-4">
-        <button className="button secondary" type="button" onClick={() => navigate('/collector/field-reports')}>
-          Back to Visit Outcomes
-        </button>
-        {report.customer_id ? (
-          <button
-            className="button ghost"
-            type="button"
-            onClick={() => navigate(`/collector/customers/${report.customer_id}?from=route`)}
-          >
-            Open Customer
-          </button>
-        ) : null}
-      </div>
     </div>
   );
 }
