@@ -41,6 +41,7 @@ const ROUTE_DEFINITIONS = [
   { pattern: /^\/branch-manager\/reports\/delinquency$/, pageType: 'reportDelinquency' },
   { pattern: /^\/branch-manager\/reports\/invoices$/, pageType: 'reportInvoices' },
   { pattern: /^\/branch-manager\/staff-performance$/, pageType: 'staffPerformance' },
+  { pattern: /^\/branch-manager\/staff-performance\/(collector|sales)\/([^/]+)$/, pageType: 'staffPerformanceScorecard', params: ['scorecardRole', 'staffId'] },
   { pattern: /^\/branch-manager\/staff-performance\/collectors$/, pageType: 'staffCollectors' },
   { pattern: /^\/branch-manager\/staff-performance\/sales$/, pageType: 'staffSales' },
   { pattern: /^\/branch-manager\/staff-performance\/scorecards$/, pageType: 'staffScorecards' },
@@ -111,13 +112,23 @@ export function buildBranchManagerBreadcrumbs(pageType, params = {}) {
     case 'ciDetail': return [...crumbs, ...ciCrumbs, { label: ci?.customerName ?? 'CI Detail', to: `/branch-manager/ci-approvals/${params.ciId}` }];
     case 'leafletMap': return [...crumbs, ...leafletCrumbs];
     case 'leafletTerritory': return [...crumbs, ...leafletCrumbs, { label: 'Coverage', to: '/branch-manager/leaflet/territory' }];
-    case 'reports': return [...crumbs, ...reportsCrumbs];
-    case 'reportCollection': return [...crumbs, ...reportsCrumbs, { label: 'Collection Reports', to: '/branch-manager/reports/collection' }];
-    case 'reportSales': return [...crumbs, ...reportsCrumbs, { label: 'Sales Reports', to: '/branch-manager/reports/sales' }];
-    case 'reportInventory': return [...crumbs, ...reportsCrumbs, { label: 'Inventory Reports', to: '/branch-manager/reports/inventory' }];
-    case 'reportDelinquency': return [...crumbs, ...reportsCrumbs, { label: 'Delinquency Reports', to: '/branch-manager/reports/delinquency' }];
-    case 'reportInvoices': return [...crumbs, ...reportsCrumbs, { label: 'Sales Invoices', to: '/branch-manager/reports/invoices' }];
+    case 'reports':
+    case 'reportCollection':
+    case 'reportSales':
+    case 'reportInventory':
+    case 'reportDelinquency':
+    case 'reportInvoices':
+      return [...crumbs, ...reportsCrumbs];
     case 'staffPerformance': return [...crumbs, ...staffCrumbs];
+    case 'staffPerformanceScorecard': {
+      const role = params.scorecardRole === 'sales' ? 'sales' : 'collector';
+      const staffId = params.staffId ? encodeURIComponent(String(params.staffId)) : '';
+      return [
+        ...crumbs,
+        ...staffCrumbs,
+        { label: 'Scorecard', to: `/branch-manager/staff-performance/${role}/${staffId}` },
+      ];
+    }
     case 'staffCollectors': return [...crumbs, ...staffCrumbs, { label: 'Collectors', to: '/branch-manager/staff-performance/collectors' }];
     case 'staffSales': return [...crumbs, ...staffCrumbs, { label: 'Sales Agents', to: '/branch-manager/staff-performance/sales' }];
     case 'staffScorecards': return [...crumbs, ...staffCrumbs, { label: 'Performance Scorecards', to: '/branch-manager/staff-performance/scorecards' }];
@@ -161,12 +172,13 @@ export function resolveBranchManagerPage(pathname) {
     leafletMap: 'Field Map',
     leafletTerritory: 'Coverage',
     reports: 'Reports & Analytics',
-    reportCollection: 'Collection Reports',
-    reportSales: 'Sales Reports',
-    reportInventory: 'Inventory Reports',
-    reportDelinquency: 'Delinquency Reports',
-    reportInvoices: 'Sales Invoices',
+    reportCollection: 'Reports & Analytics',
+    reportSales: 'Reports & Analytics',
+    reportInventory: 'Reports & Analytics',
+    reportDelinquency: 'Reports & Analytics',
+    reportInvoices: 'Reports & Analytics',
     staffPerformance: 'Staff Performance',
+    staffPerformanceScorecard: 'Staff Performance · Scorecard',
     staffCollectors: 'Staff Performance · Collectors',
     staffSales: 'Staff Performance · Sales Agents',
     staffScorecards: 'Staff Performance',
