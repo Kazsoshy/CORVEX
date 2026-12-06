@@ -246,15 +246,7 @@ export function CollectionHistoryPage({ navigate, showToast }) {
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
           <div>
-            <h3>
-              Collection History
-              <span className="text-ink/70">
-                {' '}
-                (
-                {filtered.length}
-                )
-              </span>
-            </h3>
+           
             <p className="muted" style={{ margin: '4px 0 0' }}>
               Payments you recorded in the field for your branch in {getUserAssignedLocation(currentUser)} — open any record to view, print, or send its digital receipt.
             </p>

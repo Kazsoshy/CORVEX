@@ -2562,7 +2562,6 @@ function AvailabilityPage({ showToast }) {
       <section className="panel content-panel">
         <div className="list-section-header">
           <div>
-            <h3 style={{ margin: 0 }}>My Availability</h3>
             <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
               Request days you cannot work. Your Branch Manager confirms or rejects the request
               and can assign temporary cover for your book. This does not change Primary Collector ownership.

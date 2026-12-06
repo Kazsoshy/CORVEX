@@ -1064,15 +1064,6 @@ function SettingsPage({
           <div className="form-group"><label>Backup Schedule</label><input value={settings.backupSchedule} onChange={e => set('backupSchedule', e.target.value)} /></div>
         </div>
       </section>
-
-      <section className="panel form-panel content-panel">
-        <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4"><h3>Notification Settings</h3></div>
-        <div className="settings-system-toggles">
-          <label className="settings-switch"><span><strong>Email Notifications</strong></span><span className="settings-switch-control"><input type="checkbox" checked={asBool(settings.notificationsEmail)} onChange={e => set('notificationsEmail', String(e.target.checked))} /><span className="settings-switch-track" aria-hidden="true" /></span></label>
-          <label className="settings-switch"><span><strong>SMS Notifications</strong></span><span className="settings-switch-control"><input type="checkbox" checked={asBool(settings.notificationsSms)} onChange={e => set('notificationsSms', String(e.target.checked))} /><span className="settings-switch-track" aria-hidden="true" /></span></label>
-          <label className="settings-switch"><span><strong>SMS / OTP Enabled</strong></span><span className="settings-switch-control"><input type="checkbox" checked={asBool(settings.smsEnabled)} onChange={e => set('smsEnabled', String(e.target.checked))} /><span className="settings-switch-track" aria-hidden="true" /></span></label>
-        </div>
-      </section>
       </fieldset>
 
       {confirmReset && <section className="panel content-panel relative overflow-hidden" style={{
