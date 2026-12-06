@@ -1047,10 +1047,26 @@ router.get('/executive', requireAuth, async (req, res) => {
     const routeCompliance      = totalVisits > 0 ? Math.round((completedVisits / totalVisits) * 100) : 0;
     const salesVisitCompletion = salesTotal  > 0 ? Math.round((salesCompleted  / salesTotal)  * 100) : 0;
 
-    const targets = await readPerformanceTargets(pool);
+    const targets = await tryReadPerformanceTargets(pool);
     const credit = await readCreditExposure(pool, Number.isFinite(bid) ? bid : null);
-    const collectionTrend = buildDateSeries(dateWindow.startDate, dateWindow.endDate, collectionTrendResult.rows, 'amount', targets.collectionDaily);
-    const salesTrend = buildDateSeries(dateWindow.startDate, dateWindow.endDate, salesTrendResult.rows, 'amount', targets.salesDaily);
+    const collectionTrend = buildDateSeries(
+      dateWindow.startDate,
+      dateWindow.endDate,
+      collectionTrendResult.rows,
+      'amount',
+      Number.isFinite(Number(targets.collectionDaily)) && Number(targets.collectionDaily) > 0
+        ? targets.collectionDaily
+        : null,
+    );
+    const salesTrend = buildDateSeries(
+      dateWindow.startDate,
+      dateWindow.endDate,
+      salesTrendResult.rows,
+      'amount',
+      Number.isFinite(Number(targets.salesDaily)) && Number(targets.salesDaily) > 0
+        ? targets.salesDaily
+        : null,
+    );
 
     const invBranches     = inventoryBranchResult.rows;
     const totalProducts   = invBranches.reduce((s, b) => s + Number(b.product_count), 0);
@@ -1528,12 +1544,22 @@ router.get('/operating-manager', requireAuth, async (req, res) => {
     const routeCompliance = Number(visitResult.rows[0]?.total_visits || 0) > 0 ? Math.round((Number(visitResult.rows[0]?.completed_visits || 0) / Number(visitResult.rows[0]?.total_visits || 1)) * 100) : 0;
     const salesVisitCompletion = Number(visitResult.rows[0]?.sales_visits || 0) > 0 ? Math.round((Number(visitResult.rows[0]?.completed_sales_visits || 0) / Number(visitResult.rows[0]?.sales_visits || 1)) * 100) : 0;
 
-    const targets = await readPerformanceTargets(pool);
+    const targets = await tryReadPerformanceTargets(pool);
     const credit = await readCreditExposure(pool, Number.isFinite(branchId) ? branchId : null);
-    const collectionSeries = buildDateSeries(dateWindow.startDate, dateWindow.endDate, collectionTrendResult.rows, 'amount', targets.collectionDaily);
-    const comparisonCollectionSeries = dateWindow.comparisonEnabled ? buildDateSeries(dateWindow.compareStartDate, dateWindow.compareEndDate, collectionPreviousTrendResult.rows, 'amount', targets.collectionDaily) : [];
-    const salesSeries = buildDateSeries(dateWindow.startDate, dateWindow.endDate, salesTrendResult.rows, 'amount', targets.salesDaily);
-    const comparisonSalesSeries = dateWindow.comparisonEnabled ? buildDateSeries(dateWindow.compareStartDate, dateWindow.compareEndDate, salesPreviousTrendResult.rows, 'amount', targets.salesDaily) : [];
+    const collectionDaily = Number.isFinite(Number(targets.collectionDaily)) && Number(targets.collectionDaily) > 0
+      ? targets.collectionDaily
+      : null;
+    const salesDaily = Number.isFinite(Number(targets.salesDaily)) && Number(targets.salesDaily) > 0
+      ? targets.salesDaily
+      : null;
+    const collectionSeries = buildDateSeries(dateWindow.startDate, dateWindow.endDate, collectionTrendResult.rows, 'amount', collectionDaily);
+    const comparisonCollectionSeries = dateWindow.comparisonEnabled
+      ? buildDateSeries(dateWindow.compareStartDate, dateWindow.compareEndDate, collectionPreviousTrendResult.rows, 'amount', collectionDaily)
+      : [];
+    const salesSeries = buildDateSeries(dateWindow.startDate, dateWindow.endDate, salesTrendResult.rows, 'amount', salesDaily);
+    const comparisonSalesSeries = dateWindow.comparisonEnabled
+      ? buildDateSeries(dateWindow.compareStartDate, dateWindow.compareEndDate, salesPreviousTrendResult.rows, 'amount', salesDaily)
+      : [];
 
     const branchSummary = branchSummaryResult.rows.map((row) => {
       const collections = Number(row.total_collections || 0);

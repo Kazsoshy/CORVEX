@@ -227,7 +227,9 @@ export function BranchManagerDashboardPage({
             <KpiCard
               label="Collections"
               value={collectionsAmount == null ? '—' : money(collectionsAmount)}
-              detail={`${pct(collectionRate)} of target${collectionTarget != null ? ` · ${money(collectionTarget)}` : ''}`}
+              detail={collectionTarget != null
+                ? `${pct(collectionRate)} of target · ${money(collectionTarget)}`
+                : 'Target: Not set'}
               hint={popHint(analytics?.collectionsPeriodComparison)}
               title="Confirmed collections vs configured 7-day target. Same formula as Reports → Collection."
               onClick={() => navigate(`${opsBase}/reports/collection`)}
@@ -236,7 +238,9 @@ export function BranchManagerDashboardPage({
             <KpiCard
               label="Sales"
               value={salesAmount == null ? '—' : money(salesAmount)}
-              detail={`${pct(salesRate)} of target${salesTarget != null ? ` · ${money(salesTarget)}` : ''}`}
+              detail={salesTarget != null
+                ? `${pct(salesRate)} of target · ${money(salesTarget)}`
+                : 'Target: Not set'}
               hint={popHint(analytics?.salesPeriodComparison)}
               title="Confirmed sales revenue vs configured 7-day target. Same formula as Reports → Sales."
               onClick={() => navigate(`${opsBase}/reports/sales`)}

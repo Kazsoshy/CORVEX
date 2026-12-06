@@ -17,7 +17,7 @@ import {
   STOCK_STATUS_CASE_SQL,
   STOCK_STATUS_CASE_SQL_BI,
 } from './inventoryHealth.js';
-import { readPerformanceTargets } from './performanceTargets.js';
+import { tryReadPerformanceTargets } from './performanceTargets.js';
 import { readCreditExposure } from './creditExposure.js';
 import { OVERDUE_CUSTOMER_SQL as OVERDUE_CUSTOMER } from './customerStanding.js';
 
@@ -106,7 +106,7 @@ export async function loadBranchDashboardAnalytics(pool, branchId) {
   const periodParams = [bid, currentStart, today];
   const prevParams = [bid, previousStart, previousEnd];
 
-  const targets = await readPerformanceTargets(pool);
+  const targets = await tryReadPerformanceTargets(pool);
 
   const [
     collections7d,
@@ -361,10 +361,22 @@ export async function loadBranchDashboardAnalytics(pool, branchId) {
   const collectionsAmountPrev7d = Number(collectionsPrev7d.rows[0]?.total) || 0;
   const salesAmount7d = Number(sales7d.rows[0]?.total) || 0;
   const salesAmountPrev7d = Number(salesPrev7d.rows[0]?.total) || 0;
-  const collectionRate = rateAgainstDailyTarget(collectionsAmount7d, targets.collectionDaily, 7);
-  const salesEfficiency = rateAgainstDailyTarget(salesAmount7d, targets.salesDaily, 7);
-  const collectionTarget7d = Math.round(Number(targets.collectionDaily) * 7 * 100) / 100;
-  const salesTarget7d = Math.round(Number(targets.salesDaily) * 7 * 100) / 100;
+  const collectionDaily = Number(targets?.collectionDaily);
+  const salesDaily = Number(targets?.salesDaily);
+  const hasCollectionTarget = Number.isFinite(collectionDaily) && collectionDaily > 0;
+  const hasSalesTarget = Number.isFinite(salesDaily) && salesDaily > 0;
+  const collectionRate = hasCollectionTarget
+    ? rateAgainstDailyTarget(collectionsAmount7d, collectionDaily, 7)
+    : null;
+  const salesEfficiency = hasSalesTarget
+    ? rateAgainstDailyTarget(salesAmount7d, salesDaily, 7)
+    : null;
+  const collectionTarget7d = hasCollectionTarget
+    ? Math.round(collectionDaily * 7 * 100) / 100
+    : null;
+  const salesTarget7d = hasSalesTarget
+    ? Math.round(salesDaily * 7 * 100) / 100
+    : null;
 
   const inventory = inventoryResult.rows[0] || {};
   const customers = customerResult.rows[0] || {};
@@ -424,12 +436,12 @@ export async function loadBranchDashboardAnalytics(pool, branchId) {
     collectionRate,
     collectionRateToday: collectionRate,
     collectionEfficiency: collectionRate,
-    collectionTargetDaily: targets.collectionDaily,
+    collectionTargetDaily: hasCollectionTarget ? collectionDaily : null,
     collectionTarget7d,
     totalSalesToday: Number(salesToday.rows[0]?.total) || 0,
     salesAmount7d,
     salesEfficiency,
-    salesTargetDaily: targets.salesDaily,
+    salesTargetDaily: hasSalesTarget ? salesDaily : null,
     salesTarget7d,
     collectionsPeriodComparison: {
       currentAmount: collectionsAmount7d,
@@ -509,12 +521,12 @@ export async function loadBranchDashboardAnalytics(pool, branchId) {
     collectionChart: (collectionChart.rows || []).map((r) => ({
       date: r.date,
       actual: Number(r.actual) || 0,
-      target: targets.collectionDaily,
+      target: hasCollectionTarget ? collectionDaily : null,
     })),
     salesChart: (salesChart.rows || []).map((r) => ({
       date: r.date,
       actual: Number(r.actual) || 0,
-      target: targets.salesDaily,
+      target: hasSalesTarget ? salesDaily : null,
     })),
     // Snapshot only — no fabricated historical overdue census
     overdueTrend: [
