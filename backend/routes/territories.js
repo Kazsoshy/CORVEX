@@ -721,8 +721,8 @@ router.get('/:id', async (req, res) => {
 // POST /api/territories
 router.post('/', async (req, res) => {
   const client = await req.app.locals.pool.connect();
-  try {
-    await client.query('BEGIN');
+    try {
+      await client.query('BEGIN');
     const body = { ...req.body, status: 'Active' };
     const validated = await validateTerritoryPayload(client, body, { user: req.currentUser });
     if (!validated.ok) {
@@ -731,7 +731,7 @@ router.post('/', async (req, res) => {
     }
 
     const payload = validated.value;
-    const result = await client.query(
+      const result = await client.query(
       `INSERT INTO territories (
          territory_name, branch_id, assigned_user, coverage_area, status,
          latitude, longitude, radius_meters,
@@ -755,22 +755,22 @@ router.post('/', async (req, res) => {
         payload.province_name,
       ]
     );
-
-    await client.query('COMMIT');
+      
+      await client.query('COMMIT');
     const created = result.rows[0];
 
     await writeAuditFromReq(req.app.locals.pool, req, {
-      module: 'Territories',
-      activity: 'Create Territory',
-      action: 'Create Territory',
+        module: 'Territories',
+        activity: 'Create Territory',
+        action: 'Create Territory',
       description: `Created territory ${payload.territory_name}${payload.barangay_name ? ` (${payload.barangay_name})` : ''}.`,
-      status: AUDIT_STATUS.CREATED,
+        status: AUDIT_STATUS.CREATED,
       affectedRecord: `territory:${created.territory_id}`,
-    });
+      });
 
-    return res.status(201).json({
-      success: true,
-      message: 'Territory created successfully.',
+      return res.status(201).json({
+        success: true,
+        message: 'Territory created successfully.',
       data: created,
     });
   } catch (err) {
@@ -811,7 +811,7 @@ router.put('/:id', async (req, res) => {
       await client.query('ROLLBACK');
       return res.status(403).json({ success: false, message: 'Access denied: you can only access data for your assigned branch.' });
     }
-
+    
     // Edit keeps current status unless soft-deactivate endpoint is used.
     const mergedBody = {
       territory_name: req.body.territory_name !== undefined ? req.body.territory_name : existing.territory_name,
@@ -840,7 +840,7 @@ router.put('/:id', async (req, res) => {
     }
 
     const payload = validated.value;
-    const result = await client.query(
+        const result = await client.query(
       `UPDATE territories SET
          territory_name = $1,
          branch_id = $2,
@@ -878,20 +878,20 @@ router.put('/:id', async (req, res) => {
     );
 
     // Keep territory_assignments (collector zone staffing). Geography edits must not wipe staffing.
-    await client.query('COMMIT');
+      await client.query('COMMIT');
 
     await writeAuditFromReq(req.app.locals.pool, req, {
-      module: 'Territories',
-      activity: 'Edit Territory',
-      action: 'Edit Territory',
+        module: 'Territories',
+        activity: 'Edit Territory',
+        action: 'Edit Territory',
       description: `Edited territory #${territoryId} (${payload.territory_name}).`,
-      status: AUDIT_STATUS.UPDATED,
+        status: AUDIT_STATUS.UPDATED,
       affectedRecord: `territory:${territoryId}`,
-    });
-
-    return res.status(200).json({
-      success: true,
-      message: 'Territory updated successfully.',
+      });
+      
+      return res.status(200).json({
+        success: true,
+        message: 'Territory updated successfully.',
       data: result.rows[0],
     });
   } catch (err) {

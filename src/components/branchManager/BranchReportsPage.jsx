@@ -25,6 +25,7 @@ import { getPresetDateRange } from '../../utils/analyticsDateRange.js';
 import { exportRows } from '../../utils/dataExport.js';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
 import { DateRangePopover, REPORTS_RANGE_PRESETS } from '../shared/DateRangePopover.jsx';
+import { KpiStrip } from '../shared/KpiStrip.jsx';
 import { EmptyState } from '../shared/EmptyState';
 import { InfoTip } from '../shared/InfoTip.jsx';
 import { LoadingState } from '../shared/LoadingState';
@@ -32,6 +33,7 @@ import { Pagination } from '../shared/Pagination';
 import { RowActionMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
 import { InvoiceDetailsPage } from '../sales/InvoiceDetailsPage';
+import { SetBranchGoalModal } from './SetBranchGoalModal.jsx';
 
 const CHART_COLORS = ['#153450', '#0B2133', '#5F7385', '#f59e0b', '#94A3B8'];
 
@@ -113,85 +115,64 @@ function TrendText({ trend }) {
   return <span style={{ fontSize: '0.85rem', color, fontWeight: 600 }}>{trend.label}</span>;
 }
 
-function KpiStrip({ items }) {
-  const visible = items.slice(0, 4);
+function CollectionsExpectedSub({ data }) {
+  const expected = data?.expectedCollection || {};
+  const y = Number(expected.branchExpected) || 0;
+  const tip = [
+    `Current due: ${formatCurrency(expected.branchCurrentDue || 0)}`,
+    `Overdue carried in: ${formatCurrency(expected.branchOverdueCarriedIn || 0)}`,
+    expected.excludedNoScheduleAccounts
+      ? `Expected unavailable for ${expected.excludedNoScheduleAccounts} accounts`
+      : null,
+    expected.footnote,
+  ].filter(Boolean).join('\n');
+  if (y <= 0) {
+    return <span className="muted" style={{ fontSize: '0.8rem' }} title={tip || undefined}>cash received</span>;
+  }
   return (
-    <div
-      className="ci-summary-strip"
-      style={{
-        marginTop: 0,
-        marginBottom: 0,
-        paddingTop: 0,
-        borderTop: 'none',
-        display: 'flex',
-        flexWrap: 'wrap',
-        gap: 0,
-        alignItems: 'stretch',
-      }}
-    >
-      {visible.map((item, idx) => (
-        <div
-          key={item.label}
-          className="ci-summary-item"
-          style={{
-            flex: '1 1 140px',
-            display: 'flex',
-            flexDirection: 'column',
-            padding: '10px 16px',
-            borderLeft: idx === 0 ? 'none' : '1px solid rgba(21, 52, 80, 0.12)',
-            minWidth: 0,
-          }}
-        >
-          <span className="muted" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-            {item.label}
-            {item.info || null}
-          </span>
-          <strong style={{ display: 'block' }}>{item.value}</strong>
-          {item.sub ? <div style={{ marginTop: 4 }}>{item.sub}</div> : null}
-        </div>
-      ))}
-    </div>
+    <span className="muted" style={{ fontSize: '0.8rem' }} title={tip}>
+      cash received · Z% may exceed 100%
+    </span>
   );
 }
 
-function TargetStatus({ data, opsBase, navigate }) {
-  if (!data) return null;
-  if (!data.targetsApplicable) {
-    return <span className="muted" style={{ fontSize: '0.8rem' }}>Targets apply to week and month views</span>;
+function formatCollectionsKpiValue(data) {
+  return formatCurrency(Number(data?.summary?.totalCollected) || 0);
+}
+
+function BranchGoalSub({ data, metric, onSetGoal }) {
+  if (!data?.targetsApplicable) {
+    return <span className="muted" style={{ fontSize: '0.8rem' }}>Branch goals apply to week and month views</span>;
   }
-  const summary = data.summary || {};
-  if (!summary.targetSet) {
+  const goal = data.periodTarget ?? data.branchGoal ?? data.summary?.totalTarget;
+  const label = data.branchGoalLabel
+    || data.summary?.branchGoalLabel
+    || (metric === 'cash' ? 'goal' : 'goal');
+  const emptyLabel = metric === 'cash' ? 'No branch cash goal' : 'No branch sales goal';
+  if (goal == null || !(Number(goal) > 0)) {
     return (
       <span className="muted" style={{ fontSize: '0.8rem' }}>
-        Target: Not set.
-        {' '}
+        {emptyLabel}
+        {' · '}
         <button
           type="button"
           className="button ghost"
           style={{ padding: 0, height: 'auto', fontSize: '0.8rem', textDecoration: 'underline' }}
-          onClick={() => navigate(`${opsBase}/staff-performance`)}
+          onClick={onSetGoal}
         >
-          Set targets
+          Set branch goal
         </button>
       </span>
     );
   }
-  const pct = Number(summary.collectionRate ?? summary.salesEfficiency) || 0;
+  const actual = metric === 'cash'
+    ? (Number(data.summary?.totalCollected) || 0)
+    : (Number(data.summary?.totalActual) || 0);
+  const pct = Math.round((actual / Number(goal)) * 1000) / 10;
   return (
-    <div>
-      <div
-        role="progressbar"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.min(100, Math.round(pct))}
-        style={{ height: 4, borderRadius: 999, background: 'rgba(21, 52, 80, 0.12)', overflow: 'hidden' }}
-      >
-        <div style={{ width: `${Math.max(0, Math.min(100, pct))}%`, height: '100%', background: '#153450' }} />
-      </div>
-      <span className="muted" style={{ display: 'block', marginTop: 4, fontSize: '0.8rem' }}>
-        {pct}% of {formatCurrency(summary.totalTarget)}
-      </span>
-    </div>
+    <span className="muted" style={{ fontSize: '0.8rem' }}>
+      {formatCurrency(actual)} of {formatCurrency(goal)} {label} · {pct}%
+    </span>
   );
 }
 
@@ -369,6 +350,7 @@ export function BranchReportsPage({
   const [drawerStatus, setDrawerStatus] = useState('All');
   const [drawerLoading, setDrawerLoading] = useState(false);
   const [drawerError, setDrawerError] = useState('');
+  const [goalsOpen, setGoalsOpen] = useState(false);
 
   const syncReportsUrl = ({ nextTab = tab, nextPreset = preset, nextFrom = from, nextTo = to, replace = false } = {}) => {
     const params = new URLSearchParams();
@@ -845,8 +827,13 @@ export function BranchReportsPage({
               <KpiStrip items={[
                 {
                   label: 'Collections',
-                  value: formatCurrency(collectionData?.summary?.totalCollected || 0),
-                  sub: <TargetStatus data={collectionData} opsBase={opsBase} navigate={navigate} />,
+                  value: formatCollectionsKpiValue(collectionData),
+                  sub: (
+                    <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: '0 0.35rem', alignItems: 'baseline' }}>
+                      <BranchGoalSub data={collectionData} metric="cash" onSetGoal={() => setGoalsOpen(true)} />
+                      <CollectionsExpectedSub data={collectionData} />
+                    </span>
+                  ),
                 },
                 { label: 'Avg daily', value: formatCurrency(collectionData?.summary?.avgDaily || 0) },
                 { label: 'Trend', value: <TrendText trend={collectionData?.summary?.trend} /> },
@@ -889,6 +876,7 @@ export function BranchReportsPage({
                         <tr>
                           <SortTh label="Collector" active={sortKey === 'name'} dir={sortDir} onClick={() => toggleSort('name')} />
                           <SortTh label="Collected" align="right" active={sortKey === 'primary'} dir={sortDir} onClick={() => toggleSort('primary')} />
+                          <th style={{ textAlign: 'right' }}>Expected</th>
                           <SortTh label="Payments" align="right" active={sortKey === 'payments'} dir={sortDir} onClick={() => toggleSort('payments')} />
                           <SortTh label="Last payment" align="right" active={sortKey === 'last'} dir={sortDir} onClick={() => toggleSort('last')} />
                           <th style={{ textAlign: 'right' }}>Actions</th>
@@ -899,6 +887,13 @@ export function BranchReportsPage({
                           <tr key={c.id}>
                             <td><strong>{c.name}</strong></td>
                             <td style={{ textAlign: 'right' }}>{formatCurrency(c.collected)}</td>
+                            <td style={{ textAlign: 'right' }} title={[
+                              `Current due: ${formatCurrency(c.expectedCurrentDue || 0)}`,
+                              `Overdue carried in: ${formatCurrency(c.expectedOverdueCarriedIn || 0)}`,
+                              c.cashReceivedPct != null ? `Cash received: ${c.cashReceivedPct}%` : null,
+                            ].filter(Boolean).join('\n')}>
+                              {formatCurrency(c.expected || 0)}
+                            </td>
                             <td style={{ textAlign: 'right' }}>{c.paymentCount}</td>
                             <td style={{ textAlign: 'right' }}>{c.lastPaymentDate ? formatDisplayDate(c.lastPaymentDate) : '—'}</td>
                             <td className="table-actions" style={{ textAlign: 'right' }}>
@@ -906,6 +901,22 @@ export function BranchReportsPage({
                             </td>
                           </tr>
                         ))}
+                        {collectionData?.expectedCollection?.unassigned
+                          && (Number(collectionData.expectedCollection.unassigned.expected) || 0) > 0 ? (
+                          <tr>
+                            <td><strong>Unassigned</strong></td>
+                            <td style={{ textAlign: 'right' }} className="muted">—</td>
+                            <td style={{ textAlign: 'right' }} title={[
+                              `Current due: ${formatCurrency(collectionData.expectedCollection.unassigned.currentDue || 0)}`,
+                              `Overdue carried in: ${formatCurrency(collectionData.expectedCollection.unassigned.overdueCarriedIn || 0)}`,
+                            ].join('\n')}>
+                              {formatCurrency(collectionData.expectedCollection.unassigned.expected || 0)}
+                            </td>
+                            <td style={{ textAlign: 'right' }} className="muted">—</td>
+                            <td style={{ textAlign: 'right' }} className="muted">—</td>
+                            <td />
+                          </tr>
+                        ) : null}
                       </tbody>
                     </table>
                   </div>
@@ -929,7 +940,7 @@ export function BranchReportsPage({
                 {
                   label: 'Confirmed sales',
                   value: formatCurrency(salesData?.summary?.totalActual || 0),
-                  sub: <TargetStatus data={salesData} opsBase={opsBase} navigate={navigate} />,
+                  sub: <BranchGoalSub data={salesData} metric="sales" onSetGoal={() => setGoalsOpen(true)} />,
                 },
                 { label: 'Invoices', value: String(salesData?.summary?.totalInvoices || 0) },
                 { label: 'Avg invoice', value: formatCurrency(salesData?.summary?.avgInvoice || 0) },
@@ -1094,7 +1105,7 @@ export function BranchReportsPage({
                           <SortTh label="Days overdue" align="right" active={sortKey === 'primary'} dir={sortDir} onClick={() => toggleSort('primary')} />
                           <SortTh label="Bucket" active={sortKey === 'bucket'} dir={sortDir} onClick={() => toggleSort('bucket')} />
                           <th>Last payment</th>
-                          <th>Actions</th>
+                          <th style={{ textAlign: 'right' }}>Actions</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1107,19 +1118,15 @@ export function BranchReportsPage({
                             <td style={{ textAlign: 'right' }}>{r.daysOverdue}</td>
                             <td>{r.bucket}</td>
                             <td>{r.lastPaymentDate ? formatDisplayDate(r.lastPaymentDate) : '—'}</td>
-                            <td className="table-actions">
-                              <RowActionMenu
-                                label={`Actions for ${r.customerName}`}
-                                items={[
-                                  { key: 'customer', label: 'View customer', onSelect: () => navigate(`${opsBase}/customers/${r.customerId}`) },
-                                  {
-                                    key: 'dispatch',
-                                    label: 'Open dispatch',
-                                    disabled: !r.collectorId,
-                                    onSelect: () => r.collectorId && navigate(`${opsBase}/field-operations/collectors/${r.collectorId}`),
-                                  },
-                                ]}
-                              />
+                            <td className="table-actions" style={{ textAlign: 'right' }}>
+                              <button
+                                type="button"
+                                className="button ghost"
+                                style={{ padding: 0, height: 'auto', fontSize: '0.85rem' }}
+                                onClick={() => navigate(`${opsBase}/customers/${r.customerId}`)}
+                              >
+                                View customer →
+                              </button>
                             </td>
                           </tr>
                         ))}
@@ -1221,14 +1228,15 @@ export function BranchReportsPage({
                             <td style={{ textAlign: 'right' }}>{formatCurrency(item.revenue || 0)}</td>
                             <td style={{ textAlign: 'right' }}>{item.available_stock}</td>
                             <td><StatusBadge status={item.status} /></td>
-                            <td className="table-actions">
-                              <RowActionMenu
-                                label={`Actions for ${item.product_name}`}
-                                items={[
-                                  { key: 'product', label: 'View product', onSelect: () => navigate(`${opsBase}/branch-inventory`) },
-                                  { key: 'inventory', label: 'Open Branch Inventory', onSelect: () => navigate(`${opsBase}/branch-inventory`) },
-                                ]}
-                              />
+                            <td className="table-actions" style={{ textAlign: 'right' }}>
+                              <button
+                                type="button"
+                                className="button ghost"
+                                style={{ padding: 0, height: 'auto', fontSize: '0.85rem' }}
+                                onClick={() => navigate(`${opsBase}/branch-inventory`)}
+                              >
+                                Open inventory →
+                              </button>
                             </td>
                           </tr>
                         ))}
@@ -1394,6 +1402,14 @@ export function BranchReportsPage({
           </div>
         </div>
       ) : null}
+
+      <SetBranchGoalModal
+        open={goalsOpen}
+        onClose={() => setGoalsOpen(false)}
+        showToast={showToast}
+        initialPeriod={preset === 'this_month' || preset === 'last_month' || preset === 'month' ? 'month' : 'week'}
+        onSaved={() => { void reloadCore(rangeParams); }}
+      />
     </div>
   );
 }

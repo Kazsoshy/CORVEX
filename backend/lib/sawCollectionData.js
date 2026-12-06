@@ -1554,8 +1554,8 @@ export async function computeAssignedSawRoute(pool, {
     };
     return {
       ...base,
-      route_sequence: idx + 1,
-      routeIndex: idx + 1,
+    route_sequence: idx + 1,
+    routeIndex: idx + 1,
     };
   });
 
@@ -2138,15 +2138,15 @@ export async function assignCollectionVisits(pool, {
         const visitOwner = Number(row.user_id);
         const sameCollector = visitOwner === Number(collectorId);
         if (sameCollector) {
-          skipped.push({
-            customer_id: customerId,
-            reason: 'already_scheduled',
+        skipped.push({
+          customer_id: customerId,
+          reason: 'already_scheduled',
             visit_id: row.visit_id,
             assigned_collector_id: row.user_id,
             assigned_collector_name: row.collector_name,
             visit_status: row.status,
-          });
-          continue;
+        });
+        continue;
         }
         // Transfer Pending visit from absent Primary when this collector is covering their book.
         if (
@@ -2211,16 +2211,16 @@ export async function assignCollectionVisits(pool, {
           visit_reasons: [],
           snapshotted_at: date,
         };
-        const ins = await client.query(
+      const ins = await client.query(
           `INSERT INTO field_visits (
              customer_id, user_id, visit_type, scheduled_date, status, sales_invoice_id,
              dispatch_snapshot_json
            )
            VALUES ($1, $2, 'Collection', $3::date, 'Pending', NULL, $4::jsonb)
-           RETURNING visit_id, customer_id, scheduled_date, status`,
+         RETURNING visit_id, customer_id, scheduled_date, status`,
           [customerId, collectorId, date, JSON.stringify(snapshot)]
-        );
-        created.push(ins.rows[0]);
+      );
+      created.push(ins.rows[0]);
       } catch (insertErr) {
         // Concurrent insert race — unique index may reject duplicates.
         if (insertErr?.code === '23505') {

@@ -2,14 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   assignRanks,
+  bucketCashSeriesByWeek,
   classifyVisitOutcomeBucket,
+  eachManilaDateInclusive,
+  mondayOfManilaDate,
   pctOrNull,
+  previousEqualLengthRange,
+  resolveStaffPerformanceRange,
   sortCollectors,
   sortSalesAgents,
   staffPerformancePeriodRange,
+  trendVsPrevious,
   PRODUCTIVE_OUTCOMES,
   WORKED_NO_CASH_OUTCOMES,
 } from '../lib/staffPerformance.js';
+import { manilaDateString } from '../lib/sawCollection.js';
 
 test('pctOrNull never returns 0% for empty denominator', () => {
   assert.equal(pctOrNull(0, 0), null);
@@ -70,4 +77,63 @@ test('sales default sort is confirmed revenue; unassigned last', () => {
   assert.equal(rows[0].rank, 1);
   assert.equal(rows[2].name, 'Z');
   assert.equal(rows[2].rank, null);
+});
+
+test('eachManilaDateInclusive fills continuous days', () => {
+  assert.deepEqual(eachManilaDateInclusive('2026-12-01', '2026-12-03'), [
+    '2026-12-01',
+    '2026-12-02',
+    '2026-12-03',
+  ]);
+});
+
+test('bucketCashSeriesByWeek rolls daily cash to Monday starts', () => {
+  const weekly = bucketCashSeriesByWeek([
+    { day: '2026-12-01', amount: 100 }, // Tuesday
+    { day: '2026-12-02', amount: 50 },
+    { day: '2026-12-07', amount: 25 }, // next Monday
+  ]);
+  assert.equal(mondayOfManilaDate('2026-12-01'), '2026-11-30');
+  assert.equal(weekly[0].weekStart, '2026-11-30');
+  assert.equal(weekly[0].amount, 150);
+  assert.equal(weekly[1].weekStart, '2026-12-07');
+  assert.equal(weekly[1].amount, 25);
+});
+
+test('resolveStaffPerformanceRange rejects future end and inverted range', () => {
+  const today = manilaDateString();
+  const badOrder = resolveStaffPerformanceRange({ from: today, to: '2020-01-01', preset: 'custom' });
+  assert.match(badOrder.error || '', /before/i);
+  const future = resolveStaffPerformanceRange({
+    from: today,
+    to: '2099-01-01',
+    preset: 'custom',
+  });
+  assert.match(future.error || '', /future/i);
+});
+
+test('resolveStaffPerformanceRange marks WTD and MTD targets applicable', () => {
+  const week = resolveStaffPerformanceRange({ preset: 'this_week' });
+  assert.equal(week.error, undefined);
+  assert.equal(week.targetsApplicable, true);
+  assert.equal(week.targetsBucket, 'week');
+  const month = resolveStaffPerformanceRange({ preset: 'this_month' });
+  assert.equal(month.targetsApplicable, true);
+  assert.equal(month.targetsBucket, 'month');
+  const quarter = resolveStaffPerformanceRange({ preset: 'this_quarter' });
+  assert.equal(quarter.targetsApplicable, false);
+  assert.equal(quarter.targetsBucket, null);
+});
+
+test('previousEqualLengthRange mirrors duration ending day before from', () => {
+  const prior = previousEqualLengthRange('2026-12-01', '2026-12-07');
+  assert.equal(prior.end, '2026-11-30');
+  assert.equal(prior.start, '2026-11-24');
+  assert.equal(prior.dayCount, 7);
+});
+
+test('trendVsPrevious reports No prior data when previous is zero', () => {
+  assert.equal(trendVsPrevious(100, 0).label, 'No prior data');
+  assert.equal(trendVsPrevious(108, 100).label, 'up 8% vs previous period');
+  assert.equal(trendVsPrevious(90, 100).direction, 'down');
 });

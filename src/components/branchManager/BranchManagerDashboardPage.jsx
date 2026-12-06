@@ -1,85 +1,247 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
 import {
-  AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
+  LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
 } from 'recharts';
-import { formatCurrency } from '../../utils/formatters.js';
+import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters.js';
+import { getPresetDateRange } from '../../utils/analyticsDateRange.js';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
-import { StatusBadge } from '../StatusBadge';
-import { NavIcon } from '../../navIcons';
+import { DateRangePopover, REPORTS_RANGE_PRESETS } from '../shared/DateRangePopover.jsx';
 import { getCurrentUser } from '../../api/authService.js';
-import { getBranchAnalytics, getBranchAlerts } from '../../api/branchManagerService.js';
-import { getReportCollection, getReportSales } from '../../api/reportsService.js';
-import { fetchNotifications } from '../../api/notificationService.js';
-import { fetchApprovalCenterSummary } from '../../api/approvalsService.js';
-import { ChartDrilldownModal } from '../shared/ChartDrilldownModal.jsx';
-import { useChartDrilldown } from '../../hooks/useChartDrilldown.js';
-import { formatCurrency as formatMoney } from '../../utils/formatters.js';
-import { buildBranchPulseInsights } from '../../utils/branchManagerPulse.js';
+import { getBranchAnalytics } from '../../api/branchManagerService.js';
+import { SetBranchGoalModal } from './SetBranchGoalModal.jsx';
+
+const MAX_RANGE_DAYS = 366;
 
 function money(value) {
-  return formatMoney(Number(value) || 0);
+  return formatCurrency(Number(value) || 0);
 }
 
-function pct(value) {
-  if (value == null || Number.isNaN(Number(value))) return 'N/A';
-  return `${Number(value)}%`;
+function inclusiveDays(from, to) {
+  if (!from || !to || from > to) return 0;
+  const a = new Date(`${from}T12:00:00+08:00`).getTime();
+  const b = new Date(`${to}T12:00:00+08:00`).getTime();
+  return Math.floor((b - a) / 86400000) + 1;
 }
 
-function popHint(comparison) {
-  if (!comparison) return null;
-  if (comparison.changePct == null) {
-    return comparison.direction === 'flat' ? 'Flat vs prior week' : 'No prior-week baseline';
+function parseDashboardQuery() {
+  try {
+    const q = new URLSearchParams(window.location.search);
+    let preset = String(q.get('preset') || '').toLowerCase();
+    let from = String(q.get('from') || '').slice(0, 10);
+    let to = String(q.get('to') || '').slice(0, 10);
+    if (!preset && !from && !to) preset = 'this_month';
+    if (preset && preset !== 'custom' && (!from || !to)) {
+      const r = getPresetDateRange(preset);
+      from = r.startDate;
+      to = r.endDate;
+    }
+    if (!preset) preset = from && to ? 'custom' : 'this_month';
+    if ((!from || !to) && preset !== 'custom') {
+      const r = getPresetDateRange(preset === 'custom' ? 'this_month' : preset);
+      from = r.startDate;
+      to = r.endDate;
+      if (preset === 'custom') preset = 'this_month';
+    }
+    return { preset, from, to };
+  } catch {
+    const r = getPresetDateRange('this_month');
+    return { preset: 'this_month', from: r.startDate, to: r.endDate };
   }
-  const arrow = comparison.direction === 'up' ? '↑' : comparison.direction === 'down' ? '↓' : '→';
-  return `${arrow} ${Math.abs(comparison.changePct)}% vs prior week`;
 }
 
-function Panel({ title, sub, action, children, className = '' }) {
+function validateRange(from, to) {
+  if (!from || !to) return 'Choose a start and end date.';
+  if (from > to) return 'From must be on or before To.';
+  if (inclusiveDays(from, to) > MAX_RANGE_DAYS) {
+    return `Date range cannot exceed ${MAX_RANGE_DAYS} days.`;
+  }
+  return null;
+}
+
+function TrendText({ trend }) {
+  if (!trend?.label) return null;
+  if (trend.direction == null || trend.label === 'No prior data') {
+    return <span className="muted" style={{ fontSize: '0.85rem' }}>No prior data</span>;
+  }
+  const color = trend.direction === 'up'
+    ? '#047857'
+    : trend.direction === 'down'
+      ? '#b91c1c'
+      : 'var(--text-secondary)';
+  const arrow = trend.direction === 'up' ? '↑' : trend.direction === 'down' ? '↓' : '→';
   return (
-    <section className={`panel content-panel relative overflow-hidden ${className}`.trim()}>
-      <div className="flex flex-col sm:flex-row justify-between gap-3 items-start sm:items-center mb-3">
+    <span style={{ fontSize: '0.85rem', color, fontWeight: 600 }}>
+      {arrow}
+      {' '}
+      {Math.abs(Number(trend.pct) || 0)}
+      % vs prior period
+    </span>
+  );
+}
+
+function StatusPill({ label, tone = 'neutral' }) {
+  return <span className={`bm-pill bm-pill--${tone}`}>{label}</span>;
+}
+
+function SectionError({ message, onRetry }) {
+  return (
+    <EmptyState
+      title="Unable to load"
+      description={message || 'This section is unavailable.'}
+      actionLabel="Retry"
+      onAction={onRetry}
+    />
+  );
+}
+
+function SectionSkeleton() {
+  return (
+    <div className="bm-dashboard-skeleton" aria-busy="true">
+      <div className="bm-dashboard-skeleton__bar" />
+      <div className="bm-dashboard-skeleton__bar bm-dashboard-skeleton__bar--short" />
+    </div>
+  );
+}
+
+function stopCardNav(e) {
+  e.stopPropagation();
+}
+
+function BranchGoalProgressLine({ actual, goal, label }) {
+  if (goal == null || !(Number(goal) > 0)) return null;
+  const pct = Math.round(((Number(actual) || 0) / Number(goal)) * 1000) / 10;
+  return (
+    <span className="bm-kpi-card__goal-line">
+      {money(actual)} of {money(goal)} {label || 'goal'} · {pct}%
+    </span>
+  );
+}
+
+function CollectionsExpectedFooter({ collections, onSetGoal }) {
+  if (!collections) return null;
+  const y = Number(collections.branchExpected) || 0;
+  const tip = [
+    `Current due: ${formatCurrency(collections.branchCurrentDue || 0)}`,
+    `Overdue carried in: ${formatCurrency(collections.branchOverdueCarriedIn || 0)}`,
+    collections.excludedNoScheduleAccounts
+      ? `Expected unavailable for ${collections.excludedNoScheduleAccounts} accounts`
+      : null,
+    collections.expectedFootnote,
+  ].filter(Boolean).join('\n');
+  const goal = collections.branchGoal;
+  const hasGoal = goal != null && Number(goal) > 0;
+  const targetsApplicable = collections.targetsApplicable !== false;
+
+  return (
+    <div className="bm-kpi-card__footer-stack" title={tip || undefined}>
+      {hasGoal ? (
+        <BranchGoalProgressLine
+          actual={collections.totalCollected}
+          goal={goal}
+          label={collections.branchGoalLabel || 'goal'}
+        />
+      ) : targetsApplicable ? (
+        <span className="bm-kpi-card__goal-line">
+          No branch cash goal
+          {' · '}
+          <button
+            type="button"
+            className="bm-kpi-card__goal-link"
+            onClick={(e) => { stopCardNav(e); onSetGoal?.(); }}
+          >
+            Set branch goal →
+          </button>
+        </span>
+      ) : null}
+      <span className="bm-kpi-card__goal-line muted">
+        {y > 0 ? 'cash received · Z% may exceed 100%' : 'cash received'}
+      </span>
+    </div>
+  );
+}
+
+function SalesGoalFooter({ sales, onSetGoal }) {
+  if (!sales?.targetsApplicable) {
+    return <span className="bm-kpi-card__goal-line">Branch goals apply to week and month views</span>;
+  }
+  if (sales.branchGoal == null || !(Number(sales.branchGoal) > 0)) {
+    return (
+      <span className="bm-kpi-card__goal-line">
+        No branch sales goal
+        {' · '}
+        <button
+          type="button"
+          className="bm-kpi-card__goal-link"
+          onClick={(e) => { stopCardNav(e); onSetGoal?.(); }}
+        >
+          Set branch goal →
+        </button>
+      </span>
+    );
+  }
+  return (
+    <BranchGoalProgressLine
+      actual={sales.totalActual}
+      goal={sales.branchGoal}
+      label={sales.branchGoalLabel || 'goal'}
+    />
+  );
+}
+
+function KpiScorecard({
+  label,
+  value,
+  delta,
+  meta,
+  footer,
+  band,
+  title,
+  onClick,
+}) {
+  return (
+    <article
+      className={`bm-kpi-card${band ? ` bm-kpi-card--${band}` : ''}${onClick ? ' is-clickable' : ''}`}
+      title={title}
+      role={onClick ? 'button' : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      onClick={onClick}
+      onKeyDown={onClick ? (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onClick();
+        }
+      } : undefined}
+    >
+      <span className="bm-kpi-card__label">{label}</span>
+      <strong className="bm-kpi-card__value">{value}</strong>
+      {delta ? <div className="bm-kpi-card__delta">{delta}</div> : null}
+      {meta ? <div className="bm-kpi-card__meta">{meta}</div> : null}
+      {footer ? <div className="bm-kpi-card__footer">{footer}</div> : null}
+    </article>
+  );
+}
+
+function BreakdownCard({ title, sub, action, children }) {
+  return (
+    <section className="panel content-panel bm-dashboard-card bm-dashboard-card--scroll">
+      <div className="bm-dashboard-card__head flex flex-col sm:flex-row justify-between gap-2 items-start">
         <div>
           <h3 style={{ margin: 0 }}>{title}</h3>
           {sub ? <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.82rem' }}>{sub}</p> : null}
         </div>
         {action || null}
       </div>
-      {children}
+      <div className="bm-dashboard-card__body">
+        {children}
+      </div>
     </section>
   );
 }
 
-function KpiCard({ label, value, detail, hint, title, onClick, warn }) {
-  const clickable = typeof onClick === 'function';
-  return (
-    <article
-      className={`stat-card${clickable ? ' is-clickable' : ''}`}
-      title={title}
-      role={clickable ? 'button' : undefined}
-      tabIndex={clickable ? 0 : undefined}
-      onClick={clickable ? onClick : undefined}
-      onKeyDown={clickable ? (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onClick();
-        }
-      } : undefined}
-      style={warn ? { borderColor: 'rgba(185, 28, 28, 0.35)' } : undefined}
-    >
-      <span className="stat-label">{label}</span>
-      <strong className="stat-value" style={{ fontSize: '1.15rem', lineHeight: 1.2 }}>{value}</strong>
-      {detail ? <span className="muted" style={{ display: 'block', fontSize: '0.75rem', marginTop: 4 }}>{detail}</span> : null}
-      {hint ? <span className="muted" style={{ display: 'block', fontSize: '0.72rem' }}>{hint}</span> : null}
-    </article>
-  );
-}
-
 /**
- * Simplified BM morning command center.
- * Keep only what answers: collections? sales? risk? inventory/field? what needs action?
- * Deeper analytics stay in Reports.
+ * BM Descriptive Analytics dashboard:
+ * Header → Headline KPIs → Trends → Breakdowns & Action Queue
  */
 export function BranchManagerDashboardPage({
   navigate,
@@ -90,427 +252,550 @@ export function BranchManagerDashboardPage({
   const currentUser = getCurrentUser();
   const userName = currentUser?.fullName || 'User';
   const userBranch = currentUser?.branch?.name || branchName || 'Branch';
-  const { drilldown, closeDrilldown, openApiDrilldown } = useChartDrilldown({ showToast });
+
+  const initial = useMemo(() => parseDashboardQuery(), []);
+  const [preset, setPreset] = useState(initial.preset);
+  const [from, setFrom] = useState(initial.from);
+  const [to, setTo] = useState(initial.to);
+  const [rangeError, setRangeError] = useState(() => validateRange(initial.from, initial.to));
 
   const [loading, setLoading] = useState(true);
-  const [analytics, setAnalytics] = useState(null);
-  const [analyticsError, setAnalyticsError] = useState(null);
-  const [alerts, setAlerts] = useState([]);
-  const [alertsError, setAlertsError] = useState(null);
-  const [approvals, setApprovals] = useState(null);
-  const [approvalsError, setApprovalsError] = useState(null);
-  const [collectionData, setCollectionData] = useState(null);
-  const [salesData, setSalesData] = useState(null);
-  const [chartsError, setChartsError] = useState(null);
-  const [unread, setUnread] = useState(0);
+  const [payload, setPayload] = useState(null);
+  const [loadError, setLoadError] = useState(null);
+  const [lastUpdated, setLastUpdated] = useState(null);
+  const [goalsOpen, setGoalsOpen] = useState(false);
 
-  async function refresh() {
+  const syncUrl = ({ nextPreset = preset, nextFrom = from, nextTo = to, replace = false } = {}) => {
+    const params = new URLSearchParams();
+    params.set('preset', nextPreset);
+    if (nextFrom) params.set('from', nextFrom);
+    if (nextTo) params.set('to', nextTo);
+    navigate(`${opsBase}/dashboard?${params.toString()}`, { replace });
+  };
+
+  const applyRange = ({ preset: nextPreset, from: nextFrom, to: nextTo }) => {
+    setRangeError(validateRange(nextFrom, nextTo));
+    setPreset(nextPreset);
+    setFrom(nextFrom);
+    setTo(nextTo);
+    syncUrl({ nextPreset, nextFrom, nextTo });
+  };
+
+  async function refresh(range = { from, to, preset }) {
+    const err = validateRange(range.from, range.to);
+    if (err) {
+      setRangeError(err);
+      setLoading(false);
+      return;
+    }
+    setRangeError(null);
     setLoading(true);
-    setAnalyticsError(null);
-    setAlertsError(null);
-    setApprovalsError(null);
-    setChartsError(null);
+    setLoadError(null);
 
-    const [a, al, ap, coll, sales, notif] = await Promise.all([
-      getBranchAnalytics(),
-      getBranchAlerts(),
-      fetchApprovalCenterSummary(),
-      getReportCollection(),
-      getReportSales(),
-      fetchNotifications(),
-    ]);
+    const res = await getBranchAnalytics({
+      from: range.from,
+      to: range.to,
+      preset: range.preset,
+    });
 
-    if (a.success) setAnalytics(a.data);
-    else {
-      setAnalytics(null);
-      setAnalyticsError(a.message || 'Analytics unavailable.');
+    if (res.success) {
+      setPayload(res.data);
+      setLastUpdated(res.data?.generatedAt || new Date().toISOString());
+    } else {
+      setPayload(null);
+      setLoadError(res.message || 'Analytics unavailable.');
+      showToast?.(res.message || 'Analytics unavailable.', 'error');
     }
-
-    if (al.success) setAlerts(al.data?.alerts || []);
-    else {
-      setAlerts([]);
-      setAlertsError(al.message || 'Alerts unavailable.');
-    }
-
-    if (ap.success) setApprovals(ap.data);
-    else {
-      setApprovals(null);
-      setApprovalsError(ap.message || 'Approvals unavailable.');
-    }
-
-    if (coll.success) setCollectionData(coll.data);
-    else setCollectionData(null);
-    if (sales.success) setSalesData(sales.data);
-    else setSalesData(null);
-    if (!coll.success && !sales.success) setChartsError('Charts unavailable.');
-
-    if (notif.success) {
-      const rows = notif.data || [];
-      setUnread(rows.filter((n) => n.status !== 'Read').length);
-    } else setUnread(0);
-
     setLoading(false);
   }
 
   useEffect(() => {
-    refresh();
+    const params = new URLSearchParams(window.location.search);
+    if (!params.get('from') || !params.get('to') || !params.get('preset')) {
+      syncUrl({ nextPreset: preset, nextFrom: from, nextTo: to, replace: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one-time URL hydrate
   }, []);
 
-  const period = analytics?.period;
-  const periodLine = period
-    ? `${period.label} · ${period.currentStart} → ${period.currentEnd}`
-    : (collectionData?.periodLabel || 'Last 7 Days');
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- range-driven fetch
+    void refresh({ from, to, preset });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- refetch when range changes
+  }, [from, to, preset]);
 
-  const collectionsAmount = analytics?.collectionsAmount7d ?? collectionData?.summary?.totalCollected;
-  const collectionRate = analytics?.collectionRate ?? collectionData?.summary?.collectionRate;
-  const collectionTarget = analytics?.collectionTarget7d ?? collectionData?.summary?.totalTarget;
+  useEffect(() => {
+    const onPop = () => {
+      const q = parseDashboardQuery();
+      setPreset(q.preset);
+      setFrom(q.from);
+      setTo(q.to);
+      setRangeError(validateRange(q.from, q.to));
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
 
-  const salesAmount = analytics?.salesAmount7d ?? salesData?.summary?.totalActual;
-  const salesRate = analytics?.salesEfficiency ?? salesData?.summary?.salesEfficiency;
-  const salesTarget = analytics?.salesTarget7d ?? salesData?.summary?.totalTarget;
+  const go = (suffix) => navigate(`${opsBase}/${String(suffix || '').replace(/^\//, '')}`);
+  const openScorecard = (role, id) => {
+    const params = new URLSearchParams();
+    if (from) params.set('from', from);
+    if (to) params.set('to', to);
+    if (preset) params.set('preset', preset);
+    navigate(`${opsBase}/staff-performance/${role}/${id}?${params.toString()}`);
+  };
 
-  const overdueCount = analytics?.overdueAccounts;
-  const overdueExposure = analytics?.overdueExposure;
-  const pendingCi = approvals?.ci_pending ?? analytics?.pendingCI ?? 0;
-  const needsAction = approvals?.needs_action;
-  const stockAlerts = analytics?.stockAlertsCount ?? analytics?.stockAlerts ?? 0;
-  const inventoryHealth = analytics?.inventoryHealth;
-  const criticalAlerts = alerts.filter((a) => a.severity === 'Critical');
+  const retry = () => refresh({ from, to, preset });
 
-  const pulse = useMemo(
-    () => buildBranchPulseInsights({
-      analytics,
-      analyticsError: Boolean(analyticsError),
-      alerts,
-      alertsError: Boolean(alertsError),
-      approvals,
-      approvalsError: Boolean(approvalsError),
-      opsBase,
-    }).slice(0, 3),
-    [analytics, analyticsError, alerts, alertsError, approvals, approvalsError, opsBase]
-  );
-
-  const topOverdue = (analytics?.topOverdueCustomers || []).slice(0, 3);
-  const stockItems = (analytics?.inventoryAttention || []).slice(0, 3);
-  const dispatch = analytics?.todayDispatch;
-  const pendingField = analytics?.pendingFieldVisits;
-
-  if (loading) {
+  if (loading && !payload) {
     return <LoadingState variant="dashboard" message="Loading dashboard..." />;
   }
 
+  const sections = payload?.sections || {};
+  const period = payload?.period;
+  const health = sections.health?.status === 'ok' ? sections.health.data : null;
+  const collections = sections.collections?.status === 'ok' ? sections.collections.data : null;
+  const sales = sections.sales?.status === 'ok' ? sections.sales.data : null;
+  const trends = sections.trends?.status === 'ok' ? sections.trends.data : null;
+  const team = sections.team?.status === 'ok' ? sections.team.data : null;
+  const overdueFocus = sections.overdueFocus?.status === 'ok' ? sections.overdueFocus.data : null;
+  const actionQueue = sections.actionQueue?.status === 'ok' ? sections.actionQueue.data : null;
+  const branchHealth = payload?.branchHealth;
+  const queueCounts = actionQueue?.counts || {};
+
+  const buttonLabel = period?.displayRange
+    || (from && to ? `${formatDisplayDate(from)} – ${formatDisplayDate(to)}` : 'Date range');
+
+  const stopsValue = health
+    ? ((Number(health.stopsAssigned) || 0) === 0
+      ? 'No stops in this period'
+      : `${health.stopsClosed} of ${health.stopsAssigned} stops closed`)
+    : '—';
+
   return (
-    <div className="page">
-      {/* A. Header — who / when */}
-      <section className="panel dashboard-greeting">
-        <div className="flex flex-col gap-1">
-          <p className="text-[0.82rem] font-bold tracking-widest uppercase text-navy/60 m-0">{userBranch}</p>
-          <h2 style={{ marginBottom: 2 }}>{userName}</h2>
-          <p className="muted" style={{ margin: 0 }}>{periodLine}</p>
+    <div className="page bm-dashboard">
+      {/* 1. Header */}
+      <section className="panel bm-dashboard-header">
+        <div className="bm-dashboard-header__main">
+          <p className="bm-dashboard-eyebrow">Branch overview</p>
+          <h2 style={{ margin: '2px 0' }}>{userBranch}</h2>
+          <p className="muted" style={{ margin: 0 }}>
+            {userName}
+            {period?.label ? ` · ${period.label}` : null}
+          </p>
+          {lastUpdated ? (
+            <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.78rem' }}>
+              Last updated {formatDisplayDateTime(lastUpdated)}
+            </p>
+          ) : null}
+          {payload?.executiveSummary ? (
+            <p className="bm-dashboard-pulse">{payload.executiveSummary}</p>
+          ) : null}
         </div>
-        <div className="flex items-center gap-2">
-          <button className="button ghost" type="button" onClick={refresh}>Refresh</button>
+        <div className="bm-dashboard-header__actions">
+          <DateRangePopover
+            buttonLabel={buttonLabel}
+            preset={preset}
+            from={from}
+            to={to}
+            presets={REPORTS_RANGE_PRESETS}
+            onApply={applyRange}
+            align="right"
+          />
+          <button className="button ghost" type="button" onClick={() => refresh({ from, to, preset })}>
+            Refresh
+          </button>
+        </div>
+
+        <div className="bm-quick-actions" aria-label="Quick actions">
+          <button type="button" className="bm-quick-action" onClick={() => go('field-operations/collectors')}>
+            Review BM Decisions
+            {(queueCounts.bmDecisions || 0) > 0 ? (
+              <span className="bm-count-pill">{queueCounts.bmDecisions}</span>
+            ) : null}
+          </button>
+          <button type="button" className="bm-quick-action" onClick={() => go('field-activity-reports')}>
+            Acknowledge Outcomes
+            {(queueCounts.unacknowledged || 0) > 0 ? (
+              <span className="bm-count-pill">{queueCounts.unacknowledged}</span>
+            ) : null}
+          </button>
+          <button type="button" className="bm-quick-action" onClick={() => go('field-operations/performance')}>
+            Dispatch Routes
+          </button>
+          <button type="button" className="bm-quick-action" onClick={() => setGoalsOpen(true)}>
+            Set branch goal
+          </button>
         </div>
       </section>
 
-      {analyticsError ? (
+      {rangeError ? (
+        <EmptyState title="Invalid date range" description={rangeError} />
+      ) : null}
+
+      {loadError && !payload ? (
         <EmptyState
           title="Branch overview unavailable"
-          description={analyticsError}
+          description={loadError}
           actionLabel="Retry"
-          onAction={refresh}
+          onAction={retry}
         />
-      ) : (
+      ) : null}
+
+      {!rangeError && payload ? (
         <>
-          {/* B. Five KPIs — amount + target context only */}
-          <section className="stats-grid" style={{ marginBottom: 12 }}>
-            <KpiCard
-              label="Collections"
-              value={collectionsAmount == null ? '—' : money(collectionsAmount)}
-              detail={collectionTarget != null
-                ? `${pct(collectionRate)} of target · ${money(collectionTarget)}`
-                : 'Target: Not set'}
-              hint={popHint(analytics?.collectionsPeriodComparison)}
-              title="Confirmed collections vs configured 7-day target. Same formula as Reports → Collection."
-              onClick={() => navigate(`${opsBase}/reports/collection`)}
-              warn={collectionRate != null && collectionRate < 100}
-            />
-            <KpiCard
-              label="Sales"
-              value={salesAmount == null ? '—' : money(salesAmount)}
-              detail={salesTarget != null
-                ? `${pct(salesRate)} of target · ${money(salesTarget)}`
-                : 'Target: Not set'}
-              hint={popHint(analytics?.salesPeriodComparison)}
-              title="Confirmed sales revenue vs configured 7-day target. Same formula as Reports → Sales."
-              onClick={() => navigate(`${opsBase}/reports/sales`)}
-              warn={salesRate != null && salesRate < 100}
-            />
-            <KpiCard
-              label="Overdue"
-              value={overdueCount == null ? '—' : String(overdueCount)}
-              detail={overdueExposure != null ? `${money(overdueExposure)} exposure` : 'Customers past due'}
-              hint="Unpaid past-due invoices"
-              title="Distinct customers with at least one unpaid past-due invoice."
-              onClick={() => navigate(`${opsBase}/customers`)}
-              warn={Number(overdueCount) > 0}
-            />
-            <KpiCard
-              label="Needs approval"
-              value={needsAction == null && pendingCi == null ? '—' : String(needsAction ?? pendingCi)}
-              detail={`${pendingCi || 0} credit reviews`}
-              hint="Open Approval Center"
-              title="Pending decisions in Approval Center for this branch."
-              onClick={() => navigate(`${opsBase}/approval-center`)}
-              warn={(needsAction ?? pendingCi) > 0}
-            />
-            <KpiCard
-              label="Stock health"
-              value={pct(inventoryHealth)}
-              detail={`${stockAlerts} product${stockAlerts === 1 ? '' : 's'} need attention`}
-              hint="Branch inventory only"
-              title="Sufficient products ÷ eligible monitored products. Same as Reports inventory health."
-              onClick={() => navigate(`${opsBase}/branch-inventory`)}
-              warn={stockAlerts > 0}
-            />
+          {/* 2. Headline KPI scorecards */}
+          <section className="bm-kpi-row" aria-label="Headline KPIs">
+            {sections.collections?.status === 'error' ? (
+              <div className="bm-kpi-card"><SectionError message={sections.collections.error} onRetry={retry} /></div>
+            ) : collections ? (
+              <KpiScorecard
+                label="Collections"
+                value={money(collections.totalCollected)}
+                delta={<TrendText trend={collections.trend} />}
+                meta={`${collections.activeCollectors} active collector${collections.activeCollectors === 1 ? '' : 's'}`}
+                footer={<CollectionsExpectedFooter collections={collections} onSetGoal={() => setGoalsOpen(true)} />}
+                onClick={() => go('reports/collection')}
+                title="Confirmed collections vs installment expected for the selected range"
+              />
+            ) : (
+              <div className="bm-kpi-card"><SectionSkeleton /></div>
+            )}
+
+            {sections.sales?.status === 'error' ? (
+              <div className="bm-kpi-card"><SectionError message={sections.sales.error} onRetry={retry} /></div>
+            ) : sales ? (
+              <KpiScorecard
+                label="Sales & pipeline"
+                value={money(sales.totalActual)}
+                delta={<TrendText trend={sales.trend} />}
+                meta={`${sales.invoiceCount} invoice${sales.invoiceCount === 1 ? '' : 's'} · ${sales.openCreditReviews} open credit review${sales.openCreditReviews === 1 ? '' : 's'}`}
+                footer={<SalesGoalFooter sales={sales} onSetGoal={() => setGoalsOpen(true)} />}
+                onClick={() => go('reports/sales')}
+                title="Confirmed sales for the selected range"
+              />
+            ) : (
+              <div className="bm-kpi-card"><SectionSkeleton /></div>
+            )}
+
+            {sections.health?.status === 'error' ? (
+              <div className="bm-kpi-card"><SectionError message={sections.health.error} onRetry={retry} /></div>
+            ) : health ? (
+              <KpiScorecard
+                label="Overdue exposure"
+                value={money(health.overdueAmount)}
+                meta={`${health.overdueAccounts} overdue account${health.overdueAccounts === 1 ? '' : 's'} · PAR ${health.parPct ?? 0}%`}
+                footer={(
+                  <span className="muted" style={{ fontSize: '0.78rem' }}>
+                    Outstanding {money(health.outstanding)}
+                    {' · '}
+                    as of today
+                  </span>
+                )}
+                band={Number(health.overdueAccounts) > 0 ? 'amber' : 'green'}
+                onClick={() => go('reports/delinquency')}
+                title="Point-in-time overdue installment exposure"
+              />
+            ) : (
+              <div className="bm-kpi-card"><SectionSkeleton /></div>
+            )}
+
+            {health ? (
+              <KpiScorecard
+                label="Field execution"
+                value={stopsValue}
+                meta={(Number(health.stopsAssigned) || 0) > 0
+                  ? (
+                    <span>
+                      <span className={`bm-status-dot bm-status-dot--${(health.stopsPastDueOpen || 0) > 0 ? 'amber' : 'green'}`} />
+                      {health.stopsPastDueOpen} past-due open
+                    </span>
+                  )
+                  : health.stopsFootnote}
+                footer={(
+                  <span className="muted" style={{ fontSize: '0.72rem' }}>
+                    {health.stopsFootnote}
+                  </span>
+                )}
+                band={(health.stopsPastDueOpen || 0) > 0 ? 'amber' : 'green'}
+                onClick={() => go('staff-performance')}
+                title="Completed visits vs assigned (leave excluded)"
+              />
+            ) : null}
+
+            {branchHealth ? (
+              <KpiScorecard
+                label={(
+                  <span className="bm-kpi-card__label-row">
+                    Branch health
+                    <span
+                      className="bm-info-tip"
+                      title={branchHealth.tooltip}
+                      aria-label={branchHealth.tooltip}
+                    >
+                      ?
+                    </span>
+                  </span>
+                )}
+                value={branchHealth.score}
+                meta={<StatusPill label={branchHealth.status} tone={branchHealth.band === 'green' ? 'green' : branchHealth.band === 'amber' ? 'amber' : 'red'} />}
+                footer={(
+                  <span className="muted" style={{ fontSize: '0.72rem' }}>
+                    0–100 composite · hover ? for weights
+                  </span>
+                )}
+                band={branchHealth.band}
+                title={branchHealth.tooltip}
+              />
+            ) : (
+              <div className="bm-kpi-card"><SectionSkeleton /></div>
+            )}
           </section>
 
-          {/* C. What to do next — max 3 insights */}
-          <Panel title="What needs attention" sub="Top issues for this branch right now">
-            {pulse.length ? (
-              <ul className="list-none p-0 m-0 flex flex-col gap-2">
-                {pulse.map((item) => (
-                  <li key={item.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div className="flex gap-2 items-start">
-                      <StatusBadge
-                        status={
-                          item.severity === 'critical' ? 'Critical'
-                            : item.severity === 'warning' ? 'Warning'
-                              : item.severity === 'ok' ? 'Clear'
-                                : 'Info'
-                        }
+          {/* 3. Trends */}
+          <div className="bm-dashboard-row bm-dashboard-row--2">
+            <section className="panel content-panel bm-dashboard-card">
+              <h3 style={{ margin: '0 0 4px' }}>Collections trend</h3>
+              <p className="muted" style={{ margin: '0 0 12px', fontSize: '0.82rem' }}>Current vs previous period</p>
+              {sections.trends?.status === 'error' ? (
+                <SectionError message={sections.trends.error} onRetry={retry} />
+              ) : trends?.collections ? (
+                <>
+                  <ResponsiveContainer width="100%" height={240}>
+                    <LineChart data={trends.collections.series || []} margin={{ left: 8, right: 8, top: 8, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                      <XAxis dataKey="day" tick={{ fontSize: 11 }} tickFormatter={(v) => formatDisplayDate(v)} />
+                      <YAxis
+                        width={72}
+                        tick={{ fontSize: 11 }}
+                        tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`}
+                        domain={[0, 'auto']}
                       />
-                      <span>{item.text}</span>
+                      <Tooltip formatter={(v) => formatCurrency(v)} labelFormatter={(l) => formatDisplayDate(l)} />
+                      <Legend />
+                      <Line type="linear" dataKey="amount" name="Current" stroke="#153450" strokeWidth={2} dot={false} />
+                      <Line type="linear" dataKey="previous" name="Previous" stroke="#94a3b8" strokeWidth={2} strokeDasharray="5 5" dot={false} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                  {!trends.collections.callout?.empty ? (
+                    <div className="analysis-box analysis-box-blue" style={{ marginTop: 12 }}>
+                      <p style={{ margin: 0 }}>{trends.collections.callout?.text}</p>
                     </div>
-                    <button className="button ghost" type="button" onClick={() => navigate(item.href)}>
-                      {item.actionLabel}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="muted" style={{ margin: 0 }}>No priority insights from loaded metrics.</p>
-            )}
-          </Panel>
-
-          {/* D. Act today — alerts + approvals only */}
-          <div className="grid two-up">
-            <Panel
-              title="Critical alerts"
-              sub={alertsError ? 'Unavailable' : `${criticalAlerts.length} open`}
-              action={<button className="button ghost" type="button" onClick={() => navigate(`${opsBase}/alerts`)}>All alerts</button>}
-            >
-              {alertsError ? (
-                <EmptyState title="Alerts unavailable" description={alertsError} actionLabel="Retry" onAction={refresh} />
-              ) : criticalAlerts.length ? (
-                <ul className="list-none p-0 m-0 flex flex-col gap-2">
-                  {criticalAlerts.slice(0, 4).map((a) => (
-                    <li key={a.id}>
-                      <button
-                        type="button"
-                        className="button ghost"
-                        style={{ textAlign: 'left', padding: 0, height: 'auto', width: '100%' }}
-                        onClick={() => navigate(a.linkPath || `${opsBase}/alerts`)}
-                      >
-                        <strong style={{ display: 'block' }}>{a.title}</strong>
-                        <span className="muted" style={{ fontSize: '0.8rem' }}>{a.category}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+                  ) : (
+                    <p className="muted" style={{ marginTop: 12 }}>No collections in this period.</p>
+                  )}
+                </>
               ) : (
-                <p className="muted" style={{ margin: 0 }}>No critical exceptions open.</p>
+                <SectionSkeleton />
               )}
-            </Panel>
+            </section>
 
-            <Panel
-              title="Pending approvals"
-              sub={approvalsError ? 'Unavailable' : 'Decisions waiting on you'}
-              action={<button className="button ghost" type="button" onClick={() => navigate(`${opsBase}/approval-center`)}>Open</button>}
+            <section className="panel content-panel bm-dashboard-card">
+              <h3 style={{ margin: '0 0 4px' }}>Sales trend</h3>
+              <p className="muted" style={{ margin: '0 0 12px', fontSize: '0.82rem' }}>Current vs previous period</p>
+              {sections.trends?.status === 'error' ? (
+                <SectionError message={sections.trends.error} onRetry={retry} />
+              ) : trends?.sales ? (
+                <>
+                  <ResponsiveContainer width="100%" height={240}>
+                    <LineChart data={trends.sales.series || []} margin={{ left: 8, right: 8, top: 8, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                      <XAxis dataKey="day" tick={{ fontSize: 11 }} tickFormatter={(v) => formatDisplayDate(v)} />
+                      <YAxis
+                        width={72}
+                        tick={{ fontSize: 11 }}
+                        tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`}
+                        domain={[0, 'auto']}
+                      />
+                      <Tooltip formatter={(v) => formatCurrency(v)} labelFormatter={(l) => formatDisplayDate(l)} />
+                      <Legend />
+                      <Line type="linear" dataKey="amount" name="Current" stroke="#153450" strokeWidth={2} dot={false} />
+                      <Line type="linear" dataKey="previous" name="Previous" stroke="#94a3b8" strokeWidth={2} strokeDasharray="5 5" dot={false} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                  {!trends.sales.callout?.empty ? (
+                    <div className="analysis-box analysis-box-blue" style={{ marginTop: 12 }}>
+                      <p style={{ margin: 0 }}>{trends.sales.callout?.text}</p>
+                    </div>
+                  ) : (
+                    <p className="muted" style={{ marginTop: 12 }}>No sales in this period.</p>
+                  )}
+                </>
+              ) : (
+                <SectionSkeleton />
+              )}
+            </section>
+          </div>
+
+          {/* 4. Breakdowns & Action Queue */}
+          <div className="bm-dashboard-row bm-dashboard-row--3">
+            <BreakdownCard
+              title="Team"
+              sub="Collectors and sales agents"
+              action={(
+                <button className="button ghost" type="button" onClick={() => go('staff-performance')}>
+                  Staff Performance →
+                </button>
+              )}
             >
-              {approvalsError ? (
-                <EmptyState title="Approvals unavailable" description={approvalsError} actionLabel="Retry" onAction={refresh} />
-              ) : approvals ? (
-                <div className="flex flex-col gap-2">
-                  <p style={{ margin: 0 }}>
-                    <strong style={{ fontSize: '1.5rem' }}>{approvals.needs_action || 0}</strong>
-                    <span className="muted"> total</span>
-                  </p>
-                  <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }}>
-                    CI {approvals.ci_pending || 0}
-                    {' · '}Restock {approvals.restocks_pending || 0}
-                    {' · '}Count {approvals.stock_counts_pending || 0}
-                    {' · '}Transfer {approvals.transfers_pending || 0}
-                  </p>
+              {sections.team?.status === 'error' ? (
+                <SectionError message={sections.team.error} onRetry={retry} />
+              ) : team ? (
+                <div className="bm-breakdown">
+                  <div className="bm-breakdown__section">
+                    <p className="bm-breakdown__heading">Top performers</p>
+                    {(team.topPerformers || []).length ? (
+                      (team.topPerformers || []).map((row) => (
+                        <button
+                          key={`${row.role}-${row.id}`}
+                          type="button"
+                          className="bm-breakdown__row"
+                          onClick={() => openScorecard(row.role, row.id)}
+                        >
+                          <span className="bm-breakdown__left">
+                            <strong>{row.name}</strong>
+                            <StatusPill label={row.roleLabel} tone="neutral" />
+                          </span>
+                          <span className="bm-breakdown__right">{money(row.amount)}</span>
+                        </button>
+                      ))
+                    ) : (
+                      <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }}>No assigned performers in this period.</p>
+                    )}
+                  </div>
+                  <div className="bm-breakdown__section">
+                    <p className="bm-breakdown__heading">Coaching & attendance</p>
+                    {(team.coaching || []).length ? (
+                      (team.coaching || []).map((row) => (
+                        <button
+                          key={`${row.id}-${row.badge}`}
+                          type="button"
+                          className="bm-breakdown__row"
+                          onClick={() => openScorecard(row.role, row.id)}
+                        >
+                          <span className="bm-breakdown__left">
+                            <strong>{row.name}</strong>
+                          </span>
+                          <StatusPill label={row.badge} tone={row.tone || 'amber'} />
+                        </button>
+                      ))
+                    ) : (
+                      <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }}>No coaching flags in this period.</p>
+                    )}
+                  </div>
                 </div>
               ) : (
-                <p className="muted" style={{ margin: 0 }}>No pending approvals.</p>
+                <SectionSkeleton />
               )}
-            </Panel>
-          </div>
+            </BreakdownCard>
 
-          {/* E. Trends — two charts only */}
-          <div className="grid two-up">
-            <Panel title="Collections vs target" sub="Last 7 days">
-              {chartsError && !collectionData ? (
-                <EmptyState title="Chart unavailable" description={chartsError} />
-              ) : (
-                <ResponsiveContainer width="100%" height={200}>
-                  <AreaChart
-                    data={collectionData?.daily || []}
-                    style={{ cursor: 'pointer' }}
-                    onClick={(state) => {
-                      const day = state?.activeLabel;
-                      if (!day) return;
-                      openApiDrilldown(
-                        { type: 'collection_day', day },
-                        {
-                          title: 'Daily collections',
-                          category: `Day: ${day}`,
-                          dateRange: periodLine,
-                          columnSet: 'collection',
-                          filenameBase: `collections-${day}`,
-                        }
-                      );
-                    }}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                    <XAxis dataKey="day" tick={{ fontSize: 12 }} />
-                    <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`} />
-                    <Tooltip formatter={(v) => formatCurrency(v)} />
-                    <Legend />
-                    <Area type="monotone" dataKey="target" name="Target" stroke="#E2E8F0" fill="#E2E8F0" strokeWidth={2} strokeDasharray="5 5" />
-                    <Area type="monotone" dataKey="amount" name="Collected" stroke="#153450" fill="#153450" fillOpacity={0.12} strokeWidth={2} />
-                  </AreaChart>
-                </ResponsiveContainer>
-              )}
-            </Panel>
-
-            <Panel title="Sales vs target" sub="Last 7 days">
-              {chartsError && !salesData ? (
-                <EmptyState title="Chart unavailable" description={chartsError} />
-              ) : (
-                <ResponsiveContainer width="100%" height={200}>
-                  <BarChart
-                    data={salesData?.weekly || []}
-                    style={{ cursor: 'pointer' }}
-                    onClick={(state) => {
-                      const day = state?.activeLabel;
-                      if (!day) return;
-                      openApiDrilldown(
-                        { type: 'sales_day', day },
-                        {
-                          title: 'Daily sales invoices',
-                          category: `Day: ${day}`,
-                          dateRange: periodLine,
-                          columnSet: 'sales',
-                          filenameBase: `sales-${day}`,
-                        }
-                      );
-                    }}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                    <XAxis dataKey="day" tick={{ fontSize: 12 }} />
-                    <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`} />
-                    <Tooltip formatter={(v) => formatCurrency(v)} />
-                    <Legend />
-                    <Bar dataKey="target" name="Target" fill="#E2E8F0" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="actual" name="Actual" fill="#153450" radius={[4, 4, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              )}
-            </Panel>
-          </div>
-
-          {/* F. One risk row — overdue + inventory (+ light field status) */}
-          <div className="grid two-up">
-            <Panel
+            <BreakdownCard
               title="Overdue focus"
-              sub="Highest overdue exposure"
-              action={<button className="button ghost" type="button" onClick={() => navigate(`${opsBase}/reports/delinquency`)}>Details</button>}
+              sub="Highest days overdue · as of today"
+              action={(
+                <button className="button ghost" type="button" onClick={() => go('reports/delinquency')}>
+                  Delinquency →
+                </button>
+              )}
             >
-              {topOverdue.length ? (
-                <ul className="list-none p-0 m-0 flex flex-col gap-2">
-                  {topOverdue.map((c) => (
-                    <li key={c.customerId}>
+              {sections.overdueFocus?.status === 'error' ? (
+                <SectionError message={sections.overdueFocus.error} onRetry={retry} />
+              ) : overdueFocus ? (
+                (overdueFocus.accounts || []).length ? (
+                  <div className="bm-breakdown">
+                    {overdueFocus.accounts.map((c) => (
                       <button
+                        key={c.customerId}
                         type="button"
-                        className="button ghost"
-                        style={{ textAlign: 'left', padding: 0, height: 'auto', width: '100%' }}
-                        onClick={() => navigate(`${opsBase}/customers/${c.customerId}`)}
+                        className="bm-breakdown__row"
+                        onClick={() => go(`customers/${c.customerId}`)}
                       >
-                        <strong>{c.customerName}</strong>
-                        <span className="muted" style={{ display: 'block', fontSize: '0.8rem' }}>
-                          {money(c.overdueAmount)} overdue · {c.daysOverdue}d
+                        <span className="bm-breakdown__left">
+                          <strong>{c.customerName}</strong>
+                        </span>
+                        <span className="bm-breakdown__right">
+                          {money(c.outstanding)}
+                          <StatusPill label={`${c.daysOverdue}d overdue`} tone="red" />
                         </span>
                       </button>
-                    </li>
-                  ))}
-                </ul>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="bm-empty-success">
+                    <span className="bm-empty-success__icon" aria-hidden="true">✓</span>
+                    <strong>All accounts current</strong>
+                    <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
+                      No past-due balances as of today
+                    </p>
+                  </div>
+                )
               ) : (
-                <p className="muted" style={{ margin: 0 }}>No overdue customers right now.</p>
+                <SectionSkeleton />
               )}
-            </Panel>
+            </BreakdownCard>
 
-            <Panel
-              title="Inventory & field"
-              sub="Stockouts and today’s dispatch"
-              action={<button className="button ghost" type="button" onClick={() => navigate(`${opsBase}/branch-inventory`)}>Inventory</button>}
+            <BreakdownCard
+              title="Action queue"
+              sub="Branch-scoped items needing attention"
             >
-              <p style={{ margin: '0 0 10px' }}>
-                Today: <strong>{dispatch?.completed ?? 0}/{dispatch?.assigned ?? 0}</strong> visits done
-                {(pendingField?.missedOrOverdue || 0) > 0
-                  ? <> · <strong>{pendingField.missedOrOverdue}</strong> past-due still open</>
-                  : null}
-              </p>
-              {stockItems.length ? (
-                <ul className="list-none p-0 m-0 flex flex-col gap-2">
-                  {stockItems.map((p) => (
-                    <li key={p.productId} className="flex justify-between gap-2">
-                      <span>
-                        <strong>{p.productName}</strong>
-                        <span className="muted" style={{ display: 'block', fontSize: '0.75rem' }}>
-                          On hand {p.availableStock}
-                        </span>
-                      </span>
-                      <StatusBadge status={p.stockStatus} />
-                    </li>
-                  ))}
-                </ul>
+              {sections.actionQueue?.status === 'error' ? (
+                <SectionError message={sections.actionQueue.error} onRetry={retry} />
+              ) : actionQueue ? (
+                actionQueue.empty ? (
+                  <div className="bm-empty-success">
+                    <span className="bm-empty-success__icon" aria-hidden="true">✓</span>
+                    <strong>Nothing needs your attention</strong>
+                  </div>
+                ) : (
+                  <div className="bm-action-queue">
+                    {(actionQueue.groups || []).map((group) => (
+                      <div key={group.key} className="bm-action-queue__group">
+                        <div className="bm-action-queue__header">
+                          <span className="bm-action-queue__title">
+                            {group.label}
+                            <span className="bm-count-pill">{group.count}</span>
+                          </span>
+                          <button
+                            type="button"
+                            className="button ghost"
+                            style={{ padding: 0, height: 'auto', fontSize: '0.78rem' }}
+                            onClick={() => go(group.href)}
+                          >
+                            View all →
+                          </button>
+                        </div>
+                        {(group.items || []).map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            className="bm-action-queue__row"
+                            onClick={() => go(item.href || group.href)}
+                          >
+                            <span className="bm-action-queue__label">{item.title}</span>
+                            <span className="bm-action-queue__trail">
+                              {item.statusLabel ? <StatusPill label={item.statusLabel} tone={item.statusTone || 'neutral'} /> : null}
+                              <span className="bm-chevron" aria-hidden="true">›</span>
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                )
               ) : (
-                <p className="muted" style={{ margin: 0 }}>No stock alerts for this branch.</p>
+                <SectionSkeleton />
               )}
-              <div className="mt-3">
-                <button className="button ghost" type="button" onClick={() => navigate(`${opsBase}/field-operations`)}>
-                  Field ops
-                </button>
-              </div>
-            </Panel>
+            </BreakdownCard>
           </div>
         </>
-      )}
+      ) : null}
 
-      {/* G. Short shortcuts */}
-      <div className="flex flex-wrap gap-2 mt-2">
-        <button className="button" type="button" onClick={() => navigate(`${opsBase}/leaflet`)}>Field Map</button>
-        <button className="button secondary" type="button" onClick={() => navigate(`${opsBase}/approval-center`)}>Approvals</button>
-        <button className="button secondary" type="button" onClick={() => navigate(`${opsBase}/branch-inventory`)}>Inventory</button>
-        <button className="button secondary" type="button" onClick={() => navigate(`${opsBase}/field-operations`)}>Field Ops</button>
-        <button className="button secondary" type="button" onClick={() => navigate(`${opsBase}/reports`)}>Reports</button>
-        <button className="button secondary" type="button" onClick={() => navigate(`${opsBase}/alerts`)}>Alerts</button>
-      </div>
-
-      <ChartDrilldownModal {...drilldown} onClose={closeDrilldown} showToast={showToast} />
+      <SetBranchGoalModal
+        open={goalsOpen}
+        onClose={() => setGoalsOpen(false)}
+        showToast={showToast}
+        initialPeriod={preset === 'this_month' || preset === 'last_month' || preset === 'month' ? 'month' : 'week'}
+        onSaved={() => { void refresh({ from, to, preset }); }}
+      />
     </div>
   );
 }

@@ -374,7 +374,7 @@ function AlertsPage({
   const [saving, setSaving] = useState(false);
 
   const load = async () => {
-    setLoading(true);
+      setLoading(true);
     setLoadError('');
     const params = { limit: 200 };
     if (view === 'open') params.status = 'Open';
@@ -458,7 +458,7 @@ function AlertsPage({
       showToast('Escalated to organization review.', 'success');
       setEscalateTarget(null);
       setEscalateReason('');
-      load();
+    load();
     } else showToast(result.message || 'Escalate failed.', 'error');
   };
 
@@ -494,7 +494,7 @@ function AlertsPage({
               {` · ${filtered.length} shown`}
             </p>
           </div>
-        </div>
+          </div>
       </section>
 
       <section className="panel content-panel relative overflow-hidden">
@@ -505,14 +505,14 @@ function AlertsPage({
               { key: 'escalated', label: 'Escalated' },
               { key: 'resolved', label: 'Resolved' },
             ].map((v) => (
-              <button
+                            <button
                 key={v.key}
                 className={view === v.key ? 'segment active' : 'segment'}
-                type="button"
+                              type="button"
                 onClick={() => setView(v.key)}
-              >
+                            >
                 {v.label}
-              </button>
+                            </button>
             ))}
           </div>
           <div className="segmented-control" role="group" aria-label="Category">
@@ -587,15 +587,15 @@ function AlertsPage({
                               {a.escalationReason ? `: ${a.escalationReason}` : ''}
                             </div>
                           ) : null}
-                        </td>
+                      </td>
                         <td>{a.category || a.type || '—'}</td>
                         <td><Severity severity={alertSeverityLabel(a.severity)} /></td>
                         <td>{formatDisplayDateTime(a.time || a.date)}</td>
                         <td style={ageStyle}>{a.resolved ? '—' : a.ageLabel}</td>
                         <td>
                           <StatusBadge status={a.resolved ? 'Resolved' : (a.escalated ? 'Escalated' : (a.status || 'Open'))} />
-                        </td>
-                        <td className="table-actions" onClick={(e) => e.stopPropagation()}>
+                      </td>
+                      <td className="table-actions" onClick={(e) => e.stopPropagation()}>
                           <RowActionMenu
                             label="Alert actions"
                             items={[
@@ -616,8 +616,8 @@ function AlertsPage({
                               } : null,
                             ]}
                           />
-                        </td>
-                      </tr>
+                      </td>
+                    </tr>
                     );
                   })}
                 </tbody>
@@ -637,7 +637,7 @@ function AlertsPage({
           triage.customerCode ? `Code ${triage.customerCode}` : null,
           triage.customerId ? `ID ${triage.customerId}` : null,
         ].filter(Boolean).join(' · ') || null;
-        return (
+  return (
         <div
           className="modal-overlay"
           role="dialog"
@@ -689,9 +689,9 @@ function AlertsPage({
                 >
                   {onDispatch ? 'Open Collector Dispatch' : 'Open decision page'}
                 </button>
-              ) : null}
+        ) : null}
               <button className="button ghost" type="button" onClick={() => setDetailAlert(null)}>Close</button>
-            </div>
+        </div>
           </div>
         </div>
         );
@@ -715,10 +715,10 @@ function AlertsPage({
               <button className="button ghost" type="button" disabled={saving} onClick={() => setResolveTarget(null)}>Cancel</button>
               <button className="button" type="button" disabled={saving} onClick={submitResolve}>
                 {saving ? 'Saving…' : 'Resolve'}
-              </button>
-            </div>
+            </button>
           </div>
-        </div>
+          </div>
+          </div>
       ) : null}
 
       {escalateTarget ? (
@@ -739,12 +739,12 @@ function AlertsPage({
               <button className="button ghost" type="button" disabled={saving} onClick={() => setEscalateTarget(null)}>Cancel</button>
               <button className="button" type="button" disabled={saving} onClick={submitEscalate}>
                 {saving ? 'Saving…' : 'Escalate'}
-              </button>
-            </div>
-          </div>
+                      </button>
+        </div>
+        </div>
         </div>
       ) : null}
-    </div>
+          </div>
   );
 }
 function NotificationsPage({
@@ -960,7 +960,7 @@ function AuditLogPage({
   }, [datePreset]);
 
   const load = async () => {
-    setLoading(true);
+      setLoading(true);
     setError('');
     const result = await getBranchAuditLogs({
       limit: 300,
@@ -974,8 +974,8 @@ function AuditLogPage({
     else {
       setLogs([]);
       setError(result.message || 'Failed to load branch activity.');
-    }
-    setLoading(false);
+      }
+      setLoading(false);
   };
 
   useEffect(() => {
@@ -1128,18 +1128,18 @@ function AuditLogPage({
           <EmptyState title="Branch activity unavailable" description={error} />
         ) : filtered.length ? (
           <>
-            <div className="corvex-table-wrapper">
+          <div className="corvex-table-wrapper">
               <table className="corvex-table" style={{ tableLayout: 'fixed', width: '100%' }}>
-                <thead>
-                  <tr>
+              <thead>
+                <tr>
                     <th style={{ width: '18%' }}>Date &amp; time</th>
                     <th style={{ width: '18%' }}>Who</th>
                     <th style={{ width: '40%' }}>What happened</th>
                     <th style={{ width: '14%' }}>Category</th>
                     <th style={{ width: '10%' }}>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
+                </tr>
+              </thead>
+              <tbody>
                   {rows.map((l) => {
                     const receiptLink = receiptDeepLink(l, opsBase);
                     const customerLink = customerDeepLink(l, opsBase);
@@ -1147,13 +1147,13 @@ function AuditLogPage({
                       <tr key={l.audit_id ?? l.log_id}>
                         <td style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>
                           {formatDisplayDateTime(l.created_at)}
-                        </td>
+                    </td>
                         <td style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>
                           <strong>{l.user_name || 'Staff'}</strong>
                           {l.role_name ? (
                             <div className="muted" style={{ fontSize: '0.78rem' }}>{l.role_name}</div>
                           ) : null}
-                        </td>
+                    </td>
                         <td style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>
                           {branchActivitySentence(l)}
                         </td>
@@ -1185,10 +1185,10 @@ function AuditLogPage({
                       </tr>
                     );
                   })}
-                </tbody>
-              </table>
-            </div>
-            <Pagination {...pagination} />
+              </tbody>
+            </table>
+          </div>
+          <Pagination {...pagination} />
           </>
         ) : (
           <EmptyState
@@ -1244,7 +1244,7 @@ function AuditLogPage({
             </div>
             <div style={{ marginTop: 16 }}>
               <DetailRowsTable rows={branchActivityDetailRows(viewingLog)} />
-            </div>
+                </div>
             <div className="flex flex-wrap gap-2 justify-end" style={{ marginTop: 12 }}>
               {receiptDeepLink(viewingLog, opsBase) ? (
                 <button
@@ -1272,11 +1272,11 @@ function AuditLogPage({
                   Open customer
                 </button>
               ) : null}
+                </div>
+                </div>
             </div>
-          </div>
-        </div>
       ) : null}
-    </div>
+          </div>
   );
 }
 

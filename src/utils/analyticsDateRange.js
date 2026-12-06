@@ -87,6 +87,13 @@ export function getPresetDateRange(preset = 'this_month') {
       endDate = addDays(now, -1);
       label = 'Yesterday';
       break;
+    case 'last_7_days':
+    case 'last7days':
+    case 'last_7':
+      startDate = addDays(now, -6);
+      endDate = now;
+      label = 'Last 7 Days';
+      break;
     case 'this_week':
     case 'thisweek':
       startDate = startOfWeek(now);

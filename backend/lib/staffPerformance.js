@@ -3,6 +3,15 @@
  * Period-scoped, role-separated. Asia/Manila dates. No composite score.
  */
 import { manilaDateString } from './sawCollection.js';
+import {
+  loadStaffPerformanceTargets,
+  resolveActiveBranchGoal,
+} from './staffPerformanceTargets.js';
+import { loadExpectedCollection, cashReceivedPct } from './expectedCollection.js';
+import {
+  loadCollectorRateComparisons,
+  loadBranchSalesComparisons,
+} from './staffPerformanceHistory.js';
 
 /** Cash / productive closes — never includes PTP / NA / Refused. */
 export const PRODUCTIVE_OUTCOMES = Object.freeze([
@@ -28,28 +37,195 @@ const CONFIRMED_LEAVE_SQL = `
   )
 `;
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function addManilaDays(isoDate, days) {
+  const d = new Date(`${isoDate}T12:00:00+08:00`);
+  d.setDate(d.getDate() + days);
+  return manilaDateString(d);
+}
+
+function startOfManilaMonth(isoDate) {
+  const [y, m] = String(isoDate).slice(0, 10).split('-');
+  return `${y}-${m}-01`;
+}
+
+function startOfManilaQuarter(isoDate) {
+  const [y, m] = String(isoDate).slice(0, 10).split('-');
+  const monthIdx = Number(m) - 1;
+  const qStart = Math.floor(monthIdx / 3) * 3 + 1;
+  return `${y}-${String(qStart).padStart(2, '0')}-01`;
+}
+
+function inclusiveDayCount(start, end) {
+  const a = new Date(`${start}T12:00:00+08:00`);
+  const b = new Date(`${end}T12:00:00+08:00`);
+  return Math.floor((b - a) / 86400000) + 1;
+}
+
+function formatRangeLabel(start, end, { isToDate = false } = {}) {
+  const fmt = (iso) => {
+    const d = new Date(`${iso}T12:00:00+08:00`);
+    return d.toLocaleDateString('en-US', {
+      timeZone: 'Asia/Manila',
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+  };
+  const base = `${fmt(start)} – ${fmt(end)}`;
+  return isToDate ? `${base} (to date)` : base;
+}
+
+/**
+ * Legacy week/month helper (tests + callers). Prefer resolveStaffPerformanceRange.
+ */
 export function staffPerformancePeriodRange(periodRaw) {
-  const period = String(periodRaw || 'week').toLowerCase();
-  const today = manilaDateString();
-  if (period === 'month') {
-    const [year, month] = today.split('-');
+  const resolved = resolveStaffPerformanceRange({
+    period: periodRaw,
+    preset: String(periodRaw || '').toLowerCase() === 'month' ? 'this_month' : 'this_week',
+  });
+  if (resolved.error) {
     return {
-      period: 'month',
-      start: `${year}-${month}-01`,
-      end: today,
-      label: 'This Month (to date)',
+      period: 'week',
+      start: manilaDateString(),
+      end: manilaDateString(),
+      label: 'This Week (to date)',
     };
   }
-  const current = new Date(`${today}T12:00:00+08:00`);
-  const day = current.getDay();
-  const mondayOffset = day === 0 ? 6 : day - 1;
-  current.setDate(current.getDate() - mondayOffset);
   return {
-    period: 'week',
-    start: manilaDateString(current),
-    end: today,
-    label: 'This Week (to date)',
+    period: resolved.targetsBucket || (resolved.preset === 'this_month' ? 'month' : 'week'),
+    start: resolved.start,
+    end: resolved.end,
+    label: resolved.rangeLabel,
   };
+}
+
+/**
+ * Resolve staff-performance window from from/to/preset (Asia/Manila).
+ * @returns {{ start, end, preset, rangeLabel, isToDate, dayCount, targetsApplicable, targetsBucket, previousStart, previousEnd } | { error: string }}
+ */
+export function resolveStaffPerformanceRange(input = {}) {
+  const today = manilaDateString();
+  let preset = String(input.preset || '').toLowerCase().trim();
+  const legacyPeriod = String(input.period || '').toLowerCase().trim();
+  if (!preset && legacyPeriod === 'month') preset = 'this_month';
+  if (!preset && legacyPeriod === 'week') preset = 'this_week';
+
+  let start = null;
+  let end = null;
+
+  if (preset === 'today') {
+    start = today;
+    end = today;
+  } else if (preset === 'this_week' || preset === 'week') {
+    start = mondayOfManilaDate(today);
+    end = today;
+    preset = 'this_week';
+  } else if (preset === 'this_month' || preset === 'month') {
+    start = startOfManilaMonth(today);
+    end = today;
+    preset = 'this_month';
+  } else if (preset === 'last_month') {
+    const thisMonthStart = startOfManilaMonth(today);
+    end = addManilaDays(thisMonthStart, -1);
+    start = startOfManilaMonth(end);
+  } else if (preset === 'this_quarter') {
+    start = startOfManilaQuarter(today);
+    end = today;
+  } else if (preset === 'custom' || input.from || input.to) {
+    preset = 'custom';
+    start = String(input.from || '').slice(0, 10);
+    end = String(input.to || '').slice(0, 10);
+  } else {
+    // Default: this week (to date)
+    preset = 'this_week';
+    start = mondayOfManilaDate(today);
+    end = today;
+  }
+
+  if (!ISO_DATE_RE.test(start) || !ISO_DATE_RE.test(end)) {
+    return { error: 'from and to must be valid dates (YYYY-MM-DD).' };
+  }
+  if (start > end) {
+    return { error: 'from must be on or before to.' };
+  }
+  if (end > today) {
+    return { error: 'End date cannot be in the future.' };
+  }
+
+  const isToDate = end === today;
+  const dayCount = inclusiveDayCount(start, end);
+  const previousEnd = addManilaDays(start, -1);
+  const previousStart = addManilaDays(previousEnd, -(dayCount - 1));
+
+  const weekStart = mondayOfManilaDate(today);
+  const monthStart = startOfManilaMonth(today);
+  const lastMonthEnd = addManilaDays(monthStart, -1);
+  const lastMonthStart = startOfManilaMonth(lastMonthEnd);
+
+  let targetsApplicable = false;
+  let targetsBucket = null;
+  if (start === weekStart && end === today) {
+    targetsApplicable = true;
+    targetsBucket = 'week';
+  } else if (start === monthStart && end === today) {
+    targetsApplicable = true;
+    targetsBucket = 'month';
+  } else if (start === lastMonthStart && end === lastMonthEnd) {
+    targetsApplicable = true;
+    targetsBucket = 'month';
+  }
+
+  const presetLabel = {
+    today: 'Today',
+    this_week: isToDate ? 'This Week (to date)' : 'This Week',
+    this_month: isToDate ? 'This Month (to date)' : 'This Month',
+    last_month: 'Last Month',
+    this_quarter: isToDate ? 'This Quarter (to date)' : 'This Quarter',
+    custom: 'Custom Range',
+  }[preset] || 'Custom Range';
+
+  return {
+    start,
+    end,
+    preset,
+    rangeLabel: preset === 'custom' ? formatRangeLabel(start, end, { isToDate }) : presetLabel,
+    displayRange: formatRangeLabel(start, end, { isToDate }),
+    isToDate,
+    dayCount,
+    targetsApplicable,
+    targetsBucket,
+    previousStart,
+    previousEnd,
+    targetsNote: targetsApplicable ? null : 'Targets apply to week and month views',
+  };
+}
+
+export function previousEqualLengthRange(start, end) {
+  const dayCount = inclusiveDayCount(start, end);
+  const previousEnd = addManilaDays(start, -1);
+  const previousStart = addManilaDays(previousEnd, -(dayCount - 1));
+  return { start: previousStart, end: previousEnd, dayCount };
+}
+
+export function trendVsPrevious(current, previous) {
+  const cur = Number(current);
+  const prev = Number(previous);
+  if (!Number.isFinite(prev) || prev <= 0) {
+    return { label: 'No prior data', direction: null, pct: null };
+  }
+  if (!Number.isFinite(cur)) {
+    return { label: 'No prior data', direction: null, pct: null };
+  }
+  const pct = Math.round(((cur - prev) / prev) * 100);
+  if (pct === 0) {
+    return { label: 'flat vs previous period', direction: 'flat', pct: 0 };
+  }
+  if (pct > 0) {
+    return { label: `up ${pct}% vs previous period`, direction: 'up', pct };
+  }
+  return { label: `down ${Math.abs(pct)}% vs previous period`, direction: 'down', pct };
 }
 
 export function pctOrNull(numerator, denominator) {
@@ -69,12 +245,36 @@ export function classifyVisitOutcomeBucket(visitOutcome, hasRefusedFar = false) 
 
 /**
  * @param {import('pg').Pool} pool
- * @param {{ branchScoped: boolean, bid: number|null, period?: string, sort?: string }} opts
+ * @param {{ branchScoped: boolean, bid: number|null, period?: string, from?: string, to?: string, preset?: string, sort?: string, status?: string }} opts
  */
 export async function loadStaffPerformance(pool, opts) {
   const { branchScoped, bid } = opts;
-  const range = staffPerformancePeriodRange(opts.period);
+  const resolved = resolveStaffPerformanceRange({
+    from: opts.from,
+    to: opts.to,
+    preset: opts.preset,
+    period: opts.period,
+  });
+  if (resolved.error) {
+    const err = new Error(resolved.error);
+    err.status = 400;
+    throw err;
+  }
+
+  const range = {
+    start: resolved.start,
+    end: resolved.end,
+    period: resolved.targetsBucket || 'custom',
+    label: resolved.rangeLabel,
+  };
   const today = manilaDateString();
+  const statusFilter = String(opts.status || 'active').toLowerCase();
+  let statusSql = `AND COALESCE(u.status, 'Active') = 'Active'`;
+  if (statusFilter === 'inactive') {
+    statusSql = `AND COALESCE(u.status, 'Active') = 'Inactive'`;
+  } else if (statusFilter === 'all') {
+    statusSql = '';
+  }
 
   const staffResult = await pool.query(
     `SELECT u.id, u.first_name, u.last_name, u.status, u.employee_id,
@@ -84,7 +284,7 @@ export async function loadStaffPerformance(pool, opts) {
      JOIN roles r ON u.role_id = r.role_id
      LEFT JOIN branches b ON b.id = u.branch_id
      WHERE r.slug IN ('collector', 'sales_staff')
-       AND COALESCE(u.status, 'Active') = 'Active'
+       ${statusSql}
        ${branchScoped ? 'AND u.branch_id = $1' : ''}
      ORDER BY r.slug, u.first_name, u.last_name`,
     branchScoped ? [bid] : []
@@ -106,23 +306,281 @@ export async function loadStaffPerformance(pool, opts) {
   assignRanks(collectors, (row) => row.hasAssignments);
   assignRanks(salesAgents, (row) => row.hasAssignments);
 
+  const targets = bid != null
+    ? await loadStaffPerformanceTargets(pool, bid)
+    : null;
+  // Branch goals only — never apply per person. Week blank → fall back to month.
+  const cashGoal = resolved.targetsApplicable && resolved.targetsBucket
+    ? resolveActiveBranchGoal(targets, { targetsBucket: resolved.targetsBucket, metric: 'cashCollected' })
+    : { amount: null, period: null, fallback: false, label: null };
+  const salesGoal = resolved.targetsApplicable && resolved.targetsBucket
+    ? resolveActiveBranchGoal(targets, { targetsBucket: resolved.targetsBucket, metric: 'salesRevenue' })
+    : { amount: null, period: null, fallback: false, label: null };
+  const branchGoals = resolved.targetsApplicable && resolved.targetsBucket
+    ? {
+      cashCollected: cashGoal.amount,
+      salesRevenue: salesGoal.amount,
+      cashGoalMeta: cashGoal,
+      salesGoalMeta: salesGoal,
+    }
+    : null;
+
+  const expected = await loadExpectedCollection(pool, {
+    branchId: bid,
+    from: range.start,
+    to: range.end,
+    branchScoped,
+    bid,
+  });
+
+  for (const c of collectors) {
+    const slot = expected.collectors[String(c.id)] || {
+      expected: 0,
+      currentDue: 0,
+      overdueCarriedIn: 0,
+    };
+    c.expectedCollection = slot.expected;
+    c.expectedCurrentDue = slot.currentDue;
+    c.expectedOverdueCarriedIn = slot.overdueCarriedIn;
+    c.cashReceivedPct = cashReceivedPct(c.collectedAmount, slot.expected);
+  }
+
+  // Previous / usual rate comparisons (assigned collectors only to limit load).
+  await Promise.all(
+    collectors.filter((c) => c.hasAssignments).map(async (c) => {
+      const cmp = await loadCollectorRateComparisons(pool, {
+        collectorId: Number(c.id),
+        rangeStart: range.start,
+        rangeEnd: range.end,
+        preset: resolved.preset,
+        branchScoped,
+        bid,
+      });
+      c.rateComparisons = cmp;
+    }),
+  );
+
+  const cashSeries = await loadBranchCashSeries(pool, range, branchScoped, bid);
+  const revenueSeries = await loadBranchRevenueSeries(pool, range, branchScoped, bid);
+  const useWeekly = resolved.dayCount > 31;
+  const cashSeriesWeekly = useWeekly ? bucketCashSeriesByWeek(cashSeries) : null;
+  const revenueSeriesWeekly = useWeekly ? bucketCashSeriesByWeek(revenueSeries) : null;
+
+  const totalCollected = collectors.reduce((sum, c) => sum + (Number(c.collectedAmount) || 0), 0);
+  const totalConfirmedRevenue = salesAgents.reduce((sum, a) => sum + (Number(a.confirmedRevenue) || 0), 0);
+  const visitsDone = collectors.reduce((sum, c) => sum + (Number(c.productiveVisits) || 0), 0);
+  const visitsAssigned = collectors.reduce((sum, c) => sum + (Number(c.visitsAssigned) || 0), 0);
+  const promisesKept = collectors.reduce((sum, c) => sum + (Number(c.promisesKept) || 0), 0);
+  const promisesDue = collectors.reduce((sum, c) => sum + (Number(c.promisesDue) || 0), 0);
+  const newCustomers = salesAgents.reduce((sum, a) => sum + (Number(a.newCustomers) || 0), 0);
+  const invoices = salesAgents.reduce((sum, a) => sum + (Number(a.invoiceCount) || 0), 0);
+
+  const [previousTotals, salesComparisons] = await Promise.all([
+    loadBranchPreviousTotals(pool, {
+      start: resolved.previousStart,
+      end: resolved.previousEnd,
+      branchScoped,
+      bid,
+    }),
+    loadBranchSalesComparisons(pool, {
+      rangeStart: range.start,
+      rangeEnd: range.end,
+      preset: resolved.preset,
+      branchScoped,
+      bid,
+    }),
+  ]);
+  const collectedTrend = trendVsPrevious(totalCollected, previousTotals.totalCollected);
+  const revenueTrend = trendVsPrevious(totalConfirmedRevenue, previousTotals.totalConfirmedRevenue);
+
+  const branchExpected = Number(expected.branchExpected) || 0;
+
   return {
     period: range.period,
-    periodLabel: range.label,
+    periodLabel: resolved.rangeLabel,
+    preset: resolved.preset,
     dateFrom: range.start,
     dateTo: range.end,
+    displayRange: resolved.displayRange,
+    isToDate: resolved.isToDate,
+    dayCount: resolved.dayCount,
+    targetsApplicable: resolved.targetsApplicable,
+    targetsBucket: resolved.targetsBucket,
+    targetsNote: resolved.targetsNote,
+    previous: {
+      dateFrom: resolved.previousStart,
+      dateTo: resolved.previousEnd,
+      totalCollected: previousTotals.totalCollected,
+      totalConfirmedRevenue: previousTotals.totalConfirmedRevenue,
+    },
+    salesComparisons,
     branchScoped,
     branchId: bid ?? null,
+    targets,
+    periodTargets: branchGoals,
+    branchGoals,
+    expectedCollection: {
+      branchExpected,
+      branchCurrentDue: expected.branchCurrentDue,
+      branchOverdueCarriedIn: expected.branchOverdueCarriedIn,
+      unassigned: expected.unassigned,
+      excludedNoScheduleAccounts: expected.excludedNoScheduleAccounts,
+      footnote: expected.footnote,
+      cashReceivedPct: cashReceivedPct(totalCollected, branchExpected),
+    },
+    cashSeries,
+    cashSeriesWeekly,
+    revenueSeries,
+    revenueSeriesWeekly,
+    chartGroupBy: useWeekly ? 'week' : 'day',
     collectors,
     salesAgents,
     summary: {
       collectorCount: collectors.length,
       collectorsWithAssignments: collectors.filter((c) => c.hasAssignments).length,
-      totalCollected: collectors.reduce((sum, c) => sum + (Number(c.collectedAmount) || 0), 0),
+      totalCollected,
+      visitsDone,
+      visitsAssigned,
+      promisesKept,
+      promisesDue,
       salesAgentCount: salesAgents.length,
       salesWithAssignments: salesAgents.filter((a) => a.hasAssignments).length,
-      totalConfirmedRevenue: salesAgents.reduce((sum, a) => sum + (Number(a.confirmedRevenue) || 0), 0),
+      totalConfirmedRevenue,
+      newCustomers,
+      invoices,
+      collectedTrend,
+      revenueTrend,
+      previousTotalCollected: previousTotals.totalCollected,
+      previousConfirmedRevenue: previousTotals.totalConfirmedRevenue,
+      branchExpected,
+      cashReceivedPct: cashReceivedPct(totalCollected, branchExpected),
     },
+  };
+}
+
+/** Inclusive Manila calendar days between start and end (YYYY-MM-DD). */
+export function eachManilaDateInclusive(start, end) {
+  const days = [];
+  const cursor = new Date(`${start}T12:00:00+08:00`);
+  const last = new Date(`${end}T12:00:00+08:00`);
+  while (cursor <= last) {
+    days.push(manilaDateString(cursor));
+    cursor.setDate(cursor.getDate() + 1);
+  }
+  return days;
+}
+
+export function mondayOfManilaDate(isoDate) {
+  const d = new Date(`${isoDate}T12:00:00+08:00`);
+  const day = d.getDay();
+  const mondayOffset = day === 0 ? 6 : day - 1;
+  d.setDate(d.getDate() - mondayOffset);
+  return manilaDateString(d);
+}
+
+/**
+ * Branch Completed collection cash by day for the staff-performance period.
+ * Fills missing days with 0 so chart axes stay continuous.
+ */
+export async function loadBranchCashSeries(pool, range, branchScoped, bid) {
+  const params = [range.start, range.end];
+  let branchSql = '';
+  if (branchScoped && bid != null) {
+    params.push(bid);
+    branchSql = 'AND c.branch_id = $3';
+  }
+  const result = await pool.query(
+    `SELECT cp.payment_date::text AS day,
+            COALESCE(SUM(cp.amount), 0)::float AS amount
+     FROM collection_payment cp
+     JOIN customers c ON c.customer_id = cp.customer_id
+     WHERE cp.status = 'Completed'
+       AND cp.payment_date >= $1::date
+       AND cp.payment_date <= $2::date
+       ${branchSql}
+     GROUP BY cp.payment_date
+     ORDER BY cp.payment_date`,
+    params
+  );
+  const byDay = new Map(result.rows.map((r) => [String(r.day).slice(0, 10), Number(r.amount) || 0]));
+  return eachManilaDateInclusive(range.start, range.end).map((day) => ({
+    day,
+    amount: byDay.get(day) || 0,
+  }));
+}
+
+/** Roll daily cash into Manila week-start buckets (for month chart). */
+export function bucketCashSeriesByWeek(dailySeries) {
+  const map = new Map();
+  for (const point of dailySeries || []) {
+    const weekStart = mondayOfManilaDate(point.day);
+    map.set(weekStart, (map.get(weekStart) || 0) + (Number(point.amount) || 0));
+  }
+  return [...map.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([weekStart, amount]) => ({ weekStart, amount }));
+}
+
+/** Branch Confirmed sales revenue by invoice date. */
+export async function loadBranchRevenueSeries(pool, range, branchScoped, bid) {
+  const params = [range.start, range.end];
+  let branchSql = '';
+  if (branchScoped && bid != null) {
+    params.push(bid);
+    branchSql = 'AND c.branch_id = $3';
+  }
+  const result = await pool.query(
+    `SELECT si.invoices_date::text AS day,
+            COALESCE(SUM(si.total_amount), 0)::float AS amount
+     FROM sales_invoices si
+     JOIN customers c ON c.customer_id = si.customer_id
+     WHERE si.status = 'Confirmed'
+       AND si.invoices_date >= $1::date
+       AND si.invoices_date <= $2::date
+       ${branchSql}
+     GROUP BY si.invoices_date
+     ORDER BY si.invoices_date`,
+    params
+  );
+  const byDay = new Map(result.rows.map((r) => [String(r.day).slice(0, 10), Number(r.amount) || 0]));
+  return eachManilaDateInclusive(range.start, range.end).map((day) => ({
+    day,
+    amount: byDay.get(day) || 0,
+  }));
+}
+
+async function loadBranchPreviousTotals(pool, { start, end, branchScoped, bid }) {
+  const params = [start, end];
+  let branchSql = '';
+  if (branchScoped && bid != null) {
+    params.push(bid);
+    branchSql = 'AND c.branch_id = $3';
+  }
+  const [cash, revenue] = await Promise.all([
+    pool.query(
+      `SELECT COALESCE(SUM(cp.amount), 0)::float AS total
+       FROM collection_payment cp
+       JOIN customers c ON c.customer_id = cp.customer_id
+       WHERE cp.status = 'Completed'
+         AND cp.payment_date >= $1::date
+         AND cp.payment_date <= $2::date
+         ${branchSql}`,
+      params
+    ),
+    pool.query(
+      `SELECT COALESCE(SUM(si.total_amount), 0)::float AS total
+       FROM sales_invoices si
+       JOIN customers c ON c.customer_id = si.customer_id
+       WHERE si.status = 'Confirmed'
+         AND si.invoices_date >= $1::date
+         AND si.invoices_date <= $2::date
+         ${branchSql}`,
+      params
+    ),
+  ]);
+  return {
+    totalCollected: Number(cash.rows[0]?.total) || 0,
+    totalConfirmedRevenue: Number(revenue.rows[0]?.total) || 0,
   };
 }
 
@@ -220,7 +678,10 @@ async function buildCollectorMetrics(pool, u, range, today, branchScoped, bid) {
     payBranchSql = 'AND c.branch_id = $4';
   }
   const payments = await pool.query(
-    `SELECT COALESCE(SUM(cp.amount), 0)::float AS collected
+    `SELECT COALESCE(SUM(cp.amount), 0)::float AS collected,
+            MAX(
+              (cp.payment_date::text || ' ' || COALESCE(cp.payment_time::text, '00:00:00'))::timestamp
+            ) AS last_payment_at
      FROM collection_payment cp
      JOIN customers c ON c.customer_id = cp.customer_id
      WHERE cp.collector_id = $1
@@ -250,6 +711,25 @@ async function buildCollectorMetrics(pool, u, range, today, branchScoped, bid) {
     ptpParams
   );
 
+  const lastVisitParams = [u.id, range.start, range.end];
+  let lastVisitBranch = '';
+  if (branchScoped) {
+    lastVisitParams.push(bid);
+    lastVisitBranch = 'AND c.branch_id = $4';
+  }
+  const lastVisit = await pool.query(
+    `SELECT MAX(COALESCE(fv.visited_at, fv.updated_at, fv.scheduled_date::timestamp)) AS last_visit_at
+     FROM field_visits fv
+     JOIN customers c ON c.customer_id = fv.customer_id
+     WHERE fv.user_id = $1
+       AND fv.visit_type = 'Collection'
+       AND fv.status = 'Completed'
+       AND fv.scheduled_date >= $2::date
+       AND fv.scheduled_date <= $3::date
+       ${lastVisitBranch}`,
+    lastVisitParams
+  );
+
   const validAssigned = Number(visits.rows[0]?.valid_assigned) || 0;
   const productive = Number(visits.rows[0]?.productive) || 0;
   const workedNoCash = Number(visits.rows[0]?.worked_no_cash) || 0;
@@ -261,6 +741,10 @@ async function buildCollectorMetrics(pool, u, range, today, branchScoped, bid) {
   const broken = Number(ptp.rows[0]?.broken) || 0;
   const promisesDue = kept + broken;
   const hasAssignments = validAssigned > 0;
+  const lastActivityAt = laterTimestamp(
+    payments.rows[0]?.last_payment_at,
+    lastVisit.rows[0]?.last_visit_at,
+  );
 
   return {
     id: String(u.id),
@@ -288,6 +772,7 @@ async function buildCollectorMetrics(pool, u, range, today, branchScoped, bid) {
     promisesBroken: broken,
     promisesDue,
     promisesKeptRate: pctOrNull(kept, promisesDue),
+    lastActivityAt,
     // Legacy aliases for older UI until Step 3
     visitCompletion: pctOrNull(productive, validAssigned),
     visitsCompleted: productive,
@@ -295,12 +780,21 @@ async function buildCollectorMetrics(pool, u, range, today, branchScoped, bid) {
   };
 }
 
+function laterTimestamp(a, b) {
+  const ta = a ? new Date(a).getTime() : NaN;
+  const tb = b ? new Date(b).getTime() : NaN;
+  if (!Number.isFinite(ta) && !Number.isFinite(tb)) return null;
+  if (!Number.isFinite(ta)) return new Date(tb).toISOString();
+  if (!Number.isFinite(tb)) return new Date(ta).toISOString();
+  return new Date(Math.max(ta, tb)).toISOString();
+}
+
 async function buildSalesAgentMetrics(pool, u, range, today, branchScoped, bid) {
-  const visitParams = [u.id, range.start, range.end, today];
+  const visitParams = [u.id, range.start, range.end];
   let visitBranchSql = '';
   if (branchScoped) {
     visitParams.push(bid);
-    visitBranchSql = 'AND c.branch_id = $5';
+    visitBranchSql = 'AND c.branch_id = $4';
   }
 
   const visits = await pool.query(
@@ -329,7 +823,8 @@ async function buildSalesAgentMetrics(pool, u, range, today, branchScoped, bid) 
   const invoices = await pool.query(
     `SELECT
        COALESCE(SUM(si.total_amount), 0)::float AS revenue,
-       COUNT(*)::int AS invoice_count
+       COUNT(*)::int AS invoice_count,
+       MAX(si.invoices_date::timestamp) AS last_invoice_at
      FROM sales_invoices si
      JOIN customers c ON c.customer_id = si.customer_id
      WHERE si.sales_agent_id = $1
@@ -357,6 +852,25 @@ async function buildSalesAgentMetrics(pool, u, range, today, branchScoped, bid) 
     custParams
   );
 
+  const lastVisitParams = [u.id, range.start, range.end];
+  let lastVisitBranch = '';
+  if (branchScoped) {
+    lastVisitParams.push(bid);
+    lastVisitBranch = 'AND c.branch_id = $4';
+  }
+  const lastVisit = await pool.query(
+    `SELECT MAX(COALESCE(fv.visited_at, fv.updated_at, fv.scheduled_date::timestamp)) AS last_visit_at
+     FROM field_visits fv
+     JOIN customers c ON c.customer_id = fv.customer_id
+     WHERE fv.user_id = $1
+       AND fv.visit_type = 'Sales'
+       AND fv.status = 'Completed'
+       AND fv.scheduled_date >= $2::date
+       AND fv.scheduled_date <= $3::date
+       ${lastVisitBranch}`,
+    lastVisitParams
+  );
+
   const validAssigned = Number(visits.rows[0]?.valid_assigned) || 0;
   const completed = Number(visits.rows[0]?.completed) || 0;
   const confirmedRevenue = Number(invoices.rows[0]?.revenue) || 0;
@@ -364,6 +878,10 @@ async function buildSalesAgentMetrics(pool, u, range, today, branchScoped, bid) 
   const newCust = Number(newCustomers.rows[0]?.count) || 0;
   const hasSalesVisits = validAssigned > 0;
   const hasAssignments = hasSalesVisits || confirmedRevenue > 0 || newCust > 0 || invoiceCount > 0;
+  const lastActivityAt = laterTimestamp(
+    invoices.rows[0]?.last_invoice_at,
+    lastVisit.rows[0]?.last_visit_at,
+  );
 
   return {
     id: String(u.id),
@@ -379,6 +897,7 @@ async function buildSalesAgentMetrics(pool, u, range, today, branchScoped, bid) 
     newCustomers: newCust,
     visitsAssigned: validAssigned,
     visitsCompleted: completed,
+    lastActivityAt,
     // null when no Sales field_visits — UI hides the column for that agent
     visitCompletion: hasSalesVisits ? pctOrNull(completed, validAssigned) : null,
     rank: null,

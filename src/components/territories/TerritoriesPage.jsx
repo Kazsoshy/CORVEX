@@ -878,7 +878,7 @@ export function TerritoriesPage({ showToast, navigate, opsBase }) {
     if (res.success) {
       showToast?.(res.message || 'Collectors updated for this territory.', 'success');
       setStaffingRow(null);
-    } else {
+      } else {
       showToast?.(res.message || 'Failed to save collectors.', 'error');
     }
   }
@@ -907,18 +907,18 @@ export function TerritoriesPage({ showToast, navigate, opsBase }) {
               Permanent barangay coverage zones with map pins. Assign collectors who cover each zone here;
               customer Primary Collector ownership stays in Customers.
             </p>
-          </div>
+        </div>
           <button className="button" type="button" onClick={openCreate}>
             New Territory
           </button>
         </div>
 
         <div className="list-section-controls" style={{ flexWrap: 'wrap', gap: 8 }}>
-          <input
+              <input
             className="filter-input"
-            type="search"
+                type="search"
             placeholder="Search name, barangay, notes…"
-            value={search}
+                value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
           <select
@@ -945,8 +945,8 @@ export function TerritoriesPage({ showToast, navigate, opsBase }) {
                 </option>
               ))}
             </select>
-          ) : null}
-        </div>
+              ) : null}
+            </div>
       </section>
 
       <section className="panel content-panel relative overflow-hidden">
@@ -961,10 +961,10 @@ export function TerritoriesPage({ showToast, navigate, opsBase }) {
           />
         ) : (
           <>
-            <div className="corvex-table-wrapper">
-              <table className="corvex-table">
-                <thead>
-                  <tr>
+        <div className="corvex-table-wrapper">
+          <table className="corvex-table">
+            <thead>
+              <tr>
                     <th>{sortLabel('name', 'Territory')}</th>
                     <th>{sortLabel('barangay', 'Barangay')}</th>
                     {canListAllBranches ? <th>{sortLabel('branch', 'Branch')}</th> : null}
@@ -973,9 +973,9 @@ export function TerritoriesPage({ showToast, navigate, opsBase }) {
                     <th>Coverage</th>
                     <th>{sortLabel('status', 'Status')}</th>
                     <th aria-label="Actions" />
-                  </tr>
-                </thead>
-                <tbody>
+              </tr>
+            </thead>
+            <tbody>
                   {pagination.paginatedData.map((row) => (
                     <tr key={row.territory_id}>
                       <td>
@@ -1000,7 +1000,7 @@ export function TerritoriesPage({ showToast, navigate, opsBase }) {
                             onClick={() => openCustomers(row)}
                           >
                             {row.customer_count ?? 0}
-                          </button>
+                        </button>
                         ) : (row.customer_count ?? 0)}
                       </td>
                       <td>{row.overdue_customer_count ?? 0}</td>
@@ -1008,7 +1008,7 @@ export function TerritoriesPage({ showToast, navigate, opsBase }) {
                         {formatRadiusLabel(row.radius_meters)}
                         <div className="text-ink/70" style={{ fontSize: '0.85rem' }}>
                           {row.map_location || (row.latitude != null ? 'Pin Set' : 'Missing')}
-                        </div>
+        </div>
                       </td>
                       <td><StatusBadge status={row.status || 'Active'} /></td>
                       <td style={{ position: 'relative' }}>
@@ -1035,35 +1035,35 @@ export function TerritoriesPage({ showToast, navigate, opsBase }) {
                                 boxShadow: '0 8px 24px rgba(0,0,0,0.12)',
                               }}
                             >
-                              <button
-                                type="button"
+                            <button
+                              type="button"
                                 className="button ghost"
                                 style={{ display: 'block', width: '100%', textAlign: 'left' }}
                                 onClick={() => openEdit(row)}
                               >
                                 Edit
-                              </button>
-                              <button
-                                type="button"
+                            </button>
+                        <button
+                          type="button"
                                 className="button ghost"
                                 style={{ display: 'block', width: '100%', textAlign: 'left' }}
                                 onClick={() => openAssignCollectors(row)}
                               >
                                 Assign collectors
-                              </button>
+                        </button>
                               {String(row.status || 'Active') === 'Active' ? (
-                                <button
-                                  type="button"
+                          <button
+                            type="button"
                                   className="button ghost"
                                   style={{ display: 'block', width: '100%', textAlign: 'left' }}
                                   onClick={() => openDeactivate(row)}
                                 >
                                   Deactivate
-                                </button>
-                              ) : null}
-                            </div>
+                          </button>
+                  ) : null}
+                </div>
                           ) : null}
-                        </div>
+              </div>
                       </td>
                     </tr>
                   ))}
@@ -1153,8 +1153,8 @@ export function TerritoriesPage({ showToast, navigate, opsBase }) {
                 <span>{c.name}{c.status !== 'Active' ? ` (${c.status})` : ''}</span>
               </label>
             ))}
-          </div>
-        )}
+        </div>
+      )}
       </ConfirmModal>
     </div>
   );

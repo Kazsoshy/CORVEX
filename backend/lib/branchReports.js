@@ -4,9 +4,13 @@
  */
 import { daysOverdueFromDueDate } from './sawCollection.js';
 import { inventoryHealthPercent, stockAlertsCount, STOCK_STATUS_CASE_SQL, STOCK_STATUS_CASE_SQL_BI } from './inventoryHealth.js';
-import { loadStaffPerformanceTargets } from './staffPerformanceTargets.js';
+import {
+  loadStaffPerformanceTargets,
+  resolveActiveBranchGoal,
+} from './staffPerformanceTargets.js';
 import { bucketCashSeriesByWeek, trendVsPrevious } from './staffPerformance.js';
 import { addManilaDays, buildDailySeries, resolveReportsRange } from './reportsDateRange.js';
+import { loadExpectedCollection, cashReceivedPct } from './expectedCollection.js';
 
 const INSTALLMENT_PAY = `LOWER(COALESCE(si.pay_type, '')) IN ('installment', 'monthly')`;
 const OPEN_STATUS = `si.status IN ('Confirmed', 'Pending Review')`;
@@ -118,39 +122,57 @@ export async function loadCollectionReport(pool, { resolved, branchScoped, bid }
   ]);
 
   const staffTargets = Number.isFinite(bid) ? await loadStaffPerformanceTargets(pool, bid) : null;
-  const periodTargetRaw = resolved.targetsApplicable && resolved.targetsBucket && staffTargets
-    ? staffTargets[resolved.targetsBucket]?.cashCollected
+  const goalResolved = resolved.targetsApplicable && resolved.targetsBucket
+    ? resolveActiveBranchGoal(staffTargets, {
+      targetsBucket: resolved.targetsBucket,
+      metric: 'cashCollected',
+    })
+    : { amount: null, period: null, fallback: false, label: null };
+  const branchGoal = goalResolved.amount != null ? money(goalResolved.amount) : null;
+  // Chart reference uses exact week goal only — monthly fallback would dwarf daily bars.
+  const chartTarget = goalResolved.amount != null && !goalResolved.fallback
+    ? money(goalResolved.amount)
     : null;
-  const periodTarget = periodTargetRaw != null && Number(periodTargetRaw) > 0
-    ? money(periodTargetRaw)
-    : null;
-  const targetSet = periodTarget != null;
+
+  const expected = await loadExpectedCollection(pool, {
+    from: resolved.start,
+    to: resolved.end,
+    branchScoped,
+    bid,
+  });
+  const branchExpected = money(expected.branchExpected);
 
   const daily = buildDailySeries(resolved.start, resolved.end, seriesRes.rows, {
-    target: targetSet ? periodTarget : null,
+    target: chartTarget,
   });
   const useWeekly = resolved.dayCount > 31;
   const series = useWeekly ? bucketCashSeriesByWeek(daily) : daily;
   const totalCollected = money(daily.reduce((s, d) => s + d.amount, 0));
   const avgDaily = resolved.dayCount > 0 ? money(totalCollected / resolved.dayCount) : 0;
   const trend = trendVsPrevious(totalCollected, prevCollected);
-  const collectionRate = targetSet
-    ? Math.round((totalCollected / periodTarget) * 1000) / 10
-    : null;
+  const receivedPct = cashReceivedPct(totalCollected, branchExpected);
 
   const byMethod = methodRes.rows.map((r) => ({
     method: r.method || 'Other',
     amount: money(r.amount),
   }));
 
-  const collectors = collectorsRes.rows.map((r) => ({
-    id: String(r.id),
-    name: r.name,
-    status: r.status,
-    collected: money(r.collected),
-    paymentCount: Number(r.payment_count) || 0,
-    lastPaymentDate: r.last_payment_date ? String(r.last_payment_date).slice(0, 10) : null,
-  }));
+  const collectors = collectorsRes.rows.map((r) => {
+    const slot = expected.collectors[String(r.id)] || { expected: 0, currentDue: 0, overdueCarriedIn: 0 };
+    const collected = money(r.collected);
+    return {
+      id: String(r.id),
+      name: r.name,
+      status: r.status,
+      collected,
+      expected: money(slot.expected),
+      expectedCurrentDue: money(slot.currentDue),
+      expectedOverdueCarriedIn: money(slot.overdueCarriedIn),
+      cashReceivedPct: cashReceivedPct(collected, slot.expected),
+      paymentCount: Number(r.payment_count) || 0,
+      lastPaymentDate: r.last_payment_date ? String(r.last_payment_date).slice(0, 10) : null,
+    };
+  });
 
   return {
     dateFrom: resolved.start,
@@ -161,20 +183,38 @@ export async function loadCollectionReport(pool, { resolved, branchScoped, bid }
     targetsApplicable: resolved.targetsApplicable,
     targetsBucket: resolved.targetsBucket,
     targetsNote: resolved.targetsNote,
-    periodTarget: targetSet ? periodTarget : null,
+    periodTarget: branchGoal,
+    branchGoal,
+    branchGoalPeriod: goalResolved.period,
+    branchGoalFallback: Boolean(goalResolved.fallback),
+    branchGoalLabel: goalResolved.label,
     chartGroupBy: useWeekly ? 'week' : 'day',
     daily,
     series,
     byMethod,
     collectors,
+    expectedCollection: {
+      branchExpected,
+      branchCurrentDue: money(expected.branchCurrentDue),
+      branchOverdueCarriedIn: money(expected.branchOverdueCarriedIn),
+      unassigned: expected.unassigned,
+      excludedNoScheduleAccounts: expected.excludedNoScheduleAccounts,
+      footnote: expected.footnote,
+      cashReceivedPct: receivedPct,
+    },
     summary: {
       totalCollected,
       avgDaily,
-      collectionRate,
-      totalTarget: targetSet ? periodTarget : null,
-      targetSet,
+      collectionRate: receivedPct,
+      totalTarget: branchGoal,
+      targetSet: branchGoal != null && !goalResolved.fallback,
+      branchExpected,
+      cashReceivedPct: receivedPct,
       trend,
       daysWithCollections: daily.filter((d) => d.amount > 0).length,
+      branchGoalPeriod: goalResolved.period,
+      branchGoalFallback: Boolean(goalResolved.fallback),
+      branchGoalLabel: goalResolved.label,
     },
   };
 }
@@ -248,18 +288,20 @@ export async function loadSalesReport(pool, { resolved, branchScoped, bid }) {
   ]);
 
   const staffTargets = Number.isFinite(bid) ? await loadStaffPerformanceTargets(pool, bid) : null;
-  const periodTargetRaw = resolved.targetsApplicable && resolved.targetsBucket && staffTargets
-    ? staffTargets[resolved.targetsBucket]?.salesRevenue
-    : null;
-  const periodTarget = periodTargetRaw != null && Number(periodTargetRaw) > 0
-    ? money(periodTargetRaw)
-    : null;
+  const goalResolved = resolved.targetsApplicable && resolved.targetsBucket
+    ? resolveActiveBranchGoal(staffTargets, {
+      targetsBucket: resolved.targetsBucket,
+      metric: 'salesRevenue',
+    })
+    : { amount: null, period: null, fallback: false, label: null };
+  const periodTarget = goalResolved.amount != null ? money(goalResolved.amount) : null;
   const targetSet = periodTarget != null;
+  const chartTarget = targetSet && !goalResolved.fallback ? periodTarget : null;
 
   const daily = buildDailySeries(resolved.start, resolved.end, seriesRes.rows.map((r) => ({
     day: r.day,
     amount: r.amount,
-  })), { target: targetSet ? periodTarget : null });
+  })), { target: chartTarget });
   const invoiceByDay = new Map(seriesRes.rows.map((r) => [String(r.day).slice(0, 10), Number(r.invoices) || 0]));
   const weekly = daily.map((d) => ({
     day: d.day,
@@ -302,6 +344,10 @@ export async function loadSalesReport(pool, { resolved, branchScoped, bid }) {
     targetsBucket: resolved.targetsBucket,
     targetsNote: resolved.targetsNote,
     periodTarget: targetSet ? periodTarget : null,
+    branchGoal: targetSet ? periodTarget : null,
+    branchGoalPeriod: goalResolved.period,
+    branchGoalFallback: Boolean(goalResolved.fallback),
+    branchGoalLabel: goalResolved.label,
     chartGroupBy: useWeekly ? 'week' : 'day',
     weekly,
     daily: weekly,
@@ -319,7 +365,10 @@ export async function loadSalesReport(pool, { resolved, branchScoped, bid }) {
       avgInvoice,
       cashAmount,
       creditAmount,
-      targetSet,
+      targetSet: targetSet && !goalResolved.fallback,
+      branchGoalPeriod: goalResolved.period,
+      branchGoalFallback: Boolean(goalResolved.fallback),
+      branchGoalLabel: goalResolved.label,
       trend,
     },
   };
