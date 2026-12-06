@@ -490,6 +490,7 @@ router.get('/staff-performance', requireAuth, async (req, res) => {
       branchScoped,
       bid,
       period: req.query.period,
+      sort: req.query.sort,
     });
     return res.status(200).json({ success: true, data });
   } catch (err) {
