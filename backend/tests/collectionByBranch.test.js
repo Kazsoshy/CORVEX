@@ -46,6 +46,8 @@ describe('loadCollectionByBranch Unassigned row (fake pool)', () => {
     assert.equal(byName.Alpha.trend.direction, 'up');
     assert.equal(byName.Beta.hasData, false);
     assert.equal(byName.Unassigned.collected, 50);
+    // previous total of 0: no percentage, only "No prior data"
+    assert.deepEqual(byName.Unassigned.trend, { label: 'No prior data', direction: null, pct: null });
     assert.equal(byName.Unassigned.expected, 500); // nobody owns it: Σ branches = 0
     assert.equal(byName.Unassigned.isUnassigned, true);
     assert.equal(out.totals.collected, 450);
@@ -129,6 +131,58 @@ describe('All branches Collections over real routes', { skip: conn ? false : 'da
     assert.equal(one.body.data.byBranch, undefined);
     const bm = await harness.call(BM(ids.a), `collection?${RANGE}&branch_id=${ids.b}`);
     assert.equal(bm.body.data.byBranch, undefined);
+  });
+
+  it('every number in the strip and table uses the date picker range, nothing else', async () => {
+    const seen = new Set();
+    const spy = await startReportsServer(conn.client, {
+      onQuery: (sql, params) => {
+        // The collector-coverage lookup deliberately looks back 400 days to find books that overlap the range;
+        // it is a lookup for the schedule, not a number that is shown.
+        if (/collector_book_coverage/.test(sql)) return;
+        for (const p of params || []) {
+          if (typeof p === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p)) seen.add(p);
+        }
+      },
+    });
+    try {
+      for (const [from, to] of [['2020-03-01', '2020-03-31'], ['2026-01-01', '2026-12-07']]) {
+        seen.clear();
+        const resolved = resolveReportsRange({ from, to, preset: 'custom' });
+        const { status } = await spy.call(OM, `collection?from=${from}&to=${to}&preset=custom`);
+        assert.equal(status, 200);
+        const allowed = new Set([resolved.start, resolved.end, resolved.previousStart, resolved.previousEnd]);
+        const stray = [...seen].filter((d) => !allowed.has(d));
+        assert.deepEqual(stray, [], `dates outside the selected range or its previous period: ${stray}`);
+        assert.ok(seen.has(resolved.start) && seen.has(resolved.end));
+      }
+    } finally {
+      await spy.close();
+    }
+  });
+
+  it('the same branch gives different numbers for different ranges (strip follows the picker)', async () => {
+    const feb = await harness.call(OM, 'collection?from=2020-02-01&to=2020-02-29&preset=custom');
+    const mar = await harness.call(OM, `collection?${RANGE}`);
+    const rowA = (b) => b.body.data.byBranch.rows.find((r) => r.branchId === ids.a);
+    assert.equal(rowA(feb).collected, 500);
+    assert.equal(rowA(mar).collected, 1000);
+    assert.equal(feb.body.data.byBranch.totals.collected, feb.body.data.summary.totalCollected);
+    assert.equal(mar.body.data.byBranch.totals.collected, mar.body.data.summary.totalCollected);
+  });
+
+  it('growth shows a percentage only when the previous total is above zero', async () => {
+    // Feb has 500 for A and nothing for anyone before it: A has no prior data in Feb, C has none in March
+    const feb = await harness.call(OM, 'collection?from=2020-02-01&to=2020-02-29&preset=custom');
+    const a = feb.body.data.byBranch.rows.find((r) => r.branchId === ids.a);
+    assert.equal(a.previousCollected, 0);
+    assert.equal(a.collected, 500);
+    assert.deepEqual(a.trend, { label: 'No prior data', direction: null, pct: null });
+    const mar = await harness.call(OM, `collection?${RANGE}`);
+    const c = mar.body.data.byBranch.rows.find((r) => r.branchId === ids.c);
+    assert.equal(c.previousCollected, 0);
+    assert.equal(c.trend.pct, null);
+    assert.equal(c.trend.direction, null);
   });
 
   for (const [label, from, to] of [['this month', null, null], ['2026 year to date', '2026-01-01', null]]) {

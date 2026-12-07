@@ -38,6 +38,28 @@ test('shows the collected-of-expected line labelled cash received', () => {
   assert.match(html, /Stops closed/);
 });
 
+test('the rate column is named Collected vs expected (%); Cash received is only the KPI sub-label', () => {
+  assert.match(html, />Collected vs expected \(%\)</);
+  assert.doesNotMatch(html, /<button[^>]*>Cash received/);
+  assert.equal((html.match(/cash received/g) || []).length, 1);
+});
+
+test('growth shows a percentage only with a previous total above zero', () => {
+  // Alpha has a previous total, Beta/Unassigned do not
+  assert.match(html, /\+100%/);
+  // Unassigned (previous 0) shows words, not 0% or -100%
+  assert.match(html, /Unassigned<\/strong><\/td>.*?<span class="muted">No prior data<\/span>/);
+  const prevZero = renderToString(createElement(OrgCollectionsView, {
+    data: {
+      ...data,
+      byBranch: { ...data.byBranch, rows: [row({ previousCollected: 0, trend: none })] },
+    },
+    onViewBranch: () => {},
+  })).replaceAll('<!-- -->', '');
+  assert.match(prevZero, /Alpha<\/strong><\/td>.*?<span class="muted">No prior data<\/span>/);
+  assert.doesNotMatch(prevZero, /Alpha<\/strong><\/td>.*?(\+0%|-100%|>0%<)/);
+});
+
 test('every active branch has one View branch link; Unassigned and deactivated do not act', () => {
   assert.equal((html.match(/aria-label="View branch Alpha"/g) || []).length, 1);
   assert.equal((html.match(/aria-label="View branch Beta"/g) || []).length, 1);

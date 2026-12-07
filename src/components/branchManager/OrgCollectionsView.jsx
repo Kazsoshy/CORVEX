@@ -145,7 +145,7 @@ export function OrgCollectionsView({ data, onViewBranch }) {
                 <SortTh label="Branch" active={sortKey === 'name'} dir={sortDir} onClick={() => toggleSort('name')} />
                 <SortTh label="Collected" align="right" active={sortKey === 'collected'} dir={sortDir} onClick={() => toggleSort('collected')} />
                 <SortTh label="Expected" align="right" active={sortKey === 'expected'} dir={sortDir} onClick={() => toggleSort('expected')} />
-                <SortTh label="Cash received" align="right" active={sortKey === 'received'} dir={sortDir} onClick={() => toggleSort('received')} />
+                <SortTh label="Collected vs expected (%)" align="right" active={sortKey === 'received'} dir={sortDir} onClick={() => toggleSort('received')} />
                 <SortTh label="Growth" align="right" active={sortKey === 'growth'} dir={sortDir} onClick={() => toggleSort('growth')} />
                 <SortTh label="Stops closed" align="right" active={sortKey === 'stops'} dir={sortDir} onClick={() => toggleSort('stops')} />
                 <th style={{ textAlign: 'right' }}>Action</th>

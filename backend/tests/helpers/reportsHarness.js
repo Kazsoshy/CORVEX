@@ -26,9 +26,14 @@ export async function connectOrNull() {
   }
 }
 
-export async function startReportsServer(client) {
+export async function startReportsServer(client, { onQuery } = {}) {
   const app = express();
-  app.locals.pool = { query: (...args) => client.query(...args) };
+  app.locals.pool = {
+    query: (...args) => {
+      onQuery?.(...args);
+      return client.query(...args);
+    },
+  };
   app.use((req, _res, next) => {
     req.currentUser = JSON.parse(req.headers['x-user']);
     next();
