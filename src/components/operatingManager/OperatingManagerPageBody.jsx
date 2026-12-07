@@ -45,6 +45,9 @@ import { NavIcon } from '../../navIcons';
 import { getCurrentUser } from '../../api/authService';
 import { TerritoriesPage } from '../territories/TerritoriesPage';
 import { SalesHistoryPage } from '../sales/SalesPageBody';
+import { CreditHistoryListPage } from '../shared/CreditHistoryPages.jsx';
+import { OmLedgerPage, OmLedgerLegacyRedirect } from './OmLedgerPage.jsx';
+import { OM_LEDGER_PATH, buildLedgerUrl } from '../../utils/omLedgerRoutes.js';
 import { InvoiceDetailsPage } from '../sales/InvoiceDetailsPage';
 import { fetchDigitalReceipts } from '../../api/digitalReceiptsService';
 import { patchCollectionReview } from '../../api/approvalsService.js';
@@ -3030,7 +3033,9 @@ function LiveHistoricalTrendsPage() {
 
 // ── Digital Receipts ──────────────────────────────────────────────────────────
 function DigitalReceiptsPage({
-  showToast
+  showToast,
+  // Embedded in the Payments & Ledger tab shell: hide only this page's own title.
+  embedded = false
 }) {
   const [receipts, setReceipts] = useState([]);
   const [branches, setBranches] = useState([]);
@@ -3120,13 +3125,13 @@ function DigitalReceiptsPage({
   if (loading) return <LoadingState message="Loading digital receipts…" />;
   return <div className="page">
       <section className="panel content-panel">
-        <div className="list-section-header">
+        {!embedded ? <div className="list-section-header">
           <h3>Digital Receipts <span className="text-ink/70" style={{
             fontWeight: 400,
             fontSize: '0.88rem'
           }}>({receipts.length})</span></h3>
           
-        </div>
+        </div> : null}
         <div className="list-section-toolbar">
           <div className="list-section-controls">
             <div className="search-bar">
@@ -3395,28 +3400,49 @@ export function OperatingManagerPageBody({
       return <CustomerRecordsPage {...props} />;
     case 'customerDetail':
       return <CustomerDetailPage {...props} />;
-    case 'salesHistory':
+    case 'ledger':
       return (
-        <SalesHistoryPage
+        <OmLedgerPage
           navigate={navigate}
-          showToast={showToast}
-          historyBasePath="/operating-manager/sales-history"
-          getInvoiceDetailPath={(invoiceNumber) => `/operating-manager/sales-history/${encodeURIComponent(invoiceNumber)}`}
+          panels={{
+            payments: () => (
+              <CreditHistoryListPage
+                navigate={navigate}
+                showToast={showToast}
+                basePath="/operating-manager/operations/payment-history"
+                customerBasePath="/operating-manager/operations/customers"
+                variant="operations"
+                embedded
+                syncPath={OM_LEDGER_PATH}
+                syncParams="tab=payments"
+              />
+            ),
+            receipts: () => <DigitalReceiptsPage {...props} embedded />,
+            sales: () => (
+              <SalesHistoryPage
+                navigate={navigate}
+                showToast={showToast}
+                historyBasePath="/operating-manager/sales-history"
+                getInvoiceDetailPath={(invoiceNumber) => `/operating-manager/sales-history/${encodeURIComponent(invoiceNumber)}`}
+                embedded
+              />
+            ),
+          }}
         />
       );
+    case 'ledgerRedirect':
+      return <OmLedgerLegacyRedirect navigate={navigate} tab={page.params?.tab} />;
     case 'salesHistoryInvoice':
       return (
         <InvoiceDetailsPage
           invoiceId={page.params?.invoiceId}
           navigate={navigate}
           showToast={showToast}
-          historyBasePath="/operating-manager/sales-history"
+          historyBasePath={buildLedgerUrl('sales')}
         />
       );
     case 'territories':
       return <TerritoriesPage {...props} opsBase="/operating-manager/operations" />;
-    case 'digitalReceipts':
-      return <DigitalReceiptsPage {...props} />;
     case 'sawResults':
       return <SawResultsPage {...props} />;
     case 'performanceSummary':

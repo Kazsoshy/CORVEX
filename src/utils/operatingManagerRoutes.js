@@ -1,6 +1,7 @@
 import { getBranchById as getOperatingBranchById } from '../data/operatingManagerMockData';
 import { resolveAdminPage } from './adminRoutes';
 import { resolveBranchManagerPage } from './branchManagerRoutes';
+import { OM_LEDGER_PATH, getLedgerLegacyTab, buildLedgerUrl, isLedgerPath } from './omLedgerRoutes.js';
 
 const ROUTE_DEFINITIONS = [
   { pattern: /^\/operating-manager\/dashboard$/, pageType: 'dashboard' },
@@ -25,10 +26,9 @@ const ROUTE_DEFINITIONS = [
   { pattern: /^\/operating-manager\/profile$/, pageType: 'profile' },
   { pattern: /^\/operating-manager\/customers$/, pageType: 'customers' },
   { pattern: /^\/operating-manager\/customers\/([^/]+)$/, pageType: 'customerDetail', params: ['customerId'] },
-  { pattern: /^\/operating-manager\/sales-history$/, pageType: 'salesHistory' },
   { pattern: /^\/operating-manager\/sales-history\/([^/]+)$/, pageType: 'salesHistoryInvoice', params: ['invoiceId'] },
   { pattern: /^\/operating-manager\/territories$/, pageType: 'territories' },
-  { pattern: /^\/operating-manager\/digital-receipts$/, pageType: 'digitalReceipts' },
+  { pattern: /^\/operating-manager\/ledger$/, pageType: 'ledger' },
   { pattern: /^\/operating-manager\/saw-results$/, pageType: 'sawResults' },
   { pattern: /^\/operating-manager\/performance-summary$/, pageType: 'performanceSummary' },
   // Legacy redirects support
@@ -99,18 +99,17 @@ export function buildOperatingManagerBreadcrumbs(pageType, params = {}) {
       return [...crumbs, { label: 'Customer Records', to: '/operating-manager/customers' }];
     case 'customerDetail':
       return [...crumbs, { label: 'Customer Records', to: '/operating-manager/customers' }, { label: 'Customer Detail', to: `/operating-manager/customers/${params.customerId}` }];
-    case 'salesHistory':
-      return [...crumbs, { label: 'Sales History', to: '/operating-manager/sales-history' }];
+    case 'ledger':
+    case 'ledgerRedirect':
+      return [...crumbs, { label: 'Payments & Ledger', to: OM_LEDGER_PATH }];
     case 'salesHistoryInvoice':
       return [
         ...crumbs,
-        { label: 'Sales History', to: '/operating-manager/sales-history' },
+        { label: 'Payments & Ledger', to: buildLedgerUrl('sales') },
         { label: 'Invoice Details', to: `/operating-manager/sales-history/${params.invoiceId}` },
       ];
     case 'territories':
       return [...crumbs, { label: 'Territories', to: '/operating-manager/territories' }];
-    case 'digitalReceipts':
-      return [...crumbs, { label: 'Digital Receipts', to: '/operating-manager/digital-receipts' }];
     case 'sawResults':
       return [...crumbs, { label: 'SAW Results', to: '/operating-manager/saw-results' }];
     case 'performanceSummary':
@@ -121,6 +120,20 @@ export function buildOperatingManagerBreadcrumbs(pageType, params = {}) {
 }
 
 export function resolveOperatingManagerPage(pathname) {
+  // Old Payment History / Digital Receipts / Sales History list URLs now live in the
+  // Payments & Ledger tab shell; the page body redirects (query kept) without mounting them.
+  const legacyLedgerTab = getLedgerLegacyTab(pathname);
+  if (legacyLedgerTab) {
+    return {
+      pageType: 'ledgerRedirect',
+      params: { tab: legacyLedgerTab },
+      breadcrumbs: buildOperatingManagerBreadcrumbs('ledgerRedirect'),
+      title: 'Payments & Ledger',
+      badge: 'Operating manager',
+      module: 'operating',
+    };
+  }
+
   if (pathname.startsWith('/operating-manager/admin') || pathname.startsWith('/admin')) {
     const legacyPath = pathname.replace('/operating-manager/admin', '/admin');
     const resolved = resolveAdminPage(legacyPath);
@@ -141,11 +154,16 @@ export function resolveOperatingManagerPage(pathname) {
     if (!resolved) return null;
 
     const breadcrumbs = rewriteBreadcrumbs(resolved.breadcrumbs, '/branch-manager', '/operating-manager/operations')
-      .map((crumb) => (
-        resolved.pageType === 'settings' && crumb.label === 'Settings'
-          ? { ...crumb, label: 'System Configuration' }
-          : crumb
-      ));
+      .map((crumb) => {
+        if (resolved.pageType === 'settings' && crumb.label === 'Settings') {
+          return { ...crumb, label: 'System Configuration' };
+        }
+        // Payment detail: the "Payment History" crumb now points to the ledger tab.
+        if (crumb.to === '/operating-manager/operations/payment-history') {
+          return { label: 'Payments & Ledger', to: buildLedgerUrl('payments') };
+        }
+        return crumb;
+      });
 
     return {
       ...resolved,
@@ -181,9 +199,8 @@ export function resolveOperatingManagerPage(pathname) {
     profile: 'Profile',
     customers: 'Customer Records',
     customerDetail: 'Customer Detail',
-    salesHistory: 'Sales History',
+    ledger: 'Payments & Ledger',
     salesHistoryInvoice: 'Invoice Details',
-    digitalReceipts: 'Digital Receipts',
     sawResults: 'SAW Results',
     performanceSummary: 'Performance Summary',
   };
@@ -223,6 +240,7 @@ export function isOperatingManagerNavActive(fullPath, navTo) {
   if (navTo === '/operating-manager/notifications') return pathname === '/operating-manager/notifications';
   if (navTo === '/operating-manager/profile') return pathname === '/operating-manager/profile';
   if (navTo === '/operating-manager/customers') return pathname.startsWith('/operating-manager/customers');
+  if (navTo === OM_LEDGER_PATH) return isLedgerPath(pathname);
   if (navTo === '/operating-manager/sales-history') {
     return pathname.startsWith('/operating-manager/sales-history');
   }
