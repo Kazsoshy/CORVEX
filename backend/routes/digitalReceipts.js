@@ -5,15 +5,21 @@ const router = express.Router();
 router.use(requireRole(ROLE_SETS.receipts));
 
 // ──────────────────────────────────────────────────────────────────────────────
-// GET /api/digital-receipts — List all digital receipts
-// Restricted to super_admin and operating_manager
+// GET /api/digital-receipts — List digital receipts.
+// Branch managers are locked to their assigned branch.
 // ──────────────────────────────────────────────────────────────────────────────
 router.get('/', async (req, res) => {
   try {
     const pool = req.app.locals.pool;
+    const user = req.currentUser;
     const { search, page = 1, limit = 50 } = req.query;
     const paymentStatus = String(req.query.payment_status || '').trim();
-    const branchText = String(req.query.branch_id || '').trim();
+    const branchText = user?.roleSlug === 'branch_manager'
+      ? String(user.branchId || '')
+      : String(req.query.branch_id || '').trim();
+    if (user?.roleSlug === 'branch_manager' && !branchText) {
+      return res.status(403).json({ success: false, message: 'Assigned branch required.' });
+    }
     const allowedStatus = ['Pending', 'Completed', 'Cancelled'];
 
     if (paymentStatus && !allowedStatus.includes(paymentStatus)) {
@@ -121,7 +127,13 @@ router.get('/:id', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Digital receipt not found.' });
     }
 
-    return res.status(200).json({ success: true, data: result.rows[0] });
+    const row = result.rows[0];
+    if (req.currentUser?.roleSlug === 'branch_manager'
+      && Number(row.branch_id) !== Number(req.currentUser.branchId)) {
+      return res.status(404).json({ success: false, message: 'Digital receipt not found.' });
+    }
+
+    return res.status(200).json({ success: true, data: row });
   } catch (err) {
     console.error('[DigitalReceipts] GET /:id error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to fetch digital receipt.' });

@@ -5,6 +5,7 @@
  */
 
 export const OM_LEDGER_PATH = '/operating-manager/ledger';
+export const BM_LEDGER_PATH = '/branch-manager/ledger';
 
 export const LEDGER_TABS = [
   { key: 'payments', label: 'Payments' },
@@ -41,13 +42,13 @@ export function getLedgerLegacyTab(pathname) {
  * Build `/operating-manager/ledger?tab=<tab>&...rest`.
  * `search` may be a "?a=b" string, a "a=b" string, or URLSearchParams; any `tab` in it is replaced.
  */
-export function buildLedgerUrl(tab, search = '') {
+export function buildLedgerUrl(tab, search = '', basePath = OM_LEDGER_PATH) {
   const incoming = new URLSearchParams(search instanceof URLSearchParams ? search : String(search || ''));
   incoming.delete('tab');
   const params = new URLSearchParams();
   params.set('tab', normalizeLedgerTab(tab));
   incoming.forEach((value, key) => params.append(key, value));
-  return `${OM_LEDGER_PATH}?${params.toString()}`;
+  return `${basePath}?${params.toString()}`;
 }
 
 /** Redirect target for an old list URL (query kept), or null when `pathname` is not one. */

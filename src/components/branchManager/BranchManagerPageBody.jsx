@@ -40,6 +40,11 @@ import {
   getBranchAuditLogs,
 } from '../../api/branchManagerService.js';
 import { CreditHistoryListPage, CreditHistoryDetailPage } from '../shared/CreditHistoryPages';
+import { SalesHistoryPage } from '../sales/SalesPageBody';
+import { InvoiceDetailsPage } from '../sales/InvoiceDetailsPage';
+import { OmLedgerPage, OmLedgerLegacyRedirect } from '../operatingManager/OmLedgerPage.jsx';
+import { DigitalReceiptsPage } from '../operatingManager/DigitalReceiptsPage.jsx';
+import { BM_LEDGER_PATH } from '../../utils/omLedgerRoutes.js';
 import { TerritoriesPage } from '../territories/TerritoriesPage';
 import { OmPoliciesPage } from '../operatingManager/OmPoliciesPage';
 import { SawResultsPage } from '../operatingManager/SawResultsPage';
@@ -1466,6 +1471,54 @@ export function BranchManagerPageBody({
       return <StaffPerformanceListPage {...p} />;
     case 'alerts':
       return <AlertsPage {...p} isOperatingManager={isOperatingManager} />;
+    case 'ledger':
+      return (
+        <OmLedgerPage
+          navigate={navigate}
+          ledgerPath={BM_LEDGER_PATH}
+          panels={{
+            payments: () => (
+              <CreditHistoryListPage
+                navigate={navigate}
+                showToast={showToast}
+                basePath={`${opsBase}/payment-history`}
+                customerBasePath={`${opsBase}/customers`}
+                variant="operations"
+                embedded
+                syncPath={BM_LEDGER_PATH}
+                syncParams="tab=payments"
+              />
+            ),
+            receipts: () => (
+              <DigitalReceiptsPage
+                showToast={showToast}
+                embedded
+                lockedBranchId={currentUser?.branch?.id}
+              />
+            ),
+            sales: () => (
+              <SalesHistoryPage
+                navigate={navigate}
+                showToast={showToast}
+                historyBasePath={`${BM_LEDGER_PATH}?tab=sales`}
+                getInvoiceDetailPath={(invoiceNumber) => `${opsBase}/sales-history/${encodeURIComponent(invoiceNumber)}`}
+                embedded
+              />
+            ),
+          }}
+        />
+      );
+    case 'ledgerRedirect':
+      return <OmLedgerLegacyRedirect navigate={navigate} tab="payments" ledgerPath={BM_LEDGER_PATH} />;
+    case 'salesInvoice':
+      return (
+        <InvoiceDetailsPage
+          invoiceId={page.params?.invoiceId}
+          navigate={navigate}
+          showToast={showToast}
+          historyBasePath={`${BM_LEDGER_PATH}?tab=sales`}
+        />
+      );
     case 'creditHistory':
       return (
         <CreditHistoryListPage

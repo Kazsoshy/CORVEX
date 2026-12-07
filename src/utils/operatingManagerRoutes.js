@@ -163,9 +163,13 @@ export function resolveOperatingManagerPage(pathname) {
         if (resolved.pageType === 'settings' && crumb.label === 'Settings') {
           return { ...crumb, label: 'System Configuration' };
         }
-        // Payment detail: the "Payment History" crumb now points to the ledger tab.
-        if (crumb.to === '/operating-manager/operations/payment-history') {
-          return { label: 'Payments & Ledger', to: buildLedgerUrl('payments') };
+        // Payment detail and the branch ledger crumb both land on the OM ledger tab.
+        if (
+          crumb.to === '/operating-manager/operations/payment-history'
+          || (typeof crumb.to === 'string' && crumb.to.startsWith('/operating-manager/operations/ledger'))
+        ) {
+          const tab = crumb.to.includes('tab=sales') ? 'sales' : 'payments';
+          return { label: 'Payments & Ledger', to: buildLedgerUrl(tab) };
         }
         return crumb;
       });

@@ -6,6 +6,7 @@ import {
   buildLedgerUrl,
   ledgerQueryWithoutTab,
   normalizeLedgerTab,
+  OM_LEDGER_PATH,
 } from '../../utils/omLedgerRoutes.js';
 
 /**
@@ -17,7 +18,7 @@ import {
  *   query is restored on return; Receipts / Sales keep their local filters while hidden.
  * - All filters reset when the user leaves this page (the shell unmounts).
  */
-export function OmLedgerPage({ navigate, panels }) {
+export function OmLedgerPage({ navigate, panels, ledgerPath = OM_LEDGER_PATH }) {
   const location = useLocation();
   const params = new URLSearchParams(location.search);
   const rawTab = params.get('tab');
@@ -30,14 +31,14 @@ export function OmLedgerPage({ navigate, panels }) {
 
   useEffect(() => {
     if (rawTab !== tab) {
-      navigate(buildLedgerUrl(tab, location.search), { replace: true });
+      navigate(buildLedgerUrl(tab, location.search, ledgerPath), { replace: true });
     }
-  }, [rawTab, tab, location.search, navigate]);
+  }, [rawTab, tab, location.search, navigate, ledgerPath]);
 
   const selectTab = (next) => {
     if (next === tab) return;
     if (tab === 'payments') paymentsQueryRef.current = ledgerQueryWithoutTab(location.search);
-    navigate(buildLedgerUrl(next, next === 'payments' ? paymentsQueryRef.current : ''));
+    navigate(buildLedgerUrl(next, next === 'payments' ? paymentsQueryRef.current : '', ledgerPath));
   };
 
   return (
@@ -80,10 +81,10 @@ export function OmLedgerPage({ navigate, panels }) {
 }
 
 /** Old list URL -> ledger tab, query params preserved. Renders nothing heavy; never mounts the old page. */
-export function OmLedgerLegacyRedirect({ navigate, tab }) {
+export function OmLedgerLegacyRedirect({ navigate, tab, ledgerPath = OM_LEDGER_PATH }) {
   const location = useLocation();
   useEffect(() => {
-    navigate(buildLedgerUrl(tab, location.search), { replace: true });
-  }, [navigate, tab, location.search]);
+    navigate(buildLedgerUrl(tab, location.search, ledgerPath), { replace: true });
+  }, [navigate, tab, location.search, ledgerPath]);
   return <LoadingState compact message="Redirecting…" />;
 }

@@ -41,7 +41,7 @@ export const ROLE_SETS = {
   creditHistory: ['super_admin', 'operating_manager', 'branch_manager', 'collector'],
   inventory: ['super_admin', 'operating_manager', 'branch_manager', 'inventory_staff'],
   branchOps: ['super_admin', 'operating_manager', 'branch_manager'],
-  receipts: ['super_admin', 'operating_manager'],
+  receipts: ['super_admin', 'operating_manager', 'branch_manager'],
   audit: ['super_admin', 'operating_manager'],
   branches: ['super_admin', 'operating_manager', 'branch_manager'],
   dashboardOrg: ['super_admin'],

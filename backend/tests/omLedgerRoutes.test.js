@@ -70,6 +70,10 @@ test('buildLedgerUrl replaces any incoming tab and falls back for invalid tabs',
   assert.equal(buildLedgerUrl('sales', '?tab=payments&x=1'), `${OM_LEDGER_PATH}?tab=sales&x=1`);
   assert.equal(buildLedgerUrl('bogus', '?x=1'), `${OM_LEDGER_PATH}?tab=payments&x=1`);
   assert.equal(buildLedgerUrl('receipts'), `${OM_LEDGER_PATH}?tab=receipts`);
+  assert.equal(
+    buildLedgerUrl('payments', '?customerId=9', '/branch-manager/ledger'),
+    '/branch-manager/ledger?tab=payments&customerId=9',
+  );
   assert.equal(ledgerQueryWithoutTab('?tab=payments&status=Paid'), '?status=Paid');
   assert.equal(ledgerQueryWithoutTab('?tab=payments'), '');
 });
@@ -165,12 +169,17 @@ test('every OM route that is not a ledger route still resolves for OM (nothing o
   }
 });
 
-test('embedded mode is opt-in: shared pages default to embedded=false (BM / Sales / Collector unchanged)', () => {
+test('embedded mode stays opt-in; the branch ledger is the caller that turns it on', () => {
   const credit = readFileSync(new URL('../../src/components/shared/CreditHistoryPages.jsx', import.meta.url), 'utf8');
   const sales = readFileSync(new URL('../../src/components/sales/SalesPageBody.jsx', import.meta.url), 'utf8');
   assert.match(credit, /embedded = false,\r?\n\s+syncPath = null,/);
   assert.match(sales, /embedded = false,\r?\n\}\) \{/);
-  // Non-OM callers never pass the embedded props.
+  // The branch ledger embeds the same pages. The leftover list case stays standalone.
   const bm = readFileSync(new URL('../../src/components/branchManager/BranchManagerPageBody.jsx', import.meta.url), 'utf8');
-  assert.doesNotMatch(bm, /syncPath=|<CreditHistoryListPage[^>]*\bembedded\b/);
+  const salesBody = readFileSync(new URL('../../src/components/sales/SalesPageBody.jsx', import.meta.url), 'utf8');
+  assert.match(bm, /ledgerPath=\{BM_LEDGER_PATH\}/);
+  assert.match(bm, /lockedBranchId=\{currentUser\?\.branch\?\.id\}/);
+  const creditCase = bm.slice(bm.indexOf("case 'creditHistory':"), bm.indexOf("case 'creditDetail':"));
+  assert.doesNotMatch(creditCase, /\bembedded\b/);
+  assert.doesNotMatch(salesBody.slice(salesBody.indexOf("case 'creditHistory':"), salesBody.indexOf("case 'creditDetail':")), /\bembedded\b/);
 });
