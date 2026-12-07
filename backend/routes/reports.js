@@ -31,6 +31,7 @@ import {
 } from '../lib/customerStanding.js';
 import { requireIsoDate, optionalBranchClause } from '../lib/sqlSafety.js';
 import { AUDIT_STATUS, writeAuditFromReq } from '../lib/auditLog.js';
+import { recordReportExport } from '../lib/reportExportAudit.js';
 
 /** Branch roles are always scoped; only OM / super_admin may see all branches. */
 function branchScope(user, queryBranchId) {
@@ -685,6 +686,20 @@ router.get('/delinquency', requireAuth, async (req, res) => {
   } catch (err) {
     console.error('[Reports] GET /delinquency error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to fetch delinquency data.' });
+  }
+});
+
+// POST /api/reports/export-audit
+// One audit_logs row per export from the Reports & Analytics page (who, branches, tab, range, format, rows).
+// Metadata only. Branches are resolved here with the same scope rules as the report endpoints.
+router.post('/export-audit', requireAuth, async (req, res) => {
+  try {
+    const result = await recordReportExport(req.app.locals.pool, req);
+    if (!result.ok) return res.status(result.status).json({ success: false, message: result.message });
+    return res.status(200).json({ success: true });
+  } catch (err) {
+    console.error('[Reports] POST /export-audit error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to record the export.' });
   }
 });
 

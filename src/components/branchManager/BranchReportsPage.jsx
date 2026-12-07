@@ -17,11 +17,13 @@ import {
   getReportInventoryMovement,
   getReportInvoices,
   getReportSales,
+  logReportExport,
 } from '../../api/reportsService.js';
 import { usePagination } from '../../hooks/usePagination.js';
 import { NavIcon } from '../../navIcons';
 import { getPresetDateRange } from '../../utils/analyticsDateRange.js';
 import { exportRows } from '../../utils/dataExport.js';
+import { orgBranchExportRows, orgExportBranchesText, orgExportHeader } from './orgReportExport.js';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
 import { DateRangePopover, REPORTS_RANGE_PRESETS } from '../shared/DateRangePopover.jsx';
 import { KpiStrip } from '../shared/KpiStrip.jsx';
@@ -553,44 +555,64 @@ export function BranchReportsPage({
       let rows = [];
       let title = `Branch ${tab} Report`;
       let filename = `branch-${tab}-report`;
+      // OM / Super Admin "All branches": the file is the by-branch table as it is on screen.
+      const orgAll = canPickBranch && !branchId;
+      let auditDetail;
+      let headerRange = rangeHint || periodHint;
+      if (orgAll) filename = `all-branches-${tab}-report`;
       if (tab === 'collection') {
         if (loadErrors.collection || !collectionData) {
           showToast('Collections report is unavailable. Retry before exporting.', 'error');
           return;
         }
-        rows = sortedCollectors.map((r) => ({
-          collector: r.name,
-          collected: r.collected,
-          payments: r.paymentCount,
-          last_payment: r.lastPaymentDate || '',
-        }));
+        if (orgAll) {
+          rows = orgBranchExportRows('collection', collectionData);
+          auditDetail = 'By branch';
+        } else {
+          rows = sortedCollectors.map((r) => ({
+            collector: r.name,
+            collected: r.collected,
+            payments: r.paymentCount,
+            last_payment: r.lastPaymentDate || '',
+          }));
+        }
         title = `Collections (${rangeHint || periodHint}) — ${scopeLabel || 'Branch'}`;
       } else if (tab === 'sales') {
         if (loadErrors.sales || !salesData) {
           showToast('Sales report is unavailable. Retry before exporting.', 'error');
           return;
         }
-        rows = sortedAgents.map((r) => ({
-          sales_agent: r.name,
-          revenue: r.revenue,
-          invoices: r.invoiceCount,
-          last_invoice: r.lastInvoiceDate || '',
-        }));
+        if (orgAll) {
+          rows = orgBranchExportRows('sales', salesData);
+          auditDetail = 'By branch';
+        } else {
+          rows = sortedAgents.map((r) => ({
+            sales_agent: r.name,
+            revenue: r.revenue,
+            invoices: r.invoiceCount,
+            last_invoice: r.lastInvoiceDate || '',
+          }));
+        }
         title = `Sales (${rangeHint || periodHint}) — ${scopeLabel || 'Branch'}`;
       } else if (tab === 'inventory') {
         if (loadErrors.inventory || !inventoryData) {
           showToast('Inventory report is unavailable. Retry before exporting.', 'error');
           return;
         }
-        rows = sortedInventory.map((r) => ({
-          product: r.product_name,
-          sku: r.sku,
-          category: r.category || '',
-          units_sold: r.unitsSold || 0,
-          revenue: r.revenue || 0,
-          on_hand: r.available_stock,
-          status: r.status,
-        }));
+        if (orgAll) {
+          rows = orgBranchExportRows('inventory', inventoryData);
+          auditDetail = 'By branch';
+        } else {
+          rows = sortedInventory.map((r) => ({
+            product: r.product_name,
+            sku: r.sku,
+            category: r.category || '',
+            units_sold: r.unitsSold || 0,
+            revenue: r.revenue || 0,
+            on_hand: r.available_stock,
+            status: r.status,
+          }));
+        }
         title = `Inventory (${rangeHint || periodHint}) — ${scopeLabel || 'Branch'}`;
       } else if (tab === 'delinquency') {
         if (loadErrors.delinquency || !delinquencyData) {
@@ -607,7 +629,12 @@ export function BranchReportsPage({
           }
           exportAccounts = full.data?.accounts || [];
         }
+        if (canPickBranch) {
+          auditDetail = 'Overdue accounts';
+          headerRange = `${rangeHint || periodHint} (overdue as of ${formatDisplayDate(delinquencyData.asOf)})`;
+        }
         rows = exportAccounts.map((r) => ({
+          ...(canPickBranch ? { branch: r.branchName || '' } : {}),
           customer: r.customerName,
           collector: r.collectorName,
           territory: r.territory,
@@ -621,7 +648,38 @@ export function BranchReportsPage({
         showToast('Nothing to export for this tab.', 'error');
         return;
       }
-      const ok = exportRows(rows, { format, filename, title });
+      let fileOptions = { format, filename, title };
+      if (canPickBranch) {
+        // OM / Super Admin: the file header names the branches, the tab and the date range, and every export is
+        // written to the audit log BEFORE the file is produced, so no export goes unrecorded.
+        if (!rows.length) {
+          showToast('Nothing to export.', 'error');
+          return;
+        }
+        const tabLabel = tabs.find((t) => t.key === tab)?.label || tab;
+        const branchesText = orgAll
+          ? orgExportBranchesText(tab === 'collection' ? collectionData : tab === 'sales' ? salesData : tab === 'inventory' ? inventoryData : delinquencyData)
+          : (selectedBranch?.name || scopeLabel);
+        fileOptions = {
+          ...fileOptions,
+          ...orgExportHeader({ tabLabel, branchesText, rangeText: headerRange }),
+        };
+        const audit = await logReportExport({
+          tab,
+          format,
+          from,
+          to,
+          preset,
+          ...(branchId ? { branch_id: branchId } : {}),
+          rows: rows.length,
+          ...(auditDetail ? { detail: auditDetail } : {}),
+        });
+        if (!audit?.success) {
+          showToast(audit?.message || 'Could not record the export. Nothing was downloaded.', 'error');
+          return;
+        }
+      }
+      const ok = exportRows(rows, fileOptions);
       if (ok) showToast(format === 'pdf' ? 'Report exported as PDF.' : 'Excel file downloaded.', 'success');
       else showToast('Nothing to export.', 'error');
     } finally {
@@ -668,11 +726,40 @@ export function BranchReportsPage({
         status: row.status,
         sales_agent: row.sales_agent_name || '',
       }));
-      const ok = exportRows(rows, {
+      let invoiceOptions = {
         format,
         filename: 'branch-invoices-report',
         title: `Sales Invoices (${formatDisplayDate(drawerRange.from)} – ${formatDisplayDate(drawerRange.to)}) — ${scopeLabel || 'Branch'}`,
-      });
+      };
+      if (canPickBranch) {
+        // Same rules as the page export: header names branches, tab and dates; audit-logged before the file exists.
+        if (!rows.length) {
+          showToast('Nothing to export.', 'error');
+          return;
+        }
+        const audit = await logReportExport({
+          tab: 'sales',
+          format,
+          from: drawerRange.from,
+          to: drawerRange.to,
+          ...(branchId ? { branch_id: branchId } : {}),
+          rows: rows.length,
+          detail: 'Sales invoices',
+        });
+        if (!audit?.success) {
+          showToast(audit?.message || 'Could not record the export. Nothing was downloaded.', 'error');
+          return;
+        }
+        invoiceOptions = {
+          ...invoiceOptions,
+          ...orgExportHeader({
+            tabLabel: 'Sales invoices',
+            branchesText: branchId ? (selectedBranch?.name || scopeLabel) : 'All branches',
+            rangeText: `${formatDisplayDate(drawerRange.from)} – ${formatDisplayDate(drawerRange.to)}`,
+          }),
+        };
+      }
+      const ok = exportRows(rows, invoiceOptions);
       if (ok) showToast(format === 'pdf' ? 'Invoices exported as PDF.' : 'Invoices Excel downloaded.', 'success');
       else showToast('Nothing to export.', 'error');
     } finally {

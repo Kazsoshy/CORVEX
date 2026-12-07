@@ -28,6 +28,7 @@ export async function connectOrNull() {
 
 export async function startReportsServer(client, { onQuery } = {}) {
   const app = express();
+  app.use(express.json());
   app.locals.pool = {
     query: (...args) => {
       onQuery?.(...args);
@@ -41,8 +42,11 @@ export async function startReportsServer(client, { onQuery } = {}) {
   app.use('/api/reports', reportsRouter);
   const server = await new Promise((resolve) => { const s = app.listen(0, () => resolve(s)); });
   const base = `http://127.0.0.1:${server.address().port}/api/reports`;
-  const call = async (user, path) => {
-    const res = await fetch(`${base}/${path}`, { headers: { 'x-user': JSON.stringify(user) } });
+  const call = async (user, path, init = {}) => {
+    const res = await fetch(`${base}/${path}`, {
+      ...init,
+      headers: { 'content-type': 'application/json', ...(init.headers || {}), 'x-user': JSON.stringify(user) },
+    });
     return { status: res.status, body: await res.json() };
   };
   const close = () => new Promise((resolve) => { server.closeAllConnections?.(); server.close(resolve); });

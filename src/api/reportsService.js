@@ -50,6 +50,23 @@ export async function getReportInventory(branchId) {
 }
 
 /** Server-paged product movement (OM / Super Admin tables). params: from, to, preset, branch_id, movement_branch_id, page. */
+/**
+ * Records one export in the audit log. The server resolves the branches itself.
+ * @param {{ tab: string, format: 'pdf'|'excel', from: string, to: string, preset?: string, branch_id?: string, rows: number, detail?: string }} payload
+ */
+export async function logReportExport(payload) {
+  try {
+    const response = await apiClient.post('/reports/export-audit', payload);
+    return response.data;
+  } catch (error) {
+    console.error('Failed to record report export:', error);
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Could not record the export.',
+    };
+  }
+}
+
 export async function getReportInventoryMovement(params) {
   try {
     const response = await apiClient.get('/reports/inventory/movement', { params: normalizeReportParams(params) });
