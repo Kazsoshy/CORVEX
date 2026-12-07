@@ -1,16 +1,13 @@
 import { Pagination } from '../shared/Pagination';
-import { StatsGrid, Stats } from '../shared/StatsGrid';
 import { usePagination } from '../../hooks/usePagination';
 import { useEffect, useMemo, useState, useCallback } from 'react';
 import apiClient from '../../api/apiClient';
-import { AreaChart, Area, BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import { fetchAuditLogs } from '../../api/adminService';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { NavIcon } from '../../navIcons';
-import { formatCurrency, formatDisplayDate, formatDisplayDateTime, formatPhone } from '../../utils/formatters.js';
+import { formatDisplayDate, formatDisplayDateTime, formatPhone } from '../../utils/formatters.js';
 import { exportRows } from '../../utils/dataExport.js';
-import { getOperatingManagerAnalytics } from '../../api/reportsService.js';
 import { NotificationsInbox } from '../shared/NotificationsInbox';
 import { AccountProfilePanel } from '../shared/AccountProfilePanel';
 import { StatusBadge } from '../StatusBadge';
@@ -46,24 +43,6 @@ function Toolbar({
             {actions.map(a => <button key={a.label} className={btn(a.variant)} type="button" onClick={() => onAction(a)}>{a.label}</button>)}
           </div>}
       </div>
-    </section>;
-}
-function Card({
-  title,
-  sub,
-  children,
-  action,
-  onAction
-}) {
-  return <section className="panel content-panel relative overflow-hidden">
-      <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4">
-        <div><h3>{title}</h3>{sub && <p className="text-ink/70" style={{
-          margin: '2px 0 0',
-          fontSize: '0.85rem'
-        }}>{sub}</p>}</div>
-        {action && <button className="button ghost" type="button" onClick={onAction}>{action}</button>}
-      </div>
-      {children}
     </section>;
 }
 function StatusPill({
@@ -446,190 +425,6 @@ function InventoryPage({
             </table>
           </div><Pagination {...pagination_RESTOCK_REQUESTS} /></>}
         </section>}
-    </div>;
-}
-
-// ── System Reports ────────────────────────────────────────────────────────────
-function reportRows(tab, analytics, users) {
-  if (tab === 'collections') {
-    return (analytics?.trends?.collections || []).map((row) => ({
-      day: row.day,
-      amount: row.amount,
-    }));
-  }
-  if (tab === 'sales') {
-    return (analytics?.topProducts || []).map((row) => ({
-      product: row.productName,
-      category: row.categoryName,
-      quantity: row.quantitySold,
-      revenue: row.revenue,
-    }));
-  }
-  if (tab === 'branches') {
-    return (analytics?.branchSummary || []).map((row) => ({
-      branch: row.branchName,
-      collections: row.totalCollections,
-      sales: row.totalSales,
-      compliance: row.routeCompliance,
-      inventory_health: row.inventoryHealth,
-    }));
-  }
-  const counts = {};
-  (users || []).forEach((user) => {
-    const role = user.role?.name || 'Unassigned';
-    if (!counts[role]) counts[role] = { role, count: 0, active: 0, inactive: 0 };
-    counts[role].count += 1;
-    if (user.status === 'Active') counts[role].active += 1;
-    else counts[role].inactive += 1;
-  });
-  return Object.values(counts);
-}
-
-function ReportsPage({
-  showToast
-}) {
-  const [tab, setTab] = useState('collections');
-  const [analytics, setAnalytics] = useState(null);
-  const [users, setUsers] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const tabs = [{
-    key: 'collections',
-    label: 'Collections'
-  }, {
-    key: 'sales',
-    label: 'Sales'
-  }, {
-    key: 'branches',
-    label: 'Branch Performance'
-  }, {
-    key: 'employees',
-    label: 'Employee Performance'
-  }];
-  useEffect(() => {
-    let active = true;
-    async function load() {
-      setLoading(true);
-      setError('');
-      const [report, userRes] = await Promise.all([
-        getOperatingManagerAnalytics({}),
-        apiClient.get('/users?limit=200').then((res) => res.data).catch(() => ({ success: false, data: [] })),
-      ]);
-      if (!active) return;
-      if (report.success) setAnalytics(report.data);
-      else setError(report.message || 'Failed to load reports.');
-      if (userRes.success) setUsers(userRes.data || []);
-      setLoading(false);
-    }
-    load();
-    return () => { active = false; };
-  }, []);
-  const exportCurrent = (format) => {
-    const rows = reportRows(tab, analytics, users);
-    const ok = exportRows(rows, {
-      format,
-      filename: `admin-${tab}-report`,
-      title: `CORVEX ${tabs.find((item) => item.key === tab)?.label || 'Report'}`,
-    });
-    if (ok) showToast(format === 'pdf' ? 'Report exported as PDF.' : 'Excel file downloaded.', 'success');
-    else showToast('Nothing to export.', 'error');
-  };
-  const exportRow = <div className="flex justify-end gap-2 mb-4">
-      <button className="button secondary" type="button" onClick={() => exportCurrent('excel')}>Export Excel</button>
-      <button className="button" type="button" onClick={() => exportCurrent('pdf')}>Export PDF</button>
-    </div>;
-  if (loading) return <LoadingState message="Loading system reports..." />;
-  if (error || !analytics) return <EmptyState title="Reports unavailable" description={error || 'No report data is available.'} />;
-  const employeeRows = reportRows('employees', analytics, users);
-  return <div className="page">
-      <div className="segmented-control">
-        {tabs.map(t => <button key={t.key} className={tab === t.key ? 'segment active' : 'segment'} type="button" onClick={() => setTab(t.key)}>{t.label}</button>)}
-      </div>
-
-      {tab === 'collections' && <>
-        <Stats stats={[{
-        label: 'Collections',
-        value: formatCurrency(analytics.summary?.totalCollections || 0)
-      }, {
-        label: 'Growth',
-        value: analytics.summary?.collectionGrowthRate == null ? '—' : `${analytics.summary.collectionGrowthRate}%`
-      }]} />
-        <Card title="Collections Trend" sub={analytics.scope || 'All branches'}>
-          <ResponsiveContainer width="100%" height={240}>
-            <AreaChart data={analytics.trends?.collections || []}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-              <XAxis dataKey="day" tick={{
-              fontSize: 12
-            }} /><YAxis tick={{
-              fontSize: 11
-            }} tickFormatter={v => `${(v / 1000).toFixed(0)}k`} />
-              <Tooltip formatter={v => formatCurrency(v)} />
-              <Area type="monotone" dataKey="amount" name="Collections" stroke="#153450" fill="#153450" fillOpacity={0.1} strokeWidth={2} />
-            </AreaChart>
-          </ResponsiveContainer>
-        </Card>
-        {exportRow}
-      </>}
-
-      {tab === 'sales' && <>
-        <Stats stats={[{
-        label: 'Sales',
-        value: formatCurrency(analytics.summary?.totalSales || 0)
-      }, {
-        label: 'Growth',
-        value: analytics.summary?.salesGrowthRate == null ? '—' : `${analytics.summary.salesGrowthRate}%`
-      }]} />
-        <Card title="Top Products" sub="Current reporting period">
-          <div className="corvex-table-wrapper">
-            <table className="corvex-table">
-              <thead><tr><th>Product</th><th>Category</th><th>Qty</th><th>Revenue</th></tr></thead>
-              <tbody>
-                {(analytics.topProducts || []).length ? analytics.topProducts.map((row) => <tr key={row.productId}>
-                  <td>{row.productName}</td><td>{row.categoryName}</td><td>{row.quantitySold}</td><td>{formatCurrency(row.revenue)}</td>
-                </tr>) : <tr><td colSpan="4">No sales in this period.</td></tr>}
-              </tbody>
-            </table>
-          </div>
-        </Card>
-        {exportRow}
-      </>}
-
-      {tab === 'branches' && <>
-        <Card title="Branch Performance">
-          <ResponsiveContainer width="100%" height={240}>
-            <BarChart data={(analytics.branchSummary || []).map((row) => ({
-              branch: row.branchName,
-              compliance: row.routeCompliance,
-              inventory: row.inventoryHealth,
-            }))}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-              <XAxis dataKey="branch" tick={{
-              fontSize: 12
-            }} /><YAxis domain={[0, 100]} tick={{
-              fontSize: 12
-            }} />
-              <Tooltip /><Legend />
-              <Bar dataKey="compliance" name="Route Compliance" fill="#153450" radius={[4, 4, 0, 0]} />
-              <Bar dataKey="inventory" name="Inventory Health" fill="#153450" radius={[4, 4, 0, 0]} />
-            </BarChart>
-          </ResponsiveContainer>
-        </Card>
-        {exportRow}
-      </>}
-
-      {tab === 'employees' && <>
-        <Card title="Employee Distribution by Role">
-          <div className="corvex-table-wrapper">
-            <table className="corvex-table">
-              <thead><tr><th>Role</th><th>Count</th><th>Active</th><th>Inactive</th></tr></thead>
-              <tbody>
-                {employeeRows.length ? employeeRows.map((row) => <tr key={row.role}><td>{row.role}</td><td>{row.count}</td><td>{row.active}</td><td>{row.inactive}</td></tr>) : <tr><td colSpan="4">No users found.</td></tr>}
-              </tbody>
-            </table>
-          </div>
-        </Card>
-        {exportRow}
-      </>}
     </div>;
 }
 
@@ -1354,8 +1149,6 @@ export function AdminPageBody({
       return <BranchDetailPage {...p} />;
     case 'inventory':
       return <InventoryPage {...p} />;
-    case 'reports':
-      return <ReportsPage {...p} />;
     case 'auditLogs':
       return <AuditLogsPage {...p} />;
     case 'notifications':

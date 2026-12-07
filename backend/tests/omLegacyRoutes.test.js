@@ -131,7 +131,7 @@ test('the OM sidebar and quick links no longer offer an Administration dashboard
   assert.equal(sidebar.includes('admin/dashboard'), false);
   assert.equal(sidebar.includes("label: 'Administration', to"), false);
   // The other Administration links are untouched.
-  for (const to of ['/operating-manager/admin/reports', '/operating-manager/admin/audit-logs', '/operating-manager/operations/settings']) {
+  for (const to of ['/operating-manager/admin/audit-logs', '/operating-manager/operations/settings']) {
     assert.ok(sidebar.includes(to), to);
   }
 });
@@ -143,7 +143,6 @@ test('admin pages have no dashboard page, and their first crumb is the Operating
     '/operating-manager/admin/users',
     '/operating-manager/admin/branches',
     '/operating-manager/admin/inventory',
-    '/operating-manager/admin/reports',
     '/operating-manager/admin/audit-logs',
     '/operating-manager/admin/suppliers',
     '/operating-manager/admin/product-categories',
@@ -155,4 +154,26 @@ test('admin pages have no dashboard page, and their first crumb is the Operating
   }
   const app = readFileSync(new URL('../../src/App.jsx', import.meta.url), 'utf8');
   assert.match(app, /path="\/admin" element=\{<Navigate to="\/operating-manager\/dashboard" replace \/>\}/);
+});
+
+test('the retired System Reports page redirects to Reports & Analytics and its code is gone', () => {
+  for (const from of ['/operating-manager/admin/reports', '/admin/reports', '/operating-manager/admin/reports/']) {
+    assert.equal(getOmLegacyRedirect(from, ''), '/operating-manager/reports', from);
+    assert.equal(getOmLegacyRedirect(from, '?a=1'), '/operating-manager/reports?a=1', from);
+  }
+  for (const from of ['/operating-manager/admin/reports', '/admin/reports']) {
+    const page = resolveOperatingManagerPage(from);
+    assert.equal(page.pageType, 'legacyRedirect', from);
+    assert.equal(page.title, 'Reports & Analytics');
+    assert.ok(page.breadcrumbs.every((c) => c.label && c.to));
+  }
+  // The pages it pointed people to are untouched.
+  assert.equal(resolveOperatingManagerPage('/operating-manager/reports').pageType, 'reports');
+  assert.equal(resolveOperatingManagerPage('/operating-manager/operations/reports').pageType, 'reports');
+  const sidebar = readFileSync(new URL('../../src/rolePages/operatingManager.js', import.meta.url), 'utf8');
+  assert.equal(sidebar.includes('admin/reports'), false);
+  assert.equal(sidebar.includes('System Reports'), false);
+  assert.ok(sidebar.includes("label: 'Reports & Analytics'"));
+  const body = readFileSync(new URL('../../src/components/admin/AdminPageBody.jsx', import.meta.url), 'utf8');
+  assert.equal(/case 'reports'|ReportsPage|reportRows/.test(body), false);
 });

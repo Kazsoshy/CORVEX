@@ -156,7 +156,6 @@ test('every OM route that is not a ledger route still resolves for OM (nothing o
     '/operating-manager/operations/ci-approvals',
     '/operating-manager/operations/reports',
     '/operating-manager/operations/settings',
-    '/operating-manager/admin/reports',
     '/operating-manager/admin/audit-logs',
     '/operating-manager/admin/users',
     '/operating-manager/admin/branches',

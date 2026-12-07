@@ -58,7 +58,6 @@
     {
       title: 'Administration',
       items: [
-        { label: 'System Reports', to: '/operating-manager/admin/reports' },
         { label: 'Audit Logs', to: '/operating-manager/admin/audit-logs' },
         // Not labeled "Settings" — App.jsx hides utility links named Settings from the sidebar.
         { label: 'System Configuration', to: '/operating-manager/operations/settings' },
@@ -86,7 +85,6 @@
     { label: 'Inventory Management', to: '/operating-manager/admin/inventory' },
     { label: 'Suppliers', to: '/operating-manager/admin/suppliers' },
     { label: 'Product Categories', to: '/operating-manager/admin/product-categories' },
-    { label: 'System Reports', to: '/operating-manager/admin/reports' },
     { label: 'Audit Logs', to: '/operating-manager/admin/audit-logs' },
     { label: 'System Configuration', to: '/operating-manager/operations/settings' },
     { label: 'Notifications', to: '/operating-manager/notifications' },

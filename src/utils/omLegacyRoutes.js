@@ -19,6 +19,15 @@ export const OM_LEGACY_REDIRECTS = {
     to: '/operating-manager/dashboard',
     title: 'Operating Dashboard',
   },
+  // Retired System Reports (a small subset of Reports & Analytics) -> Reports & Analytics.
+  '/operating-manager/admin/reports': {
+    to: '/operating-manager/reports',
+    title: 'Reports & Analytics',
+  },
+  '/admin/reports': {
+    to: '/operating-manager/reports',
+    title: 'Reports & Analytics',
+  },
 };
 
 function stripTrailingSlash(pathname) {

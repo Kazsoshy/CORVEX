@@ -5,7 +5,6 @@ const ROUTES = [
   { pattern: /^\/admin\/branches$/,         pageType: 'branchList' },
   { pattern: /^\/admin\/branches\/([^/]+)$/, pageType: 'branchDetail', params: ['branchId'] },
   { pattern: /^\/admin\/inventory$/,        pageType: 'inventory' },
-  { pattern: /^\/admin\/reports$/,          pageType: 'reports' },
   { pattern: /^\/admin\/audit-logs$/,       pageType: 'auditLogs' },
   { pattern: /^\/admin\/notifications$/,    pageType: 'notifications' },
   { pattern: /^\/admin\/profile$/,          pageType: 'profile' },
@@ -19,7 +18,6 @@ const TITLES = {
   branchList:  'Branch Management',
   branchDetail:'Branch Details',
   inventory:   'Inventory Management',
-  reports:     'System Reports',
   auditLogs:   'Audit Logs',
   notifications:'Notifications',
   profile:     'Profile',
@@ -52,7 +50,6 @@ function buildCrumbs(pageType, params) {
     case 'branchList':   return [...base, { label: 'Branch Management', to: '/admin/branches' }];
     case 'branchDetail': return [...base, { label: 'Branch Management', to: '/admin/branches' }, { label: 'Branch Details', to: `/admin/branches/${params.branchId}` }];
     case 'inventory':    return [...base, { label: 'Inventory Management', to: '/admin/inventory' }];
-    case 'reports':      return [...base, { label: 'System Reports', to: '/admin/reports' }];
     case 'auditLogs':    return [...base, { label: 'Audit Logs', to: '/admin/audit-logs' }];
     case 'productCategories': return [...base, { label: 'Product Categories', to: '/admin/product-categories' }];
     case 'suppliers':    return [...base, { label: 'Suppliers', to: '/admin/suppliers' }];
@@ -66,6 +63,5 @@ export function isAdminNavActive(fullPath, navTo) {
   if (navTo === '/admin/users')     return pathname.startsWith('/admin/users');
   if (navTo === '/admin/branches')  return pathname.startsWith('/admin/branches');
   if (navTo === '/admin/inventory') return pathname.startsWith('/admin/inventory');
-  if (navTo === '/admin/reports')   return pathname.startsWith('/admin/reports');
   return pathname === navTo;
 }
