@@ -9,6 +9,7 @@
  *
  * Anything with no branch goes on one "Unassigned" row, so branch rows + Unassigned equal the org total.
  */
+import { loadDelinquencyReport } from './branchReports.js';
 import { loadExpectedCollection, cashReceivedPct } from './expectedCollection.js';
 import {
   CONFIRMED_LEAVE_SQL,
@@ -194,6 +195,70 @@ export async function loadCollectionByBranch(pool, { resolved, orgExpected }) {
       stopsClosed: sum('stopsClosed'),
       stopsAssigned: sum('stopsAssigned'),
       stopsClosedPct: pctOrNull(sum('stopsClosed'), sum('stopsAssigned')),
+    },
+  };
+}
+
+/**
+ * Overdue by branch for the OM / Super Admin "All branches" Delinquency view.
+ * Each branch row is produced by the SAME loader the Branch Manager's page uses (installment invoices only,
+ * as of the range end, Spot Cash and cancelled excluded), so a branch row equals that branch's own report.
+ * Whatever the org-wide report holds that no branch row explains goes on one "Unassigned" row,
+ * so branch rows + Unassigned equal the org total.
+ *
+ * @param {{ resolved: object, org: { overdueAmount: number, overdueAccounts: number, portfolio: number } }} opts
+ *   org = summary of the unfiltered loadDelinquencyReport for the same range
+ */
+export async function loadDelinquencyByBranch(pool, { resolved, org }) {
+  const branches = await loadBranches(pool);
+  const makeRow = ({ id, name, status, unassigned = false }, s) => {
+    const portfolio = money(s.portfolio);
+    return {
+      branchId: unassigned ? null : id,
+      branchName: name,
+      status,
+      isUnassigned: unassigned,
+      overdueAmount: money(s.overdueAmount),
+      overdueAccounts: Number(s.overdueAccounts) || 0,
+      portfolio,
+      // no portfolio means no percentage (shown as "No data"), never 0%
+      parPct: portfolio > 0 ? Math.round((money(s.overdueAmount) / portfolio) * 1000) / 10 : null,
+      hasData: portfolio > 0 || money(s.overdueAmount) > 0,
+    };
+  };
+
+  const rows = [];
+  // sequential on purpose: a single pooled client (and the test transaction) must not interleave queries
+  for (const b of branches) {
+    const report = await loadDelinquencyReport(pool, {
+      resolved,
+      branchScoped: true,
+      bid: b.id,
+    });
+    const row = makeRow(b, report.summary);
+    if (b.status === 'Active' || row.hasData) rows.push(row);
+  }
+
+  const sum = (key) => rows.reduce((s, r) => s + (Number(r[key]) || 0), 0);
+  const restAmount = money(money(org.overdueAmount) - sum('overdueAmount'));
+  const restAccounts = (Number(org.overdueAccounts) || 0) - sum('overdueAccounts');
+  const restPortfolio = money(money(org.portfolio) - sum('portfolio'));
+  if (restAmount > 0 || restAccounts > 0 || restPortfolio > 0) {
+    rows.push(makeRow(
+      { id: null, name: 'Unassigned', status: null, unassigned: true },
+      { overdueAmount: Math.max(0, restAmount), overdueAccounts: Math.max(0, restAccounts), portfolio: Math.max(0, restPortfolio) },
+    ));
+  }
+
+  const totalPortfolio = money(sum('portfolio'));
+  const totalOverdue = money(sum('overdueAmount'));
+  return {
+    rows,
+    totals: {
+      overdueAmount: totalOverdue,
+      overdueAccounts: sum('overdueAccounts'),
+      portfolio: totalPortfolio,
+      parPct: totalPortfolio > 0 ? Math.round((totalOverdue / totalPortfolio) * 1000) / 10 : null,
     },
   };
 }

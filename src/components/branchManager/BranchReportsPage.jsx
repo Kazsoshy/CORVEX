@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -38,6 +38,7 @@ import { SetBranchGoalModal } from './SetBranchGoalModal.jsx';
 import { ReportBranchSelect, canPickReportBranch } from './ReportBranchSelect.jsx';
 import { ChartEmpty, CollectionsExpectedSub, ReportCard, SortTh, TrendText, sortRows } from './ReportsShared.jsx';
 import { OrgCollectionsView } from './OrgCollectionsView.jsx';
+import { OrgDelinquencyAccounts, OrgDelinquencyView, parText } from './OrgDelinquencyView.jsx';
 
 const CHART_COLORS = ['#153450', '#0B2133', '#5F7385', '#f59e0b', '#94A3B8'];
 
@@ -265,6 +266,9 @@ export function BranchReportsPage({
   const [salesData, setSalesData] = useState(null);
   const [inventoryData, setInventoryData] = useState(null);
   const [delinquencyData, setDelinquencyData] = useState(null);
+  const [delinqPage, setDelinqPage] = useState(1); // OM / Super Admin only: server-paged overdue accounts
+  const [delinqPageLoading, setDelinqPageLoading] = useState(false);
+  const delinqLoadedPage = useRef(1);
   const [loadErrors, setLoadErrors] = useState({});
   const [viewingInvoiceId, setViewingInvoiceId] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -385,7 +389,7 @@ export function BranchReportsPage({
       getReportCollection(range),
       getReportSales(range),
       getReportInventory(range),
-      getReportDelinquency(range),
+      getReportDelinquency(canPickBranch ? { ...range, page: 1 } : range),
     ]);
     const nextErrors = {};
     if (collectionResult.success) setCollectionData(collectionResult.data);
@@ -394,6 +398,8 @@ export function BranchReportsPage({
     else { setSalesData(null); nextErrors.sales = true; }
     if (inventoryResult.success) setInventoryData(inventoryResult.data);
     else { setInventoryData(null); nextErrors.inventory = true; }
+    delinqLoadedPage.current = 1;
+    setDelinqPage(1);
     if (delinquencyResult.success) setDelinquencyData(delinquencyResult.data);
     else { setDelinquencyData(null); nextErrors.delinquency = true; }
     setLoadErrors(nextErrors);
@@ -476,6 +482,23 @@ export function BranchReportsPage({
     if (!branchesReady) return;
     reloadCore(rangeParams);
   }, [from, to, preset, branchId, branchesReady]);
+
+  // OM / Super Admin: move through the overdue accounts without reloading the other reports.
+  const goToDelinqPage = async (nextPage) => {
+    if (!canPickBranch || nextPage === delinqLoadedPage.current) return;
+    setDelinqPage(nextPage);
+    setDelinqPageLoading(true);
+    const res = await getReportDelinquency({ ...rangeParams, page: nextPage });
+    if (res.success) {
+      delinqLoadedPage.current = res.data?.accountsPagination?.page || nextPage;
+      setDelinqPage(delinqLoadedPage.current);
+      setDelinquencyData(res.data);
+    } else {
+      setDelinqPage(delinqLoadedPage.current);
+      showToast(res.message || 'Failed to load that page.', 'error');
+    }
+    setDelinqPageLoading(false);
+  };
 
   useEffect(() => {
     if (!invoiceDrawer) return undefined;
@@ -633,7 +656,17 @@ export function BranchReportsPage({
           showToast('Delinquency report is unavailable. Retry before exporting.', 'error');
           return;
         }
-        rows = sortedOverdue.map((r) => ({
+        let exportAccounts = sortedOverdue;
+        if (canPickBranch) {
+          // the screen only holds one server page; export the whole list
+          const full = await getReportDelinquency(rangeParams);
+          if (!full.success) {
+            showToast('Could not load the full overdue list for export.', 'error');
+            return;
+          }
+          exportAccounts = full.data?.accounts || [];
+        }
+        rows = exportAccounts.map((r) => ({
           customer: r.customerName,
           collector: r.collectorName,
           territory: r.territory,
@@ -1058,13 +1091,20 @@ export function BranchReportsPage({
           <ReportCard>
             <EmptyState title="Delinquency report unavailable" description="The delinquency API failed for this date range." actionLabel="Retry" onAction={() => reloadCore(rangeParams)} />
           </ReportCard>
+        ) : canPickBranch && !branchId && delinquencyData?.byBranch ? (
+          <OrgDelinquencyView data={delinquencyData} onViewBranch={applyBranch} />
         ) : (
           <>
             <ReportCard>
               <KpiStrip items={[
                 { label: 'Overdue amount', value: formatCurrency(delinquencyData?.summary?.overdueAmount || 0) },
                 { label: 'Overdue accounts', value: String(delinquencyData?.summary?.overdueAccounts || 0) },
-                { label: 'PAR %', value: `${delinquencyData?.summary?.parPct ?? 0}%` },
+                {
+                  label: 'PAR %',
+                  value: canPickBranch
+                    ? parText(delinquencyData?.summary?.parPct, delinquencyData?.summary?.portfolio)
+                    : `${delinquencyData?.summary?.parPct ?? 0}%`,
+                },
                 { label: 'Trend', value: <TrendText trend={delinquencyData?.summary?.trend} /> },
               ]}
               />
@@ -1091,6 +1131,17 @@ export function BranchReportsPage({
                 )}
               </ReportCard>
             </div>
+            {canPickBranch ? (
+              <OrgDelinquencyAccounts
+                accounts={overdueAccounts}
+                pagination={delinquencyData?.accountsPagination}
+                branchName={selectedBranch?.name || delinquencyData?.scope?.branchName}
+                loading={delinqPageLoading}
+                onPage={goToDelinqPage}
+                onViewCustomer={(customerId) => navigate(`${opsBase}/customers/${customerId}`)}
+                onOpenDispatch={(collectorId) => navigate(`${opsBase}/field-operations/collectors/${collectorId}`)}
+              />
+            ) : (
             <ReportCard title="Overdue accounts">
               <p className="muted" style={{ margin: '0 0 8px', fontSize: '0.85rem' }}>
                 Collector, territory and status are current values.
@@ -1142,6 +1193,7 @@ export function BranchReportsPage({
                 </>
               )}
             </ReportCard>
+            )}
           </>
         )
       )}

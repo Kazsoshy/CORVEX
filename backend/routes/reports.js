@@ -14,9 +14,10 @@ import {
   loadSalesReport,
   loadDelinquencyReport,
   loadInventoryReport,
+  DELINQUENCY_PAGE_SIZE,
 } from '../lib/branchReports.js';
 import { resolveReportBranchScope, describeReportScope } from '../lib/reportBranchScope.js';
-import { loadCollectionByBranch } from '../lib/reportByBranch.js';
+import { loadCollectionByBranch, loadDelinquencyByBranch } from '../lib/reportByBranch.js';
 import { readCreditExposure } from '../lib/creditExposure.js';
 import {
   OVERDUE_CUSTOMER_SQL,
@@ -584,12 +585,42 @@ router.get('/delinquency', requireAuth, async (req, res) => {
     if (resolved.error) {
       return res.status(400).json({ success: false, message: resolved.error });
     }
+    // Optional server-side paging of the overdue accounts list (fixed page size). Without ?page the full
+    // list is returned exactly as before, which is what the Branch Manager page expects.
+    let page = null;
+    if (req.query.page !== undefined) {
+      if (!/^\d{1,6}$/.test(String(req.query.page)) || Number(req.query.page) < 1) {
+        return res.status(400).json({ success: false, message: 'page must be a positive whole number.' });
+      }
+      page = Number(req.query.page);
+    }
     const data = await loadDelinquencyReport(pool, {
       resolved,
       branchScoped: scope.branchScoped,
       bid: scope.bid,
     });
-    return res.status(200).json({ success: true, data: { ...data, scope: describeReportScope(scope) } });
+    const byBranch = scope.mode === 'all'
+      ? await loadDelinquencyByBranch(pool, { resolved, org: data.summary })
+      : undefined;
+    let accountsPage = {};
+    if (page != null) {
+      const total = data.accounts.length;
+      const totalPages = Math.max(1, Math.ceil(total / DELINQUENCY_PAGE_SIZE));
+      const current = Math.min(page, totalPages);
+      accountsPage = {
+        accounts: data.accounts.slice((current - 1) * DELINQUENCY_PAGE_SIZE, current * DELINQUENCY_PAGE_SIZE),
+        accountsPagination: { page: current, pageSize: DELINQUENCY_PAGE_SIZE, total, totalPages },
+      };
+    }
+    return res.status(200).json({
+      success: true,
+      data: {
+        ...data,
+        ...accountsPage,
+        scope: describeReportScope(scope),
+        ...(byBranch ? { byBranch } : {}),
+      },
+    });
   } catch (err) {
     console.error('[Reports] GET /delinquency error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to fetch delinquency data.' });

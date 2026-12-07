@@ -12,6 +12,9 @@ import { bucketCashSeriesByWeek, trendVsPrevious } from './staffPerformance.js';
 import { addManilaDays, buildDailySeries, resolveReportsRange } from './reportsDateRange.js';
 import { loadExpectedCollection, cashReceivedPct } from './expectedCollection.js';
 
+/** Fixed page size of the server-paged overdue accounts list (GET /reports/delinquency?page=). */
+export const DELINQUENCY_PAGE_SIZE = 20;
+
 const INSTALLMENT_PAY = `LOWER(COALESCE(si.pay_type, '')) IN ('installment', 'monthly')`;
 const OPEN_STATUS = `si.status IN ('Confirmed', 'Pending Review')`;
 
