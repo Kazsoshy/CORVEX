@@ -7113,6 +7113,18 @@ table td.table-actions > .button:not(:first-child) {
   color: var(--red);
 }
 
+/* Touch screens: 44px minimum targets for the shared row menu. */
+@media (pointer: coarse), (max-width: 760px) {
+  .user-row-menu-trigger {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .user-row-menu-item {
+    min-height: 44px;
+  }
+}
+
 /* Generic layout improvements */
 .panel,
 .dashboard-panel,

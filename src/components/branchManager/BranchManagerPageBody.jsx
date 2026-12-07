@@ -1494,6 +1494,10 @@ export function BranchManagerPageBody({
                 showToast={showToast}
                 embedded
                 lockedBranchId={currentUser?.branch?.id}
+                navigate={navigate}
+                ledgerPath={BM_LEDGER_PATH}
+                customerBasePath={`${opsBase}/customers`}
+                approvalCenterPath={`${opsBase}/approval-center?tab=collections`}
               />
             ),
             sales: () => (

@@ -2989,7 +2989,16 @@ export function OperatingManagerPageBody({
                 syncParams="tab=payments"
               />
             ),
-            receipts: () => <DigitalReceiptsPage {...props} embedded />,
+            receipts: () => (
+              <DigitalReceiptsPage
+                showToast={showToast}
+                embedded
+                navigate={navigate}
+                ledgerPath={OM_LEDGER_PATH}
+                customerBasePath="/operating-manager/operations/customers"
+                approvalCenterPath="/operating-manager/operations/approval-center?tab=collections"
+              />
+            ),
             sales: () => (
               <SalesHistoryPage
                 navigate={navigate}
