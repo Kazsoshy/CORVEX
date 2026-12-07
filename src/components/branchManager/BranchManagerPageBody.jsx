@@ -374,7 +374,7 @@ function AlertsPage({
   const [saving, setSaving] = useState(false);
 
   const load = async () => {
-      setLoading(true);
+    setLoading(true);
     setLoadError('');
     const params = { limit: 200 };
     if (view === 'open') params.status = 'Open';
@@ -458,7 +458,7 @@ function AlertsPage({
       showToast('Escalated to organization review.', 'success');
       setEscalateTarget(null);
       setEscalateReason('');
-    load();
+      load();
     } else showToast(result.message || 'Escalate failed.', 'error');
   };
 
@@ -484,17 +484,13 @@ function AlertsPage({
       <section className="panel content-panel" style={{ marginBottom: 12 }}>
         <div className="flex flex-col md:flex-row justify-between gap-3 items-start md:items-center">
           <div>
-            <h3 style={{ margin: 0 }}>Alerts & Exceptions</h3>
             <p className="muted" style={{ margin: '4px 0 0' }}>
               Safety, location, stockouts, and ad-hoc incidents that need action here.
               Refused and dispute follow-ups are decided on Collector Dispatch.
             </p>
-            <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
-              {branchName === 'All Branches' ? 'Organization-wide view' : (branchName || 'Branch')}
-              {` · ${filtered.length} shown`}
-            </p>
+            
           </div>
-          </div>
+        </div>
       </section>
 
       <section className="panel content-panel relative overflow-hidden">
@@ -505,14 +501,14 @@ function AlertsPage({
               { key: 'escalated', label: 'Escalated' },
               { key: 'resolved', label: 'Resolved' },
             ].map((v) => (
-                            <button
+              <button
                 key={v.key}
                 className={view === v.key ? 'segment active' : 'segment'}
-                              type="button"
+                type="button"
                 onClick={() => setView(v.key)}
-                            >
+              >
                 {v.label}
-                            </button>
+              </button>
             ))}
           </div>
           <div className="segmented-control" role="group" aria-label="Category">
@@ -542,21 +538,21 @@ function AlertsPage({
           <EmptyState title="Alerts unavailable" description={loadError} />
         ) : filtered.length ? (
           <>
-            <div className="corvex-table-wrapper">
-              <table className="corvex-table">
-                <thead>
-                  <tr>
-                    <th>Title</th>
-                    <th>Category</th>
-                    <th>Severity</th>
-                    <th>Created</th>
-                    <th>Age</th>
-                    <th>Status</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((a) => {
+          <div className="corvex-table-wrapper">
+            <table className="corvex-table">
+              <thead>
+                <tr>
+                  <th>Title</th>
+                  <th>Category</th>
+                  <th>Severity</th>
+                  <th>Created</th>
+                  <th>Age</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((a) => {
                     const cue = alertAgeCue(a);
                     const teaser = alertRemarksTeaser(a);
                     const onDispatch = alertLinksToDispatch(a);
@@ -565,9 +561,9 @@ function AlertsPage({
                       : cue === 'amber'
                         ? { color: '#b45309', fontWeight: 600 }
                         : undefined;
-                    return (
-                      <tr key={a.id}>
-                        <td>
+                  return (
+                    <tr key={a.id}>
+                      <td>
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'baseline' }}>
                             <strong>{alertListTitle(a)}</strong>
                             {onDispatch ? (
@@ -575,25 +571,25 @@ function AlertsPage({
                                 Also on Dispatch
                               </span>
                             ) : null}
-                          </div>
+                        </div>
                           {teaser ? (
                             <div className="muted" style={{ fontSize: '0.78rem', marginTop: 2, maxWidth: 420 }}>
                               {teaser}
                             </div>
-                          ) : null}
+                        ) : null}
                           {a.escalated ? (
                             <div className="muted" style={{ fontSize: '0.78rem', marginTop: 2, maxWidth: 360 }}>
                               Escalated to OM
                               {a.escalationReason ? `: ${a.escalationReason}` : ''}
-                            </div>
-                          ) : null}
+                          </div>
+                        ) : null}
                       </td>
-                        <td>{a.category || a.type || '—'}</td>
+                      <td>{a.category || a.type || '—'}</td>
                         <td><Severity severity={alertSeverityLabel(a.severity)} /></td>
-                        <td>{formatDisplayDateTime(a.time || a.date)}</td>
+                      <td>{formatDisplayDateTime(a.time || a.date)}</td>
                         <td style={ageStyle}>{a.resolved ? '—' : a.ageLabel}</td>
-                        <td>
-                          <StatusBadge status={a.resolved ? 'Resolved' : (a.escalated ? 'Escalated' : (a.status || 'Open'))} />
+                      <td>
+                        <StatusBadge status={a.resolved ? 'Resolved' : (a.escalated ? 'Escalated' : (a.status || 'Open'))} />
                       </td>
                       <td className="table-actions" onClick={(e) => e.stopPropagation()}>
                           <RowActionMenu
@@ -618,12 +614,12 @@ function AlertsPage({
                           />
                       </td>
                     </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            <Pagination {...pagination} />
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <Pagination {...pagination} />
           </>
         ) : (
           <EmptyState title={emptyTitle} description={emptyDesc} />
@@ -715,10 +711,10 @@ function AlertsPage({
               <button className="button ghost" type="button" disabled={saving} onClick={() => setResolveTarget(null)}>Cancel</button>
               <button className="button" type="button" disabled={saving} onClick={submitResolve}>
                 {saving ? 'Saving…' : 'Resolve'}
-            </button>
+              </button>
+            </div>
           </div>
-          </div>
-          </div>
+        </div>
       ) : null}
 
       {escalateTarget ? (
@@ -739,9 +735,9 @@ function AlertsPage({
               <button className="button ghost" type="button" disabled={saving} onClick={() => setEscalateTarget(null)}>Cancel</button>
               <button className="button" type="button" disabled={saving} onClick={submitEscalate}>
                 {saving ? 'Saving…' : 'Escalate'}
-                      </button>
-        </div>
-        </div>
+              </button>
+            </div>
+          </div>
         </div>
       ) : null}
           </div>
@@ -960,7 +956,7 @@ function AuditLogPage({
   }, [datePreset]);
 
   const load = async () => {
-      setLoading(true);
+    setLoading(true);
     setError('');
     const result = await getBranchAuditLogs({
       limit: 300,
@@ -974,8 +970,8 @@ function AuditLogPage({
     else {
       setLogs([]);
       setError(result.message || 'Failed to load branch activity.');
-      }
-      setLoading(false);
+    }
+    setLoading(false);
   };
 
   useEffect(() => {
@@ -1014,27 +1010,27 @@ function AuditLogPage({
   const runExport = () => {
     setExportBusy(true);
     try {
-      const exportRowsData = filtered.map((l) => ({
+    const exportRowsData = filtered.map((l) => ({
         date_time: formatDisplayDateTime(l.created_at),
         who: [l.user_name || 'Staff', l.role_name].filter(Boolean).join(' · '),
         what_happened: branchActivitySentence(l),
         category: l.category || '—',
         reference: l.receipt_number || l.friendly_reference || '—',
         customer: l.customer_name || '—',
-        branch: l.branch_name || branchName || '—',
-      }));
+      branch: l.branch_name || branchName || '—',
+    }));
       if (!exportRowsData.length) {
         showToast?.('Nothing to export.', 'error');
         return;
       }
       if (exportFormat === 'pdf') {
-        const ok = exportRows(exportRowsData, {
+    const ok = exportRows(exportRowsData, {
           format: 'pdf',
-          filename: 'branch-activity',
-          title: `Branch Activity — ${branchName || 'Branch'}`,
-        });
+      filename: 'branch-activity',
+      title: `Branch Activity — ${branchName || 'Branch'}`,
+    });
         if (ok) showToast?.('Branch activity exported as PDF.', 'success');
-        else showToast?.('Nothing to export.', 'error');
+    else showToast?.('Nothing to export.', 'error');
       } else {
         downloadBranchActivityCsv(exportRowsData);
         showToast?.(`Exported ${exportRowsData.length} filtered row(s) as CSV.`, 'success');
@@ -1092,13 +1088,13 @@ function AuditLogPage({
                 </option>
               ))}
             </select>
-            <input
+          <input
               className="filter-input search"
               type="search"
               placeholder="Search what happened, staff, customer…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') load(); }}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') load(); }}
               aria-label="Search activity"
             />
             <select
@@ -1111,15 +1107,15 @@ function AuditLogPage({
                 <option key={p.key} value={p.key}>{p.label}</option>
               ))}
             </select>
-            <input
+          <input
               className="filter-input"
               type="search"
               placeholder="Staff name"
               value={staff}
               onChange={(e) => setStaff(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') load(); }}
+            onKeyDown={(e) => { if (e.key === 'Enter') load(); }}
               aria-label="Staff"
-            />
+          />
             <button className="button ghost" type="button" onClick={clearFilters}>Clear</button>
           </div>
         </div>
@@ -1140,19 +1136,19 @@ function AuditLogPage({
                 </tr>
               </thead>
               <tbody>
-                  {rows.map((l) => {
+                {rows.map((l) => {
                     const receiptLink = receiptDeepLink(l, opsBase);
                     const customerLink = customerDeepLink(l, opsBase);
-                    return (
-                      <tr key={l.audit_id ?? l.log_id}>
+                  return (
+                    <tr key={l.audit_id ?? l.log_id}>
                         <td style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>
                           {formatDisplayDateTime(l.created_at)}
-                    </td>
+                      </td>
                         <td style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>
                           <strong>{l.user_name || 'Staff'}</strong>
                           {l.role_name ? (
                             <div className="muted" style={{ fontSize: '0.78rem' }}>{l.role_name}</div>
-                          ) : null}
+                        ) : null}
                     </td>
                         <td style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>
                           {branchActivitySentence(l)}
@@ -1181,10 +1177,10 @@ function AuditLogPage({
                               } : null,
                             ]}
                           />
-                        </td>
-                      </tr>
-                    );
-                  })}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1244,7 +1240,7 @@ function AuditLogPage({
             </div>
             <div style={{ marginTop: 16 }}>
               <DetailRowsTable rows={branchActivityDetailRows(viewingLog)} />
-                </div>
+            </div>
             <div className="flex flex-wrap gap-2 justify-end" style={{ marginTop: 12 }}>
               {receiptDeepLink(viewingLog, opsBase) ? (
                 <button
@@ -1271,10 +1267,10 @@ function AuditLogPage({
                 >
                   Open customer
                 </button>
-              ) : null}
+            ) : null}
+          </div>
                 </div>
-                </div>
-            </div>
+        </div>
       ) : null}
           </div>
   );
@@ -1293,21 +1289,25 @@ function SettingsPage({
   if (!embedded && isOmPoliciesOwner) {
     return <OmPoliciesPage showToast={showToast} />;
   }
+  const canConfigureBranchPayment = currentUser?.role?.slug === 'branch_manager'
+    || Boolean(currentUser?.branch);
+
   return (
-    <>
-      <UserSettingsPanel embedded={embedded} role="branch">
-        <p className="muted">Profile, approvals, audit history, and notifications for this branch.</p>
-        <div className="settings-link-row">
-          <button className="button" type="button" onClick={() => navigate(`${opsBase}/profile`)}>Profile</button>
-          <button className="button secondary" type="button" onClick={() => navigate(`${opsBase}/approval-center`)}>Approval Center</button>
-          <button className="button secondary" type="button" onClick={() => navigate(`${opsBase}/audit-log`)}>Audit Log</button>
-          <button className="button ghost" type="button" onClick={() => navigate(`${opsBase}/notifications`)}>Notifications</button>
-        </div>
-      </UserSettingsPanel>
-      {currentUser?.role?.slug === 'branch_manager' || currentUser?.branch ? (
-        <BranchPaymentSettingsPanel showToast={showToast} />
-      ) : null}
-    </>
+    <UserSettingsPanel
+      embedded={embedded}
+      role="branch"
+      paymentOption={canConfigureBranchPayment
+        ? <BranchPaymentSettingsPanel showToast={showToast} />
+        : null}
+    >
+      <p className="muted">Profile, approvals, audit history, and notifications for this branch.</p>
+      <div className="settings-link-row">
+        <button className="button" type="button" onClick={() => navigate(`${opsBase}/profile`)}>Profile</button>
+        <button className="button secondary" type="button" onClick={() => navigate(`${opsBase}/approval-center`)}>Approval Center</button>
+        <button className="button secondary" type="button" onClick={() => navigate(`${opsBase}/audit-log`)}>Audit Log</button>
+        <button className="button ghost" type="button" onClick={() => navigate(`${opsBase}/notifications`)}>Notifications</button>
+      </div>
+    </UserSettingsPanel>
   );
 }
 

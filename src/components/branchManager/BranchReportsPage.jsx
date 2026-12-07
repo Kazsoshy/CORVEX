@@ -177,7 +177,7 @@ function BranchGoalSub({ data, metric, onSetGoal }) {
 }
 
 function ChartEmpty() {
-  return <p className="muted" style={{ margin: '24px 0', textAlign: 'center' }}>No data recorded for the selected period.</p>;
+  return <p className="muted bm-reports-empty">No data recorded for the selected period.</p>;
 }
 
 function DonutWithLegend({
@@ -276,7 +276,7 @@ function ReportCard({ children, className = '', title, headerRight, style }) {
   return (
     <section className={`bm-reports-card ${className}`.trim()} style={style}>
       {(title || headerRight) ? (
-        <div className="flex justify-between gap-2 items-start" style={{ marginBottom: title ? 12 : 0 }}>
+        <div className="bm-reports-card__head flex justify-between gap-2" style={{ marginBottom: title ? 12 : 0 }}>
           {title ? <h4 className="bm-reports-card__title" style={{ fontSize: '0.95rem' }}>{title}</h4> : <span />}
           {headerRight || null}
         </div>
@@ -304,9 +304,8 @@ function SortTh({ label, active, dir, onClick, align = 'left' }) {
     <th style={{ textAlign: align }}>
       <button
         type="button"
-        className="button ghost"
+        className="th-sort"
         onClick={onClick}
-        style={{ padding: 0, height: 'auto', fontWeight: 600 }}
       >
         {label}
         {active ? (dir === 'asc' ? ' ↑' : ' ↓') : ''}
@@ -739,14 +738,22 @@ export function BranchReportsPage({
   return (
     <div className="page bm-reports-page">
       <ReportCard className="bm-reports-card--header">
-        <div className="flex flex-col md:flex-row justify-between gap-3 items-start md:items-center">
-          <div>
-            <h3 className="bm-reports-card__title" style={{ fontSize: '1.05rem' }}>Reports & Analytics</h3>
-            <p className="bm-reports-card__subtitle">
-              {branchName === 'All Branches' ? 'Organization-wide view' : (branchName || 'Branch')}
-            </p>
+        <div className="bm-reports-toolbar">
+          <div className="segmented-control bm-reports-tabs" role="tablist" aria-label="Report type">
+            {tabs.map((t) => (
+              <button
+                key={t.key}
+                className={tab === t.key ? 'segment active' : 'segment'}
+                type="button"
+                role="tab"
+                aria-selected={tab === t.key}
+                onClick={() => selectTab(t.key)}
+              >
+                {t.label}
+              </button>
+            ))}
           </div>
-          <div className="flex flex-wrap gap-2" style={{ alignItems: 'center' }}>
+          <div className="bm-reports-toolbar__actions">
             <DateRangePopover
               buttonLabel={rangeButtonLabel}
               preset={preset}
@@ -800,20 +807,6 @@ export function BranchReportsPage({
             </button>
           </div>
         </div>
-        <div className="bm-reports-header-tabs">
-          <div className="segmented-control">
-            {tabs.map((t) => (
-              <button
-                key={t.key}
-                className={tab === t.key ? 'segment active' : 'segment'}
-                type="button"
-                onClick={() => selectTab(t.key)}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-        </div>
       </ReportCard>
 
       {tab === 'collection' && (
@@ -829,7 +822,7 @@ export function BranchReportsPage({
                   label: 'Collections',
                   value: formatCollectionsKpiValue(collectionData),
                   sub: (
-                    <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: '0 0.35rem', alignItems: 'baseline' }}>
+                    <span className="bm-reports-kpi-sub">
                       <BranchGoalSub data={collectionData} metric="cash" onSetGoal={() => setGoalsOpen(true)} />
                       <CollectionsExpectedSub data={collectionData} />
                     </span>

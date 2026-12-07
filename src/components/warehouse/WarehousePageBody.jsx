@@ -68,11 +68,13 @@ import { ProductImagePicker } from '../shared/ProductImagePicker';
 import { TransferDocumentForm } from './TransferDocumentForm.jsx';
 import { RestockDocumentForm } from './RestockDocumentForm.jsx';
 import { StockCountDocumentForm } from './StockCountDocumentForm.jsx';
+import { useI18n } from '../../i18n/I18nProvider.jsx';
 const PAGE_SIZE = 10;
 function DashboardPage({
   navigate,
   showToast
 }) {
+  const { t } = useI18n();
   const [dashboard, setDashboard] = useState(null);
   const [loading, setLoading] = useState(true);
 
@@ -96,51 +98,51 @@ function DashboardPage({
     navigate(`/warehouse/transfers?tab=requests&segment=${encodeURIComponent(segment)}`);
   };
 
-  if (loading) return <LoadingState message="Loading dashboard..." />;
+  if (loading) return <LoadingState message={t('warehouse.dash.loading')} />;
 
   return (
     <div className="warehouse-dashboard relative z-10 w-full">
-      <section className="dashboard-section" aria-label="Overview">
+      <section className="dashboard-section" aria-label={t('warehouse.dash.overview')}>
         <StatsGrid stats={[
           {
-            label: 'Ready to Ship',
+            label: t('warehouse.dash.kpi.readyToShip'),
             value: String(summary.readyToShip ?? 0),
             icon: 'transfer',
-            title: 'Approved outbound transfers waiting for you to ship',
+            title: t('warehouse.dash.kpi.readyToShip.title'),
             onClick: () => openTransferQueue('Action required'),
           },
           {
-            label: 'Awaiting Approval',
+            label: t('warehouse.dash.kpi.awaitingApproval'),
             value: String(summary.awaitingApproval ?? 0),
             icon: 'clock',
-            title: 'Your outbound transfer requests still pending approval',
+            title: t('warehouse.dash.kpi.awaitingApproval.title'),
             onClick: () => openTransferQueue('Awaiting approval'),
           },
           {
-            label: 'Incoming',
+            label: t('warehouse.dash.kpi.incoming'),
             value: String(summary.incoming ?? 0),
             icon: 'restock',
-            title: 'Shipped transfers waiting for you to receive',
+            title: t('warehouse.dash.kpi.incoming.title'),
             onClick: () => openTransferQueue('Incoming'),
           },
           {
-            label: 'Needs Restock',
+            label: t('warehouse.dash.kpi.needsRestock'),
             value: String(summary.needsRestock ?? 0),
             icon: 'alert-triangle',
-            title: 'Out of stock, critical, or low at your branch',
+            title: t('warehouse.dash.kpi.needsRestock.title'),
             onClick: () => navigate('/warehouse/branch-stock?stock=Attention'),
           },
         ]} />
 
         <section className="panel dashboard-panel-compact alert-panel">
           <div className="dashboard-panel-heading">
-            <h4>Low-Stock Signal</h4>
+            <h4>{t('warehouse.dash.lowStockSignal')}</h4>
             <button
               className="button secondary warehouse-view-all-btn"
               type="button"
               onClick={() => navigate('/warehouse/branch-stock?stock=Attention')}
             >
-              View all
+              {t('warehouse.dash.viewAll')}
             </button>
           </div>
           {lowStockSignal.length ? (
@@ -148,11 +150,11 @@ function DashboardPage({
               <table className="corvex-table warehouse-low-stock-table">
                 <thead>
                   <tr>
-                    <th style={{ width: '34%' }}>Product</th>
-                    <th style={{ width: '24%' }}>SKU</th>
-                    <th style={{ width: '13%' }}>On hand</th>
-                    <th style={{ width: '13%' }}>Reorder</th>
-                    <th style={{ width: '16%' }}>Status</th>
+                    <th style={{ width: '34%' }}>{t('warehouse.col.product')}</th>
+                    <th style={{ width: '24%' }}>{t('warehouse.col.sku')}</th>
+                    <th style={{ width: '13%' }}>{t('warehouse.col.onHand')}</th>
+                    <th style={{ width: '13%' }}>{t('warehouse.col.reorder')}</th>
+                    <th style={{ width: '16%' }}>{t('warehouse.col.status')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -173,23 +175,23 @@ function DashboardPage({
               </table>
             </div>
           ) : (
-            <p className="dashboard-empty muted">No low, critical, or out-of-stock items at this branch.</p>
+            <p className="dashboard-empty muted">{t('warehouse.dash.lowStockEmpty')}</p>
           )}
         </section>
       </section>
 
       <section className="dashboard-section" aria-labelledby="wh-activity-heading">
         <div className="dashboard-section-header">
-          <h3 id="wh-activity-heading" className="dashboard-section-title">Recent Activity</h3>
-          <p className="dashboard-section-sub">Latest transfers and restocks</p>
+          <h3 id="wh-activity-heading" className="dashboard-section-title">{t('warehouse.dash.recentActivity')}</h3>
+          <p className="dashboard-section-sub">{t('warehouse.dash.recentActivitySub')}</p>
         </div>
 
         <div className="dashboard-widgets grid two-up warehouse-activity-grid">
           <section className="panel dashboard-panel-compact">
             <div className="dashboard-panel-heading">
-              <h4>Recent Transfers</h4>
+              <h4>{t('warehouse.dash.recentTransfers')}</h4>
               <button className="button secondary warehouse-view-all-btn" type="button" onClick={() => navigate('/warehouse/transfers?tab=requests')}>
-                View all
+                {t('warehouse.dash.viewAll')}
               </button>
             </div>
             {transfers.length ? (
@@ -197,10 +199,10 @@ function DashboardPage({
                 <table className="corvex-table">
                   <thead>
                     <tr>
-                      <th>Ref</th>
-                      <th>From / To</th>
-                      <th style={{ width: 64 }}>Qty</th>
-                      <th>Status</th>
+                      <th>{t('warehouse.col.ref')}</th>
+                      <th>{t('warehouse.col.fromTo')}</th>
+                      <th style={{ width: 64 }}>{t('warehouse.col.qty')}</th>
+                      <th>{t('warehouse.col.status')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -231,15 +233,15 @@ function DashboardPage({
                 </table>
               </div>
             ) : (
-              <p className="dashboard-empty muted">No transfers yet.</p>
+              <p className="dashboard-empty muted">{t('warehouse.dash.noTransfers')}</p>
             )}
           </section>
 
           <section className="panel dashboard-panel-compact">
             <div className="dashboard-panel-heading">
-              <h4>Recent Restocks</h4>
+              <h4>{t('warehouse.dash.recentRestocks')}</h4>
               <button className="button secondary warehouse-view-all-btn" type="button" onClick={() => navigate('/warehouse/restock-history')}>
-                View all
+                {t('warehouse.dash.viewAll')}
               </button>
             </div>
             {restocks.length ? (
@@ -247,10 +249,10 @@ function DashboardPage({
                 <table className="corvex-table">
                   <thead>
                     <tr>
-                      <th>Delivery ref</th>
-                      <th>Supplier</th>
-                      <th>Date</th>
-                      <th className="text-right" style={{ width: 64 }}>Qty</th>
+                      <th>{t('warehouse.col.deliveryRef')}</th>
+                      <th>{t('warehouse.col.supplier')}</th>
+                      <th>{t('warehouse.col.date')}</th>
+                      <th className="text-right" style={{ width: 64 }}>{t('warehouse.col.qty')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -277,7 +279,7 @@ function DashboardPage({
                 </table>
               </div>
             ) : (
-              <p className="dashboard-empty muted">No restocks yet.</p>
+              <p className="dashboard-empty muted">{t('warehouse.dash.noRestocks')}</p>
             )}
           </section>
         </div>

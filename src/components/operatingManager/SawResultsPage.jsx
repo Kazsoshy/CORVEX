@@ -12,6 +12,7 @@ import LeafletMap from '../common/LeafletMap';
 import { Pagination } from '../shared/Pagination';
 import { usePagination } from '../../hooks/usePagination';
 import { EmptyState } from '../shared/EmptyState';
+import { InfoTip } from '../shared/InfoTip';
 import { LoadingState } from '../shared/LoadingState';
 import { ConfirmModal } from '../shared/ConfirmModal';
 import { RowActionMenu } from '../shared/RowActionMenu';
@@ -414,11 +415,6 @@ export function SawResultsPage({
         <div className="saw-results-toolbar">
           <div>
             <h3 style={{ margin: 0 }}>SAW Collection Priority</h3>
-            <p className="text-ink/70" style={{ margin: '6px 0 0', fontSize: '0.88rem', maxWidth: 560 }}>
-              {branchLocked
-                ? 'Persisted collection priority for customers in your branch.'
-                : 'Persisted org-wide collection priority from the latest SAW refresh.'}
-            </p>
             <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.85rem' }}>
               Calculated for {calculatedLabel}
               {' · '}
@@ -482,6 +478,12 @@ export function SawResultsPage({
       </section>
 
       <section className="panel content-panel relative overflow-hidden">
+        <h3 style={{ margin: 0 }}>
+            Priority Queue
+            <span className="text-ink/70" style={{ fontWeight: 400, fontSize: '0.88rem' }}>
+              {' '}({sorted.length})
+            </span>
+          </h3>
         <div className="saw-results-filter-row" role="toolbar" aria-label="SAW filters">
           <div className="search-bar saw-search">
             <NavIcon name="search" />
@@ -529,6 +531,13 @@ export function SawResultsPage({
             <option value="score">Sort: Score</option>
             <option value="balance">Sort: Balance</option>
           </select>
+          <InfoTip label="Score band colors">
+            <span className="saw-map-legend" style={{ margin: 0, flexDirection: 'column', gap: 6 }}>
+              <span className="high">High ≥ 0.75</span>
+              <span className="mid">Medium 0.45–0.75</span>
+              <span className="low">Lower &lt; 0.45</span>
+            </span>
+          </InfoTip>
         </div>
 
         {!branchLocked ? (
@@ -559,19 +568,7 @@ export function SawResultsPage({
           </div>
         ) : null}
 
-        <div className="list-section-header" style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', justifyContent: 'space-between' }}>
-          <h3 style={{ margin: 0 }}>
-            Priority Queue
-            <span className="text-ink/70" style={{ fontWeight: 400, fontSize: '0.88rem' }}>
-              {' '}({sorted.length})
-            </span>
-          </h3>
-          <div className="saw-map-legend" style={{ margin: 0 }} title="Score band colors">
-            <span className="high">High ≥ 0.75</span>
-            <span className="mid">Medium 0.45–0.75</span>
-            <span className="low">Lower &lt; 0.45</span>
-          </div>
-        </div>
+       
 
         {missingFactors > 0 ? (
           <p className="saw-audit-note">

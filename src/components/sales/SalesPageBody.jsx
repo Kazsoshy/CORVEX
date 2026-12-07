@@ -47,6 +47,8 @@ import { StatsGrid } from '../shared/StatsGrid';
 import { StatusBadge } from '../StatusBadge';
 import LeafletMap from '../common/LeafletMap';
 import { CreditHistoryListPage, CreditHistoryDetailPage } from '../shared/CreditHistoryPages';
+import { useI18n } from '../../i18n/I18nProvider.jsx';
+
 function OfflineBanner() {
   return null;
 }
@@ -59,19 +61,19 @@ function manilaTodayIso() {
   }).format(new Date());
 }
 
-function greetingForNow() {
+function salesGreetingKey() {
   const hour = Number(new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Manila',
     hour: 'numeric',
     hour12: false,
   }).format(new Date()));
-  if (hour < 12) return 'Good morning';
-  if (hour < 18) return 'Good afternoon';
-  return 'Good evening';
+  if (hour < 12) return 'sales.greeting.morning';
+  if (hour < 18) return 'sales.greeting.afternoon';
+  return 'sales.greeting.evening';
 }
 
 /** Lightweight CSS ring — no chart library cost on the fold. */
-function AreaProgressRing({ completed = 0, total = 0 }) {
+function AreaProgressRing({ completed = 0, total = 0, ariaLabel }) {
   const safeTotal = Number(total) || 0;
   const safeDone = Number(completed) || 0;
   const pct = safeTotal > 0 ? Math.min(100, Math.round((safeDone / safeTotal) * 100)) : 0;
@@ -80,7 +82,7 @@ function AreaProgressRing({ completed = 0, total = 0 }) {
       className="sa-area-ring"
       style={{ '--sa-ring-pct': `${pct}` }}
       role="img"
-      aria-label={`${safeDone} of ${safeTotal} areas completed (${pct}%)`}
+      aria-label={ariaLabel}
     >
       <div className="sa-area-ring-inner">
         <strong>{safeDone}/{safeTotal || 0}</strong>
@@ -93,6 +95,8 @@ function AreaProgressRing({ completed = 0, total = 0 }) {
 function DashboardPage({
   navigate,
 }) {
+  const { t, tn, tu } = useI18n();
+  const greeting = t(salesGreetingKey());
   const currentUser = getCurrentUser();
   const todayIso = manilaTodayIso();
   const todayLabel = formatDisplayDate(todayIso);
@@ -126,7 +130,6 @@ function DashboardPage({
   const areasCompleted = summary.areasCompletedToday ?? summary.completedVisits ?? 0;
   const pendingCredits = summary.creditInvestigationsPending ?? 0;
   const salesLogged = summary.salesLogged ?? 0;
-  const pendingReviewInvoices = summary.pendingReviewInvoices ?? 0;
   const dailyRevenue = Number(analytics.dailyRevenue || 0);
   const weeklyRevenue = Number(analytics.weeklyRevenue || 0);
   const monthlyRevenue = Number(analytics.monthlyRevenue || 0);
@@ -138,7 +141,21 @@ function DashboardPage({
     .slice(0, 5);
   const unreadCount = unreadNotifications.length;
 
-  if (loading) return <LoadingState message="Loading dashboard…" />;
+  const transactionLabel = t(
+    salesLogged === 1 ? 'sales.kpi.transactionOne' : 'sales.kpi.transactionMany',
+    { count: salesLogged },
+  );
+  const salePeriodLabel = (count) => t(
+    count === 1 ? 'sales.period.saleOne' : 'sales.period.saleMany',
+    { count },
+  );
+  const areaProgressAria = t('sales.aria.areaProgress', {
+    done: areasCompleted,
+    total: areasAssigned,
+    percent: areasAssigned > 0 ? Math.min(100, Math.round((areasCompleted / areasAssigned) * 100)) : 0,
+  });
+
+  if (loading) return <LoadingState message={tu('Loading dashboard…')} />;
 
   return (
     <div className="page sa-dashboard">
@@ -146,17 +163,9 @@ function DashboardPage({
 
       <section className="panel dashboard-greeting">
         <div className="dashboard-greeting-main">
-          <p className="dashboard-eyebrow">{greetingForNow()}</p>
+          <p className="dashboard-eyebrow">{greeting}</p>
           <h2>{agentName}</h2>
-          <p className="muted">{todayLabel} · Your daily sales workspace</p>
-        </div>
-        <div className="dashboard-actions sa-greeting-actions">
-          <button className="button" type="button" onClick={() => navigate('/sales/log-sale')}>
-            Log a Sale
-          </button>
-          <button className="button secondary" type="button" onClick={() => navigate('/sales/schedule')}>
-            Today&apos;s Schedule
-          </button>
+          <p className="muted">{todayLabel} · {t('sales.workspaceSubtitle')}</p>
         </div>
       </section>
 
@@ -167,30 +176,14 @@ function DashboardPage({
           onClick={() => navigate(`/sales/credit-investigations/${firstCredit.id}`)}
         >
           <span className="sa-alert-banner-copy">
-            <strong>Credit review needs attention</strong>
+            <strong>{t('sales.creditBanner.title')}</strong>
             <span className="muted">
               {firstCredit.customerName}
               {firstCredit.reason ? ` · ${firstCredit.reason}` : ''}
-              {creditAttention.length > 1 ? ` · +${creditAttention.length - 1} more` : ''}
+              {creditAttention.length > 1 ? ` · ${t('sales.creditBanner.more', { count: creditAttention.length - 1 })}` : ''}
             </span>
           </span>
           <StatusBadge status={firstCredit.status === 'Revision Requested' ? 'Needs BM' : firstCredit.status} />
-        </button>
-      ) : null}
-
-      {pendingReviewInvoices > 0 ? (
-        <button
-          type="button"
-          className="sa-alert-banner"
-          onClick={() => navigate('/sales/history?status=Pending%20Review')}
-        >
-          <span className="sa-alert-banner-copy">
-            <strong>
-              {pendingReviewInvoices} sale{pendingReviewInvoices === 1 ? '' : 's'} awaiting Branch Head review
-            </strong>
-            <span className="muted">Submitted invoices still pending confirmation</span>
-          </span>
-          <span className="sa-alert-banner-cta">History</span>
         </button>
       ) : null}
 
@@ -199,13 +192,16 @@ function DashboardPage({
           type="button"
           className="sa-kpi-card sa-kpi-card--areas"
           onClick={() => navigate('/sales/schedule')}
-          title="Open today’s schedule"
+          title={t('sales.title.openSchedule')}
         >
-          <AreaProgressRing completed={areasCompleted} total={areasAssigned} />
+          <AreaProgressRing completed={areasCompleted} total={areasAssigned} ariaLabel={areaProgressAria} />
           <div className="sa-kpi-copy">
-            <span className="sa-kpi-label">Areas today</span>
+            <span className="sa-kpi-label">{t('sales.kpi.areasToday')}</span>
             <strong className="sa-kpi-value">
-              {areasCompleted} done · {Math.max(0, areasAssigned - areasCompleted)} left
+              {t('sales.kpi.areasDoneLeft', {
+                done: areasCompleted,
+                left: Math.max(0, areasAssigned - areasCompleted),
+              })}
             </strong>
           </div>
         </button>
@@ -214,11 +210,11 @@ function DashboardPage({
           type="button"
           className="sa-kpi-card"
           onClick={() => navigate(historyTodayPath)}
-          title="Open today’s sales history"
+          title={t('sales.title.openTodaysHistory')}
         >
           <div className="sa-kpi-copy">
-            <span className="sa-kpi-label">Today&apos;s sales</span>
-            <strong className="sa-kpi-value">{salesLogged} transaction{salesLogged === 1 ? '' : 's'}</strong>
+            <span className="sa-kpi-label">{t('sales.kpi.todaysSales')}</span>
+            <strong className="sa-kpi-value">{transactionLabel}</strong>
             <span className="sa-kpi-sub">{formatCurrency(dailyRevenue)}</span>
           </div>
         </button>
@@ -227,12 +223,12 @@ function DashboardPage({
           type="button"
           className="sa-kpi-card"
           onClick={() => navigate('/sales/history')}
-          title="Open sales history"
+          title={t('sales.title.openHistory')}
         >
           <div className="sa-kpi-copy">
-            <span className="sa-kpi-label">This week</span>
+            <span className="sa-kpi-label">{t('sales.kpi.thisWeek')}</span>
             <strong className="sa-kpi-value">{formatCurrency(weeklyRevenue)}</strong>
-            <span className="sa-kpi-sub">Month to date {formatCurrency(monthlyRevenue)}</span>
+            <span className="sa-kpi-sub">{t('sales.kpi.monthToDate', { amount: formatCurrency(monthlyRevenue) })}</span>
           </div>
         </button>
 
@@ -240,13 +236,15 @@ function DashboardPage({
           type="button"
           className="sa-kpi-card"
           onClick={() => navigate('/sales/credit-investigations')}
-          title="Credit reviews"
+          title={t('sales.title.creditReviews')}
         >
           <div className="sa-kpi-copy">
-            <span className="sa-kpi-label">Credit reviews</span>
+            <span className="sa-kpi-label">{t('sales.kpi.creditReviews')}</span>
             <strong className="sa-kpi-value">{pendingCredits}</strong>
             <span className="sa-kpi-sub">
-              {creditAttention.length ? `${creditAttention.length} need attention` : 'Pending with BM'}
+              {creditAttention.length
+                ? t('sales.kpi.needAttention', { count: creditAttention.length })
+                : t('sales.kpi.pendingBm')}
             </span>
           </div>
         </button>
@@ -255,25 +253,25 @@ function DashboardPage({
       <section className="panel content-panel sa-period-panel">
         <div className="panel-section-header">
           <div>
-            <h3>Sales performance</h3>
-            <p className="list-section-subtitle">Your recorded sales totals for the current periods.</p>
+            <h3>{t('sales.performance.title')}</h3>
+            <p className="list-section-subtitle">{t('sales.performance.subtitle')}</p>
           </div>
         </div>
         <div className="sa-period-grid">
           <button type="button" className="sa-period-card" onClick={() => navigate(historyTodayPath)}>
-            <span className="muted">Today</span>
+            <span className="muted">{t('sales.period.today')}</span>
             <strong>{formatCurrency(dailyRevenue)}</strong>
-            <span className="sa-kpi-sub">{salesLogged} sale{salesLogged === 1 ? '' : 's'}</span>
+            <span className="sa-kpi-sub">{salePeriodLabel(salesLogged)}</span>
           </button>
           <button type="button" className="sa-period-card" onClick={() => navigate('/sales/history')}>
-            <span className="muted">Last 7 days</span>
+            <span className="muted">{t('sales.period.last7')}</span>
             <strong>{formatCurrency(weeklyRevenue)}</strong>
-            <span className="sa-kpi-sub">Including today</span>
+            <span className="sa-kpi-sub">{t('sales.period.includingToday')}</span>
           </button>
           <button type="button" className="sa-period-card" onClick={() => navigate('/sales/history')}>
-            <span className="muted">This month</span>
+            <span className="muted">{t('sales.period.thisMonth')}</span>
             <strong>{formatCurrency(monthlyRevenue)}</strong>
-            <span className="sa-kpi-sub">Month to date</span>
+            <span className="sa-kpi-sub">{t('sales.period.monthToDate')}</span>
           </button>
         </div>
       </section>
@@ -281,23 +279,23 @@ function DashboardPage({
       <section className="panel content-panel sa-act-panel">
         <div className="panel-section-header sa-act-header">
           <div>
-            <h3>Today&apos;s assignments</h3>
-            <p className="list-section-subtitle">Your area canvass for today.</p>
+            <h3>{t('sales.assignments.title')}</h3>
+            <p className="list-section-subtitle">{t('sales.assignments.subtitle')}</p>
           </div>
           <div className="dashboard-actions sa-act-actions">
             <button className="button" type="button" onClick={() => navigate('/sales/log-sale')}>
-              Log a Sale
+              {tn('Log a Sale')}
             </button>
             <button className="button secondary" type="button" onClick={() => navigate('/sales/schedule')}>
-              Schedule
+              {t('sales.cta.schedule')}
             </button>
             <button
               className="button ghost"
               type="button"
               onClick={() => navigate('/sales/customers')}
-              title="Open customers to request a credit review"
+              title={tn('Customers')}
             >
-              Customers
+              {tn('Customers')}
             </button>
           </div>
         </div>
@@ -320,7 +318,7 @@ function DashboardPage({
                     type="button"
                     onClick={() => navigate(`/sales/schedule/${assignment.assignmentId}`)}
                   >
-                    Open Area
+                    {t('sales.assignments.openArea')}
                   </button>
                 </div>
               </li>
@@ -328,8 +326,8 @@ function DashboardPage({
           </ul>
         ) : (
           <EmptyState
-            title="No area assigned for today"
-            description="Ask your Branch Head to assign today’s schedule."
+            title={tu('No area assigned for today')}
+            description={tu('Ask your Branch Head to assign today’s schedule.')}
           />
         )}
       </section>
@@ -338,11 +336,11 @@ function DashboardPage({
         <section className="panel content-panel sa-review-feed">
           <div className="dashboard-panel-heading">
             <div>
-              <h3>Recent sales</h3>
-              <p className="list-section-subtitle">Latest invoices you recorded.</p>
+              <h3>{t('sales.recent.title')}</h3>
+              <p className="list-section-subtitle">{t('sales.recent.subtitle')}</p>
             </div>
             <button className="button secondary" type="button" onClick={() => navigate('/sales/history')}>
-              Sales History
+              {tn('Sales History')}
             </button>
           </div>
           {recentSales.length ? (
@@ -372,9 +370,9 @@ function DashboardPage({
             </ul>
           ) : (
             <EmptyState
-              title="No recent sales yet"
-              description="Log a sale from the field to see it here."
-              actionLabel="Log a Sale"
+              title={t('sales.empty.noRecentSales')}
+              description={t('sales.empty.logSaleHint')}
+              actionLabel={tn('Log a Sale')}
               onAction={() => navigate('/sales/log-sale')}
             />
           )}
@@ -383,13 +381,15 @@ function DashboardPage({
         <section className="panel content-panel">
           <div className="dashboard-panel-heading">
             <div>
-              <h3>Notifications</h3>
+              <h3>{tn('Notifications')}</h3>
               <p className="list-section-subtitle">
-                {unreadCount ? `${unreadCount} unread for your account` : 'Updates relevant to your work'}
+                {unreadCount
+                  ? t('sales.notifications.subtitleUnread', { count: unreadCount })
+                  : t('sales.notifications.subtitleDefault')}
               </p>
             </div>
             <button className="button ghost" type="button" onClick={() => navigate('/sales/notifications')}>
-              View all
+              {t('sales.viewAll')}
             </button>
           </div>
           {unreadNotifications.length ? (
@@ -427,7 +427,7 @@ function DashboardPage({
             </ul>
           ) : (
             <p className="dashboard-empty muted" style={{ margin: 0 }}>
-              No unread notifications right now.
+              {t('sales.notifications.empty')}
             </p>
           )}
         </section>

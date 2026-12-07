@@ -2028,20 +2028,12 @@ html[data-theme="dark"] .list-section-controls,
 html[data-theme="dark"] .table-filters,
 html[data-theme="dark"] .settings-card,
 html[data-theme="dark"] .settings-panel,
-html[data-theme="dark"] .settings-section,
-html[data-theme="dark"] .customer-ads-panel,
-html[data-theme="dark"] .customer-sponsored-card,
-html[data-theme="dark"] .customer-featured-carousel,
-html[data-theme="dark"] .customer-ad-overlay__card {
+html[data-theme="dark"] .settings-section {
   background: var(--surface);
   border-color: var(--border);
   color: var(--text);
 }
 
-html[data-theme="dark"] .customer-sponsored-card,
-html[data-theme="dark"] .customer-featured-carousel,
-html[data-theme="dark"] .customer-ad-overlay__pricing,
-html[data-theme="dark"] .customer-ad-overlay__media,
 html[data-theme="dark"] .stat-icon,
 html[data-theme="dark"] .stat-card-icon,
 html[data-theme="dark"] .segmented-control,
@@ -2055,10 +2047,7 @@ html[data-theme="dark"] .muted,
 html[data-theme="dark"] .text-ink\/70,
 html[data-theme="dark"] .topbar-subtitle,
 html[data-theme="dark"] .stat-title,
-html[data-theme="dark"] .stat-label,
-html[data-theme="dark"] .customer-ad-disclaimer,
-html[data-theme="dark"] .customer-ad-overlay__note,
-html[data-theme="dark"] .customer-ad-overlay__category {
+html[data-theme="dark"] .stat-label {
   color: var(--text-secondary);
 }
 
@@ -2067,10 +2056,7 @@ html[data-theme="dark"] h2,
 html[data-theme="dark"] h3,
 html[data-theme="dark"] h4,
 html[data-theme="dark"] .topbar h1,
-html[data-theme="dark"] .stat-value,
-html[data-theme="dark"] .customer-ad-price,
-html[data-theme="dark"] .customer-sponsored-card__body h4,
-html[data-theme="dark"] .customer-ads-panel__header h3 {
+html[data-theme="dark"] .stat-value {
   color: var(--text);
 }
 

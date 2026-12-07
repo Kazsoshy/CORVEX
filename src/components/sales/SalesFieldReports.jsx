@@ -450,7 +450,7 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
       <section className="panel content-panel">
         <div className="list-section-header">
           <div>
-            <h3>Visit Outcomes</h3>
+           
             <p className="muted" style={{ marginTop: 4 }}>
               One consolidated outcome per assigned area. Submit before marking the assignment Done.
             </p>

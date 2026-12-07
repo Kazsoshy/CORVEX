@@ -1,5 +1,6 @@
 /**
- * Creates (or resets) a demo customer portal login linked to Rafael Lim (seed customer).
+ * Creates (or resets) a demo customer portal login linked to Rafael Lim (seed customer),
+ * or, if that customer is absent (e.g. after seed:reset-demo), the first Davao customer without a portal login.
  * Safe to run repeatedly — idempotent.
  */
 import pkg from 'pg';
@@ -46,7 +47,7 @@ async function main() {
   const davaoBranchId = davaoBranch.rows[0]?.id ?? null;
 
   const customerResult = await pool.query(
-    `SELECT c.customer_id, c.branch_id, c.user_id, c.customer_code
+    `SELECT c.customer_id, c.branch_id, c.user_id, c.customer_code, c.first_name, c.last_name
      FROM customers c
      WHERE c.last_name = 'Lim'
        AND ($1::int IS NULL OR c.branch_id = $1)
@@ -56,11 +57,12 @@ async function main() {
   );
   let customer = customerResult.rows[0];
   if (!customer) {
+    // Rafael Lim is absent after seed:reset-demo; reuse an existing customer that has no portal login yet.
     const fallback = await pool.query(
-      `SELECT c.customer_id, c.branch_id, c.user_id, c.customer_code
+      `SELECT c.customer_id, c.branch_id, c.user_id, c.customer_code, c.first_name, c.last_name
        FROM customers c
        WHERE ($1::int IS NULL OR c.branch_id = $1)
-       ORDER BY c.customer_id
+       ORDER BY (c.user_id IS NOT NULL), c.customer_id
        LIMIT 1`,
       [davaoBranchId]
     );
@@ -70,6 +72,8 @@ async function main() {
     throw new Error('No customers in database. Run migrations / seed data first.');
   }
   const passwordHash = SEED_PASSWORD_HASH;
+  const firstName = customer.first_name || 'Demo';
+  const lastName = customer.last_name || 'Customer';
   const client = await pool.connect();
 
   try {
@@ -87,16 +91,16 @@ async function main() {
       await client.query(
         `UPDATE users
          SET password_hash = $1, status = 'Active', role_id = $2, branch_id = $3,
-             first_name = 'Rafael', last_name = 'Lim', updated_at = CURRENT_TIMESTAMP
+             first_name = $5, last_name = $6, updated_at = CURRENT_TIMESTAMP
          WHERE id = $4`,
-        [passwordHash, roleId, davaoBranchId ?? customer.branch_id, userId]
+        [passwordHash, roleId, davaoBranchId ?? customer.branch_id, userId, firstName, lastName]
       );
     } else {
       const inserted = await client.query(
         `INSERT INTO users (first_name, last_name, email, password_hash, role_id, branch_id, status)
-         VALUES ('Rafael', 'Lim', $1, $2, $3, $4, 'Active')
+         VALUES ($5, $6, $1, $2, $3, $4, 'Active')
          RETURNING id`,
-        [DEMO_CUSTOMER_EMAIL, passwordHash, roleId, davaoBranchId ?? customer.branch_id]
+        [DEMO_CUSTOMER_EMAIL, passwordHash, roleId, davaoBranchId ?? customer.branch_id, firstName, lastName]
       );
       userId = inserted.rows[0].id;
     }
@@ -138,7 +142,7 @@ async function main() {
     console.log(`Login URL:  http://localhost:5173/customer/login`);
     console.log(`Email:      ${DEMO_CUSTOMER_EMAIL}`);
     console.log(`Password:   ${DEMO_CUSTOMER_PASSWORD}`);
-    console.log(`Customer:   ${customer.customer_code || customer.customer_id} (Rafael Lim)\n`);
+    console.log(`Customer:   ${customer.customer_code || customer.customer_id} (${firstName} ${lastName})\n`);
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;

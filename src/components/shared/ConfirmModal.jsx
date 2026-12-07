@@ -20,11 +20,13 @@ export function ConfirmModal({
   onConfirm,
   onCancel,
 }) {
-  const { t } = useI18n();
+  const { t, tu } = useI18n();
   const titleId = useId();
   const resolvedConfirm = confirmLabel || t('action.confirm');
   const resolvedCancel = cancelLabel || t('action.cancel');
   const resolvedBusy = busyLabel || t('confirm.busy');
+  const displayTitle = tu(title);
+  const displayDescription = description ? tu(description) : null;
 
   useEffect(() => {
     if (!open) return undefined;
@@ -61,7 +63,7 @@ export function ConfirmModal({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header" style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start' }}>
-          <h3 id={titleId} style={{ margin: 0 }}>{title}</h3>
+          <h3 id={titleId} style={{ margin: 0 }}>{displayTitle}</h3>
           <button
             type="button"
             className="button ghost"
@@ -81,8 +83,8 @@ export function ConfirmModal({
             ×
           </button>
         </div>
-        {description ? (
-          <p className="muted modal-confirm-copy">{description}</p>
+        {displayDescription ? (
+          <p className="muted modal-confirm-copy">{displayDescription}</p>
         ) : null}
         {details.length ? (
           <dl className="confirm-modal-details">

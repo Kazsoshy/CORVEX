@@ -37,7 +37,7 @@ export function TopNavbar({
   navigate,
   showToast,
 }) {
-  const { t, tn } = useI18n();
+  const { t, tn, tr } = useI18n();
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
@@ -48,7 +48,7 @@ export function TopNavbar({
   const bellAnchorRef = useRef(null);
 
   const userName = currentUser?.fullName || currentUser?.name || 'User';
-  const userRole = currentRole?.label || currentUser?.role?.name || 'Staff';
+  const userRole = tr(currentRole?.label || currentUser?.role?.name || 'Staff');
   const displayTitle = tn(pageTitle) || pageTitle || userRole || 'CORVEX';
   const userEmail = currentUser?.email || '';
   const userInitials = useMemo(() => initialsFrom(userName), [userName]);

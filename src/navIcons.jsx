@@ -706,6 +706,7 @@ const LABEL_ICON_KEY = {
   'EIS Intelligence': 'map',
   'Alerts Center': 'alert',
   'Digital Receipts': 'receipt',
+  'Payment Schedule': 'schedule',
   Statements: 'reports',
   'Customer Records': 'accounts',
   'Customer Credit History': 'accounts',

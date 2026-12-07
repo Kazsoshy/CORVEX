@@ -1,5 +1,4 @@
 import { Pagination } from '../shared/Pagination';
-import { StatsGrid } from '../shared/StatsGrid';
 import { usePagination } from '../../hooks/usePagination';
 import { useEffect, useMemo, useState } from 'react';
 import { login as apiLogin, getEntryPathForRole } from '../../api/authService.js';
@@ -8,11 +7,11 @@ import {
   fetchCustomerPortalPayments,
   fetchCustomerPortalReceiptById,
   fetchCustomerPortalReceipts,
+  fetchCustomerPortalInvoices,
   fetchCustomerStatementSummary,
 } from '../../api/customerPortalService.js';
 import { downloadPdf } from '../../utils/dataExport.js';
 import { NotificationsInbox } from '../shared/NotificationsInbox';
-import { fetchNotifications } from '../../api/notificationService.js';
 import { formatDisplayDate, formatCurrency, formatPhone } from '../../utils/formatters.js';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
@@ -21,7 +20,17 @@ import { RowActionMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
 import { UserSettingsPanel } from '../shared/UserSettingsPanel';
 import { CustomerProfilePanel } from '../shared/CustomerProfilePanel';
-import { CustomerProductAdsPanel } from './CustomerProductAdsPanel.jsx';
+import { CustomerPaymentSchedulePage } from './CustomerPaymentSchedulePage.jsx';
+import { CustomerSalesHistoryPage } from './CustomerSalesHistoryPage.jsx';
+import { NavIcon } from '../../navIcons.jsx';
+import {
+  customerDeadlineDate,
+  customerDaysOverdue,
+  overdueTone,
+} from '../../utils/customerDetailModel.js';
+import { paymentStanding } from '../../utils/customerStanding.js';
+import { useI18n } from '../../i18n/I18nProvider.jsx';
+
 function portalStatusLabel(status) {
   switch (String(status || '').toLowerCase()) {
     case 'invited':
@@ -72,38 +81,38 @@ function LoginPage({
     }
   };
   return <div className="page customer-login-page">
-      <section className="panel form-panel narrow customer-login-panel">
-        <div className="brand-card login-brand">
-          <div className="brand-mark">C</div>
-          <div className="brand-copy">
-            <div className="brand-title">CORVEX</div>
-            <div className="brand-subtitle">Customer Self-Service Portal</div>
-          </div>
+    <section className="panel form-panel narrow customer-login-panel">
+      <div className="brand-card login-brand">
+        <div className="brand-mark">C</div>
+        <div className="brand-copy">
+          <div className="brand-title">CORVEX</div>
+          <div className="brand-subtitle">Customer Self-Service Portal</div>
         </div>
+      </div>
 
-        <h2>Sign in to your account</h2>
-        <p className="text-ink/70">Use the email and password you set when activating your portal account.</p>
+      <h2>Sign in to your account</h2>
+      <p className="text-ink/70">Use the email and password you set when activating your portal account.</p>
 
-        <label>
-          Email
-          <input value={email} onChange={e => setEmail(e.target.value)} placeholder="you@business.com" autoComplete="username" />
-          {errors.email ? <span className="form-error">{errors.email}</span> : null}
-        </label>
+      <label>
+        Email
+        <input value={email} onChange={e => setEmail(e.target.value)} placeholder="you@business.com" autoComplete="username" />
+        {errors.email ? <span className="form-error">{errors.email}</span> : null}
+      </label>
 
-        <label>
-          Password
-          <input type="password" value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password" />
-          {errors.password ? <span className="form-error">{errors.password}</span> : null}
-        </label>
+      <label>
+        Password
+        <input type="password" value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password" />
+        {errors.password ? <span className="form-error">{errors.password}</span> : null}
+      </label>
 
-        {apiError ? <p className="form-error" role="alert">{apiError}</p> : null}
+      {apiError ? <p className="form-error" role="alert">{apiError}</p> : null}
 
-        <div className="form-actions">
-          <button className="button" type="button" onClick={handleLogin} disabled={loading}>{loading ? 'Signing in…' : 'Login'}</button>
-          <button className="button secondary" type="button" onClick={() => navigate('/login')}>Staff login</button>
-        </div>
-      </section>
-    </div>;
+      <div className="form-actions">
+        <button className="button" type="button" onClick={handleLogin} disabled={loading}>{loading ? 'Signing in…' : 'Login'}</button>
+        <button className="button secondary" type="button" onClick={() => navigate('/login')}>Staff login</button>
+      </div>
+    </section>
+  </div>;
 }
 function formatStatementMonth(monthStart) {
   if (!monthStart) return '—';
@@ -117,116 +126,363 @@ function monthStartKey(monthStart) {
   return String(monthStart).slice(0, 10);
 }
 
-function HomePage() {
+function paymentDeadlineCopy(account) {
+  const outstanding = Number(account?.outstanding_balance || 0);
+  if (outstanding <= 0.009) {
+    return {
+      status: 'Fully Paid',
+      badge: 'Fully Paid',
+      remainingLabel: 'No balance due',
+      detail: 'No outstanding balance on this account.',
+      tone: overdueTone(0),
+      severity: 'paid',
+    };
+  }
+  const deadline = customerDeadlineDate(account);
+  const daysOverdue = customerDaysOverdue(account);
+  const daysUntil = account?.days_until_due;
+  const status = account?.payment_status || paymentStanding(account);
+  if (daysOverdue > 0) {
+    return {
+      status,
+      badge: 'Overdue',
+      remainingLabel: `${daysOverdue} day${daysOverdue === 1 ? '' : 's'} overdue`,
+      detail: 'Please settle your payment as soon as possible to avoid further delinquency.',
+      tone: overdueTone(daysOverdue),
+      severity: 'overdue',
+    };
+  }
+  if (daysUntil === 0) {
+    return {
+      status: 'Due Today',
+      badge: 'Due Soon',
+      remainingLabel: 'Due today',
+      detail: 'Please settle your payment today to avoid late fees.',
+      tone: { label: 'Due today', color: 'var(--palette-warning, #b45309)', severity: 'mid' },
+      severity: 'soon',
+    };
+  }
+  if (Number.isFinite(Number(daysUntil)) && Number(daysUntil) > 0) {
+    const remaining = Number(daysUntil);
+    const dueSoon = remaining <= 7;
+    return {
+      status: status || 'Upcoming',
+      badge: dueSoon ? 'Due Soon' : 'On Track',
+      remainingLabel: `${remaining} day${remaining === 1 ? '' : 's'} remaining`,
+      detail: 'Please settle your payment before the due date to avoid late fees.',
+      tone: dueSoon
+        ? { label: 'Due soon', color: 'var(--palette-warning, #b45309)', severity: 'mid' }
+        : { label: 'On track', color: 'var(--palette-success, #15803d)', severity: 'ok' },
+      severity: dueSoon ? 'soon' : 'ok',
+    };
+  }
+  return {
+    status: status || 'Has Balance',
+    badge: 'On Track',
+    remainingLabel: deadline ? 'Deadline on file' : 'No due date',
+    detail: deadline ? `Next deadline ${formatDisplayDate(deadline)}.` : 'No unpaid invoice due date on file.',
+    tone: overdueTone(0),
+    severity: 'ok',
+  };
+}
+
+function buildAccountActivity({ payments = [], invoices = [] }) {
+  const events = [];
+  for (const payment of payments.slice(0, 8)) {
+    events.push({
+      key: `pay-${payment.collectionpayment_id}`,
+      type: 'payment',
+      title: 'Payment Received',
+      detail: `${payment.receipt_number || `Payment #${payment.collectionpayment_id}`} · ${formatCurrency(Number(payment.amount || 0))}`,
+      date: payment.payment_date || payment.receipt_date,
+      sort: String(payment.payment_date || ''),
+    });
+  }
+  for (const invoice of invoices.slice(0, 8)) {
+    events.push({
+      key: `inv-${invoice.sales_invoices_id}`,
+      type: 'invoice',
+      title: 'Invoice Generated',
+      detail: invoice.invoice_number || `Invoice #${invoice.sales_invoices_id}`,
+      date: invoice.invoices_date,
+      sort: String(invoice.invoices_date || ''),
+    });
+    const items = Array.isArray(invoice.items) ? invoice.items : [];
+    if (items[0]) {
+      events.push({
+        key: `buy-${invoice.sales_invoices_id}-${items[0].product_id || 0}`,
+        type: 'purchase',
+        title: 'Purchase Made',
+        detail: `${items[0].product_name || 'Product'}${items[0].quantity != null ? ` · Qty: ${items[0].quantity}` : ''}`,
+        date: invoice.invoices_date,
+        sort: String(invoice.invoices_date || ''),
+      });
+    }
+  }
+  return events
+    .sort((a, b) => String(b.sort).localeCompare(String(a.sort)))
+    .slice(0, 6);
+}
+
+const ACTIVITY_TITLE_KEYS = {
+  'Payment Received': 'customer.activity.paymentReceived',
+  'Invoice Generated': 'customer.activity.invoiceGenerated',
+  'Purchase Made': 'customer.activity.purchaseMade',
+};
+
+function HomePage({ navigate }) {
+  const { t } = useI18n();
   const [account, setAccount] = useState(null);
-  const [recentPayments, setRecentPayments] = useState([]);
-  const [unread, setUnread] = useState(0);
+  const [payments, setPayments] = useState([]);
+  const [invoices, setInvoices] = useState([]);
   const [loading, setLoading] = useState(true);
+
   useEffect(() => {
     async function load() {
-      const res = await fetchCustomerPortalMe();
-      if (res.success) setAccount(res.data);
+      setLoading(true);
+      const [meRes, payRes, invRes] = await Promise.all([
+        fetchCustomerPortalMe(),
+        fetchCustomerPortalPayments(),
+        fetchCustomerPortalInvoices(),
+      ]);
+      if (meRes.success) setAccount(meRes.data);
+      if (payRes.success) setPayments(payRes.data || []);
+      if (invRes.success) setInvoices(invRes.data || []);
       setLoading(false);
     }
     load();
   }, []);
-  useEffect(() => {
-    async function loadPayments() {
-      const res = await fetchCustomerPortalPayments();
-      if (res.success) setRecentPayments((res.data || []).slice(0, 3));
-    }
-    loadPayments();
-  }, []);
-  useEffect(() => {
-    async function loadUnread() {
-      const res = await fetchNotifications();
-      if (res.success) setUnread((res.data || []).filter((n) => n.status !== 'Read').length);
-    }
-    loadUnread();
-  }, []);
-  const paidTotal = recentPayments.reduce((s, p) => s + Number(p.amount || 0), 0);
+
   const outstanding = Number(account?.outstanding_balance || 0);
-  const progressPct = Math.min(100, Math.round(paidTotal / (paidTotal + outstanding) * 100) || 0);
-  const customerName = account ? `${account.first_name || ''} ${account.last_name || ''}`.trim() : 'Customer';
+  const amountPaid = useMemo(
+    () => payments.reduce((sum, row) => sum + Number(row.amount || 0), 0),
+    [payments]
+  );
+  const customerName = account
+    ? `${account.first_name || ''} ${account.last_name || ''}`.trim() || t('customer.defaultName')
+    : t('customer.defaultName');
   const accountNumber = account?.customer_code || '—';
-  if (loading) return <LoadingState message="Loading your account…" />;
-  return <div className="page customer-page">
-      <div className="customer-home-layout">
-        <div className="customer-home-main">
-          <section className="panel dashboard-greeting customer-greeting">
-            <div className="flex flex-col gap-1">
-              <p className="text-[0.82rem] font-bold tracking-widest uppercase text-navy/60 m-0">Welcome back</p>
-              <h2>{customerName}</h2>
-              <p className="text-ink/70">Account {accountNumber}</p>
+  const deadlineInfo = paymentDeadlineCopy(account);
+  const monthlyAmount = Number(account?.monthly_amount || 0);
+  const deadline = customerDeadlineDate(account);
+  const paymentTerms = monthlyAmount > 0 || invoices.some((inv) => {
+    const payType = String(inv.pay_type || '').toLowerCase();
+    return payType === 'installment' || payType === 'monthly';
+  })
+    ? 'Monthly'
+    : (invoices.length ? 'Spot Cash' : '—');
+  const activity = useMemo(
+    () => buildAccountActivity({ payments, invoices }),
+    [payments, invoices]
+  );
+  const paymentsPagination = usePagination(payments, 5);
+  const paymentTermsDisplay = paymentTerms === 'Monthly'
+    ? t('customer.terms.monthly')
+    : paymentTerms === 'Spot Cash'
+      ? t('customer.terms.spotCash')
+      : paymentTerms;
+
+  if (loading) return <LoadingState message={t('customer.loadingAccount')} />;
+
+  return (
+    <div className="page customer-page">
+      <div className="customer-home-main customer-dash">
+        <section className="customer-dash-banner">
+          <div className="customer-dash-welcome">
+            <div className="customer-dash-welcome__identity">
+              <div>
+                <p className="customer-dash-welcome__eyebrow">{t('customer.welcomeBack')}</p>
+                <h2 className="customer-dash-welcome__name">{customerName}</h2>
+                <p className="customer-dash-welcome__account">{t('customer.accountNo', { number: accountNumber })}</p>
+              </div>
             </div>
-          </section>
+          </div>
 
-          <StatsGrid stats={[{
-          label: 'Outstanding Balance',
-          value: formatCurrency(outstanding)
-        }, {
-          label: 'Branch',
-          value: account?.branch_name || '—'
-        }, {
-          label: 'Account Status',
-          value: <StatusBadge status={account?.status || '—'} />
-        }]} />
+          <div className="customer-dash-summary" aria-label={t('customer.paymentSummary')}>
+            <article className="customer-dash-card customer-dash-summary-card">
+              <div className="customer-dash-icon customer-dash-icon--brand" aria-hidden="true">
+                <NavIcon name="package" />
+              </div>
+              <div className="customer-dash-card__body">
+                <p className="customer-dash-kicker">{t('customer.outstandingBalance')}</p>
+                <p className="customer-dash-value customer-dash-value--md">{formatCurrency(outstanding)}</p>
+              </div>
+            </article>
+            <article className="customer-dash-card customer-dash-summary-card">
+              <div className="customer-dash-icon customer-dash-icon--success" aria-hidden="true">
+                <NavIcon name="check-circle" />
+              </div>
+              <div className="customer-dash-card__body">
+                <p className="customer-dash-kicker">{t('customer.amountPaid')}</p>
+                <p className="customer-dash-value customer-dash-value--md">{formatCurrency(amountPaid)}</p>
+              </div>
+            </article>
+            <article className="customer-dash-card customer-dash-summary-card">
+              <div className="customer-dash-icon customer-dash-icon--muted" aria-hidden="true">
+                <NavIcon name="calendar" />
+              </div>
+              <div className="customer-dash-card__body">
+                <p className="customer-dash-kicker">{t('customer.paymentTerms')}</p>
+                <p className="customer-dash-value customer-dash-value--md">{paymentTermsDisplay}</p>
+              </div>
+            </article>
+          </div>
+        </section>
 
-          <div className="dashboard-widgets grid two-up">
-            <section className="panel content-panel relative overflow-hidden">
-              <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4"><h3>Recent Payments</h3></div>
-              {recentPayments.length ? (
+        <section className="customer-dash-priority">
+          <article className="customer-dash-card customer-dash-priority-card">
+            <div className="customer-dash-icon customer-dash-icon--brand" aria-hidden="true">
+              <NavIcon name="calendar" />
+            </div>
+            <div className="customer-dash-priority-card__center">
+              <p className="customer-dash-value">
+                {deadline ? formatDisplayDate(deadline) : '—'}
+              </p>
+              <span className={`customer-dash-pill customer-dash-pill--${deadlineInfo.severity}`}>
+                <NavIcon name="clock" />
+                {deadlineInfo.remainingLabel}
+              </span>
+            </div>
+            <p className="customer-dash-kicker">{t('customer.paymentDeadline')}</p>
+          </article>
+
+          <article className="customer-dash-card customer-dash-priority-card">
+            <div className="customer-dash-icon customer-dash-icon--brand" aria-hidden="true">
+              <NavIcon name={deadlineInfo.severity === 'overdue' ? 'alert-triangle' : 'check-circle'} />
+            </div>
+            <div className="customer-dash-priority-card__center">
+              <span className={`customer-dash-pill customer-dash-pill--${deadlineInfo.severity}`}>
+                {deadlineInfo.badge}
+              </span>
+              <p className="customer-dash-hint">{deadlineInfo.detail}</p>
+            </div>
+            <p className="customer-dash-kicker">{t('customer.paymentStatus')}</p>
+          </article>
+
+          <article className="customer-dash-card customer-dash-priority-card">
+            <div className="customer-dash-icon customer-dash-icon--brand" aria-hidden="true">
+              <NavIcon name="philippine-peso" />
+            </div>
+            <div className="customer-dash-priority-card__center">
+              <p className="customer-dash-value">
+                {monthlyAmount > 0 ? formatCurrency(monthlyAmount) : formatCurrency(outstanding)}
+              </p>
+            </div>
+            <p className="customer-dash-kicker">{t('customer.monthlyPayment')}</p>
+          </article>
+        </section>
+
+        <section className="customer-dash-bottom">
+          <article className="customer-dash-card customer-dash-payments">
+            <div className="customer-dash-section-header">
+              <div className="customer-dash-section-header__title">
+                <NavIcon name="philippine-peso" />
+                <h3>{t('customer.recentPayments')}</h3>
+              </div>
+              <button
+                type="button"
+                className="customer-dash-view-all"
+                onClick={() => navigate('/customer/payment-history')}
+              >
+                {t('customer.viewAll')} <NavIcon name="chevronRight" />
+              </button>
+            </div>
+            {payments.length ? (
+              <>
                 <div className="corvex-table-wrapper">
-                  <table className="corvex-table">
+                  <table className="corvex-table customer-dash-table">
                     <thead>
                       <tr>
-                        <th>Payment Date</th>
-                        <th>Amount</th>
-                        <th>Receipt #</th>
+                        <th>{t('customer.receiptNo')}</th>
+                        <th>{t('customer.paymentDate')}</th>
+                        <th>{t('customer.amount')}</th>
+                        <th>{t('customer.paymentMethod')}</th>
+                        <th>{t('customer.status')}</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {recentPayments.map((p) => (
+                      {paymentsPagination.paginatedData.map((p) => (
                         <tr key={p.collectionpayment_id}>
+                          <td>
+                            <button
+                              type="button"
+                              className="customer-dash-linkish"
+                              onClick={() => {
+                                if (p.receipts_id) navigate(`/customer/receipts/${p.receipts_id}`);
+                                else navigate('/customer/payment-history');
+                              }}
+                            >
+                              {p.receipt_number || `PAY-${p.collectionpayment_id}`}
+                            </button>
+                          </td>
                           <td>{formatDisplayDate(p.payment_date)}</td>
                           <td>{formatCurrency(Number(p.amount))}</td>
-                          <td>{p.receipt_number || '—'}</td>
+                          <td>
+                            <span className="customer-dash-method">
+                              <NavIcon name={/gcash|transfer|bank|card/i.test(String(p.payment_method || '')) ? 'credit-card' : 'philippine-peso'} />
+                              {p.payment_method || '—'}
+                            </span>
+                          </td>
+                          <td>
+                            <StatusBadge status={p.ledger_status || p.status || 'Paid'} />
+                          </td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
-              ) : (
-                <EmptyState title="No payments yet" description="Your payment history will appear here after collections are recorded." />
-              )}
-            </section>
-            <section className="panel content-panel relative overflow-hidden">
-              <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4"><h3>Account Activity</h3></div>
-              <DetailRowsTable
-                fieldHeader="Activity"
-                detailsHeader="Date and Time"
-                rows={[
-                  { label: 'Last collection', value: account?.last_collection_date ? formatDisplayDate(account.last_collection_date) : '—' },
-                  { label: 'Last sales visit', value: account?.last_sales_visit ? formatDisplayDate(account.last_sales_visit) : '—' },
-                ]}
+                <Pagination {...paymentsPagination} />
+              </>
+            ) : (
+              <EmptyState
+                title={t('customer.noPaymentsYet')}
+                description={t('customer.noPaymentsDesc')}
               />
-            </section>
-          </div>
+            )}
+          </article>
 
-          <section className="panel content-panel relative overflow-hidden">
-            <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4"><h3>Payment Progress</h3></div>
-            <div className="progress-bar" role="progressbar" aria-valuenow={progressPct} aria-valuemin={0} aria-valuemax={100}>
-              <div className="progress-fill" style={{
-              width: `${progressPct}%`
-            }} />
+          <article className="customer-dash-card customer-dash-activity">
+            <div className="customer-dash-section-header">
+              <div className="customer-dash-section-header__title">
+                <NavIcon name="clock" />
+                <h3>{t('customer.accountActivity')}</h3>
+              </div>
+              <button
+                type="button"
+                className="customer-dash-view-all"
+                onClick={() => navigate('/customer/sales-history')}
+              >
+                {t('customer.viewAll')} <NavIcon name="chevronRight" />
+              </button>
             </div>
-            <p className="text-ink/70">{progressPct}% of recent obligations paid</p>
-          </section>
-        </div>
-
-        <CustomerProductAdsPanel />
+            {activity.length ? (
+              <ol className="customer-dash-timeline">
+                {activity.map((event) => (
+                  <li key={event.key} className={`customer-dash-timeline__item customer-dash-timeline__item--${event.type}`}>
+                    <span className="customer-dash-timeline__dot" aria-hidden="true" />
+                    <div className="customer-dash-timeline__body">
+                      <div className="customer-dash-timeline__copy">
+                        <strong>{ACTIVITY_TITLE_KEYS[event.title] ? t(ACTIVITY_TITLE_KEYS[event.title]) : event.title}</strong>
+                        <span>{event.detail}</span>
+                      </div>
+                      <time dateTime={String(event.date || '').slice(0, 10)}>
+                        {event.date ? formatDisplayDate(event.date) : '—'}
+                      </time>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <EmptyState
+                title={t('customer.noActivityYet')}
+                description={t('customer.noActivityDesc')}
+              />
+            )}
+          </article>
+        </section>
       </div>
-    </div>;
+    </div>
+  );
 }
 function AccountDetailsPage() {
   const [account, setAccount] = useState(null);
@@ -242,28 +498,29 @@ function AccountDetailsPage() {
   if (loading) return <LoadingState message="Loading account details…" />;
   if (!account) return <EmptyState title="Account unavailable" description="Could not load your customer record." />;
   return <div className="page customer-page">
-      <section className="panel content-panel relative overflow-hidden">
-        <div className="list-section-header"><h3>Account Information</h3></div>
-        <DetailRowsTable rows={[
-          { label: 'Customer Name', value: <strong>{`${account.first_name || ''} ${account.last_name || ''}`.trim() || '—'}</strong> },
-          { label: 'Account Number', value: <span className="mono-cell">{account.customer_code || account.customer_id || '—'}</span> },
-          { label: 'Address', value: account.address || '—' },
-          { label: 'Branch', value: account.branch_name || '—' },
-          { label: 'Account Status', value: <StatusBadge status={account.status || '—'} /> },
-          { label: 'Portal Status', value: <StatusBadge status={portalStatusLabel(account.portal_status)} /> },
-        ]} />
-      </section>
+    <section className="panel content-panel relative overflow-hidden">
+      <div className="list-section-header"><h3>Account Information</h3></div>
+      <DetailRowsTable rows={[
+        { label: 'Customer Name', value: <strong>{`${account.first_name || ''} ${account.last_name || ''}`.trim() || '—'}</strong> },
+        { label: 'Account Number', value: <span className="mono-cell">{account.customer_code || account.customer_id || '—'}</span> },
+        { label: 'Address', value: account.address || '—' },
+        { label: 'Branch', value: account.branch_name || '—' },
+        { label: 'Account Status', value: <StatusBadge status={account.status || '—'} /> },
+        { label: 'Portal Status', value: <StatusBadge status={portalStatusLabel(account.portal_status)} /> },
+      ]} />
+    </section>
 
-      <section className="panel content-panel relative overflow-hidden">
-        <div className="list-section-header"><h3>Contact Information</h3></div>
-        <DetailRowsTable rows={[
-          { label: 'Contact Number', value: formatPhone(account.contact_phone) },
-          { label: 'Email', value: account.portal_email || '—' },
-        ]} />
-      </section>
-    </div>;
+    <section className="panel content-panel relative overflow-hidden">
+      <div className="list-section-header"><h3>Contact Information</h3></div>
+      <DetailRowsTable rows={[
+        { label: 'Contact Number', value: formatPhone(account.contact_phone) },
+        { label: 'Email', value: account.portal_email || '—' },
+      ]} />
+    </section>
+  </div>;
 }
 function PaymentHistoryPage({
+  navigate,
   showToast
 }) {
   const [filters, setFilters] = useState({
@@ -300,6 +557,10 @@ function PaymentHistoryPage({
         p.receipt_number,
         p.collector_name,
         p.payment_method,
+        p.invoice_number,
+        p.early_settlement_invoice_number,
+        p.ledger_status,
+        p.status,
         p.amount,
         formatDisplayDate(p.payment_date),
       ].map((v) => String(v || '').toLowerCase()).join(' ');
@@ -316,9 +577,12 @@ function PaymentHistoryPage({
       method: p.payment_method,
       collector: p.collector_name || '',
       receipt: p.receipt_number || '',
+      invoice: p.invoice_number || '',
+      remaining_balance: p.remaining_balance,
+      status: p.ledger_status || p.status || '',
     }));
-    if (downloadPdf(rows, { filename: 'payment-history.pdf', title: 'Payment History' })) {
-      showToast('Payment history exported as PDF.', 'success');
+    if (downloadPdf(rows, { filename: 'payment-ledger.pdf', title: 'Payment Ledger' })) {
+      showToast('Payment ledger exported as PDF.', 'success');
     } else showToast('Nothing to export.', 'error');
   };
 
@@ -330,7 +594,10 @@ function PaymentHistoryPage({
       method: selectedPayment.payment_method,
       collector: selectedPayment.collector_name || '',
       receipt: selectedPayment.receipt_number || '',
-      status: selectedPayment.status || '',
+      invoice: selectedPayment.invoice_number || '',
+      previous_balance: selectedPayment.previous_balance,
+      remaining_balance: selectedPayment.remaining_balance,
+      status: selectedPayment.ledger_status || selectedPayment.status || '',
     }];
     const ref = selectedPayment.receipt_number || selectedPayment.collectionpayment_id;
     if (downloadPdf(rows, { filename: `payment-${ref}.pdf`, title: 'Payment Details' })) {
@@ -340,115 +607,158 @@ function PaymentHistoryPage({
 
   if (loading) return <LoadingState message="Loading payment history…" />;
   return <div className="page customer-page">
-      <section className="panel content-panel relative overflow-hidden">
-        <div className="list-section-header"><h3>Payment History</h3></div>
-        <div className="list-section-toolbar suppliers-toolbar audit-logs-toolbar payment-history-toolbar">
-          <div className="list-section-controls audit-logs-filters payment-history-filters">
-            <input
-              className="filter-input search"
-              type="search"
-              placeholder="Search receipt, collector, amount…"
-              value={filters.search}
-              onChange={(e) => setFilters((f) => ({ ...f, search: e.target.value }))}
-              aria-label="Search payments"
-            />
-            <input
-              className="filter-input"
-              type="date"
-              value={filters.dateFrom}
-              onChange={(e) => setFilters((f) => ({ ...f, dateFrom: e.target.value }))}
-              aria-label="From date"
-              title="From date"
-            />
-            <input
-              className="filter-input"
-              type="date"
-              value={filters.dateTo}
-              onChange={(e) => setFilters((f) => ({ ...f, dateTo: e.target.value }))}
-              aria-label="To date"
-              title="To date"
-            />
-            <select
-              className="filter-select"
-              value={filters.paymentType}
-              onChange={(e) => setFilters((f) => ({ ...f, paymentType: e.target.value }))}
-              aria-label="Payment type"
-            >
-              {paymentTypes.map((type) => (
-                <option key={type} value={type}>
-                  {type === 'All' ? 'All Payment Types' : type}
-                </option>
-              ))}
-            </select>
+    <section className="panel content-panel relative overflow-hidden">
+      <div className="list-section-header">
+        <h3>Payment ledger</h3>
+        <p className="list-section-subtitle">
+          Collections recorded on your account, including receipt numbers, methods, related invoices, and remaining balances.
+        </p>
+      </div>
+      <div className="list-section-toolbar suppliers-toolbar audit-logs-toolbar payment-history-toolbar">
+        <div className="list-section-controls audit-logs-filters payment-history-filters">
+          <input
+            className="filter-input search"
+            type="search"
+            placeholder="Search receipt, collector, amount…"
+            value={filters.search}
+            onChange={(e) => setFilters((f) => ({ ...f, search: e.target.value }))}
+            aria-label="Search payments"
+          />
+          <input
+            className="filter-input"
+            type="date"
+            value={filters.dateFrom}
+            onChange={(e) => setFilters((f) => ({ ...f, dateFrom: e.target.value }))}
+            aria-label="From date"
+            title="From date"
+          />
+          <input
+            className="filter-input"
+            type="date"
+            value={filters.dateTo}
+            onChange={(e) => setFilters((f) => ({ ...f, dateTo: e.target.value }))}
+            aria-label="To date"
+            title="To date"
+          />
+          <select
+            className="filter-select"
+            value={filters.paymentType}
+            onChange={(e) => setFilters((f) => ({ ...f, paymentType: e.target.value }))}
+            aria-label="Payment type"
+          >
+            {paymentTypes.map((type) => (
+              <option key={type} value={type}>
+                {type === 'All' ? 'All Payment Types' : type}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="list-section-actions suppliers-toolbar-actions">
+          <button className="button secondary whitespace-nowrap" type="button" onClick={exportAllPdf}>
+            Export PDF
+          </button>
+        </div>
+      </div>
+      {filtered.length === 0 ? <EmptyState title="No payments found" description="Try adjusting your search or filters." /> : <><div className="corvex-table-wrapper">
+        <table className="corvex-table">
+          <thead>
+            <tr>
+              <th>Receipt #</th>
+              <th>Payment Date</th>
+              <th>Amount</th>
+              <th>Method</th>
+              <th>Invoice</th>
+              <th>Remaining</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {paginated_filtered.map(p => <tr key={p.collectionpayment_id}>
+              <td><span className="mono-cell">{p.receipt_number || '—'}</span></td>
+              <td>{formatDisplayDate(p.payment_date)}</td>
+              <td>{formatCurrency(Number(p.amount))}</td>
+              <td>{p.payment_method || '—'}</td>
+              <td>{p.invoice_number || p.early_settlement_invoice_number || '—'}</td>
+              <td>{p.remaining_balance != null ? formatCurrency(Number(p.remaining_balance)) : '—'}</td>
+              <td><StatusBadge status={p.ledger_status || p.status || '—'} /></td>
+              <td className="table-actions" onClick={(e) => e.stopPropagation()}>
+                <RowActionMenu
+                  label={`Actions for payment ${p.receipt_number || p.collectionpayment_id}`}
+                  items={[
+                    { key: 'view', label: 'View', onSelect: () => setSelectedPayment(p) },
+                    ...(p.receipts_id ? [{
+                      key: 'receipt',
+                      label: 'Open receipt',
+                      onSelect: () => navigate(`/customer/receipts/${p.receipts_id}`),
+                    }] : []),
+                  ]}
+                />
+              </td>
+            </tr>)}
+          </tbody>
+        </table>
+      </div><Pagination {...pagination_filtered} /></>
+      }
+    </section>
+
+    {selectedPayment ? (
+      <div
+        className="modal-overlay"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="customer-payment-detail-title"
+        onClick={() => setSelectedPayment(null)}
+      >
+        <div className="modal-content" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
+          <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4">
+            <div>
+              <h3 id="customer-payment-detail-title" style={{ margin: 0 }}>Payment Details</h3>
+              <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.82rem' }}>
+                {selectedPayment.receipt_number || `Payment #${selectedPayment.collectionpayment_id}`}
+              </p>
+            </div>
+            <StatusBadge status={selectedPayment.ledger_status || selectedPayment.status || '—'} />
           </div>
-          <div className="list-section-actions suppliers-toolbar-actions">
-            <button className="button secondary whitespace-nowrap" type="button" onClick={exportAllPdf}>
+          <DetailRowsTable rows={[
+            { label: 'Payment Date', value: formatDisplayDate(selectedPayment.payment_date) },
+            { label: 'Amount', value: <strong>{formatCurrency(Number(selectedPayment.amount))}</strong> },
+            { label: 'Payment Method', value: selectedPayment.payment_method || '—' },
+            { label: 'Collector', value: selectedPayment.collector_name || '—' },
+            { label: 'Receipt #', value: <span className="mono-cell">{selectedPayment.receipt_number || '—'}</span> },
+            { label: 'Related invoice', value: selectedPayment.invoice_number || selectedPayment.early_settlement_invoice_number || '—' },
+            {
+              label: 'Previous balance',
+              value: selectedPayment.previous_balance != null
+                ? formatCurrency(Number(selectedPayment.previous_balance))
+                : '—',
+            },
+            {
+              label: 'Remaining balance',
+              value: selectedPayment.remaining_balance != null
+                ? formatCurrency(Number(selectedPayment.remaining_balance))
+                : '—',
+            },
+            ...(Number(selectedPayment.early_settlement_discount) > 0
+              ? [{
+                label: 'Early settlement discount',
+                value: formatCurrency(Number(selectedPayment.early_settlement_discount)),
+              }]
+              : []),
+            ...(selectedPayment.notes ? [{ label: 'Notes', value: selectedPayment.notes }] : []),
+          ]} />
+          <div className="modal-actions">
+            <button className="button secondary" type="button" onClick={exportSelectedPdf}>
               Export PDF
+            </button>
+            <button className="button" type="button" onClick={() => setSelectedPayment(null)}>
+              Close
             </button>
           </div>
         </div>
-        {filtered.length === 0 ? <EmptyState title="No payments found" description="Try adjusting your search or filters." /> : <><div className="corvex-table-wrapper">
-            <table className="corvex-table">
-              <thead><tr><th>Payment Date</th><th>Amount</th><th>Collector</th><th>Receipt #</th><th>Actions</th></tr></thead>
-              <tbody>
-                {paginated_filtered.map(p => <tr key={p.collectionpayment_id}>
-                    <td>{formatDisplayDate(p.payment_date)}</td>
-                    <td>{formatCurrency(Number(p.amount))}</td>
-                    <td>{p.collector_name || '—'}</td>
-                    <td>{p.receipt_number || '—'}</td>
-                    <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                      <RowActionMenu
-                        label={`Actions for payment ${p.receipt_number || p.collectionpayment_id}`}
-                        items={[
-                          { key: 'view', label: 'View', onSelect: () => setSelectedPayment(p) },
-                        ]}
-                      />
-                    </td>
-                  </tr>)}
-              </tbody>
-            </table>
-          </div><Pagination {...pagination_filtered} /></>
-        }
-      </section>
-
-      {selectedPayment ? (
-        <div
-          className="modal-overlay"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="customer-payment-detail-title"
-          onClick={() => setSelectedPayment(null)}
-        >
-          <div className="modal-content" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
-            <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4">
-              <div>
-                <h3 id="customer-payment-detail-title" style={{ margin: 0 }}>Payment Details</h3>
-                <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.82rem' }}>
-                  {selectedPayment.receipt_number || `Payment #${selectedPayment.collectionpayment_id}`}
-                </p>
-              </div>
-              {selectedPayment.status ? <StatusBadge status={selectedPayment.status} /> : null}
-            </div>
-            <DetailRowsTable rows={[
-              { label: 'Payment Date', value: formatDisplayDate(selectedPayment.payment_date) },
-              { label: 'Amount', value: <strong>{formatCurrency(Number(selectedPayment.amount))}</strong> },
-              { label: 'Payment Method', value: selectedPayment.payment_method || '—' },
-              { label: 'Collector', value: selectedPayment.collector_name || '—' },
-              { label: 'Receipt #', value: <span className="mono-cell">{selectedPayment.receipt_number || '—'}</span> },
-              ...(selectedPayment.notes ? [{ label: 'Notes', value: selectedPayment.notes }] : []),
-            ]} />
-            <div className="modal-actions">
-              <button className="button secondary" type="button" onClick={exportSelectedPdf}>
-                Export PDF
-              </button>
-              <button className="button" type="button" onClick={() => setSelectedPayment(null)}>
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
-    </div>;
+      </div>
+    ) : null}
+  </div>;
 }
 function ReceiptsPage({
   navigate,
@@ -468,30 +778,30 @@ function ReceiptsPage({
   const paginated_RECEIPTS = pagination_RECEIPTS.paginatedData;
   if (loading) return <LoadingState message="Loading digital receipts…" />;
   return <div className="page customer-page">
-      {receipts.length === 0 ? <EmptyState title="No receipts" description="Digital receipts appear here after collector payments are recorded." /> : <section className="panel content-panel relative overflow-hidden">
-          <><div className="corvex-table-wrapper">
-            <table className="corvex-table">
-              <thead><tr><th>Receipt #</th><th>Date</th><th>Amount</th><th>Method</th><th>Actions</th></tr></thead>
-              <tbody>
-                {paginated_RECEIPTS.map(r => <tr key={r.receipts_id}>
-                    <td>{r.receipt_number || '—'}</td>
-                    <td>{formatDisplayDate(r.receipt_date || r.payment_date)}</td>
-                    <td>{formatCurrency(Number(r.amount))}</td>
-                    <td>{r.payment_method || '—'}</td>
-                    <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                      <RowActionMenu
-                        label={`Actions for receipt ${r.receipt_number || r.receipts_id}`}
-                        items={[
-                          { key: 'view', label: 'View', onSelect: () => navigate(`/customer/receipts/${r.receipts_id}`) },
-                        ]}
-                      />
-                    </td>
-                  </tr>)}
-              </tbody>
-            </table>
-          </div><Pagination {...pagination_RECEIPTS} /></>
-        </section>}
-    </div>;
+    {receipts.length === 0 ? <EmptyState title="No receipts" description="Digital receipts appear here after collector payments are recorded." /> : <section className="panel content-panel relative overflow-hidden">
+      <><div className="corvex-table-wrapper">
+        <table className="corvex-table">
+          <thead><tr><th>Receipt #</th><th>Date</th><th>Amount</th><th>Method</th><th>Actions</th></tr></thead>
+          <tbody>
+            {paginated_RECEIPTS.map(r => <tr key={r.receipts_id}>
+              <td>{r.receipt_number || '—'}</td>
+              <td>{formatDisplayDate(r.receipt_date || r.payment_date)}</td>
+              <td>{formatCurrency(Number(r.amount))}</td>
+              <td>{r.payment_method || '—'}</td>
+              <td className="table-actions" onClick={(e) => e.stopPropagation()}>
+                <RowActionMenu
+                  label={`Actions for receipt ${r.receipt_number || r.receipts_id}`}
+                  items={[
+                    { key: 'view', label: 'View', onSelect: () => navigate(`/customer/receipts/${r.receipts_id}`) },
+                  ]}
+                />
+              </td>
+            </tr>)}
+          </tbody>
+        </table>
+      </div><Pagination {...pagination_RECEIPTS} /></>
+    </section>}
+  </div>;
 }
 function ReceiptDetailPage({
   receiptId,
@@ -509,20 +819,52 @@ function ReceiptDetailPage({
   }, [receiptId]);
   if (loading) return <LoadingState message="Loading receipt…" />;
   if (!receipt) return <EmptyState title="Receipt not found" description="Select a receipt from Digital Receipts." />;
+  const exportReceiptPdf = () => {
+    const rows = [{
+      receipt: receipt.receipt_number || '',
+      date: receipt.receipt_date || receipt.payment_date,
+      amount: receipt.amount,
+      method: receipt.payment_method || '',
+      invoice: receipt.invoice_number || receipt.early_settlement_invoice_number || '',
+      remaining_balance: receipt.remaining_balance,
+      collector: receipt.collector_name || '',
+      account: receipt.customer_code || '',
+      branch: receipt.branch_name || '',
+      status: receipt.ledger_status || receipt.status || '',
+    }];
+    const ref = receipt.receipt_number || receipt.receipts_id;
+    if (downloadPdf(rows, { filename: `receipt-${ref}.pdf`, title: 'Digital Receipt' })) {
+      showToast('Receipt exported as PDF.', 'success');
+    } else {
+      showToast('Nothing to export.', 'error');
+    }
+  };
   return <div className="page customer-page">
-      <section className="panel content-panel receipt-preview">
-        <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4"><h3>Receipt {receipt.receipt_number}</h3></div>
-        <DetailRowsTable rows={[
-          { label: 'Date', value: formatDisplayDate(receipt.receipt_date || receipt.payment_date) },
-          { label: 'Amount', value: formatCurrency(Number(receipt.amount)) },
-          { label: 'Payment method', value: receipt.payment_method || '—' },
-          { label: 'Collector', value: receipt.collector_name || '—' },
-          { label: 'Account', value: receipt.customer_code || '—' },
-          { label: 'Branch', value: receipt.branch_name || '—' },
-          { label: 'Status', value: <StatusBadge status={receipt.status || '—'} /> },
-        ]} />
-      </section>
-    </div>;
+    <section className="panel content-panel receipt-preview">
+      <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4">
+        <h3 style={{ margin: 0 }}>Receipt {receipt.receipt_number}</h3>
+        <button className="button secondary" type="button" onClick={exportReceiptPdf}>
+          Download PDF
+        </button>
+      </div>
+      <DetailRowsTable rows={[
+        { label: 'Date', value: formatDisplayDate(receipt.receipt_date || receipt.payment_date) },
+        { label: 'Amount', value: formatCurrency(Number(receipt.amount)) },
+        { label: 'Payment method', value: receipt.payment_method || '—' },
+        { label: 'Related invoice', value: receipt.invoice_number || receipt.early_settlement_invoice_number || '—' },
+        {
+          label: 'Remaining balance',
+          value: receipt.remaining_balance != null
+            ? formatCurrency(Number(receipt.remaining_balance))
+            : '—',
+        },
+        { label: 'Collector', value: receipt.collector_name || '—' },
+        { label: 'Account', value: receipt.customer_code || '—' },
+        { label: 'Branch', value: receipt.branch_name || '—' },
+        { label: 'Status', value: <StatusBadge status={receipt.ledger_status || receipt.status || '—'} /> },
+      ]} />
+    </section>
+  </div>;
 }
 function StatementsPage({
   navigate,
@@ -543,50 +885,50 @@ function StatementsPage({
   const paginated_STATEMENTS = pagination_STATEMENTS.paginatedData;
   if (loading) return <LoadingState message="Loading statements…" />;
   return <div className="page customer-page">
-      {!months.length ? <EmptyState title="No statements" description="Monthly payment totals will appear here after collections are recorded." /> : <section className="panel content-panel relative overflow-hidden">
-          <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4"><h3>Monthly Payment Summary</h3></div>
-          <><div className="corvex-table-wrapper">
-            <table className="corvex-table">
-              <thead><tr><th>Month</th><th>Total Paid</th><th>Actions</th></tr></thead>
-              <tbody>
-                {paginated_STATEMENTS.map(s => {
-                  const id = monthStartKey(s.month_start);
-                  const label = formatStatementMonth(s.month_start);
-                  return <tr key={id}>
-                    <td>{label}</td>
-                    <td>{formatCurrency(Number(s.total_paid || 0))}</td>
-                    <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                      <RowActionMenu
-                        label={`Actions for ${label}`}
-                        items={[
-                          {
-                            key: 'view',
-                            label: 'View',
-                            onSelect: () => navigate(`/customer/statements/${encodeURIComponent(id)}`),
-                          },
-                          {
-                            key: 'export-pdf',
-                            label: 'Export PDF',
-                            onSelect: () => {
-                              const ok = downloadPdf([{
-                                month: label,
-                                total_paid: s.total_paid,
-                                outstanding_balance: summary?.outstanding_balance || 0,
-                              }], { filename: `statement-${id}.pdf`, title: `${label} Statement` });
-                              if (ok) showToast('Statement exported as PDF.', 'success');
-                              else showToast('Nothing to export.', 'error');
-                            },
-                          },
-                        ]}
-                      />
-                    </td>
-                  </tr>;
-                })}
-              </tbody>
-            </table>
-          </div><Pagination {...pagination_STATEMENTS} /></>
-        </section>}
-    </div>;
+    {!months.length ? <EmptyState title="No statements" description="Monthly payment totals will appear here after collections are recorded." /> : <section className="panel content-panel relative overflow-hidden">
+      <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4"><h3>Monthly Payment Summary</h3></div>
+      <><div className="corvex-table-wrapper">
+        <table className="corvex-table">
+          <thead><tr><th>Month</th><th>Total Paid</th><th>Actions</th></tr></thead>
+          <tbody>
+            {paginated_STATEMENTS.map(s => {
+              const id = monthStartKey(s.month_start);
+              const label = formatStatementMonth(s.month_start);
+              return <tr key={id}>
+                <td>{label}</td>
+                <td>{formatCurrency(Number(s.total_paid || 0))}</td>
+                <td className="table-actions" onClick={(e) => e.stopPropagation()}>
+                  <RowActionMenu
+                    label={`Actions for ${label}`}
+                    items={[
+                      {
+                        key: 'view',
+                        label: 'View',
+                        onSelect: () => navigate(`/customer/statements/${encodeURIComponent(id)}`),
+                      },
+                      {
+                        key: 'export-pdf',
+                        label: 'Export PDF',
+                        onSelect: () => {
+                          const ok = downloadPdf([{
+                            month: label,
+                            total_paid: s.total_paid,
+                            outstanding_balance: summary?.outstanding_balance || 0,
+                          }], { filename: `statement-${id}.pdf`, title: `${label} Statement` });
+                          if (ok) showToast('Statement exported as PDF.', 'success');
+                          else showToast('Nothing to export.', 'error');
+                        },
+                      },
+                    ]}
+                  />
+                </td>
+              </tr>;
+            })}
+          </tbody>
+        </table>
+      </div><Pagination {...pagination_STATEMENTS} /></>
+    </section>}
+  </div>;
 }
 function StatementDetailPage({
   statementId,
@@ -617,28 +959,28 @@ function StatementDetailPage({
   if (!monthRow) return <EmptyState title="Statement not found" description="Select a month from the Statements page." />;
   const label = formatStatementMonth(monthRow.month_start);
   return <div className="page customer-page">
-      <section className="panel content-panel relative overflow-hidden">
-        <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4"><h3>{label}</h3></div>
-        <DetailRowsTable rows={[
-          { label: 'Period', value: label },
-          { label: 'Total Paid This Month', value: formatCurrency(Number(monthRow.total_paid || 0)) },
-          { label: 'Current Outstanding Balance', value: formatCurrency(Number(account?.outstanding_balance || 0)) },
-          { label: 'Account', value: account?.customer_code || '—' },
-        ]} />
-      </section>
-      <div className="flex justify-end mt-4">
-        <button className="button" type="button" onClick={() => {
-          const ok = downloadPdf([{
-            period: label,
-            total_paid: monthRow.total_paid,
-            outstanding_balance: account?.outstanding_balance || 0,
-            account: account?.customer_code || '',
-          }], { filename: `statement-${monthKey}.pdf`, title: `${label} Statement` });
-          if (ok) showToast('Statement exported as PDF.', 'success');
-          else showToast('Nothing to export.', 'error');
-        }}>Export PDF</button>
-      </div>
-    </div>;
+    <section className="panel content-panel relative overflow-hidden">
+      <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4"><h3>{label}</h3></div>
+      <DetailRowsTable rows={[
+        { label: 'Period', value: label },
+        { label: 'Total Paid This Month', value: formatCurrency(Number(monthRow.total_paid || 0)) },
+        { label: 'Current Outstanding Balance', value: formatCurrency(Number(account?.outstanding_balance || 0)) },
+        { label: 'Account', value: account?.customer_code || '—' },
+      ]} />
+    </section>
+    <div className="flex justify-end mt-4">
+      <button className="button" type="button" onClick={() => {
+        const ok = downloadPdf([{
+          period: label,
+          total_paid: monthRow.total_paid,
+          outstanding_balance: account?.outstanding_balance || 0,
+          account: account?.customer_code || '',
+        }], { filename: `statement-${monthKey}.pdf`, title: `${label} Statement` });
+        if (ok) showToast('Statement exported as PDF.', 'success');
+        else showToast('Nothing to export.', 'error');
+      }}>Export PDF</button>
+    </div>
+  </div>;
 }
 function NotificationsPage({
   navigate,
@@ -671,8 +1013,12 @@ export function CustomerPageBody({
       return <HomePage {...props} />;
     case 'accountDetails':
       return <AccountDetailsPage {...props} />;
+    case 'paymentSchedule':
+      return <CustomerPaymentSchedulePage {...props} />;
     case 'paymentHistory':
       return <PaymentHistoryPage {...props} />;
+    case 'salesHistory':
+      return <CustomerSalesHistoryPage {...props} />;
     case 'receipts':
       return <ReceiptsPage {...props} />;
     case 'receiptDetail':

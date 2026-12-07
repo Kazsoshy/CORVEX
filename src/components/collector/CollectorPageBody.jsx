@@ -63,6 +63,7 @@ import {
   customerDeadlineDate,
   overdueTone as paymentOverdueTone,
 } from '../../utils/customerDetailModel.js';
+import { useI18n } from '../../i18n/I18nProvider.jsx';
 
 /** Compact ⋮ menu for Today's Route row actions (portal so it escapes table overflow). */
 function RouteRowActionsMenu({ label = 'Available actions', items = [] }) {
@@ -198,15 +199,15 @@ function resolveCollectorNotificationPath(item) {
   return resolveNotificationTargetForRole(item, 'collector');
 }
 
-function greetingForNow() {
+function collectorGreetingKey() {
   const hour = Number(new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Manila',
     hour: 'numeric',
     hour12: false,
   }).format(new Date()));
-  if (hour < 12) return 'Good morning';
-  if (hour < 18) return 'Good afternoon';
-  return 'Good evening';
+  if (hour < 12) return 'collector.greeting.morning';
+  if (hour < 18) return 'collector.greeting.afternoon';
+  return 'collector.greeting.evening';
 }
 
 function manilaDateInputValue() {
@@ -222,6 +223,8 @@ function DashboardPage({
   navigate,
   showToast
 }) {
+  const { t, tn, tu } = useI18n();
+  const greeting = t(collectorGreetingKey());
   const currentUser = getCurrentUser();
   const todayIso = manilaDateInputValue();
   const todayLabel = formatDisplayDate(todayIso);
@@ -285,20 +288,27 @@ function DashboardPage({
   const coveringLabel = coveringPrimaryNames.length ? coveringPrimaryNames.join(', ') : null;
   const needsCoverRoute = Boolean(summary.needsCoverRoute);
 
-  let greetingSub = 'Waiting for today\'s route.';
+  let greetingSub = t('collector.greeting.waitingRoute');
   if (isUnavailableToday && coveringName) {
-    greetingSub = `Unavailable today · covered by ${coveringName}.`;
+    greetingSub = t('collector.greeting.unavailableCovered', { name: coveringName });
   } else if (isUnavailableToday) {
-    greetingSub = 'Unavailable today · temporary cover not assigned yet.';
+    greetingSub = t('collector.greeting.unavailableNoCover');
   } else if (needsCoverRoute && coveringLabel) {
-    greetingSub = `Covering ${coveringLabel} · waiting for Confirm & Publish.`;
+    greetingSub = t('collector.greeting.coverWaiting', { names: coveringLabel });
   } else if (routeFullyComplete) {
-    greetingSub = 'Today\'s Route is finished.';
+    greetingSub = t('collector.greeting.routeFinished');
   } else if (routePublished && routeRemaining > 0) {
-    greetingSub = `${routeRemaining} stop${routeRemaining === 1 ? '' : 's'} left on Today’s Route.`;
+    greetingSub = t(
+      routeRemaining === 1 ? 'collector.greeting.stopsLeftOne' : 'collector.greeting.stopsLeftMany',
+      { count: routeRemaining },
+    );
   } else if (!routePublished) {
-    greetingSub = 'No route published for today yet.';
+    greetingSub = t('collector.greeting.noRoutePublished');
   }
+  const paymentCountLabel = t(
+    collectionsToday === 1 ? 'collector.paymentOne' : 'collector.paymentMany',
+    { count: collectionsToday },
+  );
 
   const heroState = isUnavailableToday
     ? 'unavailable'
@@ -315,12 +325,12 @@ function DashboardPage({
       <div className="page collector-dashboard">
         <section className="panel dashboard-greeting" aria-busy="true">
           <div className="dashboard-greeting-main">
-            <p className="dashboard-eyebrow">{greetingForNow()}</p>
+            <p className="dashboard-eyebrow">{greeting}</p>
             <h2>{agentName}</h2>
             <p className="muted">{todayLabel}</p>
           </div>
         </section>
-        <LoadingState message="Loading dashboard..." />
+        <LoadingState message={tu('Loading dashboard...')} />
       </div>
     );
   }
@@ -329,18 +339,21 @@ function DashboardPage({
     <div className="page collector-dashboard">
       {!online ? (
         <p className="muted" role="status">
-          You are offline. Showing the last loaded dashboard when available; sync pending records when you reconnect.
+          {t('collector.offline.banner')}
         </p>
       ) : null}
       {offlinePending > 0 ? (
         <p className="muted" role="status">
-          {offlinePending} offline record{offlinePending === 1 ? '' : 's'} waiting to sync — open Settings to sync now.
+          {t(
+            offlinePending === 1 ? 'collector.offline.pendingOne' : 'collector.offline.pendingMany',
+            { count: offlinePending },
+          )}
         </p>
       ) : null}
 
       <section className="panel dashboard-greeting">
         <div className="dashboard-greeting-main">
-          <p className="dashboard-eyebrow">{greetingForNow()}</p>
+          <p className="dashboard-eyebrow">{greeting}</p>
           <h2>{agentName}</h2>
           <p className="muted" style={{ margin: '4px 0 0' }}>{todayLabel}</p>
           <p style={{ margin: '8px 0 0', fontSize: '1rem', color: 'var(--text)' }}>{greetingSub}</p>
@@ -349,9 +362,9 @@ function DashboardPage({
 
       {loadError && !dashboard ? (
         <EmptyState
-          title="Dashboard unavailable"
+          title={tu('Dashboard unavailable')}
           description={loadError}
-          actionLabel="Retry"
+          actionLabel={tu('Retry')}
           onAction={() => window.location.reload()}
         />
       ) : (
@@ -367,12 +380,12 @@ function DashboardPage({
             {heroState === 'unavailable' ? (
               <>
                 <h3 style={{ margin: 0 }}>
-                  {coveringName ? 'You are covered today' : 'You are confirmed unavailable'}
+                  {coveringName ? t('collector.hero.coveredTitle') : t('collector.hero.unavailableTitle')}
                 </h3>
                 <p className="muted" style={{ margin: '8px 0 0', maxWidth: 560 }}>
                   {coveringName
-                    ? `${coveringName} handles Today’s Route. Your Primary Collector ownership is unchanged.`
-                    : 'Ask your Branch Manager to assign temporary cover. Do not work a collection route while unavailable.'}
+                    ? t('collector.hero.coveredBody', { name: coveringName })
+                    : t('collector.hero.unavailableBody')}
                 </p>
                 <button
                   className="button"
@@ -380,14 +393,14 @@ function DashboardPage({
                   style={{ marginTop: 16, minHeight: 44 }}
                   onClick={() => navigate('/collector/availability')}
                 >
-                  My Availability
+                  {tn('My Availability')}
                 </button>
                 <div className="dashboard-actions collector-action-strip" style={{ marginTop: 12 }}>
                   <button className="button ghost" type="button" style={{ minHeight: 44 }} onClick={() => navigate('/collector/history')}>
-                    Collection History
+                    {tn('Collection History')}
                   </button>
                   <button className="button ghost" type="button" style={{ minHeight: 44 }} onClick={() => navigate('/collector/field-reports')}>
-                    Visit Outcomes
+                    {tn('Visit Outcomes')}
                   </button>
                 </div>
               </>
@@ -396,11 +409,10 @@ function DashboardPage({
             {heroState === 'cover_wait' ? (
               <>
                 <h3 style={{ margin: 0 }}>
-                  {coveringLabel ? `Covering ${coveringLabel}` : 'Temporary cover active'}
+                  {coveringLabel ? t('collector.hero.coveringTitle', { names: coveringLabel }) : t('collector.hero.coverTemporary')}
                 </h3>
                 <p className="muted" style={{ margin: '8px 0 0', maxWidth: 560 }}>
-                  Cover is assigned, but Today&apos;s Route has not been published to you yet.
-                  You only see Branch Manager–published stops after Confirm &amp; Publish.
+                  {t('collector.hero.coverWaitBody')}
                 </p>
                 <button
                   className="button"
@@ -408,14 +420,14 @@ function DashboardPage({
                   style={{ marginTop: 16, minHeight: 44 }}
                   onClick={() => navigate('/collector/route')}
                 >
-                  Open Today&apos;s Route
+                  {t('collector.cta.openTodaysRoute')}
                 </button>
                 <div className="dashboard-actions collector-action-strip" style={{ marginTop: 12 }}>
                   <button className="button ghost" type="button" style={{ minHeight: 44 }} onClick={() => navigate('/collector/history')}>
-                    Collection History
+                    {tn('Collection History')}
                   </button>
                   <button className="button ghost" type="button" style={{ minHeight: 44 }} onClick={() => navigate('/collector/field-reports')}>
-                    Visit Outcomes
+                    {tn('Visit Outcomes')}
                   </button>
                 </div>
               </>
@@ -423,9 +435,9 @@ function DashboardPage({
 
             {heroState === 'no_route' ? (
               <>
-                <h3 style={{ margin: 0 }}>No route yet</h3>
+                <h3 style={{ margin: 0 }}>{t('collector.hero.noRouteTitle')}</h3>
                 <p className="muted" style={{ margin: '8px 0 0', maxWidth: 560 }}>
-                  Your Branch Manager has not published today&apos;s route.
+                  {t('collector.hero.noRouteBody')}
                 </p>
                 <div className="dashboard-actions collector-action-strip" style={{ marginTop: 16 }}>
                   <button
@@ -434,7 +446,7 @@ function DashboardPage({
                     style={{ minHeight: 44 }}
                     onClick={() => navigate('/collector/history')}
                   >
-                    <NavIcon name="history" /> Collection History
+                    <NavIcon name="history" /> {tn('Collection History')}
                   </button>
                   <button
                     className="button ghost"
@@ -442,7 +454,7 @@ function DashboardPage({
                     style={{ minHeight: 44 }}
                     onClick={() => navigate('/collector/field-reports')}
                   >
-                    <NavIcon name="file-text" /> Visit Outcomes
+                    <NavIcon name="file-text" /> {tn('Visit Outcomes')}
                   </button>
                 </div>
               </>
@@ -452,20 +464,25 @@ function DashboardPage({
               <>
                 {nextStop ? (
                   <>
-                    <p className="dashboard-eyebrow" style={{ margin: 0 }}>Next stop</p>
-                    <h3 style={{ margin: '4px 0 0' }}>{nextStop.customer_name || 'Customer'}</h3>
+                    <p className="dashboard-eyebrow" style={{ margin: 0 }}>{t('collector.hero.nextStop')}</p>
+                    <h3 style={{ margin: '4px 0 0' }}>{nextStop.customer_name || t('collector.table.customer')}</h3>
                     {nextStop.customer_code ? (
                       <p className="muted" style={{ margin: '4px 0 0' }}>{nextStop.customer_code}</p>
                     ) : null}
                     <p style={{ margin: '10px 0 0', fontSize: '1.05rem', fontWeight: 600 }}>
                       {formatCurrency(nextStop.outstanding_balance || 0)}
                       {nextStop.earliest_due_date
-                        ? ` · Deadline ${formatDisplayDate(nextStop.earliest_due_date)}`
+                        ? ` · ${t('collector.hero.deadline', { date: formatDisplayDate(nextStop.earliest_due_date) })}`
                         : ''}
                     </p>
                     {nextStop.days_overdue > 0 ? (
                       <p className="muted" style={{ margin: '4px 0 0', color: 'var(--palette-warning, #b45309)' }}>
-                        {nextStop.days_overdue} day{nextStop.days_overdue === 1 ? '' : 's'} overdue
+                        {t(
+                          nextStop.days_overdue === 1
+                            ? 'collector.hero.daysOverdueOne'
+                            : 'collector.hero.daysOverdueMany',
+                          { count: nextStop.days_overdue },
+                        )}
                       </p>
                     ) : null}
                     {nextStop.address ? (
@@ -474,9 +491,14 @@ function DashboardPage({
                   </>
                 ) : (
                   <>
-                    <h3 style={{ margin: 0 }}>Today&apos;s Route</h3>
+                    <h3 style={{ margin: 0 }}>{tn("Today's Route")}</h3>
                     <p className="muted" style={{ margin: '8px 0 0' }}>
-                      {routeRemaining} stop{routeRemaining === 1 ? '' : 's'} remaining.
+                      {t(
+                        routeRemaining === 1
+                          ? 'collector.hero.stopsRemainingOne'
+                          : 'collector.hero.stopsRemainingMany',
+                        { count: routeRemaining },
+                      )}
                     </p>
                   </>
                 )}
@@ -486,7 +508,7 @@ function DashboardPage({
                   style={{ marginTop: 16, minHeight: 44, width: '100%', maxWidth: 320 }}
                   onClick={() => navigate('/collector/route')}
                 >
-                  Continue route
+                  {t('collector.cta.continueRoute')}
                 </button>
                 <div className="dashboard-actions collector-action-strip" style={{ marginTop: 12 }}>
                   <button
@@ -495,7 +517,7 @@ function DashboardPage({
                     style={{ minHeight: 44 }}
                     onClick={() => navigate('/collector/history')}
                   >
-                    Collection History
+                    {tn('Collection History')}
                   </button>
                   <button
                     className="button ghost"
@@ -503,7 +525,7 @@ function DashboardPage({
                     style={{ minHeight: 44 }}
                     onClick={() => navigate('/collector/field-reports')}
                   >
-                    Visit Outcomes
+                    {tn('Visit Outcomes')}
                   </button>
                 </div>
               </>
@@ -511,14 +533,14 @@ function DashboardPage({
 
             {heroState === 'finished' ? (
               <>
-                <p className="dashboard-eyebrow" style={{ margin: 0, color: '#15803d' }}>Day complete</p>
+                <p className="dashboard-eyebrow" style={{ margin: 0, color: '#15803d' }}>{t('collector.dayComplete')}</p>
                 <h3 style={{ margin: '4px 0 0' }}>
-                  {routeCompleted} of {routeTotal} stops closed
+                  {t('collector.stopsClosed', { completed: routeCompleted, total: routeTotal })}
                 </h3>
                 <p style={{ margin: '10px 0 0', fontSize: '1.15rem', fontWeight: 700 }}>
                   {formatCurrency(amountCollectedToday)}
                   <span className="muted" style={{ marginLeft: 8, fontWeight: 500, fontSize: '0.95rem' }}>
-                    {collectionsToday} payment{collectionsToday === 1 ? '' : 's'}
+                    {paymentCountLabel}
                   </span>
                 </p>
                 <div className="dashboard-actions collector-action-strip" style={{ marginTop: 16 }}>
@@ -528,7 +550,7 @@ function DashboardPage({
                     style={{ minHeight: 44 }}
                     onClick={() => navigate('/collector/route')}
                   >
-                    <NavIcon name="route" /> View Completed Route
+                    <NavIcon name="route" /> {t('collector.cta.viewCompletedRoute')}
                   </button>
                   <button
                     className="button secondary"
@@ -536,7 +558,7 @@ function DashboardPage({
                     style={{ minHeight: 44 }}
                     onClick={() => navigate('/collector/history')}
                   >
-                    <NavIcon name="history" /> Collection History
+                    <NavIcon name="history" /> {tn('Collection History')}
                   </button>
                   <button
                     className="button ghost"
@@ -544,19 +566,19 @@ function DashboardPage({
                     style={{ minHeight: 44 }}
                     onClick={() => navigate('/collector/field-reports')}
                   >
-                    <NavIcon name="file-text" /> Visit Outcomes
+                    <NavIcon name="file-text" /> {tn('Visit Outcomes')}
                   </button>
                 </div>
               </>
             ) : null}
           </section>
 
-          <section className="stats-grid collector-dash-kpis" aria-label="Today summary">
+          <section className="stats-grid collector-dash-kpis" aria-label={t('collector.kpi.todaySummary')}>
             <article
               className="stat-card is-clickable"
               role="button"
               tabIndex={0}
-              title="Collection History"
+              title={tn('Collection History')}
               onClick={() => navigate('/collector/history')}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
@@ -568,7 +590,7 @@ function DashboardPage({
               <div className="stat-card-icon" aria-hidden="true"><NavIcon name="philippine-peso" /></div>
               <strong className="stat-value">{formatCurrency(amountCollectedToday)}</strong>
               <span className="stat-label">
-                Collected today · {collectionsToday} payment{collectionsToday === 1 ? '' : 's'}
+                {t('collector.kpi.collectedToday', { payments: paymentCountLabel })}
               </span>
             </article>
 
@@ -576,7 +598,7 @@ function DashboardPage({
               className="stat-card is-clickable collector-dash-kpi-stops"
               role="button"
               tabIndex={0}
-              title="Today's Route"
+              title={tn("Today's Route")}
               onClick={() => navigate('/collector/route')}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
@@ -589,7 +611,7 @@ function DashboardPage({
               <strong className="stat-value">
                 {routePublished ? `${routeCompleted} of ${routeTotal}` : '—'}
               </strong>
-              <span className="stat-label">Stops done</span>
+              <span className="stat-label">{t('collector.kpi.stopsDone')}</span>
               {routePublished ? (
                 <div
                   className="progress-bar collector-dash-kpi-progress"
@@ -597,7 +619,7 @@ function DashboardPage({
                   aria-valuenow={routeProgress}
                   aria-valuemin={0}
                   aria-valuemax={100}
-                  aria-label={`${routeProgress}% of Today's Route completed`}
+                  aria-label={t('collector.kpi.routeProgress', { percent: routeProgress })}
                 >
                   <div className="progress-fill" style={{ width: `${routeProgress}%` }} />
                 </div>
@@ -608,7 +630,7 @@ function DashboardPage({
               className="stat-card is-clickable"
               role="button"
               tabIndex={0}
-              title="Visit Outcomes"
+              title={tn('Visit Outcomes')}
               onClick={() => navigate('/collector/field-reports')}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
@@ -619,21 +641,21 @@ function DashboardPage({
             >
               <div className="stat-card-icon" aria-hidden="true"><NavIcon name="alert-triangle" /></div>
               <strong className="stat-value">{String(unsuccessfulToday)}</strong>
-              <span className="stat-label">Issues</span>
+              <span className="stat-label">{t('collector.kpi.issues')}</span>
             </article>
           </section>
 
           <div className="dashboard-widgets grid two-up">
             <section className="panel content-panel relative overflow-hidden">
               <div className="list-section-header">
-                <h3 style={{ margin: 0 }}>Recent Collections</h3>
+                <h3 style={{ margin: 0 }}>{t('collector.section.recentCollections')}</h3>
                 <button
                   className="button ghost"
                   type="button"
                   style={{ minHeight: 44 }}
                   onClick={() => navigate('/collector/history')}
                 >
-                  View all
+                  {t('collector.viewAll')}
                 </button>
               </div>
               {recentCollections.length ? (
@@ -641,10 +663,10 @@ function DashboardPage({
                   <table className="corvex-table">
                     <thead>
                       <tr>
-                        <th>Customer</th>
-                        <th>Amount</th>
-                        <th>Status</th>
-                        <th>Actions</th>
+                        <th>{t('collector.table.customer')}</th>
+                        <th>{t('collector.table.amount')}</th>
+                        <th>{t('collector.table.status')}</th>
+                        <th>{t('collector.table.actions')}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -696,14 +718,14 @@ function DashboardPage({
 
             <section className="panel content-panel relative overflow-hidden">
               <div className="list-section-header">
-                <h3 style={{ margin: 0 }}>Recent Visit Outcomes</h3>
+                <h3 style={{ margin: 0 }}>{t('collector.section.recentVisitOutcomes')}</h3>
                 <button
                   className="button ghost"
                   type="button"
                   style={{ minHeight: 44 }}
                   onClick={() => navigate('/collector/field-reports')}
                 >
-                  View all
+                  {t('collector.viewAll')}
                 </button>
               </div>
               {recentFieldReports.length ? (
@@ -711,9 +733,9 @@ function DashboardPage({
                   <table className="corvex-table">
                     <thead>
                       <tr>
-                        <th>Customer</th>
-                        <th>Outcome</th>
-                        <th>Actions</th>
+                        <th>{t('collector.table.customer')}</th>
+                        <th>{t('collector.table.outcome')}</th>
+                        <th>{t('collector.table.actions')}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -840,6 +862,7 @@ function RoutePage({
   navigate,
   showToast
 }) {
+  const { t } = useI18n();
   const [customers, setCustomers] = useState([]);
   const [sawMeta, setSawMeta] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -931,12 +954,12 @@ function RoutePage({
   const isMapView = pageType === 'routeMap';
   const actions = [
     {
-      label: 'Route List',
+      label: t('collector.route.routeList'),
       to: '/collector/route',
       variant: !isMapView ? undefined : 'secondary',
     },
     {
-      label: 'Map View',
+      label: t('collector.route.mapView'),
       to: '/collector/route/map',
       variant: isMapView ? undefined : 'secondary',
     },
@@ -973,7 +996,7 @@ function RoutePage({
           type="button"
           onClick={() => navigate(a.to)}
           disabled={isUnavailableToday}
-          title={isUnavailableToday ? 'Route actions are paused while you are confirmed unavailable.' : undefined}
+          title={isUnavailableToday ? t('collector.route.actionsPaused') : undefined}
         >
           {a.label}
         </button>
@@ -981,7 +1004,7 @@ function RoutePage({
     </div>
   );
 
-  if (loading) return <LoadingState message="Loading today's route..." />;
+  if (loading) return <LoadingState message={t('collector.route.loading')} />;
 
   return (
     <div className="page">
@@ -1017,7 +1040,7 @@ function RoutePage({
           />
         ) : !isPublished ? (
           <EmptyState
-            title="Waiting for Today's Route"
+            title={t('collector.route.waitingTitle')}
             description="Your collection route has not been published yet. Please wait for your assigned stops."
           />
         ) : isMapView ? (
@@ -1034,7 +1057,7 @@ function RoutePage({
             ) : null}
             <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-2">
               <div>
-                <h3>Route Map View</h3>
+                <h3>{t('collector.route.routeMapView')}</h3>
               </div>
             </div>
             {mapStops.length ? (
@@ -1064,7 +1087,7 @@ function RoutePage({
             ) : null}
             <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center">
               <div>
-                <h3>{routeFullyComplete ? 'Completed stops (review)' : 'Customer List for Today'}</h3>
+                <h3>{routeFullyComplete ? t('collector.route.completedStopsReview') : t('collector.route.customerListToday')}</h3>
                 {coveringLabel ? (
                   <p className="muted" style={{ marginTop: 4, fontSize: '0.85rem' }}>
                     Temporary cover active for {coveringLabel}. Cover stops are labeled in the list; Primary Collector ownership is unchanged.
@@ -1317,6 +1340,7 @@ function CustomerMapPage({
   parentContext,
   navigate,
 }) {
+  const { t, tu } = useI18n();
   const [account, setAccount] = useState(null);
   const [depot, setDepot] = useState(null);
   const [roadLeg, setRoadLeg] = useState(null);
@@ -1412,9 +1436,9 @@ function CustomerMapPage({
         />
       </section>
       <div className="flex flex-wrap justify-end gap-2 mt-2">
-        <button className="button ghost" type="button" onClick={() => navigate(backTo)}>Back</button>
-        <button className="button secondary" type="button" onClick={() => navigate('/collector/route/map')}>Today&apos;s route map</button>
-        <button className="button" type="button" onClick={() => navigate(`/collector/customers/${accountId}${contextQuery}`)}>Customer details</button>
+        <button className="button ghost" type="button" onClick={() => navigate(backTo)}>{tu('Back')}</button>
+        <button className="button secondary" type="button" onClick={() => navigate('/collector/route/map')}>{t('collector.route.todaysRouteMap')}</button>
+        <button className="button" type="button" onClick={() => navigate(`/collector/customers/${accountId}${contextQuery}`)}>{t('collector.route.customerDetails')}</button>
       </div>
     </div>;
 }
@@ -1446,6 +1470,7 @@ function CollectionLogPage({
   navigate,
   showToast
 }) {
+  const { t } = useI18n();
   const [account, setAccount] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -2286,7 +2311,7 @@ function CollectionLogPage({
           onClick={() => !submitting && setConfirmOpen(false)}
         >
           <div className="modal-content" style={{ maxWidth: 480 }} onClick={(e) => e.stopPropagation()}>
-            <h3 id="confirm-collection-title" style={{ marginTop: 0 }}>Confirm Collection</h3>
+            <h3 id="confirm-collection-title" style={{ marginTop: 0 }}>{t('collector.route.confirmCollection')}</h3>
             <p className="muted" style={{ marginBottom: 14 }}>
               Please verify the payment details before saving this transaction.
             </p>

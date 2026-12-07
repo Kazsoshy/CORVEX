@@ -132,6 +132,36 @@ export async function fetchCustomerStatementSummary() {
   }
 }
 
+export async function fetchCustomerPortalInvoices() {
+  try {
+    const response = await apiClient.get('/customer-portal/invoices');
+    return response.data;
+  } catch (error) {
+    return { success: false, data: [] };
+  }
+}
+
+export async function fetchCustomerPortalInvoiceById(invoiceId) {
+  try {
+    const response = await apiClient.get(`/customer-portal/invoices/${invoiceId}`);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Invoice not found.',
+    };
+  }
+}
+
+export async function fetchCustomerPortalLedger() {
+  try {
+    const response = await apiClient.get('/customer-portal/ledger');
+    return response.data;
+  } catch (error) {
+    return { success: false, data: [] };
+  }
+}
+
 export async function resendCustomerPortalInvitation(customerId, portalEmail) {
   try {
     const response = await apiClient.post(`/customers/${customerId}/portal/resend`, { portal_email: portalEmail });

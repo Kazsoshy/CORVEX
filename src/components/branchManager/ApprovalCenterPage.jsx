@@ -48,6 +48,7 @@ import {
   customerDisplayName,
 } from './approvalCenterHelpers.js';
 import { InvoiceReviewDrawer } from './InvoiceReviewDrawer.jsx';
+import { useI18n } from '../../i18n/I18nProvider.jsx';
 
 function staffDisplayName(user) {
   return [user?.first_name, user?.last_name].filter(Boolean).join(' ')
@@ -214,11 +215,12 @@ function invoiceAmountDisplay(inv) {
 }
 
 function QueueSummaryModal({ open, title, rows = [], onClose }) {
+  const { t } = useI18n();
   if (!open) return null;
   return (
     <div className="modal-overlay" role="dialog" aria-modal="true" onClick={onClose}>
       <div className="modal-content" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
-        <h3 style={{ marginTop: 0 }}>{title || 'Details'}</h3>
+        <h3 style={{ marginTop: 0 }}>{title || t('approval.details')}</h3>
         <dl className="account-detail-grid two-up" style={{ margin: 0 }}>
           {rows.map((row) => (
             <div key={row.label}>
@@ -228,7 +230,7 @@ function QueueSummaryModal({ open, title, rows = [], onClose }) {
           ))}
         </dl>
         <div className="modal-actions" style={{ marginTop: 16 }}>
-          <button className="button" type="button" onClick={onClose}>Close</button>
+          <button className="button" type="button" onClick={onClose}>{t('action.close')}</button>
         </div>
       </div>
     </div>
@@ -419,13 +421,15 @@ function ReasonDialog({
   open,
   title,
   description,
-  confirmLabel = 'Confirm',
+  confirmLabel,
   value,
   onChange,
   onCancel,
   onConfirm,
   busy = false,
 }) {
+  const { t, tu } = useI18n();
+  const resolvedConfirm = confirmLabel || t('action.confirm');
   if (!open) return null;
   return (
     <div
@@ -450,9 +454,9 @@ function ReasonDialog({
           />
         </div>
         <div className="modal-actions">
-          <button className="button ghost" type="button" disabled={busy} onClick={onCancel}>Cancel</button>
+          <button className="button ghost" type="button" disabled={busy} onClick={onCancel}>{t('action.cancel')}</button>
           <button className="button" type="button" disabled={busy || !value.trim()} onClick={onConfirm}>
-            {busy ? 'Submitting…' : confirmLabel}
+            {busy ? tu('Submitting…') : resolvedConfirm}
           </button>
         </div>
       </div>
@@ -465,12 +469,15 @@ function ConfirmDialog({
   title,
   description,
   details = [],
-  confirmLabel = 'Confirm',
-  cancelLabel = 'Cancel',
+  confirmLabel,
+  cancelLabel,
   onCancel,
   onConfirm,
   busy = false,
 }) {
+  const { t, tu } = useI18n();
+  const resolvedConfirm = confirmLabel || t('action.confirm');
+  const resolvedCancel = cancelLabel || t('action.cancel');
   if (!open) return null;
   return (
     <div
@@ -495,10 +502,10 @@ function ConfirmDialog({
         ) : null}
         <div className="modal-actions" style={{ marginTop: 16 }}>
           <button className="button ghost" type="button" disabled={busy} onClick={onCancel}>
-            {cancelLabel}
+            {resolvedCancel}
           </button>
           <button className="button" type="button" disabled={busy} onClick={onConfirm}>
-            {busy ? 'Submitting…' : confirmLabel}
+            {busy ? tu('Submitting…') : resolvedConfirm}
           </button>
         </div>
       </div>
@@ -514,6 +521,7 @@ function TransferDetailModal({
   onReject,
   busy,
 }) {
+  const { t } = useI18n();
   if (!loading && !detail) return null;
   const detailId = detail?.transfer_id || detail?.id;
   const detailRef = detail?.transfer_ref || detail?.ref;
@@ -569,14 +577,14 @@ function TransferDetailModal({
               </table>
             </div>
             <div className="modal-actions" style={{ marginTop: 16 }}>
-              <button className="button ghost" type="button" disabled={busy} onClick={onClose}>Close</button>
+              <button className="button ghost" type="button" disabled={busy} onClick={onClose}>{t('action.close')}</button>
               {['Pending Approval', 'Submitted'].includes(detail.status) ? (
                 <>
                   <button className="button secondary" type="button" disabled={busy} onClick={() => onReject(detail.transfer_id)}>
-                    Reject
+                    {t('action.reject')}
                   </button>
                   <button className="button" type="button" disabled={busy} onClick={() => onApprove(detail.transfer_id)}>
-                    Approve
+                    {t('action.approve')}
                   </button>
                 </>
               ) : null}
@@ -607,6 +615,7 @@ function InventoryDocModal({
   recordId = null,
   recordAlt = null,
 }) {
+  const { t } = useI18n();
   if (!loading && !heading) return null;
   return (
     <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby={titleId} onClick={onClose}>
@@ -648,9 +657,9 @@ function InventoryDocModal({
               </table>
             </div>
             <div className="modal-actions" style={{ marginTop: 16 }}>
-              <button className="button ghost" type="button" disabled={busy} onClick={onClose}>Close</button>
-              <button className="button secondary" type="button" disabled={busy} onClick={onReject}>Reject</button>
-              <button className="button" type="button" disabled={busy} onClick={onApprove}>Approve & Post</button>
+              <button className="button ghost" type="button" disabled={busy} onClick={onClose}>{t('action.close')}</button>
+              <button className="button secondary" type="button" disabled={busy} onClick={onReject}>{t('action.reject')}</button>
+              <button className="button" type="button" disabled={busy} onClick={onApprove}>{t('approval.approveAndPost')}</button>
             </div>
           </>
         )}
@@ -664,6 +673,7 @@ export function ApprovalCenterPage({
   showToast,
   opsBase,
 }) {
+  const { t } = useI18n();
   const [tab, setTab] = useState(() => {
     const fromSearch = tabFromSearch();
     return fromSearch && fromSearch !== 'ci-redirect' ? fromSearch : 'collections';
@@ -828,14 +838,14 @@ export function ApprovalCenterPage({
   }), [collectionList, invoiceList, transferList, restockList, stockCountList, customerChangeList, identityReviewList, branchTransferList]);
 
   const tabs = [
-    { key: 'identity', label: `Territory / Identity (${counts.identity})` },
-    { key: 'collections', label: `Collections (${counts.collections})` },
-    { key: 'invoices', label: `Sales Invoices (${counts.invoices})` },
-    { key: 'transfers', label: `Inventory Transfers (${counts.transfers})` },
-    { key: 'restocks', label: `Restocks (${counts.restocks})` },
-    { key: 'stock-counts', label: `Stock Counts (${counts['stock-counts']})` },
-    { key: 'customer-changes', label: `Customer Changes (${counts['customer-changes']})` },
-    { key: 'branch-transfers', label: `Branch Transfers (${counts['branch-transfers']})` },
+    { key: 'identity', label: t('approval.tab.identity', { count: counts.identity }) },
+    { key: 'collections', label: t('approval.tab.collections', { count: counts.collections }) },
+    { key: 'invoices', label: t('approval.tab.invoices', { count: counts.invoices }) },
+    { key: 'transfers', label: t('approval.tab.transfers', { count: counts.transfers }) },
+    { key: 'restocks', label: t('approval.tab.restocks', { count: counts.restocks }) },
+    { key: 'stock-counts', label: t('approval.tab.stockCounts', { count: counts['stock-counts'] }) },
+    { key: 'customer-changes', label: t('approval.tab.customerChanges', { count: counts['customer-changes'] }) },
+    { key: 'branch-transfers', label: t('approval.tab.branchTransfers', { count: counts['branch-transfers'] }) },
   ];
 
   const paginationCollections = usePagination(collectionList);
@@ -1638,7 +1648,7 @@ export function ApprovalCenterPage({
     && !restockList.length
     && !stockCountList.length
   ) {
-    return <LoadingState message="Loading approval center…" />;
+    return <LoadingState message={t('approval.loading')} />;
   }
 
   return (
@@ -1661,9 +1671,9 @@ export function ApprovalCenterPage({
       {tab === 'collections' ? (
         <section className="panel content-panel relative overflow-hidden">
           <div className="list-section-header">
-            <h3>Collections</h3>
+            <h3>{t('approval.section.collections.title')}</h3>
             <p className="list-section-subtitle">
-              Confirm a collection to update the customer balance, or reject it to leave the balance unchanged.
+              {t('approval.section.collections.subtitle')}
             </p>
           </div>
           {collectionList.length ? (
@@ -1726,13 +1736,13 @@ export function ApprovalCenterPage({
                               },
                               {
                                 key: 'confirm',
-                                label: 'Confirm',
+                                label: t('action.confirm'),
                                 disabled: Boolean(busyKey),
                                 onSelect: () => confirmCollection(payment.collectionpayment_id),
                               },
                               {
                                 key: 'reject',
-                                label: 'Reject',
+                                label: t('action.reject'),
                                 disabled: Boolean(busyKey),
                                 onSelect: () => rejectCollection(payment.collectionpayment_id),
                               },
@@ -1748,8 +1758,8 @@ export function ApprovalCenterPage({
             </>
           ) : (
             <EmptyState
-              title="Nothing waiting for your decision"
-              description="No collections are awaiting confirmation."
+              title={t('approval.empty.title')}
+              description={t('approval.empty.collections')}
             />
           )}
         </section>
@@ -1758,9 +1768,9 @@ export function ApprovalCenterPage({
       {tab === 'invoices' ? (
         <section className="panel content-panel relative overflow-hidden">
           <div className="list-section-header">
-            <h3>Sales Invoices</h3>
+            <h3>{t('approval.section.invoices.title')}</h3>
             <p className="list-section-subtitle">
-              Acknowledge a sale logged by a sales agent, or reject it with a reason.
+              {t('approval.section.invoices.subtitle')}
             </p>
           </div>
           {loading && !invoiceList.length ? (
@@ -1844,13 +1854,13 @@ export function ApprovalCenterPage({
                                 },
                                 {
                                   key: 'ack',
-                                  label: 'Acknowledge',
+                                  label: t('action.acknowledge'),
                                   disabled: Boolean(busyKey),
                                   onSelect: () => confirmInvoice(inv.sales_invoices_id),
                                 },
                                 {
                                   key: 'reject',
-                                  label: 'Reject',
+                                  label: t('action.reject'),
                                   disabled: Boolean(busyKey),
                                   onSelect: () => rejectInvoice(inv.sales_invoices_id),
                                 },
@@ -1867,8 +1877,8 @@ export function ApprovalCenterPage({
             </>
           ) : (
             <EmptyState
-              title="Nothing waiting for your decision"
-              description="No sales invoices are awaiting acknowledgment."
+              title={t('approval.empty.title')}
+              description={t('approval.empty.invoices')}
             />
           )}
         </section>
@@ -1877,9 +1887,9 @@ export function ApprovalCenterPage({
       {tab === 'transfers' ? (
         <section className="panel content-panel relative overflow-hidden">
           <div className="list-section-header">
-            <h3>Inventory Transfers</h3>
+            <h3>{t('approval.section.transfers.title')}</h3>
             <p className="list-section-subtitle">
-              Approve or reject only. Source warehouse ships and destination warehouse receives after approval.
+              {t('approval.section.transfers.subtitle')}
             </p>
           </div>
           {transferList.length ? (
@@ -1900,32 +1910,32 @@ export function ApprovalCenterPage({
                     </tr>
                   </thead>
                   <tbody>
-                    {paginationTransfers.paginatedData.map((t) => (
+                    {paginationTransfers.paginatedData.map((transferRow) => (
                       <tr
-                        key={t.id}
-                        data-record-key={recordKey('transfer', t.id || t.transfer_id)}
-                        data-highlight-alt={t.ref || t.transfer_ref || undefined}
+                        key={transferRow.id}
+                        data-record-key={recordKey('transfer', transferRow.id || transferRow.transfer_id)}
+                        data-highlight-alt={transferRow.ref || transferRow.transfer_ref || undefined}
                       >
-                        <td><strong>{t.ref || t.id}</strong></td>
-                        <td>{String(t.from || '').replace(' Branch', '')}</td>
-                        <td>{String(t.to || '').replace(' Branch', '')}</td>
-                        <td>{t.requestedBy}</td>
-                        <td>{t.lineCount || 1}</td>
-                        <td>{t.qty} units</td>
+                        <td><strong>{transferRow.ref || transferRow.id}</strong></td>
+                        <td>{String(transferRow.from || '').replace(' Branch', '')}</td>
+                        <td>{String(transferRow.to || '').replace(' Branch', '')}</td>
+                        <td>{transferRow.requestedBy}</td>
+                        <td>{transferRow.lineCount || 1}</td>
+                        <td>{transferRow.qty} units</td>
                         <td>
-                          {formatDisplayDate(t.date)}
-                          {waitingLabel(t.date) ? (
-                            <div className="muted" style={{ fontSize: '0.75rem' }}>{waitingLabel(t.date)}</div>
+                          {formatDisplayDate(transferRow.date)}
+                          {waitingLabel(transferRow.date) ? (
+                            <div className="muted" style={{ fontSize: '0.75rem' }}>{waitingLabel(transferRow.date)}</div>
                           ) : null}
                         </td>
-                        <td><StatusBadge status={t.status} /></td>
+                        <td><StatusBadge status={transferRow.status} /></td>
                         <td className="table-actions" onClick={(e) => e.stopPropagation()}>
                           <RowActionMenu
-                            label={`Actions for transfer ${t.transfer_ref || t.id}`}
+                            label={`Actions for transfer ${transferRow.transfer_ref || transferRow.id}`}
                             items={[
-                              { key: 'view', label: 'View', disabled: Boolean(busyKey), onSelect: () => openTransferDetail(t.id) },
-                              { key: 'approve', label: 'Approve', disabled: Boolean(busyKey), onSelect: () => approveTransfer(t.id) },
-                              { key: 'reject', label: 'Reject', disabled: Boolean(busyKey), onSelect: () => rejectTransfer(t.id) },
+                              { key: 'view', label: 'View', disabled: Boolean(busyKey), onSelect: () => openTransferDetail(transferRow.id) },
+                              { key: 'approve', label: t('action.approve'), disabled: Boolean(busyKey), onSelect: () => approveTransfer(transferRow.id) },
+                              { key: 'reject', label: t('action.reject'), disabled: Boolean(busyKey), onSelect: () => rejectTransfer(transferRow.id) },
                             ]}
                           />
                         </td>
@@ -1938,8 +1948,8 @@ export function ApprovalCenterPage({
             </>
           ) : (
             <EmptyState
-              title="Nothing waiting for your decision"
-              description="No inventory transfers are awaiting approval."
+              title={t('approval.empty.title')}
+              description={t('approval.empty.transfers')}
             />
           )}
         </section>
@@ -1948,9 +1958,9 @@ export function ApprovalCenterPage({
       {tab === 'restocks' ? (
         <section className="panel content-panel relative overflow-hidden">
           <div className="list-section-header">
-            <h3>Restock Approvals</h3>
+            <h3>{t('approval.section.restocks.title')}</h3>
             <p className="list-section-subtitle">
-              Approve to post supplier receipts into on-hand stock, or reject with a reason (no stock change).
+              {t('approval.section.restocks.subtitle')}
             </p>
           </div>
           {restockList.length ? (
@@ -1995,8 +2005,8 @@ export function ApprovalCenterPage({
                             label={`Actions for restock ${row.restock_id}`}
                             items={[
                               { key: 'view', label: 'View', disabled: Boolean(busyKey), onSelect: () => openRestockDetail(row.restock_id) },
-                              { key: 'approve', label: 'Approve', disabled: Boolean(busyKey), onSelect: () => approveRestock(row.restock_id) },
-                              { key: 'reject', label: 'Reject', disabled: Boolean(busyKey), onSelect: () => rejectRestock(row.restock_id) },
+                              { key: 'approve', label: t('action.approve'), disabled: Boolean(busyKey), onSelect: () => approveRestock(row.restock_id) },
+                              { key: 'reject', label: t('action.reject'), disabled: Boolean(busyKey), onSelect: () => rejectRestock(row.restock_id) },
                             ]}
                           />
                         </td>
@@ -2009,8 +2019,8 @@ export function ApprovalCenterPage({
             </>
           ) : (
             <EmptyState
-              title="Nothing waiting for your decision"
-              description="No restocks are awaiting approval."
+              title={t('approval.empty.title')}
+              description={t('approval.empty.restocks')}
             />
           )}
         </section>
@@ -2019,9 +2029,9 @@ export function ApprovalCenterPage({
       {tab === 'stock-counts' ? (
         <section className="panel content-panel relative overflow-hidden">
           <div className="list-section-header">
-            <h3>Stock Count Approvals</h3>
+            <h3>{t('approval.section.stockCounts.title')}</h3>
             <p className="list-section-subtitle">
-              Variance counts require approval before inventory balances change.
+              {t('approval.section.stockCounts.subtitle')}
             </p>
           </div>
           {stockCountList.length ? (
@@ -2064,8 +2074,8 @@ export function ApprovalCenterPage({
                             label={`Actions for stock count ${row.count_id}`}
                             items={[
                               { key: 'view', label: 'View', disabled: Boolean(busyKey), onSelect: () => openStockCountDetail(row.count_id) },
-                              { key: 'approve', label: 'Approve', disabled: Boolean(busyKey), onSelect: () => approveStockCount(row.count_id) },
-                              { key: 'reject', label: 'Reject', disabled: Boolean(busyKey), onSelect: () => rejectStockCount(row.count_id) },
+                              { key: 'approve', label: t('action.approve'), disabled: Boolean(busyKey), onSelect: () => approveStockCount(row.count_id) },
+                              { key: 'reject', label: t('action.reject'), disabled: Boolean(busyKey), onSelect: () => rejectStockCount(row.count_id) },
                             ]}
                           />
                         </td>
@@ -2078,8 +2088,8 @@ export function ApprovalCenterPage({
             </>
           ) : (
             <EmptyState
-              title="Nothing waiting for your decision"
-              description="No variance stock counts are awaiting approval."
+              title={t('approval.empty.title')}
+              description={t('approval.empty.stockCounts')}
             />
           )}
         </section>
@@ -2088,9 +2098,9 @@ export function ApprovalCenterPage({
       {tab === 'identity' ? (
         <section className="panel content-panel relative overflow-hidden">
           <div className="list-section-header">
-            <h3>Territory / Identity Reviews</h3>
+            <h3>{t('approval.section.identity.title')}</h3>
             <p className="list-section-subtitle">
-              Approve territory-exception registrations (and other Pending Identity Review holds) so the account can sell, or reject to mark Inactive.
+              {t('approval.section.identity.subtitle')}
               </p>
             </div>
           {identityReviewList.length ? (
@@ -2160,13 +2170,13 @@ export function ApprovalCenterPage({
                               },
                               {
                                 key: 'approve',
-                                label: 'Approve & activate',
+                                label: t('approval.approveAndActivate'),
                                 disabled: Boolean(busyKey),
                                 onSelect: () => approveIdentityReview(customer),
                               },
                               {
                                 key: 'reject',
-                                label: 'Reject registration',
+                                label: t('approval.rejectRegistration'),
                                 disabled: Boolean(busyKey),
                                 onSelect: () => rejectIdentityReview(customer),
                               },
@@ -2181,8 +2191,8 @@ export function ApprovalCenterPage({
               </div>
           ) : (
             <EmptyState
-              title="Nothing waiting for your decision"
-              description="No territory exception or identity reviews are pending."
+              title={t('approval.empty.title')}
+              description={t('approval.empty.identity')}
             />
           )}
         </section>
@@ -2191,8 +2201,8 @@ export function ApprovalCenterPage({
       {tab === 'customer-changes' ? (
         <section className="panel content-panel relative overflow-hidden">
           <div className="list-section-header">
-            <h3>Customer Change Approvals</h3>
-            <p className="list-section-subtitle">Review Sales Agent proposals before the master customer record changes.</p>
+            <h3>{t('approval.section.customerChanges.title')}</h3>
+            <p className="list-section-subtitle">{t('approval.section.customerChanges.subtitle')}</p>
           </div>
           {customerChangeList.length ? (
             <div className="corvex-table-wrapper">
@@ -2243,8 +2253,8 @@ export function ApprovalCenterPage({
                                 ],
                               }),
                             },
-                            { key: 'approve', label: 'Approve', disabled: Boolean(busyKey), onSelect: () => approveCustomerChange(request.request_id) },
-                            { key: 'reject', label: 'Reject', disabled: Boolean(busyKey), onSelect: () => rejectCustomerChange(request.request_id) },
+                            { key: 'approve', label: t('action.approve'), disabled: Boolean(busyKey), onSelect: () => approveCustomerChange(request.request_id) },
+                            { key: 'reject', label: t('action.reject'), disabled: Boolean(busyKey), onSelect: () => rejectCustomerChange(request.request_id) },
                           ]}
                         />
                       </td>
@@ -2254,7 +2264,7 @@ export function ApprovalCenterPage({
               </table>
             </div>
           ) : (
-            <EmptyState title="Nothing waiting for your decision" description="No customer changes are awaiting approval." />
+            <EmptyState title={t('approval.empty.title')} description={t('approval.empty.customerChanges')} />
           )}
         </section>
       ) : null}
@@ -2262,9 +2272,9 @@ export function ApprovalCenterPage({
       {tab === 'branch-transfers' ? (
         <section className="panel content-panel relative overflow-hidden">
           <div className="list-section-header">
-            <h3>Customer Branch Transfers</h3>
+            <h3>{t('approval.section.branchTransfers.title')}</h3>
             <p className="list-section-subtitle">
-              SA provides current location → Receiving BM confirms territory → Source BM releases ownership → OM final approval. Same Customer ID is preserved.
+              {t('approval.section.branchTransfers.subtitle')}
             </p>
           </div>
           {branchTransferList.length ? (

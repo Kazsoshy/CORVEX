@@ -3,7 +3,9 @@ const ROUTE_DEFINITIONS = [
   { pattern: /^\/customer\/login$/, pageType: 'login' },
   { pattern: /^\/customer\/home$/, pageType: 'home' },
   { pattern: /^\/customer\/account-details$/, pageType: 'accountDetails' },
+  { pattern: /^\/customer\/payment-schedule$/, pageType: 'paymentSchedule' },
   { pattern: /^\/customer\/payment-history$/, pageType: 'paymentHistory' },
+  { pattern: /^\/customer\/sales-history$/, pageType: 'salesHistory' },
   { pattern: /^\/customer\/receipts$/, pageType: 'receipts' },
   { pattern: /^\/customer\/receipts\/([^/]+)$/, pageType: 'receiptDetail', params: ['receiptId'] },
   { pattern: /^\/customer\/statements$/, pageType: 'statements' },
@@ -37,8 +39,12 @@ export function buildCustomerBreadcrumbs(pageType, params = {}) {
       return [{ label: 'Home', to: '/customer/home' }];
     case 'accountDetails':
       return [...crumbs, { label: 'Account Details', to: '/customer/account-details' }];
+    case 'paymentSchedule':
+      return [...crumbs, { label: 'Payment Schedule', to: '/customer/payment-schedule' }];
     case 'paymentHistory':
       return [...crumbs, { label: 'Payment History', to: '/customer/payment-history' }];
+    case 'salesHistory':
+      return [...crumbs, { label: 'Sales History', to: '/customer/sales-history' }];
     case 'receipts':
       return [...crumbs, { label: 'Digital Receipts', to: '/customer/receipts' }];
     case 'receiptDetail':
@@ -66,7 +72,9 @@ export function resolveCustomerPage(pathname) {
     login: 'Customer Login',
     home: 'Home',
     accountDetails: 'Account Details',
+    paymentSchedule: 'Payment Schedule',
     paymentHistory: 'Payment History',
+    salesHistory: 'Sales History',
     receipts: 'Digital Receipts',
     receiptDetail: 'Receipt Detail',
     statements: 'Statements',
@@ -80,7 +88,9 @@ export function resolveCustomerPage(pathname) {
     login: 'Sign in with your account number and password or OTP.',
     home: 'Your account overview and quick actions.',
     accountDetails: 'View and update your account information.',
-    paymentHistory: 'Complete record of payments received.',
+    paymentSchedule: 'Monthly installment amounts, due dates, and settlement status.',
+    paymentHistory: 'Complete payment ledger of collections recorded on your account.',
+    salesHistory: 'Products and invoices from your previous purchases.',
     receipts: 'Digital receipts for all confirmed payments.',
     statements: 'Monthly account statements and summaries.',
     notifications: 'Payment reminders and account updates.',
@@ -108,6 +118,12 @@ export function isCustomerNavActive(fullPath, navTo) {
   }
   if (navTo === '/customer/statements') {
     return pathname.startsWith('/customer/statements');
+  }
+  if (navTo === '/customer/payment-schedule') {
+    return pathname.startsWith('/customer/payment-schedule');
+  }
+  if (navTo === '/customer/sales-history') {
+    return pathname.startsWith('/customer/sales-history');
   }
   return pathname === navTo;
 }

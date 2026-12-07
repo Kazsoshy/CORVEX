@@ -1,13 +1,4 @@
 import { useEffect, useMemo, useState } from 'react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
 import { getStaffPerformance } from '../../api/branchManagerService.js';
 import { usePagination } from '../../hooks/usePagination';
 import { getPresetDateRange } from '../../utils/analyticsDateRange.js';
@@ -514,38 +505,7 @@ export function StaffPerformanceListPage({
   // Never apply branch goals per person — bars always compare to top performer.
   const collectorBarBaseline = topCollectorCash;
   const salesBarBaseline = topSalesRevenue;
-  const barLegend = 'Bars compare to the branch\'s top performer';
   const expectedMeta = payload?.expectedCollection || null;
-
-  const chartGroupBy = payload?.chartGroupBy || 'day';
-  const chartRows = useMemo(() => {
-    if (tab === 'sales') {
-      const series = chartGroupBy === 'week'
-        ? (payload?.revenueSeriesWeekly || [])
-        : (payload?.revenueSeries || []);
-      return series.map((p) => ({
-        key: p.weekStart || p.day,
-        label: formatDisplayDate(p.weekStart || p.day),
-        amount: Number(p.amount) || 0,
-      }));
-    }
-    const series = chartGroupBy === 'week'
-      ? (payload?.cashSeriesWeekly || [])
-      : (payload?.cashSeries || []);
-    return series.map((p) => ({
-      key: p.weekStart || p.day,
-      label: formatDisplayDate(p.weekStart || p.day),
-      amount: Number(p.amount) || 0,
-    }));
-  }, [tab, chartGroupBy, payload]);
-
-  const chartAllZero = chartRows.length > 0 && chartRows.every((r) => !r.amount);
-  const chartTitle = tab === 'sales'
-    ? (chartGroupBy === 'week' ? 'Confirmed revenue per week' : 'Confirmed revenue per day')
-    : (chartGroupBy === 'week' ? 'Collected per week' : 'Collected per day');
-  const chartEmpty = tab === 'sales'
-    ? 'No confirmed revenue in this period'
-    : 'No collections in this period';
 
   const hasTargetsForTab = targetsApplicable && periodTargetsRelevant(periodTargets, tab);
 
@@ -631,116 +591,105 @@ export function StaffPerformanceListPage({
 
   const summaryTrend = tab === 'collectors' ? summary.collectedTrend : summary.revenueTrend;
 
+  const statusControl = (
+    <label
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 6,
+        margin: 0,
+        fontSize: '0.85rem',
+        whiteSpace: 'nowrap',
+      }}
+    >
+      <span className="muted">Status</span>
+      <select
+        className="filter-select"
+        value={statusFilter}
+        onChange={(e) => changeStatus(e.target.value)}
+        aria-label="Staff status filter"
+      >
+        <option value="active">Active</option>
+        <option value="inactive">Inactive</option>
+        <option value="all">All</option>
+      </select>
+    </label>
+  );
+
   if (loading && !payload) {
     return <LoadingState message="Loading staff performance…" />;
   }
 
+  const toolbarRow = (
+    <div
+      className="list-section-toolbar"
+      style={{
+        marginBottom: 0,
+        gap: 12,
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+      }}
+    >
+      <div className="segmented-control" role="group" aria-label="Staff role">
+        <button
+          className={tab === 'collectors' ? 'segment active' : 'segment'}
+          type="button"
+          onClick={() => changeTab('collectors')}
+        >
+          Collectors ({collectors.length})
+        </button>
+        <button
+          className={tab === 'sales' ? 'segment active' : 'segment'}
+          type="button"
+          onClick={() => changeTab('sales')}
+        >
+          Sales Agents ({salesAgents.length})
+        </button>
+      </div>
+      <div className="staff-perf-toolbar-right">
+        <div className="staff-perf-actions">
+          <button className="button secondary" type="button" onClick={openTargets}>
+            Set branch goal
+          </button>
+          <button className="button" type="button" onClick={() => setExportOpen(true)}>
+            Export File
+          </button>
+          <DateRangePopover
+            buttonLabel={rangeLabel}
+            preset={preset}
+            from={from}
+            to={to}
+            presets={STAFF_PERF_RANGE_PRESETS}
+            open={rangeOpen}
+            onOpenChange={setRangeOpen}
+            onApply={applyRange}
+          />
+        </div>
+        <button
+          className="button ghost"
+          type="button"
+          onClick={() => setHowOpen(true)}
+          style={{ fontSize: '0.85rem', whiteSpace: 'nowrap', paddingInline: 8, margin: 0 }}
+        >
+          i
+        </button>
+      </div>
+    </div>
+  );
+
   return (
     <div className="page">
-      <section className="panel content-panel" style={{ marginBottom: 12 }}>
-        <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center">
-          <div>
-            <h3 style={{ margin: 0 }}>Staff Performance</h3>
-            <p className="muted" style={{ margin: '4px 0 0' }}>
-              Review collection and sales work for {branchName || 'your branch'}.
-            </p>
-            <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
-              {periodLabel}
-              {showBranchCol ? ' · Organization-wide view' : ''}
-            </p>
-          </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-            <button className="button secondary" type="button" onClick={openTargets}>
-              Set branch goal
-            </button>
-            <button className="button" type="button" onClick={() => setExportOpen(true)}>
-              Export File
-            </button>
-            <DateRangePopover
-              buttonLabel={rangeLabel}
-              preset={preset}
-              from={from}
-              to={to}
-              presets={STAFF_PERF_RANGE_PRESETS}
-              open={rangeOpen}
-              onOpenChange={setRangeOpen}
-              onApply={applyRange}
-            />
-          </div>
-        </div>
-      </section>
-
       {error && !payload ? (
-        <EmptyState title="Could not load performance" description={error} />
+        <>
+          <section className="panel content-panel" style={{ marginBottom: 12 }}>
+            {toolbarRow}
+          </section>
+          <EmptyState title="Could not load performance" description={error} />
+        </>
       ) : (
         <section className="panel content-panel" style={{ marginBottom: 12 }}>
-          <div
-            className="list-section-toolbar"
-            style={{
-              marginBottom: 0,
-              gap: 12,
-              flexWrap: 'wrap',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-            }}
-          >
-            <div className="segmented-control" role="group" aria-label="Staff role">
-              <button
-                className={tab === 'collectors' ? 'segment active' : 'segment'}
-                type="button"
-                onClick={() => changeTab('collectors')}
-              >
-                Collectors ({collectors.length})
-              </button>
-              <button
-                className={tab === 'sales' ? 'segment active' : 'segment'}
-                type="button"
-                onClick={() => changeTab('sales')}
-              >
-                Sales Agents ({salesAgents.length})
-              </button>
-            </div>
-            <div
-              style={{
-                display: 'flex',
-                flexWrap: 'nowrap',
-                gap: 10,
-                alignItems: 'center',
-                marginLeft: 'auto',
-              }}
-            >
-              <label
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  margin: 0,
-                  fontSize: '0.85rem',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                <span className="muted">Status</span>
-                <select
-                  className="filter-select"
-                  value={statusFilter}
-                  onChange={(e) => changeStatus(e.target.value)}
-                  aria-label="Staff status filter"
-                >
-                  <option value="active">Active</option>
-                  <option value="inactive">Inactive</option>
-                  <option value="all">All</option>
-                </select>
-              </label>
-              <button
-                className="button ghost"
-                type="button"
-                onClick={() => setHowOpen(true)}
-                style={{ fontSize: '0.85rem', whiteSpace: 'nowrap', paddingInline: 8 }}
-              >
-                How is this calculated?
-              </button>
-            </div>
-          </div>
+          {toolbarRow}
 
           <div
             style={{
@@ -913,40 +862,11 @@ export function StaffPerformanceListPage({
         </section>
       )}
 
-      <section className="panel content-panel" style={{ marginBottom: 12 }}>
-        <div className="list-section-header">
-          <h3 style={{ margin: 0 }}>{chartTitle}</h3>
-          <p className="list-section-subtitle">{rangeLabel}</p>
-        </div>
-        {!chartRows.length || chartAllZero ? (
-          <p className="muted" style={{ margin: 0 }}>{chartEmpty}</p>
-        ) : (
-          <div style={{ width: '100%', height: 220 }}>
-            <ResponsiveContainer>
-              <BarChart data={chartRows} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                <XAxis dataKey="label" tick={{ fontSize: 11 }} interval="preserveStartEnd" />
-                <YAxis
-                  tick={{ fontSize: 11 }}
-                  tickFormatter={(v) => `₱${Number(v || 0).toLocaleString('en-PH', { maximumFractionDigits: 0 })}`}
-                  width={72}
-                />
-                <Tooltip
-                  formatter={(v) => [formatCurrency(v), tab === 'sales' ? 'Revenue' : 'Collected']}
-                  labelFormatter={(label) => label}
-                />
-                <Bar dataKey="amount" name={tab === 'sales' ? 'Revenue' : 'Collected'} fill="#0B2133" radius={[4, 4, 0, 0]} maxBarSize={48} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        )}
-      </section>
-
       {tab === 'collectors' ? (
         <section className="panel content-panel relative overflow-hidden">
           <div className="list-section-header">
             <h3 style={{ margin: 0 }}>Collectors</h3>
-            <p className="list-section-subtitle">{barLegend}</p>
+            {statusControl}
           </div>
           {!collectors.length ? (
             <EmptyState title="No collectors" description="No staff match this status filter." />
@@ -1094,7 +1014,7 @@ export function StaffPerformanceListPage({
         <section className="panel content-panel relative overflow-hidden">
           <div className="list-section-header">
             <h3 style={{ margin: 0 }}>Sales Agents</h3>
-            <p className="list-section-subtitle">{barLegend}</p>
+            {statusControl}
           </div>
           {!salesAgents.length ? (
             <EmptyState title="No sales agents" description="No staff match this status filter." />
