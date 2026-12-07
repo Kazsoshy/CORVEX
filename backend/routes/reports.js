@@ -506,10 +506,12 @@ router.get('/collection', requireAuth, async (req, res) => {
     if (resolved.error) {
       return res.status(400).json({ success: false, message: resolved.error });
     }
+    // "All branches" is one row per branch: collector rows are loaded only once a branch is chosen.
     const data = await loadCollectionReport(pool, {
       resolved,
       branchScoped: scope.branchScoped,
       bid: scope.bid,
+      includeStaff: scope.mode !== 'all',
     });
     // All-branches view (OM / Super Admin only): one row per branch + Unassigned.
     const byBranch = scope.mode === 'all'
@@ -543,6 +545,7 @@ router.get('/sales', requireAuth, async (req, res) => {
       resolved,
       branchScoped: scope.branchScoped,
       bid: scope.bid,
+      includeStaff: scope.mode !== 'all', // see /collection: staff rows only after a branch is chosen
     });
     const byBranch = scope.mode === 'all' ? await loadSalesByBranch(pool, { resolved }) : undefined;
     return res.status(200).json({

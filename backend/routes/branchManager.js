@@ -584,11 +584,21 @@ router.get('/staff-performance/:role/:id', requireAuth, async (req, res) => {
     }
     const pool = req.app.locals.pool;
     const { branchScoped, bid } = scopeUser(req.currentUser);
+    // OM / Super Admin carry the branch they were looking at; it must be the person's own branch. A Branch Manager's
+    // own scope always wins and the parameter is ignored.
+    let expectBranchId = null;
+    if (!branchScoped && req.query.branch_id != null && req.query.branch_id !== '') {
+      expectBranchId = Number(req.query.branch_id);
+      if (!Number.isInteger(expectBranchId) || expectBranchId <= 0) {
+        return res.status(400).json({ success: false, message: 'Invalid branch id.' });
+      }
+    }
     const data = await loadStaffPerformanceScorecard(pool, {
       role: roleRaw,
       staffId,
       branchScoped,
       bid,
+      expectBranchId,
       period: req.query.period,
       from: req.query.from,
       to: req.query.to,

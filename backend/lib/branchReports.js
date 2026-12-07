@@ -68,7 +68,11 @@ async function sumConfirmedSales(pool, start, end, branchScoped, bid) {
   };
 }
 
-export async function loadCollectionReport(pool, { resolved, branchScoped, bid }) {
+/**
+ * @param {{ includeStaff?: boolean }} opts includeStaff=false skips the per-collector rows entirely (the OM "All branches"
+ *   view is one row per branch; staff rows are loaded only after a branch is chosen, never for every branch at once).
+ */
+export async function loadCollectionReport(pool, { resolved, branchScoped, bid, includeStaff = true }) {
   const params = [resolved.start, resolved.end];
   let branchSql = '';
   if (branchScoped && bid != null) {
@@ -100,7 +104,7 @@ export async function loadCollectionReport(pool, { resolved, branchScoped, bid }
        ORDER BY amount DESC`,
       params,
     ),
-    pool.query(
+    includeStaff ? pool.query(
       `SELECT u.id,
               TRIM(u.first_name || ' ' || u.last_name) AS name,
               u.status,
@@ -123,7 +127,7 @@ export async function loadCollectionReport(pool, { resolved, branchScoped, bid }
        GROUP BY u.id, u.first_name, u.last_name, u.status, u.branch_id, ub.name
        ORDER BY collected DESC, name ASC`,
       params,
-    ),
+    ) : Promise.resolve({ rows: [] }),
     sumCompletedCollections(pool, resolved.previousStart, resolved.previousEnd, branchScoped, bid),
   ]);
 
@@ -201,6 +205,7 @@ export async function loadCollectionReport(pool, { resolved, branchScoped, bid }
     series,
     byMethod,
     collectors,
+    staffIncluded: includeStaff,
     expectedCollection: {
       branchExpected,
       branchCurrentDue: money(expected.branchCurrentDue),
@@ -227,7 +232,8 @@ export async function loadCollectionReport(pool, { resolved, branchScoped, bid }
   };
 }
 
-export async function loadSalesReport(pool, { resolved, branchScoped, bid }) {
+/** includeStaff=false skips the per-sales-agent rows (see loadCollectionReport). */
+export async function loadSalesReport(pool, { resolved, branchScoped, bid, includeStaff = true }) {
   const params = [resolved.start, resolved.end];
   let branchSql = '';
   if (branchScoped && bid != null) {
@@ -270,7 +276,7 @@ export async function loadSalesReport(pool, { resolved, branchScoped, bid }) {
          ${branchSql}`,
       params,
     ),
-    pool.query(
+    includeStaff ? pool.query(
       `SELECT u.id,
               TRIM(u.first_name || ' ' || u.last_name) AS name,
               u.status,
@@ -291,7 +297,7 @@ export async function loadSalesReport(pool, { resolved, branchScoped, bid }) {
        GROUP BY u.id, u.first_name, u.last_name, u.status
        ORDER BY revenue DESC, name ASC`,
       params,
-    ),
+    ) : Promise.resolve({ rows: [] }),
     sumConfirmedSales(pool, resolved.previousStart, resolved.previousEnd, branchScoped, bid),
   ]);
 
@@ -365,6 +371,7 @@ export async function loadSalesReport(pool, { resolved, branchScoped, bid }) {
       { name: 'Credit', amount: creditAmount },
     ].filter((x) => x.amount > 0),
     agents,
+    staffIncluded: includeStaff,
     summary: {
       totalActual,
       totalTarget: targetSet ? periodTarget : null,

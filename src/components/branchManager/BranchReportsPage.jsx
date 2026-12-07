@@ -690,6 +690,8 @@ export function BranchReportsPage({
     params.set('to', to);
     params.set('preset', preset);
     params.set('tab', role === 'sales' ? 'sales' : 'collectors');
+    // the OM / Super Admin carry the branch they are looking at; the Branch Manager's own branch is implicit
+    if (canPickBranch && branchId) params.set('branch_id', branchId);
     navigate(`${opsBase}/staff-performance/${role}/${id}?${params.toString()}`);
   };
 

@@ -49,6 +49,35 @@ export async function startReportsServer(client, { onQuery } = {}) {
   return { call, close };
 }
 
+/** Same idea for the real /api/branch-manager router (staff scorecards, goals). `call(user, path, init)` returns { status, body }. */
+export async function startBranchManagerServer(client, { onQuery } = {}) {
+  const { default: branchManagerRouter } = await import('../../routes/branchManager.js');
+  const app = express();
+  app.use(express.json());
+  app.locals.pool = {
+    query: (...args) => {
+      onQuery?.(...args);
+      return client.query(...args);
+    },
+  };
+  app.use((req, _res, next) => {
+    req.currentUser = JSON.parse(req.headers['x-user']);
+    next();
+  });
+  app.use('/api/branch-manager', branchManagerRouter);
+  const server = await new Promise((resolve) => { const s = app.listen(0, () => resolve(s)); });
+  const base = `http://127.0.0.1:${server.address().port}/api/branch-manager`;
+  const call = async (user, path, init = {}) => {
+    const res = await fetch(`${base}/${path}`, {
+      ...init,
+      headers: { 'content-type': 'application/json', ...(init.headers || {}), 'x-user': JSON.stringify(user) },
+    });
+    return { status: res.status, body: await res.json() };
+  };
+  const close = () => new Promise((resolve) => { server.closeAllConnections?.(); server.close(resolve); });
+  return { call, close };
+}
+
 /** Insert helpers shared by fixture builders. All run on the caller's transaction client. */
 export function fixtureKit(client, tag) {
   const q = (sql, params) => client.query(sql, params);
