@@ -36,7 +36,7 @@ import { StatusBadge } from '../StatusBadge';
 import { InvoiceDetailsPage } from '../sales/InvoiceDetailsPage';
 import { SetBranchGoalModal } from './SetBranchGoalModal.jsx';
 import { ReportBranchSelect, canPickReportBranch } from './ReportBranchSelect.jsx';
-import { ChartEmpty, ReportCard, SortTh, TrendText, sortRows } from './ReportsShared.jsx';
+import { ChartEmpty, CollectionsExpectedSub, ReportCard, SortTh, TrendText, sortRows } from './ReportsShared.jsx';
 import { OrgCollectionsView } from './OrgCollectionsView.jsx';
 
 const CHART_COLORS = ['#153450', '#0B2133', '#5F7385', '#f59e0b', '#94A3B8'];
@@ -106,27 +106,6 @@ function legendPercents(values) {
 function formatAxisCurrency(v) {
   if (!v) return '';
   return formatCurrency(v);
-}
-
-function CollectionsExpectedSub({ data }) {
-  const expected = data?.expectedCollection || {};
-  const y = Number(expected.branchExpected) || 0;
-  const tip = [
-    `Current due: ${formatCurrency(expected.branchCurrentDue || 0)}`,
-    `Overdue carried in: ${formatCurrency(expected.branchOverdueCarriedIn || 0)}`,
-    expected.excludedNoScheduleAccounts
-      ? `Expected unavailable for ${expected.excludedNoScheduleAccounts} accounts`
-      : null,
-    expected.footnote,
-  ].filter(Boolean).join('\n');
-  if (y <= 0) {
-    return <span className="muted" style={{ fontSize: '0.8rem' }} title={tip || undefined}>cash received</span>;
-  }
-  return (
-    <span className="muted" style={{ fontSize: '0.8rem' }} title={tip}>
-      cash received · Z% may exceed 100%
-    </span>
-  );
 }
 
 function formatCollectionsKpiValue(data) {

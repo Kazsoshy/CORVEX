@@ -3,6 +3,36 @@
  * (Branch report page and the OM "All branches" views). Moved out of BranchReportsPage unchanged.
  */
 
+import { formatCurrency } from '../../utils/formatters.js';
+
+/**
+ * Sub-line of the Branch Manager Collections KPI: "cash received · 61.2% of ₱117,871.26 expected".
+ * The hover text holds the expected-collection breakdown. Above 100% is possible when overdue is collected too.
+ */
+export function CollectionsExpectedSub({ data }) {
+  const expected = data?.expectedCollection || {};
+  const y = Number(expected.branchExpected) || 0;
+  const tip = [
+    `Current due: ${formatCurrency(expected.branchCurrentDue || 0)}`,
+    `Overdue carried in: ${formatCurrency(expected.branchOverdueCarriedIn || 0)}`,
+    expected.excludedNoScheduleAccounts
+      ? `Expected unavailable for ${expected.excludedNoScheduleAccounts} accounts`
+      : null,
+    expected.footnote,
+  ].filter(Boolean).join('\n');
+  if (y <= 0) {
+    return <span className="muted" style={{ fontSize: '0.8rem' }} title={tip || undefined}>cash received</span>;
+  }
+  const pct = data?.summary?.cashReceivedPct;
+  return (
+    <span className="muted" style={{ fontSize: '0.8rem' }} title={tip}>
+      cash received
+      {pct != null ? ` · ${pct}% of ${formatCurrency(y)} expected` : ` · ${formatCurrency(y)} expected`}
+      {pct != null && pct > 100 ? ' (can exceed 100%)' : ''}
+    </span>
+  );
+}
+
 export function TrendText({ trend }) {
   if (!trend?.label) return null;
   if (trend.direction == null || trend.label === 'No prior data') {
