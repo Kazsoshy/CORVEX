@@ -369,28 +369,37 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
   return (
     <div className="page">
       <section className="panel content-panel">
-        <div className="panel-section-header">
-          <div>
-            <h3>Visit Outcomes</h3>
-            <p className="muted">
-              Closed unpaid stops from No Payment on Today&apos;s Route. Paid stops stay in Collection Log.
-              Ordinary outcomes do not need Branch Manager approval.
-              {fromContext === 'route' ? ' Opened from Today\'s Route.' : ''}
-            </p>
+        <div className="list-section-header">
+          <h3>Closed unpaid stops</h3>
+          <div className="flex items-center gap-2.5 flex-nowrap">
+            <div className="segmented-control">
+              {[
+                { key: 'today', label: 'Today' },
+                { key: 'history', label: 'History' },
+                { key: 'all', label: 'All' },
+              ].map((option) => (
+                <button
+                  key={option.key}
+                  className={listScope === option.key ? 'segment active' : 'segment'}
+                  type="button"
+                  onClick={() => setListScope(option.key)}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+            <button
+              className="button secondary"
+              type="button"
+              style={{ minHeight: 42, whiteSpace: 'nowrap' }}
+              onClick={() => setIncidentOpen((open) => !open)}
+            >
+              {incidentOpen ? 'Hide incident form' : 'Report an incident'}
+            </button>
           </div>
-          <button
-            className="button secondary"
-            type="button"
-            style={{ minHeight: 44 }}
-            onClick={() => setIncidentOpen((open) => !open)}
-          >
-            {incidentOpen ? 'Hide incident form' : 'Report an incident'}
-          </button>
         </div>
 
-        {deviceReports.length ? <DeviceQueue rows={deviceReports} /> : null}
-
-        {incidentOpen ? <form className="field-report-form" onSubmit={handleSubmit}>
+        {incidentOpen ? <form className="field-report-form" style={{ marginBottom: 16 }} onSubmit={handleSubmit}>
           <div className="field-report-filter-row">
             <label className="field-report-field">
               <span>Customer / Route Stop<span className="required">*</span></span>
@@ -555,28 +564,6 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
             </button>
           </div>
         </form> : null}
-      </section>
-
-      <section className="panel content-panel">
-        <div className="list-section-header">
-          <h3>Closed unpaid stops</h3>
-          <div className="segmented-control">
-            {[
-              { key: 'today', label: 'Today' },
-              { key: 'history', label: 'History' },
-              { key: 'all', label: 'All' },
-            ].map((option) => (
-              <button
-                key={option.key}
-                className={listScope === option.key ? 'segment active' : 'segment'}
-                type="button"
-                onClick={() => setListScope(option.key)}
-              >
-                {option.label}
-              </button>
-            ))}
-          </div>
-        </div>
 
         {filteredReports.length ? (
           <>

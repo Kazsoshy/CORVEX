@@ -1,25 +1,17 @@
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import { requirePermission } from '../middleware/auth.js';
 import { AUDIT_STATUS, writeAuditFromReq } from '../lib/auditLog.js';
+import {
+  BACKUP_DIR,
+  DEFAULT_SETTINGS,
+  createSystemBackupRecord,
+  readSettings,
+  writeSettings,
+} from '../lib/systemBackup.js';
 
 const router = express.Router();
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const BACKUP_DIR = path.join(__dirname, '..', 'data', 'backups');
-
-const DEFAULT_SETTINGS = {
-  companyName: 'CORVEX Furniture',
-  companyEmail: 'ops@corvex.ph',
-  smsEnabled: 'true',
-  otpEnabled: 'true',
-  leafletApiKey: '',
-  backupSchedule: 'Daily at 02:00 AM',
-  notificationsEmail: 'true',
-  notificationsSms: 'true',
-  logoDataUrl: '',
-};
 
 router.use(requirePermission(
   'settings.view',
@@ -29,38 +21,6 @@ router.use(requirePermission(
   'backup.restore',
   'backup.download',
 ));
-
-function ensureBackupDir() {
-  fs.mkdirSync(BACKUP_DIR, { recursive: true });
-}
-
-function parseSettings(rows) {
-  const settings = { ...DEFAULT_SETTINGS };
-  for (const row of rows) {
-    if (Object.prototype.hasOwnProperty.call(settings, row.setting_key)) {
-      settings[row.setting_key] = row.setting_value ?? '';
-    }
-  }
-  return settings;
-}
-
-async function readSettings(pool) {
-  const result = await pool.query(`SELECT setting_key, setting_value FROM system_settings`);
-  return parseSettings(result.rows);
-}
-
-async function writeSettings(pool, settings) {
-  const entries = Object.entries(settings).filter(([key]) => Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, key));
-  for (const [key, value] of entries) {
-    await pool.query(
-      `INSERT INTO system_settings (setting_key, setting_value, updated_at)
-       VALUES ($1, $2, CURRENT_TIMESTAMP)
-       ON CONFLICT (setting_key)
-       DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = CURRENT_TIMESTAMP`,
-      [key, value == null ? '' : String(value)]
-    );
-  }
-}
 
 router.get('/settings', requirePermission('settings.view'), async (req, res) => {
   try {
@@ -118,24 +78,6 @@ router.post('/settings/reset', requirePermission('settings.update'), async (req,
   }
 });
 
-async function buildSnapshot(pool) {
-  const settings = await readSettings(pool);
-  const [branches, products, categories, suppliers] = await Promise.all([
-    pool.query(`SELECT id, name, address, status FROM branches ORDER BY id`),
-    pool.query(`SELECT id, name, sku, unit_price, status FROM products ORDER BY id`),
-    pool.query(`SELECT category_id, category_name, status FROM product_categories ORDER BY category_id`),
-    pool.query(`SELECT suppliers_id, supplier_name, contact, email, status FROM suppliers ORDER BY suppliers_id`),
-  ]);
-  return {
-    createdAt: new Date().toISOString(),
-    settings,
-    branches: branches.rows,
-    products: products.rows,
-    categories: categories.rows,
-    suppliers: suppliers.rows,
-  };
-}
-
 router.get('/backups', requirePermission('backup.view'), async (req, res) => {
   try {
     const result = await req.app.locals.pool.query(
@@ -156,30 +98,14 @@ router.get('/backups', requirePermission('backup.view'), async (req, res) => {
 router.post('/backups', requirePermission('backup.create'), async (req, res) => {
   try {
     const pool = req.app.locals.pool;
-    ensureBackupDir();
-    const snapshot = await buildSnapshot(pool);
-    const fileName = `corvex-backup-${Date.now()}.json`;
-    const filePath = path.join(BACKUP_DIR, fileName);
-    const body = JSON.stringify(snapshot, null, 2);
-    fs.writeFileSync(filePath, body, 'utf8');
-    const inserted = await pool.query(
-      `INSERT INTO system_backups (backup_type, status, size_bytes, created_by, file_name)
-       VALUES ('Manual', 'Completed', $1, $2, $3)
-       RETURNING backup_id, backup_type, status, size_bytes, file_name, created_at`,
-      [Buffer.byteLength(body), req.currentUser.id, fileName]
-    );
-    await writeAuditFromReq(pool, req, {
-      module: 'System Configuration',
-      activity: 'Create Backup',
-      action: 'Create Backup',
-      description: `Created system backup ${fileName}.`,
-      status: AUDIT_STATUS.CREATED,
-      affectedRecord: `backup:${inserted.rows[0].backup_id}`,
+    const row = await createSystemBackupRecord(pool, {
+      backupType: 'Manual',
+      createdBy: req.currentUser.id,
     });
     return res.status(201).json({
       success: true,
       message: 'Backup created. Download it from the history table.',
-      data: inserted.rows[0],
+      data: row,
     });
   } catch (err) {
     console.error('[System] POST /backups error:', err.message);

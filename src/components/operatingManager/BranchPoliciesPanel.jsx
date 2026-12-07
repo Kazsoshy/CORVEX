@@ -4,8 +4,12 @@ import { formatDisplayDateTime } from '../../utils/formatters.js';
 import {
   OrgPolicyCheckRow,
   OrgPolicyField,
+  OrgPolicyGroup,
   OrgPolicyLayout,
+  OrgPolicyLoading,
   OrgPolicyModeCards,
+  OrgPolicyPreviewList,
+  OrgPolicyUnavailable,
 } from './OrgPolicyLayout.jsx';
 
 const MODE_OPTIONS = [
@@ -100,8 +104,15 @@ export function BranchPoliciesPanel({ showToast, navigate }) {
     }
   }
 
-  if (loading) return <p className="muted" style={{ padding: 20 }}>Loading branch policies…</p>;
-  if (!policy) return <p className="muted" style={{ padding: 20 }}>Branch policies unavailable.</p>;
+  if (loading) return <OrgPolicyLoading message="Loading branch policies…" />;
+  if (!policy) {
+    return (
+      <OrgPolicyUnavailable
+        title="Branch policies unavailable"
+        description="Could not load branch inactivity rules. Try again in a moment."
+      />
+    );
+  }
 
   const set = (patch) => setPolicy((prev) => ({ ...prev, ...patch }));
   const matchCount = preview?.length ?? null;
@@ -114,7 +125,7 @@ export function BranchPoliciesPanel({ showToast, navigate }) {
       impact={(
         <>
           <p className="org-policy-metric">
-            {!monthsValid ? '—' : previewLoading ? '…' : (matchCount ?? 0)}
+            {!monthsValid ? '-' : previewLoading ? '…' : (matchCount ?? 0)}
           </p>
           <p className="org-policy-metric-note">
             {!monthsValid
@@ -126,7 +137,7 @@ export function BranchPoliciesPanel({ showToast, navigate }) {
                   : 'No operating branches currently exceed this threshold.'}
           </p>
           {preview?.length ? (
-            <ul className="org-policy-escalation-list" style={{ marginTop: 8 }}>
+            <OrgPolicyPreviewList>
               {preview.slice(0, 4).map((row) => (
                 <li key={row.id}>
                   {row.name} · {row.monthsInactive} mo
@@ -134,7 +145,7 @@ export function BranchPoliciesPanel({ showToast, navigate }) {
                 </li>
               ))}
               {preview.length > 4 ? <li>+{preview.length - 4} more</li> : null}
-            </ul>
+            </OrgPolicyPreviewList>
           ) : null}
         </>
       )}
@@ -158,48 +169,53 @@ export function BranchPoliciesPanel({ showToast, navigate }) {
         </div>
       )}
     >
-      <OrgPolicyField
-        id="bp-months"
-        label="Months without qualifying activity"
-        suffix="months"
-        hint="Choose 1–36 months. No default is assumed."
-      >
-        <input
+      <OrgPolicyGroup title="Threshold">
+        <OrgPolicyField
           id="bp-months"
-          type="number"
-          min={1}
-          max={36}
-          className="filter-input"
-          placeholder="e.g. 6"
-          value={policy.inactivityMonths ?? ''}
-          onChange={(e) => set({ inactivityMonths: e.target.value === '' ? null : Number(e.target.value) })}
-        />
-      </OrgPolicyField>
+          label="Months without qualifying activity"
+          suffix="months"
+          hint="Choose 1–36 months. No default is assumed."
+        >
+          <input
+            id="bp-months"
+            type="number"
+            min={1}
+            max={36}
+            className="filter-input"
+            placeholder="e.g. 6"
+            value={policy.inactivityMonths ?? ''}
+            onChange={(e) => set({ inactivityMonths: e.target.value === '' ? null : Number(e.target.value) })}
+          />
+        </OrgPolicyField>
+      </OrgPolicyGroup>
 
-      <p className="org-policy-group-title">Policy mode</p>
-      <OrgPolicyModeCards
-        name="branch-policy-mode"
-        value={policy.mode}
-        options={MODE_OPTIONS}
-        onChange={(mode) => set({ mode })}
-      />
+      <OrgPolicyGroup title="Policy mode">
+        <OrgPolicyModeCards
+          name="branch-policy-mode"
+          value={policy.mode}
+          options={MODE_OPTIONS}
+          onChange={(mode) => set({ mode })}
+        />
+      </OrgPolicyGroup>
 
-      <div className="org-policy-check-stack">
-        <OrgPolicyCheckRow
-          id="bp-reactivate"
-          label="Reactivate when activity resumes"
-          hint="Only for branches set Inactive by this policy — not formal suspension/cessation."
-          checked={Boolean(policy.reactivateOnActivity)}
-          onChange={(e) => set({ reactivateOnActivity: e.target.checked })}
-        />
-        <OrgPolicyCheckRow
-          id="bp-notify"
-          label="Notify Operating Managers"
-          hint="In-app notification after each daily check that finds matches."
-          checked={Boolean(policy.notifyOperatingManagers)}
-          onChange={(e) => set({ notifyOperatingManagers: e.target.checked })}
-        />
-      </div>
+      <OrgPolicyGroup title="Options">
+        <div className="org-policy-check-stack">
+          <OrgPolicyCheckRow
+            id="bp-reactivate"
+            label="Reactivate when activity resumes"
+            hint="Only for branches set Inactive by this policy, not formal suspension/cessation."
+            checked={Boolean(policy.reactivateOnActivity)}
+            onChange={(e) => set({ reactivateOnActivity: e.target.checked })}
+          />
+          <OrgPolicyCheckRow
+            id="bp-notify"
+            label="Notify Operating Managers"
+            hint="In-app notification after each daily check that finds matches."
+            checked={Boolean(policy.notifyOperatingManagers)}
+            onChange={(e) => set({ notifyOperatingManagers: e.target.checked })}
+          />
+        </div>
+      </OrgPolicyGroup>
     </OrgPolicyLayout>
   );
 }

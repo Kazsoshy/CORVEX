@@ -8,7 +8,9 @@ export const customerRole = {
   navPages: [
     { label: 'Home', to: '/customer/home' },
     { label: 'Account Details', to: '/customer/account-details' },
+    { label: 'Payment Schedule', to: '/customer/payment-schedule' },
     { label: 'Payment History', to: '/customer/payment-history' },
+    { label: 'Sales History', to: '/customer/sales-history' },
     { label: 'Digital Receipts', to: '/customer/receipts' },
     { label: 'Statements', to: '/customer/statements' },
     { label: 'Notifications', to: '/customer/notifications' },

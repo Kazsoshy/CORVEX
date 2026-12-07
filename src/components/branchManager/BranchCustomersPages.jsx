@@ -181,7 +181,7 @@ export function BranchCustomersPage({ navigate, opsBase, showToast }) {
       count={totalRecords}
       subtitle={(
         <>
-          Monitor and supervise customer accounts across your assigned branch.
+          
           {agentFilter
             ? ` Showing permanent book for Sales Agent${agentLabel ? ` ${agentLabel}` : ''} (#${agentFilter}).`
             : ''}

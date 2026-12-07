@@ -95,7 +95,7 @@ async function resolveContext(client) {
   };
 }
 
-async function ensureCustomer(client, ctx, spec, asOf) {
+async function ensureCustomer(client, ctx, spec, asOf, collectorId) {
   const existing = await client.query(
     `SELECT customer_id FROM customers
      WHERE branch_id = $1 AND first_name = $2 AND last_name = $3 LIMIT 1`,
@@ -106,12 +106,15 @@ async function ensureCustomer(client, ctx, spec, asOf) {
   if (!customerId) {
     const ins = await client.query(
       `INSERT INTO customers (
-         branch_id, first_name, last_name, address, latitude, longitude,
+         branch_id, account_manager_id, assigned_sales_agent_id,
+         first_name, last_name, address, latitude, longitude,
          contact_phone, contact_person_fname, contact_person_lname, contact_person_phone, status
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$2,$3,$7,'Active')
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$4,$5,$9,'Active')
        RETURNING customer_id`,
       [
         ctx.branchId,
+        collectorId,
+        ctx.salesAgentId,
         spec.first,
         spec.last,
         spec.address,
@@ -122,11 +125,14 @@ async function ensureCustomer(client, ctx, spec, asOf) {
     );
     customerId = ins.rows[0].customer_id;
   } else {
+    // Permanent collector book = account_manager_id (SAW no longer uses payment history alone).
     await client.query(
       `UPDATE customers SET
-         address = $2, latitude = $3, longitude = $4, status = 'Active'
+         address = $2, latitude = $3, longitude = $4, status = 'Active',
+         account_manager_id = COALESCE(account_manager_id, $5),
+         assigned_sales_agent_id = COALESCE(assigned_sales_agent_id, $6)
        WHERE customer_id = $1`,
-      [customerId, spec.address, spec.lat, spec.lon]
+      [customerId, spec.address, spec.lat, spec.lon, collectorId, ctx.salesAgentId]
     );
   }
 
@@ -257,18 +263,18 @@ export async function seedDavaoSawCollection(dbPool = pool) {
     const ctx = await resolveContext(client);
     await nudgeBranchCoincidentCoords(client, ctx);
 
-    const customerIds = [];
-    for (const spec of SAW_CUSTOMERS) {
-      const id = await ensureCustomer(client, ctx, spec, asOf);
-      customerIds.push(id);
+    if (!ctx.collectors.length) {
+      throw new Error('No active collectors on Davao City branch.');
     }
 
-    let linkSeq = 0;
-    for (const collector of ctx.collectors) {
-      for (const customerId of customerIds) {
-        linkSeq += 1;
-        await ensurePortfolioLink(client, ctx, collector.id, customerId, linkSeq);
-      }
+    const customerIds = [];
+    for (let i = 0; i < SAW_CUSTOMERS.length; i += 1) {
+      const spec = SAW_CUSTOMERS[i];
+      const collectorId = ctx.collectors[i % ctx.collectors.length].id;
+      const id = await ensureCustomer(client, ctx, spec, asOf, collectorId);
+      customerIds.push(id);
+      // Optional historical payment link for receipt demos — does not define the permanent book.
+      await ensurePortfolioLink(client, ctx, collectorId, id, i + 1);
     }
 
     const primaryCollector =
@@ -283,7 +289,7 @@ export async function seedDavaoSawCollection(dbPool = pool) {
     };
     console.log(
       `Davao SAW seed OK: ${summary.customers} customers, ${summary.collectors} collector(s), ` +
-        `today=${summary.scheduledDate}, primary collector ${summary.primaryCollector} — portfolio ready (BM publishes routes in Dispatch).`
+        `today=${summary.scheduledDate}, books via account_manager_id (primary example ${summary.primaryCollector}).`
     );
     return summary;
   } catch (err) {

@@ -16,8 +16,16 @@ const TAB_META = {
   staffing: { id: 'staffing', label: 'Staffing' },
 };
 
-/** Tabs visible for each role (same names; Staffing is BM-only). */
+/** Tabs visible for each role (Staffing is BM-only; collector labels are field-oriented). */
 export function tabsForRole(role) {
+  if (role === CUSTOMER_DETAIL_ROLES.collector) {
+    return [
+      { id: 'overview', label: 'Overview' },
+      { id: 'money', label: 'Account' },
+      { id: 'activity', label: 'History' },
+      { id: 'location', label: 'Location' },
+    ];
+  }
   const base = [
     TAB_META.overview,
     TAB_META.money,

@@ -5,7 +5,11 @@ import {
 } from '../../api/operationalAlertsService.js';
 import {
   OrgPolicyField,
+  OrgPolicyFieldGrid,
+  OrgPolicyGroup,
   OrgPolicyLayout,
+  OrgPolicyLoading,
+  OrgPolicyUnavailable,
 } from './OrgPolicyLayout.jsx';
 
 export function AlertsGovernancePanel({ showToast, navigate }) {
@@ -46,8 +50,15 @@ export function AlertsGovernancePanel({ showToast, navigate }) {
     }
   };
 
-  if (loading) return <p className="muted" style={{ padding: 20 }}>Loading alerts & governance…</p>;
-  if (!policy) return <p className="muted" style={{ padding: 20 }}>Alert aging policies unavailable.</p>;
+  if (loading) return <OrgPolicyLoading message="Loading alerts & governance…" />;
+  if (!policy) {
+    return (
+      <OrgPolicyUnavailable
+        title="Alert aging policies unavailable"
+        description="Could not load alert aging thresholds. Try again in a moment."
+      />
+    );
+  }
 
   return (
     <OrgPolicyLayout
@@ -87,65 +98,68 @@ export function AlertsGovernancePanel({ showToast, navigate }) {
         </div>
       )}
     >
-      <p className="org-policy-group-title">Alert aging thresholds</p>
-      <div className="account-detail-grid two-up" style={{ marginBottom: 8 }}>
-        <OrgPolicyField
-          id="ag-amber"
-          label="Amber (Watch)"
-          suffix="hours"
-          hint="Open alerts older than this show an amber age cue."
-        >
-          <input
+      <OrgPolicyGroup title="Alert aging thresholds">
+        <OrgPolicyFieldGrid>
+          <OrgPolicyField
             id="ag-amber"
-            type="number"
-            min={1}
-            max={719}
-            className="filter-input"
-            value={policy.amberHours}
-            onChange={(e) => setPolicy((prev) => ({ ...prev, amberHours: Number(e.target.value) }))}
-          />
-        </OrgPolicyField>
-        <OrgPolicyField
-          id="ag-red"
-          label="Red (Critical age)"
-          suffix="hours"
-          hint="Must be greater than Amber. Marks long-waiting open alerts."
-        >
-          <input
+            label="Amber (Watch)"
+            suffix="hours"
+            hint="Open alerts older than this show an amber age cue."
+          >
+            <input
+              id="ag-amber"
+              type="number"
+              min={1}
+              max={719}
+              className="filter-input"
+              value={policy.amberHours}
+              onChange={(e) => setPolicy((prev) => ({ ...prev, amberHours: Number(e.target.value) }))}
+            />
+          </OrgPolicyField>
+          <OrgPolicyField
             id="ag-red"
-            type="number"
-            min={2}
-            max={720}
-            className="filter-input"
-            value={policy.redHours}
-            onChange={(e) => setPolicy((prev) => ({ ...prev, redHours: Number(e.target.value) }))}
-          />
-        </OrgPolicyField>
-      </div>
+            label="Red (Critical age)"
+            suffix="hours"
+            hint="Must be greater than Amber. Marks long-waiting open alerts."
+          >
+            <input
+              id="ag-red"
+              type="number"
+              min={2}
+              max={720}
+              className="filter-input"
+              value={policy.redHours}
+              onChange={(e) => setPolicy((prev) => ({ ...prev, redHours: Number(e.target.value) }))}
+            />
+          </OrgPolicyField>
+        </OrgPolicyFieldGrid>
+      </OrgPolicyGroup>
 
-      <p className="org-policy-group-title">OM escalation rules</p>
-      <div className="org-policy-saw-card">
-        <strong>What routes to Approval Center</strong>
-        <ul className="org-policy-escalation-list">
-          <li>Credit investigations above the Branch Manager credit approval ceiling</li>
-          <li>Inter-branch / warehouse inventory transfers pending approval</li>
-          <li>Central warehouse restock submissions</li>
-          <li>Customer branch transfers in Pending OM status</li>
-        </ul>
-      </div>
+      <OrgPolicyGroup title="OM escalation rules">
+        <div className="org-policy-info-card">
+          <strong>What routes to Approval Center</strong>
+          <ul className="org-policy-escalation-list">
+            <li>Credit investigations above the Branch Manager credit approval ceiling</li>
+            <li>Inter-branch / warehouse inventory transfers pending approval</li>
+            <li>Central warehouse restock submissions</li>
+            <li>Customer branch transfers in Pending OM status</li>
+          </ul>
+        </div>
+      </OrgPolicyGroup>
 
-      <p className="org-policy-group-title">Approved SAW formula</p>
-      <div className="org-policy-saw-card">
-        <strong>Collection priority (locked)</strong>
-        <ul className="org-policy-saw-weights">
-          <li>40% outstanding balance</li>
-          <li>30% days overdue</li>
-          <li>30% Haversine distance (branch → customer)</li>
-        </ul>
-        <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.82rem' }}>
-          Weights are standardized for CORVEX and are not editable here. Sales Agents do not use SAW.
-        </p>
-      </div>
+      <OrgPolicyGroup
+        title="Approved SAW formula"
+        note="Weights are standardized for CORVEX and are not editable here. Sales Agents do not use SAW."
+      >
+        <div className="org-policy-info-card">
+          <strong>Collection priority (locked)</strong>
+          <ul className="org-policy-saw-weights">
+            <li>40% outstanding balance</li>
+            <li>30% days overdue</li>
+            <li>30% Haversine distance (branch → customer)</li>
+          </ul>
+        </div>
+      </OrgPolicyGroup>
     </OrgPolicyLayout>
   );
 }

@@ -12,6 +12,7 @@ import LeafletMap from '../common/LeafletMap';
 import { Pagination } from '../shared/Pagination';
 import { usePagination } from '../../hooks/usePagination';
 import { EmptyState } from '../shared/EmptyState';
+import { InfoTip } from '../shared/InfoTip';
 import { LoadingState } from '../shared/LoadingState';
 import { ConfirmModal } from '../shared/ConfirmModal';
 import { RowActionMenu } from '../shared/RowActionMenu';
@@ -21,7 +22,6 @@ import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../
 import { downloadCsv, downloadPdf } from '../../utils/dataExport.js';
 import { chartSeries } from '../../theme/palette.js';
 import { ChartDrilldownModal } from '../shared/ChartDrilldownModal.jsx';
-import { InfoTip } from '../shared/InfoTip.jsx';
 import { useChartDrilldown } from '../../hooks/useChartDrilldown.js';
 
 const BRANCH_COLORS = chartSeries;
@@ -82,9 +82,9 @@ function buildRankExplanation(row) {
 }
 
 const SAW_BAND_LEGEND = [
-  { key: 'high', className: 'high', label: 'High priority ≥ 0.75' },
+  { key: 'high', className: 'high', label: 'High Priority ≥ 0.75' },
   { key: 'mid', className: 'mid', label: 'Medium 0.45–0.749' },
-  { key: 'low', className: 'low', label: 'Lower < 0.45' },
+  { key: 'low', className: 'low', label: 'Low Priority < 0.45' },
 ];
 
 function scoreTone(score) {
@@ -478,128 +478,74 @@ export function SawResultsPage({
   return (
     <div className="page saw-results-page">
       <section className="panel content-panel relative saw-hero">
-        <div className="saw-hero-glow" aria-hidden="true" />
-        <div className="saw-results-toolbar">
-          <div>
-            <h3 style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              SAW Collection Priority
-              <InfoTip placement="above" label="How SAW works" text={SAW_FORMULA_TIP} />
-            </h3>
-            <p className="text-ink/70" style={{ margin: '6px 0 0', fontSize: '0.88rem', maxWidth: 620 }}>
-              {branchLocked
-                ? 'Read-only branch view of company-wide collection priority scores.'
-                : 'Org-wide collector visit priority from the latest SAW refresh.'}
-            </p>
-            <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.85rem' }}>
-              Calculated for {calculatedLabel}
-              {' · '}
-              Saved {savedLabel}
-              {summary && summary.isFreshToday === false ? (
-                <span className="status-text status-text-warning" style={{ marginLeft: 8 }}>
-                  Not refreshed today
+        <div className="saw-formula-strip">
+          <div className="saw-formula-head">
+            <div className="saw-formula-main">
+              <div className="saw-formula-label">
+                Preference score
+                <InfoTip label="About SAW weights" text={SAW_FORMULA_TIP} />
+              </div>
+              <div className="saw-formula-eq">
+                <span className="saw-formula-term">
+                  <em>{Math.round((weights.balance || 0) * 100)}%</em> Balance
                 </span>
-              ) : null}
-              {missingFactors > 0 ? ` · ${missingFactors} row${missingFactors === 1 ? '' : 's'} missing factors` : ''}
-            </p>
-          </div>
-          <div className="saw-results-actions">
-            {canOrgRecompute ? (
-              <button
-                className="button"
-                type="button"
-                onClick={handleRecompute}
-                disabled={recomputing || loading}
-              >
-                {recomputing ? 'Recomputing…' : 'Recompute'}
-              </button>
-            ) : (
+                <span className="saw-formula-op" aria-hidden="true">+</span>
+                <span className="saw-formula-term">
+                  <em>{Math.round((weights.daysOverdue || 0) * 100)}%</em> Days overdue
+                </span>
+                <span className="saw-formula-op" aria-hidden="true">+</span>
+                <span className="saw-formula-term">
+                  <em>{Math.round((weights.distance || 0) * 100)}%</em> Distance
+                  <span className="saw-formula-cost">closer better</span>
+                </span>
+              </div>
+            </div>
+
+            <div className="saw-results-actions">
+              {canOrgRecompute ? (
+                <button
+                  className="button"
+                  type="button"
+                  onClick={handleRecompute}
+                  disabled={recomputing || loading}
+                >
+                  {recomputing ? 'Recomputing…' : 'Recompute'}
+                </button>
+              ) : (
+                <button
+                  className="button secondary"
+                  type="button"
+                  onClick={handleReloadView}
+                  disabled={loading}
+                  title="Reload the saved priority list. Org-wide recompute is reserved for Operating Managers."
+                >
+                  Reload
+                </button>
+              )}
               <button
                 className="button secondary"
                 type="button"
-                onClick={handleReloadView}
-                disabled={loading}
-                title="Reload the saved priority list. Org-wide recompute is reserved for Operating Managers."
+                onClick={() => {
+                  setExportFormat('pdf');
+                  setExportOpen(true);
+                }}
+                disabled={!sorted.length}
               >
-                Reload
+                Export PDF
               </button>
-            )}
-            <button
-              className="button secondary"
-              type="button"
-              onClick={() => {
-                setExportFormat('csv');
-                setExportOpen(true);
-              }}
-              disabled={!sorted.length}
-            >
-              Export File
-            </button>
-            <button
-              className="button secondary"
-              type="button"
-              onClick={() => navigate(mapPath)}
-            >
-              {branchLocked ? 'Field Map' : 'Network Map'}
-            </button>
+              <button
+                className="button secondary"
+                type="button"
+                onClick={() => navigate(mapPath)}
+              >
+                {branchLocked ? 'Field Map' : 'Network Map'}
+              </button>
+            </div>
           </div>
-        </div>
-
-        <div className="saw-formula-strip">
-          <div className="saw-formula-label">
-            Preference score
-            <InfoTip placement="above" label="About SAW weights" text={SAW_FORMULA_TIP} />
-          </div>
-          <div className="saw-formula-eq">
-            <span className="saw-formula-term">
-              <em>{Math.round((weights.balance || 0) * 100)}%</em> Balance
-            </span>
-            <span className="saw-formula-op">+</span>
-            <span className="saw-formula-term">
-              <em>{Math.round((weights.daysOverdue || 0) * 100)}%</em> Days overdue
-            </span>
-            <span className="saw-formula-op">+</span>
-            <span className="saw-formula-term">
-              <em>{Math.round((weights.distance || 0) * 100)}%</em> Distance
-              <span className="saw-formula-cost">closer better</span>
-            </span>
-          </div>
-          <p className="saw-formula-meta">
-            {normalizationNote
-              || 'Company-wide normalization — branch filters change the list, not the stored score.'}
-          </p>
         </div>
       </section>
 
       <section className="panel content-panel relative overflow-hidden">
-        {!branchLocked && byBranch.length ? (
-          <div className="org-leaflet-branch-chips saw-branch-chips" role="group" aria-label="Branch filter">
-            <button
-              type="button"
-              className={`org-leaflet-chip${branchId === 'all' ? ' active' : ''}`}
-              onClick={() => setBranchId('all')}
-            >
-              All Branches
-              <em>{summary?.total ?? results.length}</em>
-            </button>
-            {byBranch.map((branch, index) => (
-              <button
-                key={branch.branchId}
-                type="button"
-                className={`org-leaflet-chip${String(branchId) === String(branch.branchId) ? ' active' : ''}`}
-                style={{ '--chip-accent': BRANCH_COLORS[index % BRANCH_COLORS.length] }}
-                onClick={() => setBranchId(String(branch.branchId))}
-              >
-                <span
-                  className="org-leaflet-chip-dot"
-                  style={{ background: BRANCH_COLORS[index % BRANCH_COLORS.length] }}
-                />
-                {String(branch.branchName || '').replace(' Branch', '')}
-                <em>{branch.rankedCount}</em>
-              </button>
-            ))}
-          </div>
-        ) : null}
-
         <div className="saw-results-filter-row" role="toolbar" aria-label="SAW filters">
           <div className="search-bar saw-search">
             <NavIcon name="search" />
@@ -612,6 +558,14 @@ export function SawResultsPage({
               aria-label="Search SAW results"
             />
           </div>
+          {!branchLocked ? (
+            <select className="filter-select" value={branchId} onChange={(e) => setBranchId(e.target.value)} aria-label="Branch">
+              <option value="all">All Branches</option>
+              {byBranch.map((branch) => (
+                <option key={branch.branchId} value={branch.branchId}>{branch.branchName}</option>
+              ))}
+            </select>
+          ) : null}
           <select
             className="filter-select"
             value={collectorFilter}
@@ -639,20 +593,13 @@ export function SawResultsPage({
             <option value="score">Sort: Score</option>
             <option value="balance">Sort: Balance</option>
           </select>
-        </div>
-
-        <div className="list-section-header" style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', justifyContent: 'space-between' }}>
-          <h3 style={{ margin: 0 }}>
-            Priority Queue
-            <span className="text-ink/70" style={{ fontWeight: 400, fontSize: '0.88rem' }}>
-              {' '}({sorted.length})
+          <InfoTip placement="end" label="Priority score bands">
+            <span className="saw-map-legend saw-priority-tip-legend">
+              {SAW_BAND_LEGEND.map((item) => (
+                <span key={item.key} className={item.className}>{item.label}</span>
+              ))}
             </span>
-          </h3>
-          <div className="saw-map-legend" style={{ margin: 0 }} aria-label="Priority band legend">
-            {SAW_BAND_LEGEND.map((item) => (
-              <span key={item.key} className={item.className}>{item.label}</span>
-            ))}
-          </div>
+          </InfoTip>
         </div>
 
         {missingFactors > 0 ? (
@@ -871,7 +818,7 @@ export function SawResultsPage({
 
       <ConfirmModal
         open={exportOpen}
-        title="Export File"
+        title="Export PDF"
         description="Choose a format for the currently filtered priority rows."
         confirmLabel="Export"
         cancelLabel="Cancel"

@@ -232,6 +232,7 @@
 
 /* ── Right-Side Authentication Section ───────────────────────── */
 .login-form-panel {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -249,6 +250,44 @@
 .login-form-inner {
   width: 100%;
   max-width: 400px;
+}
+
+.login-language-bar {
+  position: absolute;
+  top: 24px;
+  right: 24px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid rgba(26, 65, 98, 0.16);
+  background: rgba(26, 65, 98, 0.04);
+}
+
+.login-language-btn {
+  min-width: 44px;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #4a6278;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+}
+
+.login-language-btn:hover {
+  color: #1a4162;
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.login-language-btn.is-selected {
+  color: #fff;
+  background: #1a4162;
 }
 
 .login-form-header {
@@ -385,7 +424,7 @@
 
 .login-page .login-input.has-error {
   border-color: rgba(220, 38, 38, 0.75) !important;
-  background: #FFFDFD !important;
+  background: var(--cvx-pure-white) !important;
 }
 
 .login-page .login-input.has-error:focus {
@@ -397,9 +436,38 @@
 .login-page .login-input:-webkit-autofill:hover,
 .login-page .login-input:-webkit-autofill:focus,
 .login-page .login-input:-webkit-autofill:active {
-  -webkit-box-shadow: 0 0 0 30px #FFFFFF inset !important;
-  -webkit-text-fill-color: #0B1930 !important;
+  -webkit-box-shadow: 0 0 0 30px var(--cvx-pure-white) inset !important;
+  -webkit-text-fill-color: var(--cvx-midnight-blue) !important;
   transition: background-color 5000s ease-in-out 0s;
+}
+
+/* Follow global theme on the form half (brand visual stays navy) */
+html[data-theme="dark"] .login-page,
+html[data-theme="dark"] .login-page--split {
+  --cvx-cloud-white: var(--bg);
+  --cvx-soft-mint: var(--surface-2);
+  --cvx-light-cyan: var(--surface-2);
+  --cvx-pure-white: var(--surface);
+  --cvx-steel-gray: var(--text-secondary);
+  --cvx-metallic-silver: var(--border);
+  --cvx-midnight-blue: var(--text);
+  background: var(--bg);
+  color: var(--text);
+}
+
+html[data-theme="dark"] .login-shell,
+html[data-theme="dark"] .login-shell--split,
+html[data-theme="dark"] .login-form-panel,
+html[data-theme="dark"] .login-form-side {
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--border);
+}
+
+html[data-theme="dark"] .login-visual {
+  --cvx-pure-white: #F5FAFC;
+  --cvx-metallic-silver: #CBD5E1;
+  --cvx-light-cyan: #F5FAFC;
 }
 
 .login-page .password-toggle {
@@ -633,10 +701,17 @@
   }
 
   .login-page--split .login-form-panel {
-    align-items: flex-start;
-    padding: 36px 24px 44px;
+    flex-direction: column;
+    align-items: stretch;
+    padding: 20px 24px 44px;
     border-left: none;
     background: var(--cvx-pure-white);
+  }
+
+  .login-language-bar {
+    position: static;
+    align-self: flex-end;
+    margin-bottom: 16px;
   }
 
   .login-page--split .login-form-inner {

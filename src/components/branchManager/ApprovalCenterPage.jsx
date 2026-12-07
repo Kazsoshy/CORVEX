@@ -59,6 +59,7 @@ import {
   customerDisplayName,
 } from './approvalCenterHelpers.js';
 import { InvoiceReviewDrawer } from './InvoiceReviewDrawer.jsx';
+import { useI18n } from '../../i18n/I18nProvider.jsx';
 
 function staffDisplayName(user) {
   return [user?.first_name, user?.last_name].filter(Boolean).join(' ')
@@ -226,11 +227,12 @@ function invoiceAmountDisplay(inv) {
 }
 
 function QueueSummaryModal({ open, title, rows = [], onClose }) {
+  const { t } = useI18n();
   if (!open) return null;
   return (
     <div className="modal-overlay" role="dialog" aria-modal="true" onClick={onClose}>
       <div className="modal-content" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
-        <h3 style={{ marginTop: 0 }}>{title || 'Details'}</h3>
+        <h3 style={{ marginTop: 0 }}>{title || t('approval.details')}</h3>
         <dl className="account-detail-grid two-up" style={{ margin: 0 }}>
           {rows.map((row) => (
             <div key={row.label}>
@@ -240,7 +242,7 @@ function QueueSummaryModal({ open, title, rows = [], onClose }) {
           ))}
         </dl>
         <div className="modal-actions" style={{ marginTop: 16 }}>
-          <button className="button" type="button" onClick={onClose}>Close</button>
+          <button className="button" type="button" onClick={onClose}>{t('action.close')}</button>
         </div>
       </div>
     </div>
@@ -431,13 +433,15 @@ function ReasonDialog({
   open,
   title,
   description,
-  confirmLabel = 'Confirm',
+  confirmLabel,
   value,
   onChange,
   onCancel,
   onConfirm,
   busy = false,
 }) {
+  const { t, tu } = useI18n();
+  const resolvedConfirm = confirmLabel || t('action.confirm');
   if (!open) return null;
   return (
     <div
@@ -462,9 +466,9 @@ function ReasonDialog({
           />
         </div>
         <div className="modal-actions">
-          <button className="button ghost" type="button" disabled={busy} onClick={onCancel}>Cancel</button>
+          <button className="button ghost" type="button" disabled={busy} onClick={onCancel}>{t('action.cancel')}</button>
           <button className="button" type="button" disabled={busy || !value.trim()} onClick={onConfirm}>
-            {busy ? 'Submitting…' : confirmLabel}
+            {busy ? tu('Submitting…') : resolvedConfirm}
           </button>
         </div>
       </div>
@@ -477,12 +481,15 @@ function ConfirmDialog({
   title,
   description,
   details = [],
-  confirmLabel = 'Confirm',
-  cancelLabel = 'Cancel',
+  confirmLabel,
+  cancelLabel,
   onCancel,
   onConfirm,
   busy = false,
 }) {
+  const { t, tu } = useI18n();
+  const resolvedConfirm = confirmLabel || t('action.confirm');
+  const resolvedCancel = cancelLabel || t('action.cancel');
   if (!open) return null;
   return (
     <div
@@ -507,10 +514,10 @@ function ConfirmDialog({
         ) : null}
         <div className="modal-actions" style={{ marginTop: 16 }}>
           <button className="button ghost" type="button" disabled={busy} onClick={onCancel}>
-            {cancelLabel}
+            {resolvedCancel}
           </button>
           <button className="button" type="button" disabled={busy} onClick={onConfirm}>
-            {busy ? 'Submitting…' : confirmLabel}
+            {busy ? tu('Submitting…') : resolvedConfirm}
           </button>
         </div>
       </div>
@@ -526,6 +533,7 @@ function TransferDetailModal({
   onReject,
   busy,
 }) {
+  const { t } = useI18n();
   if (!loading && !detail) return null;
   const detailId = detail?.transfer_id || detail?.id;
   const detailRef = detail?.transfer_ref || detail?.ref;
@@ -581,14 +589,14 @@ function TransferDetailModal({
               </table>
             </div>
             <div className="modal-actions" style={{ marginTop: 16 }}>
-              <button className="button ghost" type="button" disabled={busy} onClick={onClose}>Close</button>
+              <button className="button ghost" type="button" disabled={busy} onClick={onClose}>{t('action.close')}</button>
               {['Pending Approval', 'Submitted'].includes(detail.status) ? (
                 <>
                   <button className="button secondary" type="button" disabled={busy} onClick={() => onReject(detail.transfer_id)}>
-                    Reject
+                    {t('action.reject')}
                   </button>
                   <button className="button" type="button" disabled={busy} onClick={() => onApprove(detail.transfer_id)}>
-                    Approve
+                    {t('action.approve')}
                   </button>
                 </>
               ) : null}
@@ -619,6 +627,7 @@ function InventoryDocModal({
   recordId = null,
   recordAlt = null,
 }) {
+  const { t } = useI18n();
   if (!loading && !heading) return null;
   return (
     <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby={titleId} onClick={onClose}>
@@ -660,9 +669,9 @@ function InventoryDocModal({
               </table>
             </div>
             <div className="modal-actions" style={{ marginTop: 16 }}>
-              <button className="button ghost" type="button" disabled={busy} onClick={onClose}>Close</button>
-              <button className="button secondary" type="button" disabled={busy} onClick={onReject}>Reject</button>
-              <button className="button" type="button" disabled={busy} onClick={onApprove}>Approve & Post</button>
+              <button className="button ghost" type="button" disabled={busy} onClick={onClose}>{t('action.close')}</button>
+              <button className="button secondary" type="button" disabled={busy} onClick={onReject}>{t('action.reject')}</button>
+              <button className="button" type="button" disabled={busy} onClick={onApprove}>{t('approval.approveAndPost')}</button>
             </div>
           </>
         )}
@@ -676,6 +685,7 @@ export function ApprovalCenterPage({
   showToast,
   opsBase,
 }) {
+  const { t } = useI18n();
   const currentUser = getCurrentUser();
   const isOm = ['operating_manager', 'super_admin'].includes(
     String(currentUser?.roleSlug || currentUser?.role?.slug || '')
@@ -697,7 +707,7 @@ export function ApprovalCenterPage({
   const [escalatedCiList, setEscalatedCiList] = useState([]);
   const [ciCeiling, setCiCeiling] = useState(bmCiApprovalCeiling());
   const [branchOptions, setBranchOptions] = useState([]);
-  const [branchFilter, setBranchFilter] = useState('all');
+  const [branchFilter, setBranchFilter] = useState('');
   const [targetTerritoryOptionsByTransfer, setTargetTerritoryOptionsByTransfer] = useState({});
   const [transferDrafts, setTransferDrafts] = useState({});
   const [receivingSalesAgents, setReceivingSalesAgents] = useState([]);
@@ -786,10 +796,15 @@ export function ApprovalCenterPage({
 
       const branchRows = branchesRes?.data?.data || branchesRes?.data || [];
       if (Array.isArray(branchRows) && branchRows.length) {
-        setBranchOptions(branchRows.map((b) => ({
+        const nextBranches = branchRows.map((b) => ({
           id: b.id ?? b.branch_id,
           name: b.branch_name || b.name,
-        })).filter((b) => b.id != null));
+        })).filter((b) => b.id != null);
+        setBranchOptions(nextBranches);
+        setBranchFilter((current) => {
+          const stillValid = nextBranches.some((b) => String(b.id) === String(current));
+          return stillValid ? String(current) : String(nextBranches[0].id);
+        });
       }
 
       try {
@@ -926,11 +941,11 @@ export function ApprovalCenterPage({
   }, []);
 
   const omCiRows = useMemo(() => {
-    if (branchFilter === 'all') return escalatedCiList;
+    if (!branchFilter) return [];
     return escalatedCiList.filter((row) => Number(row.branchId) === Number(branchFilter));
   }, [escalatedCiList, branchFilter]);
   const omTransferRows = useMemo(() => {
-    if (branchFilter === 'all') return transferList;
+    if (!branchFilter) return [];
     const selected = branchOptions.find((b) => Number(b.id) === Number(branchFilter));
     const needle = String(selected?.name || '').replace(/\s*Branch\s*/i, '').toLowerCase();
     return transferList.filter((row) => {
@@ -942,11 +957,11 @@ export function ApprovalCenterPage({
     });
   }, [transferList, branchFilter, branchOptions]);
   const omRestockRows = useMemo(() => {
-    if (branchFilter === 'all') return restockList;
+    if (!branchFilter) return [];
     return restockList.filter((row) => Number(row.branch_id) === Number(branchFilter));
   }, [restockList, branchFilter]);
   const omBranchTransferRows = useMemo(() => {
-    if (branchFilter === 'all') return branchTransferList;
+    if (!branchFilter) return [];
     return branchTransferList.filter((row) => (
       Number(row.source_branch_id) === Number(branchFilter)
       || Number(row.target_branch_id) === Number(branchFilter)
@@ -984,14 +999,14 @@ export function ApprovalCenterPage({
       label: `${item.label} (${counts[item.key] || 0})`,
     }))
     : [
-      { key: 'identity', label: `Territory / Identity (${counts.identity})` },
-      { key: 'collections', label: `Collections (${counts.collections})` },
-      { key: 'invoices', label: `Sales Invoices (${counts.invoices})` },
-      { key: 'transfers', label: `Inventory Transfers (${counts.transfers})` },
-      { key: 'restocks', label: `Restocks (${counts.restocks})` },
-      { key: 'stock-counts', label: `Stock Counts (${counts['stock-counts']})` },
-      { key: 'customer-changes', label: `Customer Changes (${counts['customer-changes']})` },
-      { key: 'branch-transfers', label: `Branch Transfers (${counts['branch-transfers']})` },
+      { key: 'identity', label: t('approval.tab.identity', { count: counts.identity }) },
+      { key: 'collections', label: t('approval.tab.collections', { count: counts.collections }) },
+      { key: 'invoices', label: t('approval.tab.invoices', { count: counts.invoices }) },
+      { key: 'transfers', label: t('approval.tab.transfers', { count: counts.transfers }) },
+      { key: 'restocks', label: t('approval.tab.restocks', { count: counts.restocks }) },
+      { key: 'stock-counts', label: t('approval.tab.stockCounts', { count: counts['stock-counts'] }) },
+      { key: 'customer-changes', label: t('approval.tab.customerChanges', { count: counts['customer-changes'] }) },
+      { key: 'branch-transfers', label: t('approval.tab.branchTransfers', { count: counts['branch-transfers'] }) },
     ];
 
   const omKpis = useMemo(() => {
@@ -1853,61 +1868,53 @@ export function ApprovalCenterPage({
     && !restockList.length
     && !stockCountList.length
   ) {
-    return <LoadingState message="Loading approval center…" />;
+    return <LoadingState message={t('approval.loading')} />;
   }
 
   return (
-    <div className="page om-approval-page">
-      <section className="panel content-panel om-approval-header" style={{ marginBottom: 12 }}>
-        <div className="list-section-header">
-          <div style={{ minWidth: 0, flex: '1 1 240px' }}>
-            <h3>Approval Center</h3>
-            <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
-              {isOm
-                ? 'Organization-wide escalations and cross-branch approvals.'
-                : 'Pending decisions for your branch.'}
-            </p>
-          </div>
-          <div className="list-section-actions" style={{ flex: '0 1 auto' }}>
-            {isOm ? (
-              <select
-                className="filter-select"
-                value={branchFilter}
-                onChange={(e) => setBranchFilter(e.target.value)}
-                aria-label="Branch filter"
+    <div className={`page${isOm ? ' om-approval-page' : ''}`}>
+      {isOm ? (
+        <section className="panel content-panel om-approval-header" style={{ marginBottom: 12 }}>
+          <div
+            className="segmented-control om-approval-branch-tabs"
+            role="tablist"
+            aria-label="Branch filter"
+          >
+            {branchOptions.map((branch) => (
+              <button
+                key={branch.id}
+                type="button"
+                role="tab"
+                aria-selected={String(branchFilter) === String(branch.id)}
+                className={String(branchFilter) === String(branch.id) ? 'segment active' : 'segment'}
+                onClick={() => setBranchFilter(String(branch.id))}
               >
-                <option value="all">All Branches</option>
-                {branchOptions.map((branch) => (
-                  <option key={branch.id} value={branch.id}>{branch.name}</option>
-                ))}
-              </select>
-            ) : null}
-            <button className="button secondary" type="button" disabled={loading || Boolean(busyKey)} onClick={reload}>
-              {loading ? 'Refreshing…' : 'Refresh'}
-            </button>
+                {branch.name}
+              </button>
+            ))}
           </div>
-        </div>
-        {isOm && omKpis ? (
-          <div className="om-approval-kpi-strip" aria-label="Approval KPIs">
-            <div className="om-approval-kpi">
-              <span>Pending OM Action</span>
-              <strong>{omKpis.pending}</strong>
+          {omKpis ? (
+            <div className="om-approval-kpi-strip" aria-label="Approval KPIs">
+              <div className="om-approval-kpi">
+                <span>Pending OM Action</span>
+                <strong>{omKpis.pending}</strong>
+              </div>
+              <div className="om-approval-kpi">
+                <span>Escalated Credit Value (₱)</span>
+                <strong>{formatCurrency(omKpis.escalatedValue)}</strong>
+              </div>
+              <div className="om-approval-kpi">
+                <span>Pending Stock Transfers</span>
+                <strong>{omKpis.pendingStock}</strong>
+              </div>
+              <div className="om-approval-kpi">
+                <span>Oldest Waiting</span>
+                <strong>{omKpis.oldestLabel || '—'}</strong>
+              </div>
             </div>
-            <div className="om-approval-kpi">
-              <span>Escalated Credit Value (₱)</span>
-              <strong>{formatCurrency(omKpis.escalatedValue)}</strong>
-            </div>
-            <div className="om-approval-kpi">
-              <span>Pending Stock Transfers</span>
-              <strong>{omKpis.pendingStock}</strong>
-            </div>
-            <div className="om-approval-kpi">
-              <span>Oldest Waiting</span>
-              <strong>{omKpis.oldestLabel || '—'}</strong>
-            </div>
-          </div>
-        ) : null}
-      </section>
+          ) : null}
+        </section>
+      ) : null}
 
       <div className={`segmented-control${isOm ? ' om-approval-tabs' : ''}`}>
         {tabs.map((item) => (
@@ -1970,43 +1977,40 @@ export function ApprovalCenterPage({
                           Requested limit exceeds BM ceiling (₱{Number(ciCeiling).toLocaleString('en-PH')})
                         </td>
                         <td>{waitingLabel(row.submissionDate) || '—'}</td>
-                        <td className="table-actions">
-                          <div className="om-approval-row-actions">
-                            <button
-                              className="button"
-                              type="button"
-                              disabled={Boolean(busyKey)}
-                              onClick={() => {
-                                const limit = Number(row.requestedLimit);
-                                if (!Number.isFinite(limit) || limit <= 0) {
-                                  showToast?.('Requested limit is missing.', 'error');
-                                  return;
-                                }
-                                setConfirmDialog({
-                                  title: 'Approve escalated credit',
-                                  description: `Approve CI-${row.id} for ${row.customerName || 'customer'} at ${formatCurrency(limit)}?`,
-                                  onConfirm: () => approveEscalatedCi(row.id || row.ciId || row.ci_id, limit),
-                                });
-                              }}
-                            >
-                              Approve
-                            </button>
-                            <button
-                              className="button secondary"
-                              type="button"
-                              disabled={Boolean(busyKey)}
-                              onClick={() => rejectEscalatedCi(row.id || row.ci_id)}
-                            >
-                              Reject
-                            </button>
-                            <button
-                              className="button ghost"
-                              type="button"
-                              onClick={() => navigate(`${opsBase}/ci-approvals/${row.id || row.ci_id}`)}
-                            >
-                              Inspect →
-                            </button>
-                          </div>
+                        <td className="table-actions" onClick={(e) => e.stopPropagation()}>
+                          <RowActionMenu
+                            label={`Actions for CI-${row.id || row.ci_id}`}
+                            items={[
+                              {
+                                key: 'approve',
+                                label: 'Approve',
+                                disabled: Boolean(busyKey),
+                                onSelect: () => {
+                                  const limit = Number(row.requestedLimit);
+                                  if (!Number.isFinite(limit) || limit <= 0) {
+                                    showToast?.('Requested limit is missing.', 'error');
+                                    return;
+                                  }
+                                  setConfirmDialog({
+                                    title: 'Approve escalated credit',
+                                    description: `Approve CI-${row.id} for ${row.customerName || 'customer'} at ${formatCurrency(limit)}?`,
+                                    onConfirm: () => approveEscalatedCi(row.id || row.ciId || row.ci_id, limit),
+                                  });
+                                },
+                              },
+                              {
+                                key: 'reject',
+                                label: 'Reject',
+                                disabled: Boolean(busyKey),
+                                onSelect: () => rejectEscalatedCi(row.id || row.ci_id),
+                              },
+                              {
+                                key: 'inspect',
+                                label: 'Inspect',
+                                onSelect: () => navigate(`${opsBase}/ci-approvals/${row.id || row.ci_id}`),
+                              },
+                            ]}
+                          />
                         </td>
                       </tr>
                     ))}
@@ -2027,9 +2031,9 @@ export function ApprovalCenterPage({
       {!isOm && tab === 'collections' ? (
         <section className="panel content-panel relative overflow-hidden">
           <div className="list-section-header">
-            <h3>Collections</h3>
+            <h3>{t('approval.section.collections.title')}</h3>
             <p className="list-section-subtitle">
-              Confirm a collection to update the customer balance, or reject it to leave the balance unchanged.
+              {t('approval.section.collections.subtitle')}
             </p>
           </div>
           {collectionList.length ? (
@@ -2092,13 +2096,13 @@ export function ApprovalCenterPage({
                               },
                               {
                                 key: 'confirm',
-                                label: 'Confirm',
+                                label: t('action.confirm'),
                                 disabled: Boolean(busyKey),
                                 onSelect: () => confirmCollection(payment.collectionpayment_id),
                               },
                               {
                                 key: 'reject',
-                                label: 'Reject',
+                                label: t('action.reject'),
                                 disabled: Boolean(busyKey),
                                 onSelect: () => rejectCollection(payment.collectionpayment_id),
                               },
@@ -2114,8 +2118,8 @@ export function ApprovalCenterPage({
             </>
           ) : (
             <EmptyState
-              title="Nothing waiting for your decision"
-              description="No collections are awaiting confirmation."
+              title={t('approval.empty.title')}
+              description={t('approval.empty.collections')}
             />
           )}
         </section>
@@ -2124,9 +2128,9 @@ export function ApprovalCenterPage({
       {!isOm && tab === 'invoices' ? (
         <section className="panel content-panel relative overflow-hidden">
           <div className="list-section-header">
-            <h3>Sales Invoices</h3>
+            <h3>{t('approval.section.invoices.title')}</h3>
             <p className="list-section-subtitle">
-              Acknowledge a sale logged by a sales agent, or reject it with a reason.
+              {t('approval.section.invoices.subtitle')}
             </p>
           </div>
           {loading && !invoiceList.length ? (
@@ -2210,13 +2214,13 @@ export function ApprovalCenterPage({
                                 },
                                 {
                                   key: 'ack',
-                                  label: 'Acknowledge',
+                                  label: t('action.acknowledge'),
                                   disabled: Boolean(busyKey),
                                   onSelect: () => confirmInvoice(inv.sales_invoices_id),
                                 },
                                 {
                                   key: 'reject',
-                                  label: 'Reject',
+                                  label: t('action.reject'),
                                   disabled: Boolean(busyKey),
                                   onSelect: () => rejectInvoice(inv.sales_invoices_id),
                                 },
@@ -2233,8 +2237,8 @@ export function ApprovalCenterPage({
             </>
           ) : (
             <EmptyState
-              title="Nothing waiting for your decision"
-              description="No sales invoices are awaiting acknowledgment."
+              title={t('approval.empty.title')}
+              description={t('approval.empty.invoices')}
             />
           )}
         </section>
@@ -2243,11 +2247,11 @@ export function ApprovalCenterPage({
       {tab === 'transfers' ? (
         <section className="panel content-panel relative overflow-hidden">
           <div className="list-section-header">
-            <h3>Inventory Transfers</h3>
+            <h3>{t('approval.section.transfers.title')}</h3>
             <p className="list-section-subtitle">
               {isOm
                 ? 'Inter-branch and central warehouse transfers awaiting organization approval.'
-                : 'Approve or reject only. Source warehouse ships and destination warehouse receives after approval.'}
+                : t('approval.section.transfers.subtitle')}
             </p>
           </div>
           {(isOm ? omTransferRows : transferList).length ? (
@@ -2282,57 +2286,75 @@ export function ApprovalCenterPage({
                     </tr>
                   </thead>
                   <tbody>
-                    {paginationTransfers.paginatedData.map((t) => (
+                    {paginationTransfers.paginatedData.map((transferRow) => (
                       <tr
-                        key={t.id}
-                        data-record-key={recordKey('transfer', t.id || t.transfer_id)}
-                        data-highlight-alt={t.ref || t.transfer_ref || undefined}
+                        key={transferRow.id}
+                        data-record-key={recordKey('transfer', transferRow.id || transferRow.transfer_id)}
+                        data-highlight-alt={transferRow.ref || transferRow.transfer_ref || undefined}
                       >
                         {isOm ? (
                           <>
-                            <td><strong>{t.ref || t.id}</strong></td>
+                            <td><strong>{transferRow.ref || transferRow.id}</strong></td>
                             <td>
-                              {String(t.from || '').replace(' Branch', '')}
+                              {String(transferRow.from || '').replace(' Branch', '')}
                               {' → '}
-                              {String(t.to || '').replace(' Branch', '')}
+                              {String(transferRow.to || '').replace(' Branch', '')}
                             </td>
-                            <td>{t.requestedBy || '—'}</td>
+                            <td>{transferRow.requestedBy || '—'}</td>
                             <td>
-                              <div>{t.lineCount || 1} line{(t.lineCount || 1) === 1 ? '' : 's'}</div>
-                              <div className="muted" style={{ fontSize: '0.8rem' }}>{t.qty} units</div>
+                              <div>{transferRow.lineCount || 1} line{(transferRow.lineCount || 1) === 1 ? '' : 's'}</div>
+                              <div className="muted" style={{ fontSize: '0.8rem' }}>{transferRow.qty} units</div>
                             </td>
                             <td>Inter-branch / warehouse transfer requires organization approval</td>
-                            <td>{waitingLabel(t.date) || '—'}</td>
+                            <td>{waitingLabel(transferRow.date) || '—'}</td>
                             <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                              <div className="om-approval-row-actions">
-                                <button className="button" type="button" disabled={Boolean(busyKey)} onClick={() => approveTransfer(t.id)}>Approve</button>
-                                <button className="button secondary" type="button" disabled={Boolean(busyKey)} onClick={() => rejectTransfer(t.id)}>Reject</button>
-                                <button className="button ghost" type="button" disabled={Boolean(busyKey)} onClick={() => openTransferDetail(t.id)}>Inspect →</button>
-                              </div>
+                              <RowActionMenu
+                                label={`Actions for transfer ${transferRow.ref || transferRow.id}`}
+                                items={[
+                                  {
+                                    key: 'approve',
+                                    label: 'Approve',
+                                    disabled: Boolean(busyKey),
+                                    onSelect: () => approveTransfer(transferRow.id),
+                                  },
+                                  {
+                                    key: 'reject',
+                                    label: 'Reject',
+                                    disabled: Boolean(busyKey),
+                                    onSelect: () => rejectTransfer(transferRow.id),
+                                  },
+                                  {
+                                    key: 'inspect',
+                                    label: 'Inspect',
+                                    disabled: Boolean(busyKey),
+                                    onSelect: () => openTransferDetail(transferRow.id),
+                                  },
+                                ]}
+                              />
                             </td>
                           </>
                         ) : (
                           <>
-                            <td><strong>{t.ref || t.id}</strong></td>
-                            <td>{String(t.from || '').replace(' Branch', '')}</td>
-                            <td>{String(t.to || '').replace(' Branch', '')}</td>
-                            <td>{t.requestedBy}</td>
-                            <td>{t.lineCount || 1}</td>
-                            <td>{t.qty} units</td>
+                            <td><strong>{transferRow.ref || transferRow.id}</strong></td>
+                            <td>{String(transferRow.from || '').replace(' Branch', '')}</td>
+                            <td>{String(transferRow.to || '').replace(' Branch', '')}</td>
+                            <td>{transferRow.requestedBy}</td>
+                            <td>{transferRow.lineCount || 1}</td>
+                            <td>{transferRow.qty} units</td>
                             <td>
-                              {formatDisplayDate(t.date)}
-                              {waitingLabel(t.date) ? (
-                                <div className="muted" style={{ fontSize: '0.75rem' }}>{waitingLabel(t.date)}</div>
+                              {formatDisplayDate(transferRow.date)}
+                              {waitingLabel(transferRow.date) ? (
+                                <div className="muted" style={{ fontSize: '0.75rem' }}>{waitingLabel(transferRow.date)}</div>
                               ) : null}
                             </td>
-                            <td><StatusBadge status={t.status} /></td>
+                            <td><StatusBadge status={transferRow.status} /></td>
                             <td className="table-actions" onClick={(e) => e.stopPropagation()}>
                               <RowActionMenu
-                                label={`Actions for transfer ${t.transfer_ref || t.id}`}
+                                label={`Actions for transfer ${transferRow.transfer_ref || transferRow.id}`}
                                 items={[
-                                  { key: 'view', label: 'View', disabled: Boolean(busyKey), onSelect: () => openTransferDetail(t.id) },
-                                  { key: 'approve', label: 'Approve', disabled: Boolean(busyKey), onSelect: () => approveTransfer(t.id) },
-                                  { key: 'reject', label: 'Reject', disabled: Boolean(busyKey), onSelect: () => rejectTransfer(t.id) },
+                                  { key: 'view', label: 'View', disabled: Boolean(busyKey), onSelect: () => openTransferDetail(transferRow.id) },
+                                  { key: 'approve', label: t('action.approve'), disabled: Boolean(busyKey), onSelect: () => approveTransfer(transferRow.id) },
+                                  { key: 'reject', label: t('action.reject'), disabled: Boolean(busyKey), onSelect: () => rejectTransfer(transferRow.id) },
                                 ]}
                               />
                             </td>
@@ -2347,8 +2369,8 @@ export function ApprovalCenterPage({
             </>
           ) : (
             <EmptyState
-              title={isOm ? omApprovalEmptyCopy('transfers').title : 'Nothing waiting for your decision'}
-              description={isOm ? omApprovalEmptyCopy('transfers').description : 'No inventory transfers are awaiting approval.'}
+              title={isOm ? omApprovalEmptyCopy('transfers').title : t('approval.empty.title')}
+              description={isOm ? omApprovalEmptyCopy('transfers').description : t('approval.empty.transfers')}
             />
           )}
         </section>
@@ -2357,11 +2379,11 @@ export function ApprovalCenterPage({
       {tab === 'restocks' ? (
         <section className="panel content-panel relative overflow-hidden">
           <div className="list-section-header">
-            <h3>{isOm ? 'Central Restocks' : 'Restock Approvals'}</h3>
+            <h3>{isOm ? 'Central Restocks' : t('approval.section.restocks.title')}</h3>
             <p className="list-section-subtitle">
               {isOm
                 ? 'Central warehouse restock submissions awaiting Operating Manager approval.'
-                : 'Approve to post supplier receipts into on-hand stock, or reject with a reason (no stock change).'}
+                : t('approval.section.restocks.subtitle')}
             </p>
           </div>
           {(isOm ? omRestockRows : restockList).length ? (
@@ -2415,11 +2437,29 @@ export function ApprovalCenterPage({
                             <td>Central warehouse restock awaiting Operating Manager approval</td>
                             <td>{waitingLabel(row.submitted_at || row.created_at) || '—'}</td>
                             <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                              <div className="om-approval-row-actions">
-                                <button className="button" type="button" disabled={Boolean(busyKey)} onClick={() => approveRestock(row.restock_id)}>Approve</button>
-                                <button className="button secondary" type="button" disabled={Boolean(busyKey)} onClick={() => rejectRestock(row.restock_id)}>Reject</button>
-                                <button className="button ghost" type="button" disabled={Boolean(busyKey)} onClick={() => openRestockDetail(row.restock_id)}>Inspect →</button>
-                              </div>
+                              <RowActionMenu
+                                label={`Actions for restock ${row.restock_ref || row.restock_id}`}
+                                items={[
+                                  {
+                                    key: 'approve',
+                                    label: 'Approve',
+                                    disabled: Boolean(busyKey),
+                                    onSelect: () => approveRestock(row.restock_id),
+                                  },
+                                  {
+                                    key: 'reject',
+                                    label: 'Reject',
+                                    disabled: Boolean(busyKey),
+                                    onSelect: () => rejectRestock(row.restock_id),
+                                  },
+                                  {
+                                    key: 'inspect',
+                                    label: 'Inspect',
+                                    disabled: Boolean(busyKey),
+                                    onSelect: () => openRestockDetail(row.restock_id),
+                                  },
+                                ]}
+                              />
                             </td>
                           </>
                         ) : (
@@ -2443,8 +2483,8 @@ export function ApprovalCenterPage({
                                 label={`Actions for restock ${row.restock_id}`}
                                 items={[
                                   { key: 'view', label: 'View', disabled: Boolean(busyKey), onSelect: () => openRestockDetail(row.restock_id) },
-                                  { key: 'approve', label: 'Approve', disabled: Boolean(busyKey), onSelect: () => approveRestock(row.restock_id) },
-                                  { key: 'reject', label: 'Reject', disabled: Boolean(busyKey), onSelect: () => rejectRestock(row.restock_id) },
+                                  { key: 'approve', label: t('action.approve'), disabled: Boolean(busyKey), onSelect: () => approveRestock(row.restock_id) },
+                                  { key: 'reject', label: t('action.reject'), disabled: Boolean(busyKey), onSelect: () => rejectRestock(row.restock_id) },
                                 ]}
                               />
                             </td>
@@ -2459,8 +2499,8 @@ export function ApprovalCenterPage({
             </>
           ) : (
             <EmptyState
-              title={isOm ? omApprovalEmptyCopy('restocks').title : 'Nothing waiting for your decision'}
-              description={isOm ? omApprovalEmptyCopy('restocks').description : 'No restocks are awaiting approval.'}
+              title={isOm ? omApprovalEmptyCopy('restocks').title : t('approval.empty.title')}
+              description={isOm ? omApprovalEmptyCopy('restocks').description : t('approval.empty.restocks')}
             />
           )}
         </section>
@@ -2469,9 +2509,9 @@ export function ApprovalCenterPage({
       {!isOm && tab === 'stock-counts' ? (
         <section className="panel content-panel relative overflow-hidden">
           <div className="list-section-header">
-            <h3>Stock Count Approvals</h3>
+            <h3>{t('approval.section.stockCounts.title')}</h3>
             <p className="list-section-subtitle">
-              Variance counts require approval before inventory balances change.
+              {t('approval.section.stockCounts.subtitle')}
             </p>
           </div>
           {stockCountList.length ? (
@@ -2514,8 +2554,8 @@ export function ApprovalCenterPage({
                             label={`Actions for stock count ${row.count_id}`}
                             items={[
                               { key: 'view', label: 'View', disabled: Boolean(busyKey), onSelect: () => openStockCountDetail(row.count_id) },
-                              { key: 'approve', label: 'Approve', disabled: Boolean(busyKey), onSelect: () => approveStockCount(row.count_id) },
-                              { key: 'reject', label: 'Reject', disabled: Boolean(busyKey), onSelect: () => rejectStockCount(row.count_id) },
+                              { key: 'approve', label: t('action.approve'), disabled: Boolean(busyKey), onSelect: () => approveStockCount(row.count_id) },
+                              { key: 'reject', label: t('action.reject'), disabled: Boolean(busyKey), onSelect: () => rejectStockCount(row.count_id) },
                             ]}
                           />
                         </td>
@@ -2528,8 +2568,8 @@ export function ApprovalCenterPage({
             </>
           ) : (
             <EmptyState
-              title="Nothing waiting for your decision"
-              description="No variance stock counts are awaiting approval."
+              title={t('approval.empty.title')}
+              description={t('approval.empty.stockCounts')}
             />
           )}
         </section>
@@ -2538,9 +2578,9 @@ export function ApprovalCenterPage({
       {!isOm && tab === 'identity' ? (
         <section className="panel content-panel relative overflow-hidden">
           <div className="list-section-header">
-            <h3>Territory / Identity Reviews</h3>
+            <h3>{t('approval.section.identity.title')}</h3>
             <p className="list-section-subtitle">
-              Approve territory-exception registrations (and other Pending Identity Review holds) so the account can sell, or reject to mark Inactive.
+              {t('approval.section.identity.subtitle')}
               </p>
             </div>
           {identityReviewList.length ? (
@@ -2610,13 +2650,13 @@ export function ApprovalCenterPage({
                               },
                               {
                                 key: 'approve',
-                                label: 'Approve & activate',
+                                label: t('approval.approveAndActivate'),
                                 disabled: Boolean(busyKey),
                                 onSelect: () => approveIdentityReview(customer),
                               },
                               {
                                 key: 'reject',
-                                label: 'Reject registration',
+                                label: t('approval.rejectRegistration'),
                                 disabled: Boolean(busyKey),
                                 onSelect: () => rejectIdentityReview(customer),
                               },
@@ -2631,8 +2671,8 @@ export function ApprovalCenterPage({
               </div>
           ) : (
             <EmptyState
-              title="Nothing waiting for your decision"
-              description="No territory exception or identity reviews are pending."
+              title={t('approval.empty.title')}
+              description={t('approval.empty.identity')}
             />
           )}
         </section>
@@ -2641,8 +2681,8 @@ export function ApprovalCenterPage({
       {!isOm && tab === 'customer-changes' ? (
         <section className="panel content-panel relative overflow-hidden">
           <div className="list-section-header">
-            <h3>Customer Change Approvals</h3>
-            <p className="list-section-subtitle">Review Sales Agent proposals before the master customer record changes.</p>
+            <h3>{t('approval.section.customerChanges.title')}</h3>
+            <p className="list-section-subtitle">{t('approval.section.customerChanges.subtitle')}</p>
           </div>
           {customerChangeList.length ? (
             <div className="corvex-table-wrapper">
@@ -2693,8 +2733,8 @@ export function ApprovalCenterPage({
                                 ],
                               }),
                             },
-                            { key: 'approve', label: 'Approve', disabled: Boolean(busyKey), onSelect: () => approveCustomerChange(request.request_id) },
-                            { key: 'reject', label: 'Reject', disabled: Boolean(busyKey), onSelect: () => rejectCustomerChange(request.request_id) },
+                            { key: 'approve', label: t('action.approve'), disabled: Boolean(busyKey), onSelect: () => approveCustomerChange(request.request_id) },
+                            { key: 'reject', label: t('action.reject'), disabled: Boolean(busyKey), onSelect: () => rejectCustomerChange(request.request_id) },
                           ]}
                         />
                       </td>
@@ -2704,7 +2744,7 @@ export function ApprovalCenterPage({
               </table>
             </div>
           ) : (
-            <EmptyState title="Nothing waiting for your decision" description="No customer changes are awaiting approval." />
+            <EmptyState title={t('approval.empty.title')} description={t('approval.empty.customerChanges')} />
           )}
         </section>
       ) : null}
@@ -2712,11 +2752,11 @@ export function ApprovalCenterPage({
       {tab === 'branch-transfers' ? (
         <section className="panel content-panel relative overflow-hidden">
           <div className="list-section-header">
-            <h3>{isOm ? 'Branch Transfers' : 'Customer Branch Transfers'}</h3>
+            <h3>{isOm ? 'Branch Transfers' : t('approval.section.branchTransfers.title')}</h3>
             <p className="list-section-subtitle">
               {isOm
                 ? 'Cross-branch customer transfers awaiting Operating Manager final decision (Pending OM).'
-                : 'SA provides current location → Receiving BM confirms territory → Source BM releases ownership → OM final approval. Same Customer ID is preserved.'}
+                : t('approval.section.branchTransfers.subtitle')}
             </p>
           </div>
           {(isOm ? omBranchTransferRows : branchTransferList).length ? (
@@ -2777,44 +2817,41 @@ export function ApprovalCenterPage({
                           <td>Cross-branch transfer reached Pending OM after branch confirmations</td>
                           <td>{waitingLabel(transfer.created_at || transfer.updated_at) || '—'}</td>
                           <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                            <div className="om-approval-row-actions">
-                              <button
-                                className="button"
-                                type="button"
-                                disabled={Boolean(busyKey) || !omCanDecide}
-                                onClick={() => decideOmTransfer(transfer, 'approve')}
-                              >
-                                Approve
-                              </button>
-                              <button
-                                className="button secondary"
-                                type="button"
-                                disabled={Boolean(busyKey) || !omCanDecide}
-                                onClick={() => decideOmTransfer(transfer, 'reject')}
-                              >
-                                Reject
-                              </button>
-                              <button
-                                className="button ghost"
-                                type="button"
-                                onClick={() => setQueueSummary({
-                                  title: `Branch transfer ${transferRefLabel(transfer)}`,
-                                  rows: [
-                                    { label: 'Customer', value: transferCustomerLabel(transfer) },
-                                    { label: 'Customer ID', value: formatCustomerDisplayId(transfer) },
-                                    { label: 'From → Receiving', value: `${transfer.source_branch_name || transfer.source_branch_id} → ${transfer.target_branch_name || transfer.target_branch_id}` },
-                                    { label: 'Location', value: locationLabel },
-                                    { label: 'Status', value: transfer.status },
-                                    { label: 'Requested by', value: transfer.requester_name || '—' },
-                                    { label: 'Reason', value: transfer.reason || '—' },
-                                    { label: 'Territory', value: transfer.target_territory_name || transfer.proposed_territory_name || '—' },
-                                    { label: 'Source release note', value: transfer.source_release_note || '—' },
-                                  ],
-                                })}
-                              >
-                                Inspect →
-                              </button>
-                            </div>
+                            <RowActionMenu
+                              label={`Actions for branch transfer ${transferRefLabel(transfer)}`}
+                              items={[
+                                {
+                                  key: 'approve',
+                                  label: 'Approve',
+                                  disabled: Boolean(busyKey) || !omCanDecide,
+                                  onSelect: () => decideOmTransfer(transfer, 'approve'),
+                                },
+                                {
+                                  key: 'reject',
+                                  label: 'Reject',
+                                  disabled: Boolean(busyKey) || !omCanDecide,
+                                  onSelect: () => decideOmTransfer(transfer, 'reject'),
+                                },
+                                {
+                                  key: 'inspect',
+                                  label: 'Inspect',
+                                  onSelect: () => setQueueSummary({
+                                    title: `Branch transfer ${transferRefLabel(transfer)}`,
+                                    rows: [
+                                      { label: 'Customer', value: transferCustomerLabel(transfer) },
+                                      { label: 'Customer ID', value: formatCustomerDisplayId(transfer) },
+                                      { label: 'From → Receiving', value: `${transfer.source_branch_name || transfer.source_branch_id} → ${transfer.target_branch_name || transfer.target_branch_id}` },
+                                      { label: 'Location', value: locationLabel },
+                                      { label: 'Status', value: transfer.status },
+                                      { label: 'Requested by', value: transfer.requester_name || '—' },
+                                      { label: 'Reason', value: transfer.reason || '—' },
+                                      { label: 'Territory', value: transfer.target_territory_name || transfer.proposed_territory_name || '—' },
+                                      { label: 'Source release note', value: transfer.source_release_note || '—' },
+                                    ],
+                                  }),
+                                },
+                              ]}
+                            />
                           </td>
                         </tr>
                       );

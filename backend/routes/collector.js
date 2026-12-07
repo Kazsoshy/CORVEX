@@ -95,7 +95,7 @@ function isIncidentActivity(activityType) {
 }
 
 function normalizeCollectorSeverity(value) {
-  const text = String(value || '').trim();
+  const text = string(value || '').trim();
   if (!text) return null;
   const match = COLLECTOR_SEVERITIES.find((s) => s.toLowerCase() === text.toLowerCase());
   return match || null;
@@ -1739,6 +1739,7 @@ router.get('/dashboard', async (req, res) => {
         status: row.status,
         visit_outcome: row.visit_outcome || null,
         outstanding_balance: outstanding,
+        earliest_due_date: row.earliest_due_date || null,
         days_overdue: daysOverdue,
         scheduled_date: row.scheduled_date,
       };

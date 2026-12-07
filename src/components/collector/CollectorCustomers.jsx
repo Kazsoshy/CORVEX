@@ -6,7 +6,7 @@ import {
   formatCustomerFullName,
 } from '../../utils/customerDisplay';
 import { openExternalNavigation } from '../../utils/mapsNavigation';
-import { formatCurrency } from '../../utils/formatters.js';
+import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
 import { useServerPagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePagination';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
@@ -19,9 +19,13 @@ import {
   MoneyPanel,
   ActivityPanel,
   LocationPanel,
-  customerDetailPath,
 } from '../shared/customerDetail';
-import { CUSTOMER_DETAIL_ROLES } from '../../utils/customerDetailModel.js';
+import {
+  CUSTOMER_DETAIL_ROLES,
+  customerDaysOverdue,
+  customerDeadlineDate,
+  overdueTone,
+} from '../../utils/customerDetailModel.js';
 
 function money(value) {
   return Math.round(Number(value || 0) * 100) / 100;
@@ -47,17 +51,6 @@ function areaOrAddress(customer) {
   if (barangay && city) return `${barangay}, ${city}`;
   if (city) return city;
   return address || '—';
-}
-
-function daysOverdueValue(customer) {
-  if (Number.isFinite(Number(customer?.daysOverdue))) return Number(customer.daysOverdue);
-  const outstanding = money(customer?.activity?.outstanding_balance ?? customer?.outstandingBalance ?? 0);
-  const earliest = customer?.earliestDueDate;
-  if (outstanding <= 0 || !earliest) return 0;
-  const manilaToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date());
-  const asOf = new Date(`${manilaToday}T12:00:00`);
-  const due = new Date(earliest);
-  return Math.max(0, Math.floor((asOf - due) / 86400000));
 }
 
 function handleCustomerNavigate(customer, showToast) {
@@ -175,8 +168,8 @@ export function AccountsPage({ navigate, showToast }) {
           <th>Phone</th>
           <th>Area / Address</th>
           <th>Outstanding</th>
-          <th>Days Overdue</th>
-          <th>Status</th>
+          <th>Deadline Date</th>
+          <th>Standing</th>
           <th>Actions</th>
         </tr>
       )}
@@ -188,6 +181,14 @@ export function AccountsPage({ navigate, showToast }) {
         const displayName = formatCustomerFullName(customer) !== '—'
           ? formatCustomerFullName(customer)
           : customer.customerName;
+        const deadline = customerDeadlineDate(customer);
+        const days = customerDaysOverdue(customer);
+        const tone = overdueTone(days);
+        const standing = customer.paymentStanding
+          || customer.delinquencyStatus
+          || (money(customer.outstandingBalance ?? customer.activity?.outstanding_balance ?? 0) <= 0
+            ? 'Current'
+            : (days > 0 ? 'Overdue' : 'Has Balance'));
         return (
           <tr
             key={customer.customer_id || customer.id}
@@ -203,15 +204,22 @@ export function AccountsPage({ navigate, showToast }) {
             <td>{customer.contact_phone || customer.phone || '—'}</td>
             <td title={areaOrAddress(customer)}>{truncateText(areaOrAddress(customer), 56)}</td>
             <td>{formatCurrency(customer.outstandingBalance ?? customer.activity?.outstanding_balance ?? 0)}</td>
-            <td>{daysOverdueValue(customer)}</td>
-            <td><StatusBadge status={customer.status || 'Active'} /></td>
+            <td>
+              {deadline ? formatDisplayDate(deadline) : '—'}
+              {days > 0 ? (
+                <div className="muted" style={{ fontSize: '0.75rem', color: tone.color }}>
+                  {tone.label}
+                </div>
+              ) : null}
+            </td>
+            <td><StatusBadge status={standing} /></td>
             <td className="table-actions" onClick={(e) => e.stopPropagation()}>
               <RowActionMenu
                 label={`Actions for ${displayName}`}
                 items={[
                   {
                     key: 'view',
-                    label: 'View',
+                    label: 'View Details',
                     onSelect: () => navigate(detailPath),
                   },
                   canNavigate ? {
@@ -275,11 +283,6 @@ export function AccountDetailPage({
 
   const outstanding = money(customer.activity?.outstanding_balance ?? customer.outstandingBalance ?? 0);
   const customerId = customer.customer_id || customer.id;
-  const detailPath = (opts = {}) => customerDetailPath(
-    CUSTOMER_DETAIL_ROLES.collector,
-    customerId,
-    { from: parentContext, ...opts }
-  );
 
   const flagContent = (
     <div className="customer-detail-flag">

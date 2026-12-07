@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronRight, Lock, LogOut, MonitorSmartphone, Settings, UserRound } from 'lucide-react';
+import { useI18n } from '../../i18n/I18nProvider.jsx';
 
 const MENU_ITEMS = [
-  { id: 'account', label: 'Account', detail: 'Profile and personal details', icon: UserRound },
-  { id: 'security', label: 'Security', detail: 'Password and account security', icon: Lock },
-  { id: 'session', label: 'Session', detail: 'Sign-in and session details', icon: MonitorSmartphone },
-  { id: 'settings', label: 'Settings', detail: 'Display, reading, and alerts', icon: Settings },
+  { id: 'account', labelKey: 'account.menu.account', detailKey: 'account.menu.account.detail', icon: UserRound },
+  { id: 'security', labelKey: 'account.menu.security', detailKey: 'account.menu.security.detail', icon: Lock },
+  { id: 'session', labelKey: 'account.menu.session', detailKey: 'account.menu.session.detail', icon: MonitorSmartphone },
+  { id: 'settings', labelKey: 'account.menu.settings', detailKey: 'account.menu.settings.detail', icon: Settings },
 ];
 
 const MENU_WIDTH = 310;
@@ -79,6 +80,7 @@ export function AccountMenuPopover({
   avatarFallback = null,
   anchorRef,
 }) {
+  const { t } = useI18n();
   const menuId = useId();
   const menuRef = useRef(null);
   const [coords, setCoords] = useState({ top: 0, left: 0, placement: 'below' });
@@ -136,7 +138,7 @@ export function AccountMenuPopover({
       id={menuId}
       className={`account-menu-popover account-menu-popover--${coords.placement}`}
       role="menu"
-      aria-label="Account menu"
+      aria-label={t('account.menu.account')}
       style={{ top: coords.top, left: coords.left }}
     >
       <button
@@ -177,8 +179,8 @@ export function AccountMenuPopover({
                 <Icon size={18} strokeWidth={1.85} />
               </span>
               <span className="account-menu-item-copy">
-                <strong>{item.label}</strong>
-                <small>{item.detail}</small>
+                <strong>{t(item.labelKey)}</strong>
+                <small>{t(item.detailKey)}</small>
               </span>
               <span className="account-menu-item-chevron" aria-hidden="true">
                 <ChevronRight size={16} strokeWidth={1.85} />
@@ -200,8 +202,8 @@ export function AccountMenuPopover({
           <LogOut size={18} strokeWidth={1.85} />
         </span>
         <span className="account-menu-item-copy">
-          <strong>Log out</strong>
-          <small>End this CORVEX session</small>
+          <strong>{t('account.menu.logout')}</strong>
+          <small>CORVEX</small>
         </span>
       </button>
     </div>,

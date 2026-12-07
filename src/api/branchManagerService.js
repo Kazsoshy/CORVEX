@@ -1,4 +1,4 @@
-import apiClient from './apiClient.js';
+import apiClient, { getApiErrorMessage } from './apiClient.js';
 
 export async function getBranchAnalytics(params = {}) {
   try {
@@ -137,7 +137,11 @@ export async function getBranchAlerts() {
     return response.data;
   } catch (error) {
     console.error('Failed to fetch branch alerts:', error);
-    return { success: false, data: { alerts: [] } };
+    return {
+      success: false,
+      data: { alerts: [] },
+      message: getApiErrorMessage(error, 'Failed to load alerts.'),
+    };
   }
 }
 
@@ -147,7 +151,11 @@ export async function getBranchAuditLogs(params = {}) {
     return response.data;
   } catch (error) {
     console.error('Failed to fetch branch audit logs:', error);
-    return { success: false, data: [] };
+    return {
+      success: false,
+      data: [],
+      message: getApiErrorMessage(error, 'Failed to load branch activity.'),
+    };
   }
 }
 

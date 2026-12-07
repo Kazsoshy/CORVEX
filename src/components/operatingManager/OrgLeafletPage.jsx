@@ -3,9 +3,11 @@ import LeafletMap from '../common/LeafletMap';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { InfoTip } from '../shared/InfoTip.jsx';
+import { RowActionMenu } from '../shared/RowActionMenu';
+import { RouteMapLegend } from '../shared/RouteMapLegend';
 import { StatusBadge } from '../StatusBadge';
-import { getBranchMap } from '../../api/branchManagerService.js';
-import { formatCurrency } from '../../utils/formatters.js';
+import { getBranchMap, getSawMapRoads } from '../../api/branchManagerService.js';
+import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
 import {
   NETWORK_COVERAGE_LEGEND,
   NETWORK_MAP_MODES,
@@ -189,20 +191,29 @@ export function OrgLeafletPage({
               <button
                 key={branch.id}
                 type="button"
-                className={`panel content-panel org-leaflet-branch-card${String(branchId) === String(branch.id) ? ' is-active' : ''}`}
+                className={`org-leaflet-branch-card${String(branchId) === String(branch.id) ? ' is-active' : ''}`}
                 onClick={() => openBranchDetail(branch)}
               >
                 <div className="org-leaflet-branch-card-top">
-                  <span className="org-leaflet-chip-dot" style={{ background: branch.color }} />
+                  <span className="org-leaflet-chip-dot" style={{ background: branch.color }} aria-hidden="true" />
                   <strong>{branch.name}</strong>
                 </div>
                 <p className="org-network-branch-manager">
                   {managerLabel(branch.managerName)}
                 </p>
                 <div className="org-leaflet-branch-metrics">
-                  <span><em>{branch.accounts}</em> accounts</span>
-                  <span><em>{formatCurrency(branch.overdueExposure)}</em> overdue</span>
-                  <span><em>{branch.territoryCount}</em> territories</span>
+                  <div className="org-leaflet-branch-metric">
+                    <em>{branch.accounts}</em>
+                    <span>accounts</span>
+                  </div>
+                  <div className="org-leaflet-branch-metric">
+                    <em>{formatCurrency(branch.overdueExposure)}</em>
+                    <span>overdue</span>
+                  </div>
+                  <div className="org-leaflet-branch-metric">
+                    <em>{branch.territoryCount}</em>
+                    <span>territories</span>
+                  </div>
                 </div>
               </button>
             ))}
@@ -238,6 +249,18 @@ export function OrgLeafletPage({
           </div>
 
           <div className="org-network-toolbar-right">
+            <label className="org-network-search">
+              <span className="sr-only">Search branches or territories</span>
+              <input
+                className="filter-input"
+                type="search"
+                value={search}
+                placeholder="Search branches or territories"
+                onChange={(e) => setSearch(e.target.value)}
+                aria-label="Search branches or territories"
+              />
+            </label>
+
             <div className="segmented-control org-leaflet-layers" role="group" aria-label="Map layer">
               {NETWORK_MAP_MODES.map((item) => (
                 <button
@@ -250,18 +273,6 @@ export function OrgLeafletPage({
                 </button>
               ))}
             </div>
-
-            <label className="org-network-search">
-              <span className="sr-only">Search branches or territories</span>
-              <input
-                className="filter-input"
-                type="search"
-                value={search}
-                placeholder="Search branches or territories"
-                onChange={(e) => setSearch(e.target.value)}
-                aria-label="Search branches or territories"
-              />
-            </label>
           </div>
         </div>
 

@@ -1000,11 +1000,15 @@ export function LogSalePage({
               </div>
             </div>
             <div className="form-group">
-              <label htmlFor="log-sale-notes">Notes</label>
+              <label htmlFor="log-sale-notes">
+                Notes
+                <span className="muted" style={{ fontWeight: 500 }}> (optional)</span>
+              </label>
               <textarea
                 id="log-sale-notes"
                 placeholder="Delivery notes or extra terms…"
                 value={notes}
+                rows={3}
                 onChange={(e) => {
                   setNotes(e.target.value);
                   markDirty();

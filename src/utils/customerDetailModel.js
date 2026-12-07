@@ -49,6 +49,18 @@ export function customerPaymentStanding(customer) {
   return sharedPaymentStanding(customer);
 }
 
+/**
+ * Calendar payment deadline for the account: earliest unpaid invoice due_date
+ * (past or upcoming). Prefer this over payment_due_day (day-of-month only).
+ */
+export function customerDeadlineDate(customer) {
+  return customer?.earliestDueDate
+    || customer?.earliest_due_date
+    || customer?.dueDate
+    || customer?.due_date
+    || null;
+}
+
 export function customerDaysOverdue(customer) {
   // Never show overdue days when standing is Current / Has Balance (e.g. early settlement
   // cleared cash but a stale daysOverdue field was still on the payload).
@@ -57,7 +69,7 @@ export function customerDaysOverdue(customer) {
   if (Number.isFinite(explicit) && explicit >= 0) {
     return explicit;
   }
-  const due = customer?.earliestDueDate || customer?.earliest_due_date;
+  const due = customerDeadlineDate(customer);
   if (!due) return 0;
   const manilaToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date());
   const diff = Math.floor(

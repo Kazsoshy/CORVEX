@@ -1,6 +1,7 @@
 import { Pagination } from '../shared/Pagination';
 import { useServerPagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePagination';
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useLocation } from 'react-router-dom';
 import {
   getCreditHistory,
@@ -10,7 +11,6 @@ import {
 } from '../../api/reportsService';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
-import { ConfirmModal } from './ConfirmModal';
 import { StatusBadge } from '../StatusBadge';
 import { RowActionMenu } from './RowActionMenu';
 import { ProofLightbox } from './ProofLightbox';
@@ -18,7 +18,6 @@ import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
 import { downloadPdf } from '../../utils/dataExport.js';
 import {
   copyText,
-  downloadCsv,
   invoiceDiscountLabel,
   parsePaymentRemarks,
   paymentSourceLabel,
@@ -27,17 +26,10 @@ import {
   receivedByLabel,
   receivedByRole,
 } from './paymentHistoryHelpers.js';
+import { NavIcon } from '../../navIcons';
 
 function dash(value) {
   return value == null || value === '' ? '—' : String(value);
-}
-
-function historyBaseToCustomers(basePath) {
-  return String(basePath || '').replace(/\/(credit|payment)-history$/, '/customers');
-}
-
-function historyBaseToInvoices(basePath) {
-  return String(basePath || '').replace(/\/(credit|payment)-history$/, '/invoices');
 }
 
 function buildListQuery({
@@ -46,9 +38,13 @@ function buildListQuery({
   dateFrom,
   dateTo,
   search,
+  methodFilter,
+  sourceFilter,
+  receivedBy,
   sort,
   sortDir,
   page,
+  limit,
 }) {
   const params = new URLSearchParams();
   if (customerFilterId) params.set('customerId', String(customerFilterId));
@@ -56,9 +52,13 @@ function buildListQuery({
   if (dateFrom) params.set('from', dateFrom);
   if (dateTo) params.set('to', dateTo);
   if (search.trim()) params.set('q', search.trim());
+  if (methodFilter && methodFilter !== 'All') params.set('method', methodFilter);
+  if (sourceFilter && sourceFilter !== 'All') params.set('source', sourceFilter);
+  if (receivedBy?.trim()) params.set('received_by', receivedBy.trim());
   if (sort && sort !== 'date') params.set('sort', sort);
   if (sortDir && sortDir !== 'desc') params.set('sort_dir', sortDir);
   if (page && page > 1) params.set('page', String(page));
+  if (limit && limit !== DEFAULT_PAGE_SIZE) params.set('limit', String(limit));
   const qs = params.toString();
   return qs ? `?${qs}` : '';
 }
@@ -150,6 +150,36 @@ function downloadPaymentHistoryPdf(record, showToast) {
   }
 }
 
+function downloadPaymentReceiptPdf(record, showToast) {
+  try {
+    const rows = buildPaymentHistoryPdfRows(record);
+    if (!rows.length) {
+      showToast?.('Nothing to export.', 'error');
+      return false;
+    }
+    const ref = record.receipt_number || record.invoice_number || record.credit_id || 'receipt';
+    const ok = downloadPdf(rows, {
+      filename: `receipt-${ref}.pdf`,
+      title: 'Official Payment Receipt',
+      subtitle: [record.receipt_number, record.customer_name].filter(Boolean).join(' · ') || undefined,
+      columns: [
+        { key: 'Field', label: 'Field' },
+        { key: 'Value', label: 'Value' },
+      ],
+    });
+    if (ok) {
+      showToast?.('Receipt exported as PDF.', 'success');
+      return true;
+    }
+    showToast?.('Unable to generate receipt PDF.', 'error');
+    return false;
+  } catch (err) {
+    console.error('[PaymentHistory] Receipt PDF export failed:', err);
+    showToast?.('Unable to generate receipt PDF.', 'error');
+    return false;
+  }
+}
+
 function downloadPaymentHistoryListPdf(records, showToast, { title, subtitle } = {}) {
   try {
     if (!records?.length) {
@@ -189,12 +219,12 @@ function downloadPaymentHistoryListPdf(records, showToast, { title, subtitle } =
 }
 
 /**
- * Shared Payment History ledger for Sales, Branch Manager, and OM operations.
- * Frontend routes use /payment-history (legacy /credit-history redirects).
+ * Shared Payment History ledger for Sales and Branch Manager.
+ * Route slug remains /credit-history; UI label is "Payment History".
  */
 export function CreditHistoryListPage({
   navigate,
-  basePath = '/branch-manager/payment-history',
+  basePath = '/branch-manager/credit-history',
   customerBasePath = null,
   showToast,
   variant = 'operations',
@@ -206,13 +236,9 @@ export function CreditHistoryListPage({
 }) {
   const location = useLocation();
   const isSales = variant === 'sales';
-  const pageTitle = 'Payment History';
-  const pageSubtitle = isSales
-    ? 'Review payment records and outstanding balances for your assigned customers.'
-    : 'Monitor customer payment records and outstanding balances across your branch.';
 
   const resolvedCustomerBase = customerBasePath
-    || (isSales ? '/sales/customers' : historyBaseToCustomers(basePath));
+    || (isSales ? '/sales/customers' : basePath.replace(/\/credit-history$/, '/customers'));
 
   const initial = useMemo(() => {
     const params = new URLSearchParams(location.search);
@@ -222,12 +248,22 @@ export function CreditHistoryListPage({
       from: params.get('from') || '',
       to: params.get('to') || '',
       q: params.get('q') || '',
+      method: params.get('method') || 'All',
+      source: params.get('source') || 'All',
+      receivedBy: params.get('received_by') || '',
       sort: params.get('sort') || 'date',
       sortDir: params.get('sort_dir') || 'desc',
+      limit: Number(params.get('limit')) || DEFAULT_PAGE_SIZE,
     };
   }, [location.search]);
 
   const [records, setRecords] = useState([]);
+  const [summary, setSummary] = useState({
+    total_collected: 0,
+    total_outstanding: 0,
+    overdue_count: 0,
+    filtered_count: 0,
+  });
   const [totalRecords, setTotalRecords] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -236,14 +272,17 @@ export function CreditHistoryListPage({
   const [statusFilter, setStatusFilter] = useState(initial.status);
   const [dateFrom, setDateFrom] = useState(initial.from);
   const [dateTo, setDateTo] = useState(initial.to);
+  const [methodFilter, setMethodFilter] = useState(initial.method);
+  const [sourceFilter, setSourceFilter] = useState(initial.source);
+  const [receivedBy, setReceivedBy] = useState(initial.receivedBy);
+  const [receivedByDraft, setReceivedByDraft] = useState(initial.receivedBy);
   const [sort, setSort] = useState(initial.sort);
   const [sortDir, setSortDir] = useState(initial.sortDir);
+  const [pageSize, setPageSize] = useState(initial.limit);
   const [customerFilterId, setCustomerFilterId] = useState(initial.customerId);
   const [customerFilterName, setCustomerFilterName] = useState('');
   const [reloadToken, setReloadToken] = useState(0);
-  const [exportOpen, setExportOpen] = useState(false);
-  const [exportFormat, setExportFormat] = useState('csv');
-  const [exportBusy, setExportBusy] = useState(false);
+  const [activeModal, setActiveModal] = useState(null);
 
   useEffect(() => {
     setCustomerFilterId(initial.customerId);
@@ -252,8 +291,13 @@ export function CreditHistoryListPage({
     setDateTo(initial.to || '');
     setSearch(initial.q || '');
     setSearchDraft(initial.q || '');
+    setMethodFilter(initial.method || 'All');
+    setSourceFilter(initial.source || 'All');
+    setReceivedBy(initial.receivedBy || '');
+    setReceivedByDraft(initial.receivedBy || '');
     setSort(initial.sort || 'date');
     setSortDir(initial.sortDir || 'desc');
+    setPageSize(initial.limit || DEFAULT_PAGE_SIZE);
   }, [initial]);
 
   useEffect(() => {
@@ -263,23 +307,19 @@ export function CreditHistoryListPage({
     return () => clearTimeout(timer);
   }, [searchDraft, search]);
 
-  const filterKey = `${customerFilterId}|${statusFilter}|${dateFrom}|${dateTo}|${search}|${sort}|${sortDir}|${reloadToken}`;
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (receivedByDraft !== receivedBy) setReceivedBy(receivedByDraft);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [receivedByDraft, receivedBy]);
+
+  const filterKey = `${customerFilterId}|${statusFilter}|${dateFrom}|${dateTo}|${search}|${methodFilter}|${sourceFilter}|${receivedBy}|${sort}|${sortDir}|${pageSize}|${reloadToken}`;
   const pagination = useServerPagination({
     totalRecords,
-    pageSize: DEFAULT_PAGE_SIZE,
+    pageSize,
     resetKey: filterKey,
   });
-
-  const listQueryArgs = {
-    customerFilterId,
-    statusFilter,
-    dateFrom,
-    dateTo,
-    search,
-    sort,
-    sortDir,
-    page: pagination.currentPage,
-  };
 
   const syncUrl = (next) => {
     const qs = buildListQuery(next);
@@ -294,9 +334,22 @@ export function CreditHistoryListPage({
   };
 
   useEffect(() => {
-    syncUrl(listQueryArgs);
+    syncUrl({
+      customerFilterId,
+      statusFilter,
+      dateFrom,
+      dateTo,
+      search,
+      methodFilter,
+      sourceFilter,
+      receivedBy,
+      sort,
+      sortDir,
+      page: pagination.currentPage,
+      limit: pageSize,
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- URL sync from filter state only
-  }, [customerFilterId, statusFilter, dateFrom, dateTo, search, sort, sortDir, pagination.currentPage]);
+  }, [customerFilterId, statusFilter, dateFrom, dateTo, search, methodFilter, sourceFilter, receivedBy, sort, sortDir, pagination.currentPage, pageSize]);
 
   useEffect(() => {
     async function load() {
@@ -308,15 +361,24 @@ export function CreditHistoryListPage({
         date_from: dateFrom || undefined,
         date_to: dateTo || undefined,
         q: search.trim() || undefined,
+        payment_method: methodFilter !== 'All' ? methodFilter : undefined,
+        payment_source: sourceFilter !== 'All' ? sourceFilter : undefined,
+        received_by: receivedBy.trim() || undefined,
         sort,
         sort_dir: sortDir,
         page: pagination.currentPage,
-        limit: DEFAULT_PAGE_SIZE,
+        limit: pageSize,
       });
       if (result.success) {
         const nextRows = result.data || [];
         setRecords(nextRows);
         setTotalRecords(Number(result.pagination?.total) || nextRows.length || 0);
+        setSummary({
+          total_collected: Number(result.summary?.total_collected) || 0,
+          total_outstanding: Number(result.summary?.total_outstanding) || 0,
+          overdue_count: Number(result.summary?.overdue_count) || 0,
+          filtered_count: Number(result.summary?.filtered_count ?? result.pagination?.total) || nextRows.length || 0,
+        });
         if (customerFilterId && nextRows[0]?.customer_name) {
           setCustomerFilterName(nextRows[0].customer_name);
         } else if (!customerFilterId) {
@@ -332,8 +394,8 @@ export function CreditHistoryListPage({
     }
     load();
   }, [
-    customerFilterId, statusFilter, dateFrom, dateTo, search,
-    sort, sortDir, pagination.currentPage, reloadToken, showToast,
+    customerFilterId, statusFilter, dateFrom, dateTo, search, methodFilter, sourceFilter, receivedBy,
+    sort, sortDir, pagination.currentPage, pageSize, reloadToken, showToast,
   ]);
 
   const clearCustomerFilter = () => {
@@ -349,14 +411,25 @@ export function CreditHistoryListPage({
     setDateTo('');
     setSearch('');
     setSearchDraft('');
+    setMethodFilter('All');
+    setSourceFilter('All');
+    setReceivedBy('');
+    setReceivedByDraft('');
     setSort('date');
     setSortDir('desc');
   };
 
-  const openDetail = (creditId) => {
-    const qs = buildListQuery(listQueryArgs);
-    navigate(`${basePath}/${creditId}${qs}`);
+  const openDetailsModal = (record) => {
+    if (!record?.credit_id) return;
+    setActiveModal({ type: 'details', record });
   };
+
+  const openReceiptModal = (record) => {
+    if (!record?.credit_id) return;
+    setActiveModal({ type: 'receipt', record });
+  };
+
+  const closeActiveModal = () => setActiveModal(null);
 
   const openCustomer = (customerId) => {
     if (!customerId) return;
@@ -378,43 +451,37 @@ export function CreditHistoryListPage({
 
   const sortHint = (key) => (sort === key ? (sortDir === 'asc' ? ' ▲' : ' ▼') : '');
 
-  const fetchFilteredExportRows = async () => {
+  const exportPaymentHistoryPdf = async () => {
     const exportRes = await getCreditHistory({
       customer_id: customerFilterId || undefined,
       payment_status: statusFilter !== 'All' ? statusFilter : undefined,
       date_from: dateFrom || undefined,
       date_to: dateTo || undefined,
       q: search.trim() || undefined,
+      payment_method: methodFilter !== 'All' ? methodFilter : undefined,
+      payment_source: sourceFilter !== 'All' ? sourceFilter : undefined,
+      received_by: receivedBy.trim() || undefined,
       sort,
       sort_dir: sortDir,
       page: 1,
       limit: 1000,
     });
-    return exportRes.success ? (exportRes.data || []) : records;
+    const rows = exportRes.success ? (exportRes.data || []) : records;
+    downloadPaymentHistoryListPdf(rows, showToast, {
+      title: isSales ? 'Payment History' : 'Branch Payment History',
+      subtitle: `Exports ${rows.length} filtered record${rows.length === 1 ? '' : 's'}`,
+    });
   };
 
-  const runExport = async () => {
-    setExportBusy(true);
-    try {
-      const rows = await fetchFilteredExportRows();
-      if (!rows.length) {
-        showToast?.('Nothing to export.', 'error');
-        return;
-      }
-      if (exportFormat === 'pdf') {
-        downloadPaymentHistoryListPdf(rows, showToast, {
-          title: isSales ? 'Payment History' : 'Branch Payment History',
-          subtitle: `Exports ${rows.length} filtered record${rows.length === 1 ? '' : 's'}`,
-        });
-      } else {
-        downloadCsv(rows);
-        showToast?.(`Exported ${rows.length} filtered record(s) as CSV.`, 'success');
-      }
-      setExportOpen(false);
-    } finally {
-      setExportBusy(false);
+  const [ledgerTabActionsEl, setLedgerTabActionsEl] = useState(null);
+  useEffect(() => {
+    if (!embedded) {
+      setLedgerTabActionsEl(null);
+      return undefined;
     }
-  };
+    setLedgerTabActionsEl(document.getElementById('om-ledger-tab-actions'));
+    return undefined;
+  }, [embedded]);
 
   if (loading && !records.length && !error) return <LoadingState message="Loading payment history…" />;
   if (error && !records.length) {
@@ -428,122 +495,139 @@ export function CreditHistoryListPage({
     );
   }
 
+  const exportPdfButton = (
+    <button
+      className="button secondary"
+      type="button"
+      disabled={!summary.filtered_count}
+      onClick={exportPaymentHistoryPdf}
+    >
+      Export PDF
+    </button>
+  );
+
   return (
     <div className="page">
       <section className="panel content-panel relative overflow-hidden">
+        {embedded && ledgerTabActionsEl
+          ? createPortal(exportPdfButton, ledgerTabActionsEl)
+          : null}
+
         {!embedded || customerFilterId ? (
-        <div className="list-section-header">
-          <div>
+          <div className="list-section-header payment-history-panel-header">
+            <div>
+              {!embedded ? (
+                <>
+                  <h3>
+                    {pageTitle}
+                    <span className="text-ink/70">
+                      {' '}
+                      (
+                      {totalRecords}
+                      )
+                    </span>
+                  </h3>
+                  <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>{pageSubtitle}</p>
+                </>
+              ) : null}
+              {customerFilterId ? (
+                <p className="muted" style={{ marginTop: embedded ? 0 : 8, marginBottom: embedded ? 0 : undefined }}>
+                  Filtered to {customerFilterName || `customer #${customerFilterId}`}
+                  {' · '}
+                  <button className="button ghost" type="button" style={{ padding: 0, minHeight: 0 }} onClick={clearCustomerFilter}>
+                    Clear customer filter
+                  </button>
+                </p>
+              ) : null}
+            </div>
             {!embedded ? (
-              <>
-                <h3>
-                  {pageTitle}
-                  <span className="text-ink/70">
-                    {' '}
-                    (
-                    {totalRecords}
-                    )
-                  </span>
-                </h3>
-                <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>{pageSubtitle}</p>
-              </>
-            ) : null}
-            {customerFilterId ? (
-              <p className="muted" style={{ marginTop: embedded ? 0 : 8 }}>
-                Filtered to {customerFilterName || `customer #${customerFilterId}`}
-                {' · '}
-                <button className="button ghost" type="button" style={{ padding: 0, minHeight: 0 }} onClick={clearCustomerFilter}>
-                  Clear customer filter
-                </button>
-              </p>
+              <div className="list-section-actions payment-history-panel-actions">
+                {exportPdfButton}
+              </div>
             ) : null}
           </div>
-        </div>
         ) : null}
 
-        <div className="list-section-toolbar">
-          <div className="list-section-controls payment-history-filters">
-            <input
-              className="filter-input search"
-              type="search"
-              placeholder="Customer, receipt, invoice, reference…"
-              value={searchDraft}
-              onChange={(e) => setSearchDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') setSearch(searchDraft);
-              }}
-              aria-label="Search payments"
-            />
-            <select
-              className="filter-select"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              aria-label="Filter by status"
-            >
-              {['All', 'Paid', 'Partial', 'Overdue', 'Pending', 'Void'].map((status) => (
-                <option key={status} value={status}>{status === 'All' ? 'All statuses' : status}</option>
-              ))}
-            </select>
-            <input
-              className="filter-input"
-              type="date"
-              value={dateFrom}
-              onChange={(e) => setDateFrom(e.target.value)}
-              aria-label="Date from"
-            />
-            <input
-              className="filter-input"
-              type="date"
-              value={dateTo}
-              onChange={(e) => setDateTo(e.target.value)}
-              aria-label="Date to"
-            />
-            <button className="button ghost" type="button" onClick={resetFilters}>
-              Clear
-            </button>
-          </div>
-          <div className="list-section-actions">
-            <button
-              className="button secondary"
-              type="button"
-              disabled={!totalRecords}
-              onClick={() => {
-                setExportFormat('csv');
-                setExportOpen(true);
-              }}
-            >
-              Export File
-            </button>
+        <div className="list-section-toolbar payment-history-toolbar">
+          <div className="list-section-controls payment-history-filters payment-history-filters--toolbar">
+            <label className="filter-field payment-filter-search payment-filter-field--icon">
+              <span className="sr-only">Search</span>
+              <span className="payment-filter-search-control">
+                <NavIcon name="search" className="nav-svg payment-filter-search-icon" />
+                <input
+                  className="filter-input search"
+                  type="search"
+                  placeholder="Customer, receipt, invoice, reference…"
+                  value={searchDraft}
+                  onChange={(e) => setSearchDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') setSearch(searchDraft);
+                  }}
+                />
+              </span>
+            </label>
+            <label className="filter-field payment-filter-status payment-filter-field--icon">
+              <span className="sr-only">Status</span>
+              <select
+                className="filter-select"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+              >
+                {['All', 'Paid', 'Partial', 'Overdue', 'Pending', 'Void'].map((status) => (
+                  <option key={status} value={status}>{status === 'All' ? 'All statuses' : status}</option>
+                ))}
+              </select>
+            </label>
+            <label className="filter-field payment-filter-source payment-filter-field--icon">
+              <span className="sr-only">Source</span>
+              <select
+                className="filter-select"
+                value={sourceFilter}
+                onChange={(e) => setSourceFilter(e.target.value)}
+              >
+                <option value="All">All sources</option>
+                <option value="spot_cash">Spot Cash (at sale)</option>
+                <option value="installment">Installment collection</option>
+                <option value="field">Field collection</option>
+              </select>
+            </label>
+            <label className="filter-field payment-filter-received">
+              <input
+                className="filter-input"
+                type="search"
+                placeholder="Received by…"
+                value={receivedByDraft}
+                onChange={(e) => setReceivedByDraft(e.target.value)}
+              />
+            </label>
+            <label className="filter-field payment-filter-from payment-filter-field--inline">
+              <span className="muted">From</span>
+              <input
+                className="filter-input"
+                type="date"
+                value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)}
+              />
+            </label>
+            <label className="filter-field payment-filter-to payment-filter-field--inline">
+              <span className="muted">To</span>
+              <input
+                className="filter-input"
+                type="date"
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
+              />
+            </label>
+            <div className="payment-history-filter-actions" role="group" aria-label="Filter actions">
+              <button className="button secondary" type="button" onClick={() => setSearch(searchDraft)}>
+                Search
+              </button>
+              <button className="button secondary" type="button" onClick={resetFilters}>
+                Reset filters
+              </button>
+            </div>
           </div>
         </div>
-
-        <ConfirmModal
-          open={exportOpen}
-          title="Export File"
-          description="Choose a format for the currently filtered payment rows."
-          confirmLabel="Export"
-          cancelLabel="Cancel"
-          busy={exportBusy}
-          busyLabel="Exporting…"
-          onCancel={() => {
-            if (!exportBusy) setExportOpen(false);
-          }}
-          onConfirm={runExport}
-        >
-          <div className="form-group" style={{ marginTop: 8 }}>
-            <label className="muted" htmlFor="payment-history-export-format">Format</label>
-            <select
-              id="payment-history-export-format"
-              className="filter-select"
-              value={exportFormat}
-              disabled={exportBusy}
-              onChange={(e) => setExportFormat(e.target.value)}
-            >
-              <option value="csv">CSV</option>
-              <option value="pdf">PDF</option>
-            </select>
-          </div>
-        </ConfirmModal>
 
         {loading ? <LoadingState message="Refreshing…" /> : null}
 
@@ -551,9 +635,9 @@ export function CreditHistoryListPage({
           <>
             <div className="corvex-table-wrapper payment-history-table-wrap">
               <table className="corvex-table payment-history-table">
-                <thead>
-                  <tr>
-                    <th>Customer</th>
+              <thead>
+                <tr>
+                  <th>Customer</th>
                     <th>Receipt / Invoice</th>
                     <th className="is-money">
                       <button type="button" className="th-sort" onClick={() => toggleSort('paid')}>
@@ -586,7 +670,7 @@ export function CreditHistoryListPage({
                     <tr
                       key={record.credit_id}
                       className="clickable-row"
-                      onClick={() => openDetail(record.credit_id)}
+                      onClick={() => openDetailsModal(record)}
                     >
                       <td>
                         <strong>{record.customer_name}</strong>
@@ -630,12 +714,12 @@ export function CreditHistoryListPage({
                             {
                               key: 'view',
                               label: 'View details',
-                              onSelect: () => openDetail(record.credit_id),
+                              onSelect: () => openDetailsModal(record),
                             },
                             {
                               key: 'receipt',
                               label: 'View receipt',
-                              onSelect: () => openDetail(record.credit_id),
+                              onSelect: () => openReceiptModal(record),
                             },
                             {
                               key: 'pdf',
@@ -664,12 +748,37 @@ export function CreditHistoryListPage({
             title="No payments match your filters"
             description={customerFilterId
               ? 'No confirmed payments for this customer with the current filters.'
-              : 'Adjust or clear your filters to see payment records.'}
-            actionLabel="Clear"
+              : 'Adjust or reset your filters to see payment records.'}
+            actionLabel="Reset filters"
             onAction={resetFilters}
           />
         ) : null}
       </section>
+
+      {activeModal?.type === 'details' ? (
+        <PaymentDetailsModal
+          creditId={activeModal.record.credit_id}
+          initialRecord={activeModal.record}
+          isSales={isSales}
+          onClose={closeActiveModal}
+          onOpenReceipt={(rec) => setActiveModal({ type: 'receipt', record: rec })}
+          onOpenCustomer={(customerId) => {
+            closeActiveModal();
+            openCustomer(customerId);
+          }}
+          showToast={showToast}
+        />
+      ) : null}
+
+      {activeModal?.type === 'receipt' ? (
+        <PaymentReceiptModal
+          creditId={activeModal.record.credit_id}
+          initialRecord={activeModal.record}
+          onClose={closeActiveModal}
+          onOpenDetails={(rec) => setActiveModal({ type: 'details', record: rec })}
+          showToast={showToast}
+        />
+      ) : null}
     </div>
   );
 }
@@ -690,16 +799,713 @@ function DetailGrid({ rows }) {
         <div key={row.label} className="payment-detail-grid__item">
           <dt className="muted">{row.label}</dt>
           <dd>{row.value}</dd>
-          </div>
+        </div>
       ))}
     </dl>
+  );
+}
+
+function usePaymentRecordDetail(creditId, initialRecord) {
+  const [record, setRecord] = useState(initialRecord || null);
+  const [loading, setLoading] = useState(Boolean(creditId));
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    setRecord(initialRecord || null);
+    setError(null);
+    if (!creditId) {
+      setLoading(false);
+      return () => { active = false; };
+    }
+    setLoading(true);
+    getCreditHistoryById(creditId).then((result) => {
+      if (!active) return;
+      if (result.success && result.data) {
+        setRecord(result.data);
+      } else if (!initialRecord) {
+        setRecord(null);
+        setError(result.message || 'Payment record not found.');
+      }
+      setLoading(false);
+    });
+    return () => { active = false; };
+  }, [creditId, initialRecord]);
+
+  return { record, loading, error };
+}
+
+function PaymentDetailsModal({
+  creditId,
+  initialRecord,
+  isSales,
+  onClose,
+  onOpenReceipt,
+  onOpenCustomer,
+  showToast,
+}) {
+  const { record, loading, error } = usePaymentRecordDetail(creditId, initialRecord);
+  const [proofOpen, setProofOpen] = useState(false);
+  const [proofError, setProofError] = useState(null);
+  const [voidOpen, setVoidOpen] = useState(false);
+  const [voidReason, setVoidReason] = useState('');
+  const [voidBusy, setVoidBusy] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key !== 'Escape') return;
+      if (proofOpen || voidOpen || voidBusy) return;
+      onClose?.();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose, proofOpen, voidOpen, voidBusy]);
+
+  const handleCopy = async (value, label) => {
+    if (!value) return;
+    const ok = await copyText(value);
+    if (ok) showToast?.(`${label} copied.`, 'success');
+  };
+
+  const statusText = record ? paymentStatus(record) : '—';
+  const remarks = record ? parsePaymentRemarks(record) : null;
+  const discountLabel = record ? invoiceDiscountLabel(record) : null;
+  const method = String(record?.payment_method || '').toLowerCase();
+  const proofRequired = method.includes('gcash') || method.includes('bank');
+  const hasProof = Boolean(record?.payment_proof_image);
+  const expectingProof = Boolean(record?.has_payment_proof) && !hasProof && loading;
+  const originalAmt = record?.original_total_amount ?? null;
+  const finalAmt = record ? (record.final_obligation ?? record.invoice_amount) : null;
+  const subtitleParts = record
+    ? [record.receipt_number, record.invoice_number, paymentWhen(record)].filter(Boolean)
+    : [];
+
+  return createPortal(
+    <>
+      <div
+        className="modal-overlay"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="payment-details-modal-title"
+        onClick={() => !voidBusy && onClose?.()}
+      >
+        <div
+          className="modal-content payment-modal-dialog"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="payment-modal-header">
+            <div className="payment-modal-header__titles">
+              <h3 id="payment-details-modal-title">Payment Details</h3>
+              {subtitleParts.length ? (
+                <p className="payment-modal-header__subtitle">{subtitleParts.join(' · ')}</p>
+              ) : null}
+            </div>
+            <div className="payment-modal-header__right">
+              {record ? <StatusBadge status={statusText} /> : null}
+              <button
+                type="button"
+                className="payment-modal-close"
+                aria-label="Close payment details"
+                onClick={onClose}
+              >
+                ×
+              </button>
+            </div>
+          </div>
+
+          {!record && loading ? (
+            <LoadingState message="Loading payment details…" />
+          ) : !record || error ? (
+            <EmptyState
+              title="Record not found"
+              description={error || 'This payment record does not exist or is outside your authorized scope.'}
+            />
+          ) : (
+            <>
+              <div className="payment-modal-kpis">
+                <div className="payment-modal-kpi">
+                  <span className="payment-modal-kpi__label">Previous Balance</span>
+                  <span className="payment-modal-kpi__value">{formatCurrency(record.previous_balance)}</span>
+                </div>
+                <div className="payment-modal-kpi payment-modal-kpi--highlight">
+                  <span className="payment-modal-kpi__label">Amount Paid</span>
+                  <span className="payment-modal-kpi__value">{formatCurrency(record.payment_amount)}</span>
+                </div>
+                <div className="payment-modal-kpi">
+                  <span className="payment-modal-kpi__label">Remaining Balance</span>
+                  <span
+                    className={`payment-modal-kpi__value ${
+                      Number(record.remaining_balance) > 0 ? 'is-debt' : 'is-clear'
+                    }`}
+                  >
+                    {formatCurrency(record.remaining_balance)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="payment-modal-sections">
+                <section className="payment-modal-section">
+                  <h4 className="payment-modal-section__title">Customer &amp; Branch</h4>
+                  <DetailGrid
+                    rows={[
+                      {
+                        label: 'Customer',
+                        value: record.customer_id && onOpenCustomer ? (
+                          <button
+                            type="button"
+                            className="payment-inline-action"
+                            onClick={() => onOpenCustomer(record.customer_id)}
+                          >
+                            {record.customer_name || '—'}
+                          </button>
+                        ) : (record.customer_name || '—'),
+                      },
+                      { label: 'Customer code', value: record.customer_code || '—' },
+                      { label: 'Phone', value: record.contact_phone || '—' },
+                      { label: 'Branch', value: record.branch_name || '—' },
+                    ]}
+                  />
+                </section>
+
+                <section className="payment-modal-section">
+                  <h4 className="payment-modal-section__title">Invoice &amp; Receipt</h4>
+                  <DetailGrid
+                    rows={[
+                      {
+                        label: 'Receipt no.',
+                        value: record.receipt_number ? (
+                          <button
+                            type="button"
+                            className="payment-inline-action is-mono"
+                            title="Copy receipt number"
+                            onClick={() => handleCopy(record.receipt_number, 'Receipt number')}
+                          >
+                            {record.receipt_number}
+                          </button>
+                        ) : '—',
+                      },
+                      {
+                        label: 'Invoice no.',
+                        value: record.invoice_number ? (
+                          <button
+                            type="button"
+                            className="payment-inline-action is-mono"
+                            title="Copy invoice number"
+                            onClick={() => handleCopy(record.invoice_number, 'Invoice number')}
+                          >
+                            {record.invoice_number}
+                          </button>
+                        ) : '—',
+                      },
+                      {
+                        label: 'Original invoice amount',
+                        value: originalAmt != null ? formatCurrency(originalAmt) : formatCurrency(record.invoice_amount),
+                      },
+                      discountLabel ? { label: 'Discount applied', value: discountLabel } : null,
+                      {
+                        label: 'Final invoice amount',
+                        value: formatCurrency(finalAmt),
+                      },
+                    ]}
+                  />
+                  {originalAmt != null && Number(finalAmt) !== Number(originalAmt) ? (
+                    <p className="payment-modal-note">
+                      Paid amount reflects the discounted cash price (
+                      {formatCurrency(originalAmt)} − {formatCurrency(record.discount_amount || 0)} = {formatCurrency(finalAmt)}
+                      ).
+                    </p>
+                  ) : null}
+                </section>
+
+                <section className="payment-modal-section">
+                  <h4 className="payment-modal-section__title">Payment Information</h4>
+                  <DetailGrid
+                    rows={[
+                      {
+                        label: 'Status',
+                        value: (
+                          <span className="inline-flex flex-wrap items-center gap-2">
+                            <StatusBadge status={statusText} />
+                            {statusText === 'Overdue' && record.days_overdue != null ? (
+                              <span className="muted" style={{ fontSize: '0.8rem' }}>
+                                {record.days_overdue} day{Number(record.days_overdue) === 1 ? '' : 's'} overdue
+                              </span>
+                            ) : null}
+                          </span>
+                        ),
+                      },
+                      { label: 'Payment date & time', value: paymentWhen(record) },
+                      { label: 'Payment method', value: record.payment_method || '—' },
+                      { label: 'Payment source', value: remarks?.paymentType || '—' },
+                      {
+                        label: 'Reference number',
+                        value: remarks?.referenceNumber ? (
+                          <button
+                            type="button"
+                            className="payment-inline-action is-mono"
+                            title="Copy reference number"
+                            onClick={() => handleCopy(remarks.referenceNumber, 'Reference number')}
+                          >
+                            {remarks.referenceNumber}
+                          </button>
+                        ) : '—',
+                      },
+                      {
+                        label: 'Received by',
+                        value: (
+                          <span className="received-by-cell">
+                            <span>{receivedByLabel(record)}</span>
+                            <RoleBadge role={receivedByRole(record)} />
+                          </span>
+                        ),
+                      },
+                      {
+                        label: 'Remarks',
+                        value: remarks?.freeText || (remarks?.raw && !remarks?.referenceNumber ? remarks.raw : '—'),
+                      },
+                    ]}
+                  />
+                </section>
+
+                <section className="payment-modal-section">
+                  <h4 className="payment-modal-section__title">Proof of Payment</h4>
+                  {expectingProof ? (
+                    <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }}>Loading proof image…</p>
+                  ) : hasProof ? (
+                    <div className="payment-proof-block">
+                      <button
+                        type="button"
+                        className="payment-proof-thumb"
+                        onClick={() => {
+                          setProofError(null);
+                          setProofOpen(true);
+                        }}
+                      >
+                        <img
+                          src={record.payment_proof_image}
+                          alt="Payment proof"
+                          onError={() => setProofError('Proof image failed to load.')}
+                        />
+                      </button>
+                      <div>
+                        <p className="muted" style={{ margin: 0, fontSize: '0.84rem' }}>
+                          Click thumbnail to inspect full-size proof.
+                        </p>
+                        <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.8rem' }}>
+                          Received by {receivedByLabel(record)} · {paymentWhen(record)}
+                        </p>
+                        {proofError ? (
+                          <p className="form-error" style={{ marginTop: 6 }}>
+                            {proofError}{' '}
+                            <button
+                              className="payment-inline-action"
+                              type="button"
+                              onClick={() => {
+                                setProofError(null);
+                                setProofOpen(true);
+                              }}
+                            >
+                              Retry
+                            </button>
+                          </p>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : proofRequired ? (
+                    <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }}>No proof uploaded.</p>
+                  ) : (
+                    <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }}>
+                      Not required for {record.payment_method || 'this payment method'}.
+                    </p>
+                  )}
+                </section>
+              </div>
+            </>
+          )}
+
+          <div className="payment-modal-footer">
+            <div className="payment-modal-footer__group">
+              {record && !isSales ? (
+                <button
+                  className="button ghost"
+                  type="button"
+                  onClick={() => {
+                    setVoidReason('');
+                    setVoidOpen(true);
+                  }}
+                >
+                  Request void/correction
+                </button>
+              ) : null}
+              {record && onOpenReceipt ? (
+                <button
+                  className="button secondary"
+                  type="button"
+                  onClick={() => onOpenReceipt(record)}
+                >
+                  View Receipt
+                </button>
+              ) : null}
+            </div>
+            <div className="payment-modal-footer__group payment-modal-footer__group--end">
+              {record ? (
+                <button
+                  className="button secondary"
+                  type="button"
+                  onClick={() => downloadPaymentHistoryPdf(record, showToast)}
+                >
+                  Download PDF
+                </button>
+              ) : null}
+              <button className="button" type="button" onClick={onClose}>
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {record ? (
+        <ProofLightbox
+          open={proofOpen}
+          src={record.payment_proof_image}
+          title="Proof of payment"
+          meta={`${receivedByLabel(record)}${receivedByRole(record) ? ` · ${receivedByRole(record)}` : ''} · ${paymentWhen(record)}`}
+          error={proofError}
+          onRetry={() => setProofError(null)}
+          onDownload={() => { logPaymentProofAccess(creditId, 'download'); }}
+          onClose={() => setProofOpen(false)}
+        />
+      ) : null}
+
+      {voidOpen && record ? (
+        <div
+          className="modal-overlay modal-overlay--elevated"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="modal-void-request-title"
+          onClick={() => !voidBusy && setVoidOpen(false)}
+        >
+          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3 id="modal-void-request-title">Request void/correction</h3>
+            </div>
+            <p className="muted">
+              Payments are immutable here. This records a request with your reason in the audit trail;
+              it does not change the payment.
+            </p>
+            <label className="filter-field" style={{ display: 'block' }}>
+              <span className="muted">Reason (required)</span>
+              <textarea
+                className="filter-input"
+                rows={3}
+                value={voidReason}
+                onChange={(e) => setVoidReason(e.target.value)}
+                placeholder="Explain why this payment needs void or correction…"
+                style={{ width: '100%', marginTop: 6 }}
+              />
+            </label>
+            {voidReason.trim().length > 0 && voidReason.trim().length < 8 ? (
+              <p className="form-error">Reason must be at least 8 characters.</p>
+            ) : null}
+            <div className="modal-actions">
+              <button
+                className="button secondary"
+                type="button"
+                disabled={voidBusy}
+                onClick={() => setVoidOpen(false)}
+              >
+                Cancel
+              </button>
+              <button
+                className="button"
+                type="button"
+                disabled={voidBusy || voidReason.trim().length < 8}
+                onClick={async () => {
+                  setVoidBusy(true);
+                  const result = await requestPaymentVoidCorrection(creditId, voidReason.trim());
+                  setVoidBusy(false);
+                  if (result.success) {
+                    showToast?.(result.message || 'Void/correction request recorded.', 'success');
+                    setVoidOpen(false);
+                  } else {
+                    showToast?.(result.message || 'Request failed.', 'error');
+                  }
+                }}
+              >
+                {voidBusy ? 'Submitting…' : 'Submit request'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </>,
+    document.body
+  );
+}
+
+function PaymentReceiptModal({
+  creditId,
+  initialRecord,
+  onClose,
+  onOpenDetails,
+  showToast,
+}) {
+  const { record, loading, error } = usePaymentRecordDetail(creditId, initialRecord);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') onClose?.();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  const handleCopy = async (value, label) => {
+    if (!value) return;
+    const ok = await copyText(value);
+    if (ok) showToast?.(`${label} copied.`, 'success');
+  };
+
+  const statusText = record ? paymentStatus(record) : '—';
+  const remarks = record ? parsePaymentRemarks(record) : null;
+  const discountLabel = record ? invoiceDiscountLabel(record) : null;
+  const originalAmt = record?.original_total_amount ?? null;
+  const finalAmt = record ? (record.final_obligation ?? record.invoice_amount) : null;
+  const notesText = remarks?.freeText || (remarks?.raw && !remarks?.referenceNumber ? remarks.raw : null);
+
+  return createPortal(
+    <div
+      className="modal-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="payment-receipt-modal-title"
+      onClick={onClose}
+    >
+      <div
+        className="modal-content payment-receipt-dialog"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="payment-modal-header">
+          <div className="payment-modal-header__titles">
+            <h3 id="payment-receipt-modal-title">Payment Receipt</h3>
+            <p className="payment-modal-header__subtitle">
+              {record?.receipt_number || 'Official payment voucher'}
+            </p>
+          </div>
+          <div className="payment-modal-header__right">
+            <button
+              type="button"
+              className="payment-modal-close"
+              aria-label="Close payment receipt"
+              onClick={onClose}
+            >
+              ×
+            </button>
+          </div>
+        </div>
+
+        {!record && loading ? (
+          <LoadingState message="Loading receipt…" />
+        ) : !record || error ? (
+          <EmptyState
+            title="Receipt unavailable"
+            description={error || 'This payment receipt does not exist or is outside your authorized scope.'}
+          />
+        ) : (
+          <div className="payment-receipt-voucher">
+            <div className="payment-receipt-voucher__top">
+              <div>
+                <div className="payment-receipt-voucher__brand">CORVEX</div>
+                <p className="payment-receipt-voucher__branch">{record.branch_name || 'Branch Payment Record'}</p>
+                <p className="payment-receipt-voucher__doc">Official Digital Payment Receipt</p>
+              </div>
+              <StatusBadge status={statusText} />
+            </div>
+
+            <div className="payment-receipt-voucher__amount">
+              <div className="payment-receipt-voucher__amount-label">Amount Paid</div>
+              <p className="payment-receipt-voucher__amount-value">{formatCurrency(record.payment_amount)}</p>
+              <p className="payment-receipt-voucher__amount-meta">
+                {[record.payment_method, paymentSourceLabel(record), paymentWhen(record)].filter(Boolean).join(' · ')}
+              </p>
+            </div>
+
+            <div className="payment-receipt-voucher__body">
+              <div className="payment-receipt-group">
+                <div className="payment-receipt-group__title">Receipt &amp; Transaction</div>
+                <div className="payment-receipt-row">
+                  <span className="payment-receipt-row__label">Receipt No.</span>
+                  <span className="payment-receipt-row__value">
+                    {record.receipt_number ? (
+                      <button
+                        type="button"
+                        className="payment-inline-action is-mono"
+                        title="Copy receipt number"
+                        onClick={() => handleCopy(record.receipt_number, 'Receipt number')}
+                      >
+                        {record.receipt_number}
+                      </button>
+                    ) : '—'}
+                  </span>
+                </div>
+                <div className="payment-receipt-row">
+                  <span className="payment-receipt-row__label">Invoice No.</span>
+                  <span className="payment-receipt-row__value">
+                    {record.invoice_number ? (
+                      <button
+                        type="button"
+                        className="payment-inline-action is-mono"
+                        title="Copy invoice number"
+                        onClick={() => handleCopy(record.invoice_number, 'Invoice number')}
+                      >
+                        {record.invoice_number}
+                      </button>
+                    ) : '—'}
+                  </span>
+                </div>
+                <div className="payment-receipt-row">
+                  <span className="payment-receipt-row__label">Payment Date</span>
+                  <span className="payment-receipt-row__value">{paymentWhen(record)}</span>
+                </div>
+                <div className="payment-receipt-row">
+                  <span className="payment-receipt-row__label">Payment Method</span>
+                  <span className="payment-receipt-row__value">{record.payment_method || '—'}</span>
+                </div>
+                {remarks?.referenceNumber ? (
+                  <div className="payment-receipt-row">
+                    <span className="payment-receipt-row__label">Reference No.</span>
+                    <span className="payment-receipt-row__value">
+                      <button
+                        type="button"
+                        className="payment-inline-action is-mono"
+                        title="Copy reference number"
+                        onClick={() => handleCopy(remarks.referenceNumber, 'Reference number')}
+                      >
+                        {remarks.referenceNumber}
+                      </button>
+                    </span>
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="payment-receipt-group">
+                <div className="payment-receipt-group__title">Received From</div>
+                <div className="payment-receipt-row">
+                  <span className="payment-receipt-row__label">Customer</span>
+                  <span className="payment-receipt-row__value">{record.customer_name || '—'}</span>
+                </div>
+                {record.customer_code ? (
+                  <div className="payment-receipt-row">
+                    <span className="payment-receipt-row__label">Customer Code</span>
+                    <span className="payment-receipt-row__value">{record.customer_code}</span>
+                  </div>
+                ) : null}
+                {record.contact_phone ? (
+                  <div className="payment-receipt-row">
+                    <span className="payment-receipt-row__label">Phone</span>
+                    <span className="payment-receipt-row__value">{record.contact_phone}</span>
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="payment-receipt-group">
+                <div className="payment-receipt-group__title">Payment Breakdown</div>
+                {originalAmt != null && Number(finalAmt) !== Number(originalAmt) ? (
+                  <div className="payment-receipt-row">
+                    <span className="payment-receipt-row__label">Original Invoice Amount</span>
+                    <span className="payment-receipt-row__value">{formatCurrency(originalAmt)}</span>
+                  </div>
+                ) : null}
+                {discountLabel ? (
+                  <div className="payment-receipt-row">
+                    <span className="payment-receipt-row__label">Discount Applied</span>
+                    <span className="payment-receipt-row__value">{discountLabel}</span>
+                  </div>
+                ) : null}
+                {finalAmt != null ? (
+                  <div className="payment-receipt-row">
+                    <span className="payment-receipt-row__label">Invoice Amount</span>
+                    <span className="payment-receipt-row__value">{formatCurrency(finalAmt)}</span>
+                  </div>
+                ) : null}
+                <div className="payment-receipt-row">
+                  <span className="payment-receipt-row__label">Previous Balance</span>
+                  <span className="payment-receipt-row__value">{formatCurrency(record.previous_balance)}</span>
+                </div>
+                <div className="payment-receipt-row payment-receipt-row--emphasis">
+                  <span className="payment-receipt-row__label">Amount Paid</span>
+                  <span className="payment-receipt-row__value">{formatCurrency(record.payment_amount)}</span>
+                </div>
+                <div className="payment-receipt-row">
+                  <span className="payment-receipt-row__label">Remaining Balance</span>
+                  <span className="payment-receipt-row__value">{formatCurrency(record.remaining_balance)}</span>
+                </div>
+              </div>
+
+              <div className="payment-receipt-group">
+                <div className="payment-receipt-group__title">Handled By</div>
+                <div className="payment-receipt-row">
+                  <span className="payment-receipt-row__label">Received By</span>
+                  <span className="payment-receipt-row__value">
+                    <span className="received-by-cell" style={{ justifyContent: 'flex-end' }}>
+                      <span>{receivedByLabel(record)}</span>
+                      <RoleBadge role={receivedByRole(record)} />
+                    </span>
+                  </span>
+                </div>
+                <div className="payment-receipt-row">
+                  <span className="payment-receipt-row__label">Branch</span>
+                  <span className="payment-receipt-row__value">{record.branch_name || '—'}</span>
+                </div>
+                {notesText ? (
+                  <div className="payment-receipt-row">
+                    <span className="payment-receipt-row__label">Remarks</span>
+                    <span className="payment-receipt-row__value">{notesText}</span>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="payment-modal-footer">
+          <div className="payment-modal-footer__group">
+            {record && onOpenDetails ? (
+              <button
+                className="button ghost"
+                type="button"
+                onClick={() => onOpenDetails(record)}
+              >
+                View Details
+              </button>
+            ) : null}
+          </div>
+          <div className="payment-modal-footer__group payment-modal-footer__group--end">
+            {record ? (
+              <button
+                className="button secondary"
+                type="button"
+                onClick={() => downloadPaymentReceiptPdf(record, showToast)}
+              >
+                Download PDF
+              </button>
+            ) : null}
+            <button className="button" type="button" onClick={onClose}>
+              Close
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>,
+    document.body
   );
 }
 
 export function CreditHistoryDetailPage({
   creditId,
   navigate,
-  basePath = '/branch-manager/payment-history',
+  basePath = '/branch-manager/credit-history',
   customerBasePath = null,
   showToast,
   variant = 'operations',
@@ -716,11 +1522,11 @@ export function CreditHistoryDetailPage({
   const [voidBusy, setVoidBusy] = useState(false);
 
   const resolvedCustomerBase = customerBasePath
-    || (isSales ? '/sales/customers' : historyBaseToCustomers(basePath));
+    || (isSales ? '/sales/customers' : basePath.replace(/\/credit-history$/, '/customers'));
   const listReturnPath = `${basePath}${location.search || ''}`;
   const invoiceBase = isSales
     ? '/sales/invoices'
-    : historyBaseToInvoices(basePath);
+    : basePath.replace(/\/credit-history$/, '/invoices');
 
   useEffect(() => {
     async function load() {

@@ -1,17 +1,14 @@
 import { Pagination } from '../shared/Pagination';
-import { StatsGrid, Stats } from '../shared/StatsGrid';
+import { StatsGrid } from '../shared/StatsGrid';
 import { usePagination } from '../../hooks/usePagination';
 import { useNotificationHighlight } from '../../hooks/useNotificationHighlight.js';
 import { idsMatch, readHighlightId, recordKey } from '../../utils/notificationHighlight.js';
 import { useEffect, useMemo, useState } from 'react';
 import {
-  createInventoryTransfer,
-  createRestock,
   createWarehouseProduct,
   deleteProductImage,
   uploadProductImage,
   fetchBranchInventory,
-  fetchInventoryBranches,
   fetchInventoryTransferById,
   fetchInventoryTransfers,
   fetchRestockById,
@@ -29,6 +26,7 @@ import {
 import { getCurrentUser } from '../../api/authService.js';
 import { AccountProfilePanel } from '../shared/AccountProfilePanel';
 import { UserSettingsPanel } from '../shared/UserSettingsPanel';
+import { RowActionMenu } from '../shared/RowActionMenu';
 import { QuantityStepper } from '../shared/QuantityStepper.jsx';
 
 function ProductThumb({ src, alt = '', size }) {
@@ -70,13 +68,13 @@ import { ProductImagePicker } from '../shared/ProductImagePicker';
 import { TransferDocumentForm } from './TransferDocumentForm.jsx';
 import { RestockDocumentForm } from './RestockDocumentForm.jsx';
 import { StockCountDocumentForm } from './StockCountDocumentForm.jsx';
+import { useI18n } from '../../i18n/I18nProvider.jsx';
 const PAGE_SIZE = 10;
 function DashboardPage({
   navigate,
   showToast
 }) {
-  const user = getCurrentUser();
-  const branchName = user?.branch?.name || 'your branch';
+  const { t } = useI18n();
   const [dashboard, setDashboard] = useState(null);
   const [loading, setLoading] = useState(true);
 
@@ -100,76 +98,63 @@ function DashboardPage({
     navigate(`/warehouse/transfers?tab=requests&segment=${encodeURIComponent(segment)}`);
   };
 
-  if (loading) return <LoadingState message="Loading dashboard..." />;
+  if (loading) return <LoadingState message={t('warehouse.dash.loading')} />;
 
   return (
-    <div className="warehouse-dashboard relative z-10 grid gap-5 w-full">
-      <section className="dashboard-section" aria-labelledby="wh-overview-heading">
-        <div className="dashboard-section-header">
-          <h3 id="wh-overview-heading" className="dashboard-section-title">Overview</h3>
-          <p className="dashboard-section-sub">Action queues for {branchName}</p>
-        </div>
-
+    <div className="warehouse-dashboard relative z-10 w-full">
+      <section className="dashboard-section" aria-label={t('warehouse.dash.overview')}>
         <StatsGrid stats={[
           {
-            label: 'Ready to Ship',
+            label: t('warehouse.dash.kpi.readyToShip'),
             value: String(summary.readyToShip ?? 0),
-            title: 'Approved outbound transfers waiting for you to ship',
+            icon: 'transfer',
+            title: t('warehouse.dash.kpi.readyToShip.title'),
             onClick: () => openTransferQueue('Action required'),
           },
           {
-            label: 'Awaiting Approval',
+            label: t('warehouse.dash.kpi.awaitingApproval'),
             value: String(summary.awaitingApproval ?? 0),
-            title: 'Your outbound transfer requests still pending approval',
+            icon: 'clock',
+            title: t('warehouse.dash.kpi.awaitingApproval.title'),
             onClick: () => openTransferQueue('Awaiting approval'),
           },
           {
-            label: 'Incoming',
+            label: t('warehouse.dash.kpi.incoming'),
             value: String(summary.incoming ?? 0),
-            title: 'Shipped transfers waiting for you to receive',
+            icon: 'restock',
+            title: t('warehouse.dash.kpi.incoming.title'),
             onClick: () => openTransferQueue('Incoming'),
           },
           {
-            label: 'Needs Restock',
+            label: t('warehouse.dash.kpi.needsRestock'),
             value: String(summary.needsRestock ?? 0),
-            title: 'Out of stock, critical, or low at your branch',
+            icon: 'alert-triangle',
+            title: t('warehouse.dash.kpi.needsRestock.title'),
             onClick: () => navigate('/warehouse/branch-stock?stock=Attention'),
           },
         ]} />
 
-        <div className="dashboard-actions" style={{ marginTop: 14 }}>
-          <button className="button ghost" type="button" onClick={() => navigate('/warehouse/transfers/new')}>
-            New Transfer
-          </button>
-          <button className="button ghost" type="button" onClick={() => navigate('/warehouse/restock-history/new')}>
-            Record Restock
-          </button>
-          <button className="button ghost" type="button" onClick={() => navigate('/warehouse/stock-counts/new')}>
-            New Stock Count
-          </button>
-        </div>
-
-        <section className="panel dashboard-panel-compact alert-panel" style={{ marginTop: 14 }}>
+        <section className="panel dashboard-panel-compact alert-panel">
           <div className="dashboard-panel-heading">
-            <h4>Low-Stock Signal</h4>
+            <h4>{t('warehouse.dash.lowStockSignal')}</h4>
             <button
-              className="button secondary"
+              className="button secondary warehouse-view-all-btn"
               type="button"
               onClick={() => navigate('/warehouse/branch-stock?stock=Attention')}
             >
-              View all
+              {t('warehouse.dash.viewAll')}
             </button>
           </div>
           {lowStockSignal.length ? (
             <div className="corvex-table-wrapper dashboard-table-wrap">
-              <table className="corvex-table">
+              <table className="corvex-table warehouse-low-stock-table">
                 <thead>
                   <tr>
-                    <th>Product</th>
-                    <th>SKU</th>
-                    <th className="text-right">On hand</th>
-                    <th className="text-right">Reorder</th>
-                    <th>Status</th>
+                    <th style={{ width: '34%' }}>{t('warehouse.col.product')}</th>
+                    <th style={{ width: '24%' }}>{t('warehouse.col.sku')}</th>
+                    <th style={{ width: '13%' }}>{t('warehouse.col.onHand')}</th>
+                    <th style={{ width: '13%' }}>{t('warehouse.col.reorder')}</th>
+                    <th style={{ width: '16%' }}>{t('warehouse.col.status')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -181,8 +166,8 @@ function DashboardPage({
                     >
                       <td><strong>{p.product_name}</strong></td>
                       <td><span className="mono-cell">{p.sku || '—'}</span></td>
-                      <td className="text-right">{p.available_stock ?? 0}</td>
-                      <td className="text-right">{p.reorder_level ?? '—'}</td>
+                      <td style={{ fontWeight: 600 }}>{p.available_stock ?? 0}</td>
+                      <td>{p.reorder_level ?? '—'}</td>
                       <td><StatusBadge status={p.stock_status} /></td>
                     </tr>
                   ))}
@@ -190,23 +175,23 @@ function DashboardPage({
               </table>
             </div>
           ) : (
-            <p className="dashboard-empty muted">No low, critical, or out-of-stock items at this branch.</p>
+            <p className="dashboard-empty muted">{t('warehouse.dash.lowStockEmpty')}</p>
           )}
         </section>
       </section>
 
       <section className="dashboard-section" aria-labelledby="wh-activity-heading">
         <div className="dashboard-section-header">
-          <h3 id="wh-activity-heading" className="dashboard-section-title">Recent Activity</h3>
-          <p className="dashboard-section-sub">Latest transfers and restocks</p>
+          <h3 id="wh-activity-heading" className="dashboard-section-title">{t('warehouse.dash.recentActivity')}</h3>
+          <p className="dashboard-section-sub">{t('warehouse.dash.recentActivitySub')}</p>
         </div>
 
-        <div className="dashboard-widgets grid two-up">
+        <div className="dashboard-widgets grid two-up warehouse-activity-grid">
           <section className="panel dashboard-panel-compact">
             <div className="dashboard-panel-heading">
-              <h4>Recent Transfers</h4>
-              <button className="button secondary" type="button" onClick={() => navigate('/warehouse/transfers?tab=requests')}>
-                View all
+              <h4>{t('warehouse.dash.recentTransfers')}</h4>
+              <button className="button secondary warehouse-view-all-btn" type="button" onClick={() => navigate('/warehouse/transfers?tab=requests')}>
+                {t('warehouse.dash.viewAll')}
               </button>
             </div>
             {transfers.length ? (
@@ -214,10 +199,10 @@ function DashboardPage({
                 <table className="corvex-table">
                   <thead>
                     <tr>
-                      <th>Ref</th>
-                      <th>From / To</th>
-                      <th className="text-right">Qty</th>
-                      <th>Status</th>
+                      <th>{t('warehouse.col.ref')}</th>
+                      <th>{t('warehouse.col.fromTo')}</th>
+                      <th style={{ width: 64 }}>{t('warehouse.col.qty')}</th>
+                      <th>{t('warehouse.col.status')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -235,12 +220,12 @@ function DashboardPage({
                             </span>
                           ) : null}
                         </td>
-                        <td style={{ fontSize: '0.85rem' }}>
+                        <td style={{ fontSize: '0.84rem' }}>
                           {(t.source_branch || t.source_branch_name || '—')}
                           {' → '}
                           {(t.destination_branch || t.destination_branch_name || '—')}
                         </td>
-                        <td className="text-right">{Number(t.total_quantity ?? t.quantity ?? 0)}</td>
+                        <td style={{ fontWeight: 600 }}>{Number(t.total_quantity ?? t.quantity ?? 0)}</td>
                         <td>{t.status ? <StatusBadge status={t.status} /> : '—'}</td>
                       </tr>
                     ))}
@@ -248,15 +233,15 @@ function DashboardPage({
                 </table>
               </div>
             ) : (
-              <p className="dashboard-empty muted">No transfers yet.</p>
+              <p className="dashboard-empty muted">{t('warehouse.dash.noTransfers')}</p>
             )}
           </section>
 
           <section className="panel dashboard-panel-compact">
             <div className="dashboard-panel-heading">
-              <h4>Recent Restocks</h4>
-              <button className="button secondary" type="button" onClick={() => navigate('/warehouse/restock-history')}>
-                View all
+              <h4>{t('warehouse.dash.recentRestocks')}</h4>
+              <button className="button secondary warehouse-view-all-btn" type="button" onClick={() => navigate('/warehouse/restock-history')}>
+                {t('warehouse.dash.viewAll')}
               </button>
             </div>
             {restocks.length ? (
@@ -264,10 +249,10 @@ function DashboardPage({
                 <table className="corvex-table">
                   <thead>
                     <tr>
-                      <th>Delivery ref</th>
-                      <th>Supplier</th>
-                      <th>Date</th>
-                      <th className="text-right">Qty</th>
+                      <th>{t('warehouse.col.deliveryRef')}</th>
+                      <th>{t('warehouse.col.supplier')}</th>
+                      <th>{t('warehouse.col.date')}</th>
+                      <th className="text-right" style={{ width: 64 }}>{t('warehouse.col.qty')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -286,15 +271,15 @@ function DashboardPage({
                           ) : null}
                         </td>
                         <td>{r.supplier_name || r.supplier || '—'}</td>
-                        <td>{formatDisplayDate(r.received_date)}</td>
-                        <td className="text-right qty-positive">+{Number(r.quantity ?? 0)}</td>
+                        <td style={{ whiteSpace: 'nowrap' }}>{formatDisplayDate(r.received_date)}</td>
+                        <td className="text-right qty-positive" style={{ fontWeight: 600 }}>+{Number(r.quantity ?? 0)}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
             ) : (
-              <p className="dashboard-empty muted">No restocks yet.</p>
+              <p className="dashboard-empty muted">{t('warehouse.dash.noRestocks')}</p>
             )}
           </section>
         </div>
@@ -417,12 +402,7 @@ function InventoryPage({
     <div className="page">
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
-          <div>
-            <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.88rem' }}>
-              Active products available for your branch stock work
-              {user?.branch?.name ? ` · ${branchName}` : ''}.
-            </p>
-          </div>
+         
         </div>
         <div className="list-section-toolbar">
           <div className="list-section-controls">
@@ -497,9 +477,9 @@ function InventoryPage({
                 <thead>
                   <tr>
                     <th className="cell-image">Image</th>
-                    <th>SKU</th>
+                    <th className="cell-sku">SKU</th>
                     <th>Name</th>
-                    <th>Category</th>
+                    <th className="cell-category">Category</th>
                     <th className="cell-price">Unit Price</th>
                     <th>On Hand</th>
                     <th>Stock Status</th>
@@ -520,9 +500,9 @@ function InventoryPage({
                         <td className="cell-image">
                           <ProductThumb src={product.image_url} alt={product.product_name || ''} />
                         </td>
-                        <td><span className="mono-cell">{product.sku || '—'}</span></td>
+                        <td className="cell-sku"><span className="mono-cell">{product.sku || '—'}</span></td>
                         <td className="cell-name"><strong>{product.product_name}</strong></td>
-                        <td>{product.category_name || '—'}</td>
+                        <td className="cell-category">{product.category_name || '—'}</td>
                         <td className="cell-price">{formatCurrency(product.unit_price)}</td>
                         <td style={{ fontWeight: 600 }}>
                           {neverStocked ? (
@@ -530,17 +510,13 @@ function InventoryPage({
                           ) : onHand}
                         </td>
                         <td><StatusBadge status={statusLabel} /></td>
-                        <td className="cell-actions" onClick={(e) => e.stopPropagation()}>
-                          <div className="table-actions">
-                            <button
-                              className="icon-action-button"
-                              type="button"
-                              title="View"
-                              onClick={() => navigate(`/warehouse/product/${product.product_id}`)}
-                            >
-                              <NavIcon name="view" />
-                            </button>
-                          </div>
+                        <td className="table-actions cell-actions" onClick={(e) => e.stopPropagation()}>
+                          <RowActionMenu
+                            label={`Actions for ${product.product_name || 'product'}`}
+                            items={[
+                              { key: 'view', label: 'View', onSelect: () => navigate(`/warehouse/product/${product.product_id}`) },
+                            ]}
+                          />
                         </td>
                       </tr>
                     );
@@ -693,7 +669,7 @@ function ProductDetailPage({
               </div>
               {showAlertBadge ? <StatusBadge status={stockStatusLabel} /> : null}
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px 16px' }}>
+            <div className="form-grid form-grid--pair">
               <div>
                 <p className="text-ink/70" style={{ margin: 0, fontSize: '0.75rem' }}>Reorder level</p>
                 <p style={{ margin: '2px 0 0', fontWeight: 600 }}>{neverStocked ? '—' : (branchStock.reorder_level ?? '—')}</p>
@@ -1321,15 +1297,13 @@ function StockCountHistoryPage({ navigate }) {
                       </td>
                       <td><StatusBadge status={row.status || 'Completed'} /></td>
                       <td>{row.counted_by_name || '—'}</td>
-                      <td className="cell-actions" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          className="icon-action-button"
-                          type="button"
-                          title="View"
-                          onClick={() => navigate(`/warehouse/stock-counts/${row.count_id}`)}
-                        >
-                          <NavIcon name="view" />
-                        </button>
+                      <td className="table-actions cell-actions" onClick={(e) => e.stopPropagation()}>
+                        <RowActionMenu
+                          label={`Actions for ${formatDocumentRef(row.count_ref)}`}
+                          items={[
+                            { key: 'view', label: 'View', onSelect: () => navigate(`/warehouse/stock-counts/${row.count_id}`) },
+                          ]}
+                        />
                       </td>
                     </tr>
                   ))}
@@ -1612,11 +1586,7 @@ function MovementsPage({
     <div className="page">
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
-          <div>
-            <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.88rem' }}>
-              Inventory transactions for your branch · {branchName}
-            </p>
-          </div>
+         
         </div>
 
         <div className="list-section-toolbar">
@@ -1743,18 +1713,18 @@ function MovementsPage({
                           {movementTotalLabel(txn)}
                         </td>
                         <td>{txn.performed_by_name || '—'}</td>
-                        <td className="cell-actions" onClick={(e) => e.stopPropagation()}>
-                          <div className="table-actions">
-                            <button
-                              className="icon-action-button"
-                              type="button"
-                              title="View"
-                              disabled={!detailId}
-                              onClick={() => detailId && navigate(`/warehouse/movements/${detailId}`)}
-                            >
-                              <NavIcon name="view" />
-                            </button>
-                          </div>
+                        <td className="table-actions cell-actions" onClick={(e) => e.stopPropagation()}>
+                          <RowActionMenu
+                            label={`Actions for ${reference}`}
+                            items={[
+                              {
+                                key: 'view',
+                                label: 'View',
+                                disabled: !detailId,
+                                onSelect: () => detailId && navigate(`/warehouse/movements/${detailId}`),
+                              },
+                            ]}
+                          />
                         </td>
                       </tr>
                     );
@@ -2275,18 +2245,7 @@ function TransfersPage({
     <div className="page">
       <section className="panel content-panel relative overflow-hidden">
         <div className="transfers-toolbar" style={{ marginBottom: 12 }}>
-          <div className="segmented-control">
-            <button className={mainTab === 'requests' ? 'segment active' : 'segment'} type="button" onClick={() => setMainTab('requests')}>
-              Active
-            </button>
-            <button className={mainTab === 'history' ? 'segment active' : 'segment'} type="button" onClick={() => setMainTab('history')}>
-              History
-            </button>
-          </div>
-        </div>
-
-        {mainTab === 'requests' ? (
-          <div className="transfers-filter-bar" style={{ marginBottom: 12 }}>
+          {mainTab === 'requests' ? (
             <div className="segmented-control">
               {[
                 { key: 'Action required', label: `Action required (${counts.readyToShip})` },
@@ -2304,8 +2263,16 @@ function TransfersPage({
                 </button>
               ))}
             </div>
+          ) : null}
+          <div className="segmented-control" style={{ marginLeft: 'auto' }}>
+            <button className={mainTab === 'requests' ? 'segment active' : 'segment'} type="button" onClick={() => setMainTab('requests')}>
+              Active
+            </button>
+            <button className={mainTab === 'history' ? 'segment active' : 'segment'} type="button" onClick={() => setMainTab('history')}>
+              History
+            </button>
           </div>
-        ) : null}
+        </div>
 
         <div className="list-section-toolbar">
           <div className="list-section-controls" style={{ marginBottom: 12 }}>
@@ -2389,17 +2356,13 @@ function TransfersPage({
                         <td style={{ fontSize: '0.82rem' }}>{formatDisplayDate(t.submitted_date)}</td>
                         <td>{t.submitted_by_name || '—'}</td>
                         <td><StatusBadge status={t.status} /></td>
-                        <td className="cell-actions" onClick={(e) => e.stopPropagation()}>
-                          <div className="table-actions">
-                            <button
-                              className="icon-action-button"
-                              type="button"
-                              title="View"
-                              onClick={() => openDetail(t.transfer_id)}
-                            >
-                              <NavIcon name="view" />
-                            </button>
-                          </div>
+                        <td className="table-actions cell-actions" onClick={(e) => e.stopPropagation()}>
+                          <RowActionMenu
+                            label={`Actions for ${formatDocumentRef(t.transfer_ref)}`}
+                            items={[
+                              { key: 'view', label: 'View', onSelect: () => openDetail(t.transfer_id) },
+                            ]}
+                          />
                         </td>
                       </tr>
                     );
@@ -2880,17 +2843,13 @@ function RestockHistoryPage({ navigate }) {
                         <td>{formatDisplayDate(r.received_date)}</td>
                         <td><StatusBadge status={r.status || 'Posted'} /></td>
                         <td>{r.recorded_by_name || '—'}</td>
-                        <td className="cell-actions" onClick={(e) => e.stopPropagation()}>
-                          <div className="table-actions">
-                            <button
-                              className="icon-action-button"
-                              type="button"
-                              title="View"
-                              onClick={() => navigate(`/warehouse/restock-history/${r.restock_id}`)}
-                            >
-                              <NavIcon name="view" />
-                            </button>
-                          </div>
+                        <td className="table-actions cell-actions" onClick={(e) => e.stopPropagation()}>
+                          <RowActionMenu
+                            label={`Actions for ${formatDocumentRef(r.delivery_ref || r.restock_ref)}`}
+                            items={[
+                              { key: 'view', label: 'View', onSelect: () => navigate(`/warehouse/restock-history/${r.restock_id}`) },
+                            ]}
+                          />
                         </td>
                       </tr>
                     );
@@ -3068,17 +3027,13 @@ function RestockDetailPage({ restockId, navigate, showToast }) {
                     <td><span className="mono-cell">{line.sku || '—'}</span></td>
                     <td><strong>{line.product_name}</strong></td>
                     <td style={{ color: '#2A9B6A', fontWeight: 600 }}>+{line.quantity}</td>
-                    <td className="cell-actions">
-                      <div className="table-actions">
-                        <button
-                          className="icon-action-button"
-                          type="button"
-                          title="View product"
-                          onClick={() => navigate(`/warehouse/product/${line.product_id}`)}
-                        >
-                          <NavIcon name="view" />
-                        </button>
-                      </div>
+                    <td className="table-actions cell-actions" onClick={(e) => e.stopPropagation()}>
+                      <RowActionMenu
+                        label={`Actions for ${line.product_name || 'product'}`}
+                        items={[
+                          { key: 'view', label: 'View product', onSelect: () => navigate(`/warehouse/product/${line.product_id}`) },
+                        ]}
+                      />
                     </td>
                   </tr>
                 ))}
@@ -3322,11 +3277,6 @@ function SuppliersPage({
     <div className="page">
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
-          <div>
-            <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.88rem' }}>
-              Vendors used when recording restocks for your branch.
-            </p>
-          </div>
         </div>
         <div className="list-section-toolbar">
           <div className="list-section-controls">
@@ -3383,17 +3333,13 @@ function SuppliersPage({
                       <td>{supplier.email || '—'}</td>
                       <td title={supplier.address || ''}>{truncateText(supplier.address)}</td>
                       <td><StatusBadge status={supplier.status} /></td>
-                      <td className="cell-actions" onClick={(e) => e.stopPropagation()}>
-                        <div className="table-actions">
-                          <button
-                            className="icon-action-button"
-                            type="button"
-                            title="View"
-                            onClick={() => openDetail(supplier.suppliers_id)}
-                          >
-                            <NavIcon name="view" />
-                          </button>
-                        </div>
+                      <td className="table-actions cell-actions" onClick={(e) => e.stopPropagation()}>
+                        <RowActionMenu
+                          label={`Actions for ${supplier.supplier_name}`}
+                          items={[
+                            { key: 'view', label: 'View', onSelect: () => openDetail(supplier.suppliers_id) },
+                          ]}
+                        />
                       </td>
                     </tr>
                   ))}
@@ -3517,15 +3463,13 @@ function SupplierDetailPage({
                     <td>{r.line_count ?? '—'}</td>
                     <td style={{ color: '#2A9B6A', fontWeight: 600 }}>+{r.total_quantity ?? 0}</td>
                     <td>{r.recorded_by_name || '—'}</td>
-                    <td className="cell-actions" onClick={(e) => e.stopPropagation()}>
-                      <button
-                        className="icon-action-button"
-                        type="button"
-                        title="View restock"
-                        onClick={() => navigate(`/warehouse/restock-history/${r.restock_id}`)}
-                      >
-                        <NavIcon name="view" />
-                      </button>
+                    <td className="table-actions cell-actions" onClick={(e) => e.stopPropagation()}>
+                      <RowActionMenu
+                        label={`Actions for ${formatDocumentRef(r.delivery_ref || r.restock_ref)}`}
+                        items={[
+                          { key: 'view', label: 'View restock', onSelect: () => navigate(`/warehouse/restock-history/${r.restock_id}`) },
+                        ]}
+                      />
                     </td>
                   </tr>
                 ))}
@@ -3616,11 +3560,6 @@ function ProductCategoriesPage({
     <div className="page">
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
-          <div>
-            <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.88rem' }}>
-              How products are grouped in the catalog (managed by Operating Manager).
-            </p>
-          </div>
         </div>
         <div className="list-section-toolbar">
           <div className="list-section-controls">
@@ -3670,15 +3609,13 @@ function ProductCategoriesPage({
                       <td><strong>{c.category_name}</strong></td>
                       <td><StatusBadge status={c.status} /></td>
                       <td>{Number(c.product_count) || 0}</td>
-                      <td className="cell-actions" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          className="icon-action-button"
-                          type="button"
-                          title="View products"
-                          onClick={() => openProducts(c.category_id)}
-                        >
-                          <NavIcon name="view" />
-                        </button>
+                      <td className="table-actions cell-actions" onClick={(e) => e.stopPropagation()}>
+                        <RowActionMenu
+                          label={`Actions for ${c.category_name}`}
+                          items={[
+                            { key: 'view', label: 'View products', onSelect: () => openProducts(c.category_id) },
+                          ]}
+                        />
                       </td>
                     </tr>
                   ))}

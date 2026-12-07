@@ -481,28 +481,9 @@ export function FieldActivityReportsPage({
   }
 
   return (
-    <div className="page">
-      <section className="panel content-panel relative overflow-hidden">
-        <div className="list-section-header">
-          <div>
-            <h3>Field Activity Reports</h3>
-            <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.82rem' }}>
-              Visit outcomes from your branch field staff.
-              {customerIdFilter ? ` Filtered to customer #${customerIdFilter}.` : ''}
-            </p>
-          </div>
-          {customerIdFilter ? (
-            <button
-              className="button ghost"
-              type="button"
-              onClick={() => setCustomerIdFilter('')}
-            >
-              Clear customer filter
-            </button>
-          ) : null}
-        </div>
-
-        <div className="segmented-control" role="tablist" aria-label="Staff role" style={{ marginBottom: 12 }}>
+    <div className="page collector-dispatch-page">
+      <div className="collector-dispatch-page-header">
+        <div className="segmented-control" role="tablist" aria-label="Staff role">
           {[
             { key: 'collectors', label: 'Collectors', badge: needsDecisionCount },
             { key: 'sales', label: 'Sales Agents' },
@@ -543,7 +524,18 @@ export function FieldActivityReportsPage({
             </button>
           ))}
         </div>
+        {customerIdFilter ? (
+          <button
+            className="button ghost"
+            type="button"
+            onClick={() => setCustomerIdFilter('')}
+          >
+            Clear customer filter
+          </button>
+        ) : null}
+      </div>
 
+      <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-toolbar">
           <div className="list-section-controls" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
             <div className="segmented-control" role="group" aria-label="Date">

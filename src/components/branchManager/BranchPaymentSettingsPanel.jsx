@@ -75,7 +75,7 @@ export function BranchPaymentSettingsPanel({ showToast }) {
   if (loading) return <LoadingState message="Loading branch payment settings…" />;
 
   return (
-    <section className="panel content-panel" style={{ marginTop: 16 }}>
+    <section className="panel content-panel settings-payment-panel">
       <div className="list-section-header" style={{ alignItems: 'flex-start' }}>
         <div>
           <h3 style={{ margin: 0 }}>Branch GCash / Spot Cash</h3>

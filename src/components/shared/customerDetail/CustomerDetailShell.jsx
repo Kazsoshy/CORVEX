@@ -3,10 +3,11 @@ import { useSearchParams } from 'react-router-dom';
 import { StatusBadge } from '../../StatusBadge';
 import { EmptyState } from '../EmptyState';
 import { LoadingState } from '../LoadingState';
-import { formatCurrency, formatPhone } from '../../../utils/formatters.js';
+import { formatCurrency, formatDisplayDate, formatPhone } from '../../../utils/formatters.js';
 import {
   customerCode,
   customerDaysOverdue,
+  customerDeadlineDate,
   customerDisplayName,
   customerOutstanding,
   customerPaymentStanding,
@@ -89,6 +90,7 @@ export function CustomerDetailShell({
   const standing = customerPaymentStanding(customer);
   const days = customerDaysOverdue(customer);
   const tone = overdueTone(days);
+  const deadline = customerDeadlineDate(customer);
   const panel = {
     overview,
     money,
@@ -131,6 +133,11 @@ export function CustomerDetailShell({
             <div className="customer-detail-shell__money">
               <div className="customer-detail-shell__money-label">Outstanding</div>
               <div className="customer-detail-shell__money-value">{formatCurrency(outstanding)}</div>
+              {deadline ? (
+                <div className="customer-detail-shell__money-deadline">
+                  Deadline {formatDisplayDate(deadline)}
+                </div>
+              ) : null}
               <div className="customer-detail-shell__money-tone" style={{ color: tone.color }}>
                 {tone.label}
               </div>

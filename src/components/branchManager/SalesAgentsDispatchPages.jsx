@@ -1,8 +1,8 @@
-import { createPortal } from 'react-dom';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { Pagination } from '../shared/Pagination';
+import { RowActionsMenu } from '../shared/RowActionMenu';
 import { usePagination } from '../../hooks/usePagination';
 import { StatusBadge } from '../StatusBadge';
 import LeafletMap from '../common/LeafletMap';
@@ -50,89 +50,6 @@ function addDays(isoDate, days) {
   const d = new Date(`${isoDate}T00:00:00`);
   d.setDate(d.getDate() + days);
   return d.toISOString().slice(0, 10);
-}
-
-function RowActionsMenu({ label, items }) {
-  const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState(null);
-  const buttonRef = useRef(null);
-  const menuRef = useRef(null);
-
-  useLayoutEffect(() => {
-    if (!open || !buttonRef.current) return;
-    const rect = buttonRef.current.getBoundingClientRect();
-    const menuHeight = menuRef.current?.offsetHeight || 0;
-    const fitsBelow = rect.bottom + menuHeight + 8 < window.innerHeight;
-    setPos({
-      top: fitsBelow ? rect.bottom + 4 : Math.max(8, rect.top - menuHeight - 4),
-      right: Math.max(8, window.innerWidth - rect.right),
-    });
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    const close = (event) => {
-      if (menuRef.current?.contains(event.target) || buttonRef.current?.contains(event.target)) return;
-      setOpen(false);
-    };
-    const onKey = (event) => { if (event.key === 'Escape') setOpen(false); };
-    const onScroll = () => setOpen(false);
-    document.addEventListener('mousedown', close);
-    document.addEventListener('keydown', onKey);
-    window.addEventListener('scroll', onScroll, true);
-    window.addEventListener('resize', onScroll);
-    return () => {
-      document.removeEventListener('mousedown', close);
-      document.removeEventListener('keydown', onKey);
-      window.removeEventListener('scroll', onScroll, true);
-      window.removeEventListener('resize', onScroll);
-    };
-  }, [open]);
-
-  const visible = items.filter(Boolean);
-  return (
-    <>
-      <button
-        ref={buttonRef}
-        type="button"
-        className="button ghost user-row-menu-trigger"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label={label}
-        onClick={(event) => { event.stopPropagation(); setOpen((v) => !v); }}
-      >
-        ⋮
-      </button>
-      {open ? createPortal(
-        <div
-          ref={menuRef}
-          role="menu"
-          className="panel user-row-menu"
-          style={{ top: pos?.top ?? -9999, right: pos?.right ?? 0 }}
-          onClick={(event) => event.stopPropagation()}
-        >
-          {visible.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              role="menuitem"
-              className="button ghost user-row-menu-item"
-              disabled={item.disabled}
-              title={item.title}
-              onClick={() => {
-                if (item.disabled) return;
-                setOpen(false);
-                item.onSelect();
-              }}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>,
-        document.body
-      ) : null}
-    </>
-  );
 }
 
 const ROSTER_TABS = [
@@ -233,48 +150,32 @@ export function SalesAgentsDispatchRoster({ navigate, opsBase, showToast }) {
     <div className="page">
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header" style={{ alignItems: 'flex-start' }}>
-          <div>
-            <h3>Sales Agent Dispatch</h3>
-            <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
-              Daily canvassing coverage for the selected work date.
-              {orgScope ? ' Organization-wide.' : ` Branch: ${currentUser?.branch?.name || 'your branch'}.`}
-            </p>
-          </div>
-          <button
-            className="button secondary"
-            type="button"
-            onClick={() => navigate(`${opsBase}/field-operations/sales/history`)}
-          >
-            Sales Assignment History
-          </button>
         </div>
 
         <div className="list-section-toolbar suppliers-toolbar audit-logs-toolbar">
           <div className="list-section-controls audit-logs-filters">
-            <label className="flex flex-col gap-1 text-sm">
-              Work date
-              <input
-                type="date"
-                className="filter-input"
-                value={dispatchDate}
-                onChange={(e) => setDispatchDate(e.target.value)}
-              />
-            </label>
-            <button
-              className="button secondary"
-              type="button"
-              onClick={() => setDispatchDate(manilaDateInputValue())}
-            >
-              Today
-            </button>
             <input
               className="filter-input search"
               type="search"
-              placeholder="Search name, EMP id, or email"
+              placeholder="Search name, employee ID, or email"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               aria-label="Search sales agents"
             />
+            <select
+              className="filter-select"
+              value={statusTab}
+              onChange={(e) => setStatusTab(e.target.value)}
+              aria-label="Filter by work status"
+            >
+              {ROSTER_TABS.map((tab) => (
+                <option key={tab.key} value={tab.key}>
+                  {tab.key === 'all'
+                    ? `All statuses (${tabCounts.all ?? 0})`
+                    : `${tab.label} (${tabCounts[tab.key] ?? 0})`}
+                </option>
+              ))}
+            </select>
             <select
               className="filter-select"
               value={territoryFilter}
@@ -298,27 +199,39 @@ export function SalesAgentsDispatchRoster({ navigate, opsBase, showToast }) {
               <option value="Inactive">Inactive accounts</option>
               <option value="all">All accounts</option>
             </select>
-          </div>
-        </div>
-
-        <div className="segmented-control" style={{ marginBottom: 16 }}>
-          {ROSTER_TABS.map((tab) => (
+            <input
+              type="date"
+              className="filter-input"
+              value={dispatchDate}
+              onChange={(e) => setDispatchDate(e.target.value)}
+              aria-label="Work date"
+              title="Work date"
+            />
             <button
-              key={tab.key}
+              className="button secondary"
               type="button"
-              className={statusTab === tab.key ? 'segment active' : 'segment'}
-              onClick={() => setStatusTab(tab.key)}
+              disabled={dispatchDate === manilaDateInputValue()}
+              onClick={() => setDispatchDate(manilaDateInputValue())}
             >
-              {tab.label} ({tabCounts[tab.key] ?? 0})
+              Today
             </button>
-          ))}
+          </div>
+          <div className="suppliers-toolbar-actions">
+            <button
+              className="button secondary"
+              type="button"
+              onClick={() => navigate(`${opsBase}/field-operations/sales/history`)}
+            >
+              Sales Assignment History
+            </button>
+          </div>
         </div>
 
         {!filtered.length ? (
           <EmptyState
             title={agents.length ? 'No sales agents match the current filters' : 'No sales agents assigned to your branch'}
             description={agents.length
-              ? 'Adjust search, territory, account status, or tab.'
+              ? 'Adjust search, work status, territory, or account status filters.'
               : (orgScope
                 ? 'No sales agents match the current filters.'
                 : 'Contact the Operating Manager to create a Sales Agent account.')}
@@ -779,20 +692,23 @@ export function SalesAgentDispatchDetailPage({
                           <td>{area.radius_meters || 800} m</td>
                           <td>{hasPin ? 'Pin set' : 'No pin'}</td>
                           <td><StatusBadge status={area.status} /></td>
-                          <td>
-                            <button
-                              className="button secondary"
-                              type="button"
-                              onClick={() => {
-                                setSelectedAssignment(area);
-                                setExtendDate(area.end_date || area.work_date);
-                                setReassignAgentId('');
-                              }}
-                            >
-                              {area.status === 'Expired' || area.status === 'Not Started' || area.status === 'Incomplete'
-                                ? 'Extend / Reassign'
-                                : 'View'}
-                            </button>
+                          <td className="table-actions" onClick={(e) => e.stopPropagation()}>
+                            <RowActionsMenu
+                              label={`Actions for ${area.area_name}`}
+                              items={[
+                                {
+                                  key: 'open',
+                                  label: area.status === 'Expired' || area.status === 'Not Started' || area.status === 'Incomplete'
+                                    ? 'Extend / Reassign'
+                                    : 'View',
+                                  onSelect: () => {
+                                    setSelectedAssignment(area);
+                                    setExtendDate(area.end_date || area.work_date);
+                                    setReassignAgentId('');
+                                  },
+                                },
+                              ]}
+                            />
                           </td>
                         </tr>
                       );
@@ -1215,23 +1131,33 @@ export function SalesAssignmentHistoryPage({
 
         <div className="list-section-toolbar suppliers-toolbar audit-logs-toolbar">
           <div className="list-section-controls audit-logs-filters">
-            <label className="flex flex-col gap-1 text-sm">
-              From
-              <input type="date" className="filter-input" value={from} onChange={(e) => setFrom(e.target.value)} />
-            </label>
-            <label className="flex flex-col gap-1 text-sm">
-              To
-              <input type="date" className="filter-input" value={to} onChange={(e) => setTo(e.target.value)} />
-            </label>
+            <input
+              className="filter-input search"
+              type="search"
+              placeholder="Search area, territory, or agent"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              aria-label="Search assignment history"
+            />
             {!agentId ? (
-              <select className="filter-select" value={agentFilter} onChange={(e) => setAgentFilter(e.target.value)}>
+              <select
+                className="filter-select"
+                value={agentFilter}
+                onChange={(e) => setAgentFilter(e.target.value)}
+                aria-label="Filter by sales agent"
+              >
                 <option value="all">All agents</option>
                 {agents.map((a) => (
                   <option key={a.id} value={String(a.id)}>{a.name}</option>
                 ))}
               </select>
             ) : null}
-            <select className="filter-select" value={territoryId} onChange={(e) => setTerritoryId(e.target.value)}>
+            <select
+              className="filter-select"
+              value={territoryId}
+              onChange={(e) => setTerritoryId(e.target.value)}
+              aria-label="Filter by territory"
+            >
               <option value="all">All territories</option>
               {activeTerritories.map((t) => (
                 <option key={t.territory_id || t.id} value={String(t.territory_id || t.id)}>
@@ -1239,7 +1165,12 @@ export function SalesAssignmentHistoryPage({
                 </option>
               ))}
             </select>
-            <select className="filter-select" value={status} onChange={(e) => setStatus(e.target.value)}>
+            <select
+              className="filter-select"
+              value={status}
+              onChange={(e) => setStatus(e.target.value)}
+              aria-label="Filter by assignment status"
+            >
               <option value="all">All statuses</option>
               <option value="Assigned">Assigned</option>
               <option value="In Progress">In Progress</option>
@@ -1248,12 +1179,21 @@ export function SalesAssignmentHistoryPage({
               <option value="Incomplete">Incomplete</option>
             </select>
             <input
-              className="filter-input search"
-              type="search"
-              placeholder="Search area, territory, or agent"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              aria-label="Search assignment history"
+              type="date"
+              className="filter-input"
+              value={from}
+              onChange={(e) => setFrom(e.target.value)}
+              aria-label="From date"
+              title="From date"
+            />
+            <span className="muted" aria-hidden="true">–</span>
+            <input
+              type="date"
+              className="filter-input"
+              value={to}
+              onChange={(e) => setTo(e.target.value)}
+              aria-label="To date"
+              title="To date"
             />
           </div>
         </div>

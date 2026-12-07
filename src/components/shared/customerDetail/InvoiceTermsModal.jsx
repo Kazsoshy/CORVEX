@@ -24,6 +24,8 @@ function normalizeSchedule(sale, localPricing) {
         installmentNumber: row.installment_number ?? row.installmentNumber,
         dueDate: row.due_date || row.dueDate || null,
         amount: scheduled,
+        paid,
+        remaining: Math.max(0, Number(row.remaining_amount ?? (scheduled - paid))),
         status,
       };
     });
@@ -33,6 +35,8 @@ function normalizeSchedule(sale, localPricing) {
     installmentNumber: row.installmentNumber,
     dueDate: row.dueDate,
     amount: row.amount,
+    paid: 0,
+    remaining: Number(row.amount) || 0,
     status: 'Scheduled',
   }));
 }
@@ -111,7 +115,7 @@ export function InvoiceTermsModal({ open, sale, onClose }) {
             </h3>
             <p className="muted" style={{ margin: '6px 0 0', fontSize: '0.85rem' }}>
               {installment
-                ? 'Products, payment schedule, and early settlement from this sale.'
+                ? 'Products, payment schedule, and early settlement terms from this sale. Settlements are recorded by your collector.'
                 : 'Products on this invoice.'}
             </p>
           </div>
@@ -175,6 +179,8 @@ export function InvoiceTermsModal({ open, sale, onClose }) {
                       <th>#</th>
                       <th>Due Date</th>
                       <th>Amount</th>
+                      <th>Paid</th>
+                      <th>Remaining</th>
                       <th>Status</th>
                     </tr>
                   </thead>
@@ -184,6 +190,8 @@ export function InvoiceTermsModal({ open, sale, onClose }) {
                         <td>{row.installmentNumber}</td>
                         <td>{row.dueDate ? formatDisplayDate(row.dueDate) : '—'}</td>
                         <td>{formatCurrency(row.amount)}</td>
+                        <td>{formatCurrency(row.paid || 0)}</td>
+                        <td>{formatCurrency(row.remaining ?? row.amount)}</td>
                         <td>{row.status}</td>
                       </tr>
                     ))}

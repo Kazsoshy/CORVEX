@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Accessibility, Bell, Briefcase, Palette } from 'lucide-react';
+import { Accessibility, Bell, Briefcase, CreditCard, Languages, Palette } from 'lucide-react';
 import { StatusBadge } from '../StatusBadge';
 import {
   desktopNotificationSupport,
@@ -14,17 +14,27 @@ import {
   setSidebarCollapsedPref,
 } from '../../settings/preferences.js';
 import { usePreferences } from '../../settings/PreferencesProvider.jsx';
+import { LANGUAGE_OPTIONS } from '../../i18n/languages.js';
+import { useI18n } from '../../i18n/I18nProvider.jsx';
 
-const TABS = [
-  { id: 'accessibility', label: 'Accessibility', detail: 'Reading, contrast, and motion', icon: Accessibility },
-  { id: 'appearance', label: 'Appearance', detail: 'Theme, density, and sidebar', icon: Palette },
-  { id: 'notifications', label: 'Notifications', detail: 'Sound and desktop alerts', icon: Bell },
+const TAB_DEFS = [
+  { id: 'language', labelKey: 'settings.tab.language', detailKey: 'settings.tab.language.detail', icon: Languages },
+  { id: 'accessibility', labelKey: 'settings.tab.accessibility', detailKey: 'settings.tab.accessibility.detail', icon: Accessibility },
+  { id: 'appearance', labelKey: 'settings.tab.appearance', detailKey: 'settings.tab.appearance.detail', icon: Palette },
+  { id: 'notifications', labelKey: 'settings.tab.notifications', detailKey: 'settings.tab.notifications.detail', icon: Bell },
 ];
+
+const PAYMENT_OPTION_TAB = {
+  id: 'payment',
+  labelKey: 'settings.tab.payment',
+  detailKey: 'settings.tab.payment.detail',
+  icon: CreditCard,
+};
 
 const WORKSPACE_TAB = {
   id: 'workspace',
-  label: 'Workspace',
-  detail: 'Tools for this role',
+  labelKey: 'settings.tab.workspace',
+  detailKey: 'settings.tab.workspace.detail',
   icon: Briefcase,
 };
 
@@ -95,26 +105,25 @@ function SettingsCard({ title, description, children, footer }) {
 }
 
 function AccessibilityPreview() {
+  const { t } = useI18n();
   const [sampleOn, setSampleOn] = useState(true);
   return (
-    <aside className="settings-preview" aria-label="Accessibility preview">
+    <aside className="settings-preview" aria-label={t('settings.preview.ariaLabel')}>
       <div className="settings-preview-top">
         <span className="settings-preview-dots" aria-hidden="true"><i /><i /><i /></span>
-        <h4>Live preview</h4>
+        <h4>{t('settings.preview.title')}</h4>
       </div>
       <div className="settings-preview-body">
         <div className="settings-preview-copy">
+          <p>{t('settings.preview.sampleText')}</p>
           <p>
-            The quick brown fox jumps over the lazy dog. This sample uses the same text size, spacing, contrast, and motion as the rest of CORVEX.
-          </p>
-          <p>
-            <a href="#accessibility-preview" onClick={(event) => event.preventDefault()}>Sample link</a>
+            <a href="#accessibility-preview" onClick={(event) => event.preventDefault()}>{t('settings.preview.sampleLink')}</a>
           </p>
         </div>
         <div className="settings-preview-controls">
           <div className="settings-preview-row">
-            <button className="button" type="button">Sample button</button>
-            <SettingToggle inline checked={sampleOn} onChange={setSampleOn} label="Sample switch" />
+            <button className="button" type="button">{t('settings.preview.sampleButton')}</button>
+            <SettingToggle inline checked={sampleOn} onChange={setSampleOn} label={t('settings.preview.sampleSwitch')} />
           </div>
           <div className="settings-preview-row">
             <StatusBadge status="Active" />
@@ -122,8 +131,8 @@ function AccessibilityPreview() {
             <StatusBadge status="Overdue" />
           </div>
           <div className="form-group" style={{ marginBottom: 0 }}>
-            <label htmlFor="settings-focus-sample">Focus sample</label>
-            <input id="settings-focus-sample" type="text" placeholder="Tab to this field to check the focus ring" />
+            <label htmlFor="settings-focus-sample">{t('settings.preview.focusLabel')}</label>
+            <input id="settings-focus-sample" type="text" placeholder={t('settings.preview.focusPlaceholder')} />
           </div>
         </div>
       </div>
@@ -135,13 +144,24 @@ export function UserSettingsPanel({
   role = 'personal',
   showToast,
   children,
+  paymentOption = null,
   embedded = false,
 }) {
   const { prefs, update, resetGroup } = usePreferences();
+  const { t, language, setLanguage } = useI18n();
   const fields = WORKSPACE_FIELDS[role] || [];
   const hasWorkspace = fields.length > 0 || Boolean(children);
-  const tabs = hasWorkspace ? [...TABS, WORKSPACE_TAB] : TABS;
-  const [section, setSection] = useState('accessibility');
+  const hasPaymentOption = Boolean(paymentOption);
+  const tabs = [
+    ...TAB_DEFS,
+    ...(hasPaymentOption ? [PAYMENT_OPTION_TAB] : []),
+    ...(hasWorkspace ? [WORKSPACE_TAB] : []),
+  ].map((tab) => ({
+    ...tab,
+    label: t(tab.labelKey),
+    detail: t(tab.detailKey),
+  }));
+  const [section, setSection] = useState('language');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(isSidebarCollapsedPref);
   const [notificationPermission, setNotificationPermission] = useState(desktopNotificationSupport);
 
@@ -151,10 +171,16 @@ export function UserSettingsPanel({
     return () => window.removeEventListener(SIDEBAR_EVENT, onSidebar);
   }, []);
 
-  const active = tabs.some((tab) => tab.id === section) ? section : 'accessibility';
+  const active = tabs.some((tab) => tab.id === section) ? section : 'language';
   const activeTab = tabs.find((tab) => tab.id === active) || tabs[0];
   const motionReduced = typeof document !== 'undefined' && document.documentElement.dataset.reduceMotion === '1';
   const themeName = typeof document !== 'undefined' ? document.documentElement.dataset.theme : 'light';
+  const currentLanguageMeta = LANGUAGE_OPTIONS.find((item) => item.code === language) || LANGUAGE_OPTIONS[0];
+
+  const selectLanguage = (code) => {
+    setLanguage(code);
+    showToast?.(t('settings.language.toast'), 'success');
+  };
 
   const onTabKeyDown = (event) => {
     const keys = ['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp'];
@@ -177,19 +203,19 @@ export function UserSettingsPanel({
     if (result !== 'granted') {
       update({ desktopNotifications: false });
       const message = result === 'unsupported'
-        ? 'This browser does not support desktop notifications.'
-        : 'Notifications are blocked. Allow them in the browser site settings, then turn this on again.';
+        ? t('settings.notifications.toast.unsupported')
+        : t('settings.notifications.toast.blocked');
       showToast?.(message, 'error');
       return;
     }
     update({ desktopNotifications: true });
-    notifyDesktop('CORVEX', 'Desktop notifications are on.');
-    showToast?.('Desktop notifications are on.', 'success');
+    notifyDesktop('CORVEX', t('settings.notifications.toast.enabled'));
+    showToast?.(t('settings.notifications.toast.enabled'), 'success');
   };
 
   const shell = (
       <div className="settings-shell">
-        <div className="settings-nav" role="tablist" aria-label="Settings sections" aria-orientation="vertical" onKeyDown={onTabKeyDown}>
+        <div className="settings-nav" role="tablist" aria-label={t('settings.nav.ariaLabel')} aria-orientation="vertical" onKeyDown={onTabKeyDown}>
           {tabs.map((tab) => {
             const Icon = tab.icon;
             const selected = active === tab.id;
@@ -221,130 +247,184 @@ export function UserSettingsPanel({
             <p className="muted">{activeTab.detail}</p>
           </div>
 
+          {active === 'language' ? (
+            <SettingsCard
+              title={t('settings.language.cardTitle')}
+              description={t('settings.language.cardDescription')}
+              footer={(
+                <button
+                  className="button secondary"
+                  type="button"
+                  onClick={() => {
+                    resetGroup('language');
+                    showToast?.(t('settings.language.toast'), 'success');
+                  }}
+                >
+                  {t('settings.language.restore')}
+                </button>
+              )}
+            >
+              <div className="language-current-pill" role="status">
+                <span className="muted">{t('settings.language.current')}</span>
+                <strong>{t(`settings.language.option.${currentLanguageMeta.code}`)}</strong>
+                <span className="language-code-chip">{currentLanguageMeta.shortLabel}</span>
+              </div>
+              <fieldset className="settings-field">
+                <legend>{t('settings.language.title')}</legend>
+                <p className="settings-hint">{t('settings.language.applies')}</p>
+                <div className="language-option-grid" role="radiogroup" aria-label={t('settings.language.title')}>
+                  {LANGUAGE_OPTIONS.map((option) => {
+                    const selected = language === option.code;
+                    return (
+                      <label
+                        key={option.code}
+                        className={selected ? 'language-option-card is-selected' : 'language-option-card'}
+                      >
+                        <input
+                          type="radio"
+                          name="corvex-display-language"
+                          value={option.code}
+                          checked={selected}
+                          onChange={() => selectLanguage(option.code)}
+                        />
+                        <span className="language-option-card__code" aria-hidden="true">{option.shortLabel}</span>
+                        <span className="language-option-card__copy">
+                          <strong>{t(`settings.language.option.${option.code}`)}</strong>
+                          <small>{t(`settings.language.option.${option.code}.detail`)}</small>
+                        </span>
+                        {selected ? (
+                          <span className="language-option-card__check" aria-hidden="true">✓</span>
+                        ) : null}
+                      </label>
+                    );
+                  })}
+                </div>
+              </fieldset>
+            </SettingsCard>
+          ) : null}
+
           {active === 'accessibility' ? (
             <div className="settings-stack">
               <AccessibilityPreview />
-                <SettingsCard title="Reading" description="Size, spacing, and how long messages stay on screen.">
+                <SettingsCard title={t('settings.a11y.reading.title')} description={t('settings.a11y.reading.description')}>
                   <SettingChoice
                     name="text-scale"
-                    label="Text size"
+                    label={t('settings.a11y.textSize.label')}
                     variant="scale"
                     value={prefs.textScale}
                     onChange={(value) => update({ textScale: value })}
                     options={[
-                      { value: 100, label: 'Default', mark: '0.95rem' },
-                      { value: 112, label: 'Large', mark: '1.25rem' },
-                      { value: 125, label: 'Larger', mark: '1.55rem' },
-                      { value: 150, label: 'Largest', mark: '1.95rem' },
+                      { value: 100, label: t('settings.a11y.textSize.default'), mark: '0.95rem' },
+                      { value: 112, label: t('settings.a11y.textSize.large'), mark: '1.25rem' },
+                      { value: 125, label: t('settings.a11y.textSize.larger'), mark: '1.55rem' },
+                      { value: 150, label: t('settings.a11y.textSize.largest'), mark: '1.95rem' },
                     ]}
                   />
                   <SettingChoice
                     name="line-spacing"
-                    label="Line spacing"
+                    label={t('settings.a11y.lineSpacing.label')}
                     value={prefs.lineSpacing}
                     onChange={(value) => update({ lineSpacing: value })}
                     options={[
-                      { value: 'default', label: 'Default' },
-                      { value: 'relaxed', label: 'Relaxed' },
-                      { value: 'loose', label: 'Loose' },
+                      { value: 'default', label: t('settings.a11y.lineSpacing.default') },
+                      { value: 'relaxed', label: t('settings.a11y.lineSpacing.relaxed') },
+                      { value: 'loose', label: t('settings.a11y.lineSpacing.loose') },
                     ]}
                   />
                   <SettingChoice
                     name="letter-spacing"
-                    label="Letter spacing"
+                    label={t('settings.a11y.letterSpacing.label')}
                     value={prefs.letterSpacing}
                     onChange={(value) => update({ letterSpacing: value })}
                     options={[
-                      { value: 'default', label: 'Default' },
-                      { value: 'wide', label: 'Wide' },
+                      { value: 'default', label: t('settings.a11y.letterSpacing.default') },
+                      { value: 'wide', label: t('settings.a11y.letterSpacing.wide') },
                     ]}
                   />
                   <SettingToggle
                     checked={prefs.readableFont}
                     onChange={(checked) => update({ readableFont: checked })}
-                    label="Readable font"
-                    detail="Switches the interface to Lexend, a typeface designed for longer reading."
+                    label={t('settings.a11y.readableFont.label')}
+                    detail={t('settings.a11y.readableFont.detail')}
                   />
                   <SettingToggle
                     checked={prefs.longerToasts}
                     onChange={(checked) => update({ longerToasts: checked })}
-                    label="Keep messages on screen longer"
-                    detail="Confirmation messages stay for 8 seconds instead of 3."
+                    label={t('settings.a11y.longerToasts.label')}
+                    detail={t('settings.a11y.longerToasts.detail')}
                   />
                   <SettingToggle
                     checked={prefs.readingGuide}
                     onChange={(checked) => update({ readingGuide: checked })}
-                    label="Reading guide"
-                    detail="A highlight band follows the pointer so the current line is easier to track."
+                    label={t('settings.a11y.readingGuide.label')}
+                    detail={t('settings.a11y.readingGuide.detail')}
                   />
                 </SettingsCard>
 
-                <SettingsCard title="Vision" description="Contrast and status colors that do not rely on hue alone.">
+                <SettingsCard title={t('settings.a11y.vision.title')} description={t('settings.a11y.vision.description')}>
                   <SettingToggle
                     checked={prefs.highContrast}
                     onChange={(checked) => update({ highContrast: checked })}
-                    label="High contrast"
-                    detail="Black text on a white background, with heavier borders. This overrides the theme."
+                    label={t('settings.a11y.highContrast.label')}
+                    detail={t('settings.a11y.highContrast.detail')}
                   />
                   <SettingToggle
                     checked={prefs.underlineLinks}
                     onChange={(checked) => update({ underlineLinks: checked })}
-                    label="Underline links"
-                    detail="Links in the page content stay underlined so they are not identified by color alone."
+                    label={t('settings.a11y.underlineLinks.label')}
+                    detail={t('settings.a11y.underlineLinks.detail')}
                   />
                   <SettingChoice
                     name="color-palette"
-                    label="Status colors"
+                    label={t('settings.a11y.statusColors.label')}
                     value={prefs.colorPalette}
                     onChange={(value) => update({ colorPalette: value })}
-                    hint="Color-blind safe uses a blue, amber, and vermilion palette and adds a shape before each status."
+                    hint={t('settings.a11y.statusColors.hint')}
                     options={[
-                      { value: 'standard', label: 'Standard' },
-                      { value: 'colorblind', label: 'Color-blind safe' },
+                      { value: 'standard', label: t('settings.a11y.statusColors.standard') },
+                      { value: 'colorblind', label: t('settings.a11y.statusColors.colorblind') },
                     ]}
                   />
                 </SettingsCard>
 
-                <SettingsCard title="Interaction" description="Focus, target size, and how much the interface moves.">
+                <SettingsCard title={t('settings.a11y.interaction.title')} description={t('settings.a11y.interaction.description')}>
                   <SettingToggle
                     checked={prefs.strongFocus}
                     onChange={(checked) => update({ strongFocus: checked })}
-                    label="Stronger keyboard focus"
-                    detail="Draws a thick gold outline around the control you have reached with Tab."
+                    label={t('settings.a11y.strongFocus.label')}
+                    detail={t('settings.a11y.strongFocus.detail')}
                   />
                   <SettingToggle
                     checked={prefs.largeTargets}
                     onChange={(checked) => update({ largeTargets: checked })}
-                    label="Larger click and tap targets"
-                    detail="Makes buttons, navigation, and form fields at least 44 pixels tall."
+                    label={t('settings.a11y.largeTargets.label')}
+                    detail={t('settings.a11y.largeTargets.detail')}
                   />
                   <SettingChoice
                     name="reduce-motion"
-                    label="Motion"
-                    hint={motionReduced ? 'Animations are currently reduced.' : 'Animations are currently allowed.'}
+                    label={t('settings.a11y.motion.label')}
+                    hint={motionReduced ? t('settings.a11y.motion.hintReduced') : t('settings.a11y.motion.hintAllowed')}
                     value={prefs.reduceMotion}
                     onChange={(value) => update({ reduceMotion: value })}
                     options={[
-                      { value: 'system', label: 'Match this device' },
-                      { value: 'on', label: 'Reduce' },
-                      { value: 'off', label: 'Allow' },
+                      { value: 'system', label: t('settings.a11y.motion.matchDevice') },
+                      { value: 'on', label: t('settings.a11y.motion.reduce') },
+                      { value: 'off', label: t('settings.a11y.motion.allow') },
                     ]}
                   />
                 </SettingsCard>
 
                 <aside className="settings-note">
-                  <strong>Keyboard</strong>
-                  <p>
-                    Moving between screens announces the page name. The first Tab stop is Skip to content.
-                  </p>
+                  <strong>{t('settings.a11y.keyboard.title')}</strong>
+                  <p>{t('settings.a11y.keyboard.body')}</p>
                   <div className="settings-keys">
-                    <span><kbd>?</kbd> Shortcuts</span>
-                    <span><kbd>/</kbd> Search</span>
+                    <span><kbd>?</kbd> {t('settings.a11y.keyboard.shortcuts')}</span>
+                    <span><kbd>/</kbd> {t('settings.a11y.keyboard.search')}</span>
                   </div>
                 </aside>
                 <div className="settings-actions">
                   <button className="button secondary" type="button" onClick={() => resetGroup('accessibility')}>
-                    Restore accessibility defaults
+                    {t('settings.a11y.restore')}
                   </button>
                 </div>
             </div>
@@ -352,8 +432,8 @@ export function UserSettingsPanel({
 
           {active === 'appearance' ? (
             <SettingsCard
-              title="Display"
-              description="Choose how CORVEX looks on this screen."
+              title={t('settings.appearance.display.title')}
+              description={t('settings.appearance.display.description')}
               footer={(
                 <button
                   className="button secondary"
@@ -364,32 +444,44 @@ export function UserSettingsPanel({
                     resetGroup('appearance');
                   }}
                 >
-                  Restore appearance defaults
+                  {t('settings.appearance.restore')}
                 </button>
               )}
             >
               <SettingChoice
                 name="theme"
-                label="Theme"
+                label={t('settings.appearance.theme.label')}
                 variant="theme"
-                hint={prefs.highContrast ? 'High contrast is on, so this theme is overridden.' : (themeName === 'dark' ? 'Using dark appearance.' : 'Using light appearance.')}
+                hint={
+                  prefs.highContrast
+                    ? t('settings.appearance.theme.highContrastOverride')
+                    : (themeName === 'dark' ? t('settings.appearance.theme.usingDark') : t('settings.appearance.theme.usingLight'))
+                }
                 value={prefs.theme}
                 onChange={(value) => update({ theme: value })}
                 options={[
-                  { value: 'system', label: 'Match this device' },
-                  { value: 'light', label: 'Light' },
-                  { value: 'dark', label: 'Dark' },
+                  { value: 'system', label: t('settings.appearance.theme.matchDevice') },
+                  { value: 'light', label: t('settings.appearance.theme.light') },
+                  { value: 'dark', label: t('settings.appearance.theme.dark') },
                 ]}
               />
               <SettingChoice
                 name="density"
-                label="Density"
+                label={t('settings.appearance.density.label')}
                 variant="cards"
                 value={prefs.density}
                 onChange={(value) => update({ density: value })}
                 options={[
-                  { value: 'comfortable', label: 'Comfortable', detail: 'More space around cards and tables.' },
-                  { value: 'compact', label: 'Compact', detail: 'Tighter rows for dense work.' },
+                  {
+                    value: 'comfortable',
+                    label: t('settings.appearance.density.comfortable'),
+                    detail: t('settings.appearance.density.comfortable.detail'),
+                  },
+                  {
+                    value: 'compact',
+                    label: t('settings.appearance.density.compact'),
+                    detail: t('settings.appearance.density.compact.detail'),
+                  },
                 ]}
               />
               <SettingToggle
@@ -398,37 +490,37 @@ export function UserSettingsPanel({
                   setSidebarCollapsed(checked);
                   setSidebarCollapsedPref(checked);
                 }}
-                label="Collapse the sidebar"
-                detail="Keeps the navigation as icons. You can still expand it from the sidebar control."
+                label={t('settings.appearance.sidebarCollapse.label')}
+                detail={t('settings.appearance.sidebarCollapse.detail')}
               />
             </SettingsCard>
           ) : null}
 
           {active === 'notifications' ? (
             <SettingsCard
-              title="Alerts"
-              description="Hear a tone, or get a system notification while this tab is in the background."
+              title={t('settings.notifications.alerts.title')}
+              description={t('settings.notifications.alerts.description')}
               footer={(
                 <>
                   <button className="button secondary" type="button" onClick={() => playToastSound()}>
-                    Play sound
+                    {t('settings.notifications.playSound')}
                   </button>
                   <button
                     className="button secondary"
                     type="button"
                     onClick={() => {
                       if (notificationPermission !== 'granted') {
-                        showToast?.('Turn on desktop notifications first and allow them in the browser.', 'error');
+                        showToast?.(t('settings.notifications.toast.enableFirst'), 'error');
                         return;
                       }
-                      notifyDesktop('CORVEX', 'This is a test notification.');
-                      showToast?.('Test notification sent.', 'success');
+                      notifyDesktop('CORVEX', t('settings.notifications.test.body'));
+                      showToast?.(t('settings.notifications.toast.testSent'), 'success');
                     }}
                   >
-                    Send test notification
+                    {t('settings.notifications.sendTest')}
                   </button>
                   <button className="button ghost" type="button" onClick={() => resetGroup('notifications')}>
-                    Restore notification defaults
+                    {t('settings.notifications.restore')}
                   </button>
                 </>
               )}
@@ -436,27 +528,31 @@ export function UserSettingsPanel({
               <SettingToggle
                 checked={prefs.toastSound}
                 onChange={(checked) => update({ toastSound: checked })}
-                label="Play a sound for messages"
-                detail="A short tone plays when CORVEX confirms or reports an action."
+                label={t('settings.notifications.toastSound.label')}
+                detail={t('settings.notifications.toastSound.detail')}
               />
               <SettingToggle
                 checked={prefs.desktopNotifications}
                 onChange={setDesktop}
-                label="Desktop notifications"
-                detail={permissionDetail(notificationPermission)}
+                label={t('settings.notifications.desktop.label')}
+                detail={permissionDetail(notificationPermission, t)}
               />
             </SettingsCard>
+          ) : null}
+
+          {active === 'payment' && paymentOption ? (
+            <div className="settings-payment-option">{paymentOption}</div>
           ) : null}
 
           {active === 'workspace' ? (
             <>
               {fields.length ? (
                 <SettingsCard
-                  title="This role"
-                  description="These controls change how this device handles field work and warehouse tasks."
+                  title={t('settings.workspace.thisRole.title')}
+                  description={t('settings.workspace.thisRole.description')}
                   footer={(
                     <button className="button secondary" type="button" onClick={() => resetGroup('workspace')}>
-                      Restore workspace defaults
+                      {t('settings.workspace.restore')}
                     </button>
                   )}
                 >
@@ -465,8 +561,8 @@ export function UserSettingsPanel({
                       key={field.key}
                       checked={Boolean(prefs[field.key])}
                       onChange={(checked) => update({ [field.key]: checked })}
-                      label={field.label}
-                      detail={field.detail}
+                      label={t(`settings.workspace.field.${field.key}.label`)}
+                      detail={t(`settings.workspace.field.${field.key}.detail`)}
                     />
                   ))}
                 </SettingsCard>
@@ -474,7 +570,7 @@ export function UserSettingsPanel({
               {children ? (
                 <section className="settings-card">
                   <header>
-                    <h4>Actions</h4>
+                    <h4>{t('settings.workspace.actions')}</h4>
                   </header>
                   <div className="settings-card-body">{children}</div>
                 </section>
@@ -491,13 +587,13 @@ export function UserSettingsPanel({
     <div className="page settings-page">
       <header className="settings-hero">
         <div>
-          <p className="settings-kicker">Preferences</p>
-          <h2>Settings</h2>
-          <p className="muted">Saved on this device and applied immediately, including the next time you open CORVEX.</p>
+          <p className="settings-kicker">{t('settings.hero.kicker')}</p>
+          <h2>{t('settings.hero.title')}</h2>
+          <p className="muted">{t('settings.hero.subtitle')}</p>
         </div>
         <div className="settings-hero-meta">
-          <span className="settings-pill">On this device</span>
-          <span className="settings-pill">Applies immediately</span>
+          <span className="settings-pill">{t('settings.pill.device')}</span>
+          <span className="settings-pill">{t('settings.pill.immediate')}</span>
         </div>
       </header>
       {shell}
@@ -505,9 +601,9 @@ export function UserSettingsPanel({
   );
 }
 
-function permissionDetail(permission) {
-  if (permission === 'granted') return 'Allowed. A system notification is sent when a message arrives while this tab is in the background.';
-  if (permission === 'denied') return 'Blocked by the browser. Allow notifications for this site, then turn this on again.';
-  if (permission === 'unsupported') return 'This browser cannot show system notifications.';
-  return 'The browser will ask permission the first time you turn this on.';
+function permissionDetail(permission, t) {
+  if (permission === 'granted') return t('settings.notifications.permission.granted');
+  if (permission === 'denied') return t('settings.notifications.permission.denied');
+  if (permission === 'unsupported') return t('settings.notifications.permission.unsupported');
+  return t('settings.notifications.permission.prompt');
 }
