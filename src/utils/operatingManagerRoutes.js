@@ -172,6 +172,10 @@ export function resolveOperatingManagerPage(pathname) {
         if (resolved.pageType === 'settings' && crumb.label === 'Settings') {
           return { ...crumb, label: 'System Configuration' };
         }
+        // The BM dashboard needs an assigned branch (403 for the OM); the OM's home is the Operating Dashboard.
+        if (crumb.to === '/operating-manager/operations/dashboard') {
+          return { label: 'Operating Dashboard', to: '/operating-manager/dashboard' };
+        }
         // Payment detail and the branch ledger crumb both land on the OM ledger tab.
         if (
           crumb.to === '/operating-manager/operations/payment-history'
