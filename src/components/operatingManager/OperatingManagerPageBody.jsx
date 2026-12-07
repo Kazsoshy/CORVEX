@@ -9,12 +9,6 @@ import { AdminPageBody } from '../admin/AdminPageBody';
 import { BranchManagerPageBody } from '../branchManager/BranchManagerPageBody';
 import { OrgLeafletPage } from './OrgLeafletPage';
 import { SawResultsPage } from './SawResultsPage';
-import {
-  fetchOperationalAlerts,
-  patchOperationalAlert,
-  mapOperationalAlertRow,
-  alertSeverityLabel,
-} from '../../api/operationalAlertsService.js';
 import { fetchNotifications, markNotificationRead, markAllNotificationsRead, mapNotificationRow, countUnreadNotifications, resolveNotificationNavForRole } from '../../api/notificationService.js';
 import { useSelectedNotificationFlash } from '../../hooks/useNotificationHighlight.js';
 import { navigateWithHighlight } from '../../utils/notificationHighlight.js';
@@ -72,11 +66,6 @@ function PageToolbar({
         </div>
       </div>
     </header>;
-}
-function SeverityBadge({
-  severity
-}) {
-  return <StatusBadge status={severity} />;
 }
 function ChartCard({
   title,
@@ -1129,114 +1118,6 @@ function BranchDetailPage({
       to: '/operating-manager/branch-performance',
       variant: 'ghost'
     }]} onAction={(a) => navigate(a.to)} />
-    </div>;
-}
-function AlertsPage({
-  navigate,
-  showToast
-}) {
-  const [alerts, setAlerts] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [view, setView] = useState('escalated'); // OM default: org escalations
-  const load = async () => {
-    setLoading(true);
-    const params = { limit: 200 };
-    if (view === 'open') params.status = 'Open';
-    else if (view === 'escalated') params.status = 'Escalated';
-    else if (view === 'resolved') params.status = 'Resolved';
-    const res = await fetchOperationalAlerts(params);
-    if (res.success) setAlerts((res.data || []).map(mapOperationalAlertRow));
-    else setAlerts([]);
-    setLoading(false);
-  };
-  useEffect(() => {
-    load();
-  }, [view]);
-  const resolveAlert = async (id) => {
-    const note = window.prompt('Resolution note (required)');
-    if (note == null) return;
-    if (!String(note).trim()) {
-      showToast('Resolution note is required.', 'error');
-      return;
-    }
-    const result = await patchOperationalAlert(id, {
-      status: 'Resolved',
-      resolution_note: String(note).trim(),
-    });
-    if (result.success) {
-      showToast('Alert resolved.', 'success');
-      load();
-    } else showToast(result.message || 'Resolve failed.', 'error');
-  };
-  if (loading && !alerts.length) return <LoadingState message="Loading alerts..." />;
-  return <div className="page">
-      <section className="panel content-panel">
-        <div className="list-section-header">
-          <div>
-            <h3>Alerts</h3>
-            <p className="muted" style={{ margin: '4px 0 0' }}>
-              Organization view — escalated items from all branches.
-            </p>
-          </div>
-        </div>
-        <div className="segmented-control" style={{ marginBottom: 12 }} role="group" aria-label="Status">
-          {[
-            { key: 'open', label: 'Open' },
-            { key: 'escalated', label: 'Escalated' },
-            { key: 'resolved', label: 'Resolved' },
-          ].map((f) => (
-            <button
-              key={f.key}
-              className={view === f.key ? 'segment active' : 'segment'}
-              type="button"
-              onClick={() => setView(f.key)}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
-        {alerts.length === 0 ? (
-          <EmptyState
-            title={view === 'escalated' ? 'No escalated exceptions' : 'No alerts'}
-            description={view === 'open'
-              ? 'No urgent items. Refused and follow-up cases are in Collector Dispatch.'
-              : 'No alerts match this filter.'}
-          />
-        ) : (
-            <div className="table-shell">
-              <table className="corvex-table">
-                <thead><tr><th>Type</th><th>Branch</th><th>Message</th><th>Severity</th><th>Date</th><th>Status</th><th>Actions</th></tr></thead>
-                <tbody>
-                  {alerts.map(a => <tr key={a.id}>
-                      <td>{a.type}</td>
-                      <td>{a.branch}</td>
-                      <td>
-                        {a.message}
-                        {a.escalated ? (
-                          <div className="muted" style={{ fontSize: '0.78rem', marginTop: 2 }}>
-                            Escalated to OM{a.escalationReason ? `: ${a.escalationReason}` : ''}
-                          </div>
-                        ) : null}
-                      </td>
-                      <td><SeverityBadge severity={alertSeverityLabel(a.severity)} /></td>
-                      <td>{formatDisplayDate(a.date)}</td>
-                      <td><StatusBadge status={a.resolved ? 'Resolved' : (a.escalated ? 'Escalated' : 'Open')} /></td>
-                      <td className="table-actions">
-                        {!a.resolved ? (
-                          <button className="icon-action-button" type="button" title="Resolve" onClick={() => resolveAlert(a.id)}>
-                            <NavIcon name="check" />
-                          </button>
-                        ) : null}
-                        {a.branchId ? <button className="icon-action-button" type="button" title="View" onClick={() => navigate(`/operating-manager/branch-performance/branch/${a.branchId}`)}>
-                          <NavIcon name="view" />
-                        </button> : null}
-                      </td>
-                    </tr>)}
-                </tbody>
-              </table>
-            </div>
-          )}
-      </section>
     </div>;
 }
 function NotificationsPage({
