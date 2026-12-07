@@ -22,7 +22,6 @@ import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../
 import { downloadCsv, downloadPdf } from '../../utils/dataExport.js';
 import { chartSeries } from '../../theme/palette.js';
 import { ChartDrilldownModal } from '../shared/ChartDrilldownModal.jsx';
-import { InfoTip } from '../shared/InfoTip.jsx';
 import { useChartDrilldown } from '../../hooks/useChartDrilldown.js';
 
 const BRANCH_COLORS = chartSeries;

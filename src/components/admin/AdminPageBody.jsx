@@ -1,4 +1,4 @@
-﻿import { Pagination } from '../shared/Pagination';
+import { Pagination } from '../shared/Pagination';
 import { usePagination } from '../../hooks/usePagination';
 import { useEffect, useMemo, useState, useCallback } from 'react';
 import apiClient from '../../api/apiClient';
