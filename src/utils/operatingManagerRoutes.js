@@ -30,7 +30,6 @@ const ROUTE_DEFINITIONS = [
   { pattern: /^\/operating-manager\/territories$/, pageType: 'territories' },
   { pattern: /^\/operating-manager\/ledger$/, pageType: 'ledger' },
   { pattern: /^\/operating-manager\/saw-results$/, pageType: 'sawResults' },
-  { pattern: /^\/operating-manager\/performance-summary$/, pageType: 'performanceSummary' },
   // Legacy redirects support
   { pattern: /^\/operating-manager\/leaflet-map$/, pageType: 'leafletMap' },
   { pattern: /^\/operating-manager\/compare$/, pageType: 'branchComparison' },
@@ -110,8 +109,6 @@ export function buildOperatingManagerBreadcrumbs(pageType, params = {}) {
       return [...crumbs, { label: 'Territories', to: '/operating-manager/territories' }];
     case 'sawResults':
       return [...crumbs, { label: 'SAW Results', to: '/operating-manager/saw-results' }];
-    case 'performanceSummary':
-      return [...crumbs, { label: 'Performance Summary', to: '/operating-manager/performance-summary' }];
     default:
       return crumbs;
   }
@@ -214,7 +211,6 @@ export function resolveOperatingManagerPage(pathname) {
     ledger: 'Payments & Ledger',
     salesHistoryInvoice: 'Invoice Details',
     sawResults: 'SAW Results',
-    performanceSummary: 'Performance Summary',
   };
 
   return {

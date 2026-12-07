@@ -73,3 +73,7 @@ test('OM alert notifications deep-link to the full desk', () => {
   assert.match(text, /if \(isOm\) path = '\/operating-manager\/operations\/alerts';/);
   assert.doesNotMatch(text, /orgBase\}\/alerts/);
 });
+
+test('/operating-manager/performance-summary route is gone', () => {
+  assert.equal(resolveOperatingManagerPage('/operating-manager/performance-summary'), null);
+});

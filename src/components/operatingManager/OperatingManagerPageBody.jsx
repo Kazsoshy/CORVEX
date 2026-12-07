@@ -3446,8 +3446,6 @@ export function OperatingManagerPageBody({
       return <TerritoriesPage {...props} opsBase="/operating-manager/operations" />;
     case 'sawResults':
       return <SawResultsPage {...props} />;
-    case 'performanceSummary':
-      return <HiddenPageRedirect navigate={navigate} to="/operating-manager/dashboard" />;
     default:
       return <EmptyState title="Page not found" description="This screen is not configured yet." />;
   }
