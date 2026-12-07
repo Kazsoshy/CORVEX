@@ -15,6 +15,7 @@ import {
   loadDelinquencyReport,
   loadInventoryReport,
 } from '../lib/branchReports.js';
+import { resolveReportBranchScope, describeReportScope } from '../lib/reportBranchScope.js';
 import { readCreditExposure } from '../lib/creditExposure.js';
 import {
   OVERDUE_CUSTOMER_SQL,
@@ -491,17 +492,18 @@ router.get('/collection', requireAuth, async (req, res) => {
   try {
     const pool = req.app.locals.pool;
     const user = req.currentUser;
-    const { isBranchScoped, bid } = branchScope(user, req.query.branch_id);
+    const scope = await resolveReportBranchScope(pool, user, req.query.branch_id);
+    if (!scope.ok) return res.status(scope.status).json({ success: false, message: scope.message });
     const resolved = resolveReportsRange(req.query);
     if (resolved.error) {
       return res.status(400).json({ success: false, message: resolved.error });
     }
     const data = await loadCollectionReport(pool, {
       resolved,
-      branchScoped: isBranchScoped,
-      bid,
+      branchScoped: scope.branchScoped,
+      bid: scope.bid,
     });
-    return res.status(200).json({ success: true, data });
+    return res.status(200).json({ success: true, data: { ...data, scope: describeReportScope(scope) } });
   } catch (err) {
     console.error('[Reports] GET /collection error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to fetch collection data.' });
@@ -516,17 +518,18 @@ router.get('/sales', requireAuth, async (req, res) => {
   try {
     const pool = req.app.locals.pool;
     const user = req.currentUser;
-    const { isBranchScoped, bid } = branchScope(user, req.query.branch_id);
+    const scope = await resolveReportBranchScope(pool, user, req.query.branch_id);
+    if (!scope.ok) return res.status(scope.status).json({ success: false, message: scope.message });
     const resolved = resolveReportsRange(req.query);
     if (resolved.error) {
       return res.status(400).json({ success: false, message: resolved.error });
     }
     const data = await loadSalesReport(pool, {
       resolved,
-      branchScoped: isBranchScoped,
-      bid,
+      branchScoped: scope.branchScoped,
+      bid: scope.bid,
     });
-    return res.status(200).json({ success: true, data });
+    return res.status(200).json({ success: true, data: { ...data, scope: describeReportScope(scope) } });
   } catch (err) {
     console.error('[Reports] GET /sales error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to fetch sales data.' });
@@ -541,17 +544,18 @@ router.get('/inventory', requireAuth, async (req, res) => {
   try {
     const pool = req.app.locals.pool;
     const user = req.currentUser;
-    const { isBranchScoped, bid } = branchScope(user, req.query.branch_id);
+    const scope = await resolveReportBranchScope(pool, user, req.query.branch_id);
+    if (!scope.ok) return res.status(scope.status).json({ success: false, message: scope.message });
     const resolved = resolveReportsRange(req.query);
     if (resolved.error) {
       return res.status(400).json({ success: false, message: resolved.error });
     }
     const data = await loadInventoryReport(pool, {
       resolved,
-      branchScoped: isBranchScoped,
-      bid,
+      branchScoped: scope.branchScoped,
+      bid: scope.bid,
     });
-    return res.status(200).json({ success: true, data });
+    return res.status(200).json({ success: true, data: { ...data, scope: describeReportScope(scope) } });
   } catch (err) {
     console.error('[Reports] GET /inventory error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to fetch inventory data.' });
@@ -566,17 +570,18 @@ router.get('/delinquency', requireAuth, async (req, res) => {
   try {
     const pool = req.app.locals.pool;
     const user = req.currentUser;
-    const { isBranchScoped, bid } = branchScope(user, req.query.branch_id);
+    const scope = await resolveReportBranchScope(pool, user, req.query.branch_id);
+    if (!scope.ok) return res.status(scope.status).json({ success: false, message: scope.message });
     const resolved = resolveReportsRange(req.query);
     if (resolved.error) {
       return res.status(400).json({ success: false, message: resolved.error });
     }
     const data = await loadDelinquencyReport(pool, {
       resolved,
-      branchScoped: isBranchScoped,
-      bid,
+      branchScoped: scope.branchScoped,
+      bid: scope.bid,
     });
-    return res.status(200).json({ success: true, data });
+    return res.status(200).json({ success: true, data: { ...data, scope: describeReportScope(scope) } });
   } catch (err) {
     console.error('[Reports] GET /delinquency error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to fetch delinquency data.' });
@@ -1145,7 +1150,9 @@ router.get('/invoices', requireAuth, async (req, res) => {
   try {
     const pool = req.app.locals.pool;
     const user = req.currentUser;
-    const { isBranchScoped, bid } = branchScope(user, req.query.branch_id);
+    const scope = await resolveReportBranchScope(pool, user, req.query.branch_id);
+    if (!scope.ok) return res.status(scope.status).json({ success: false, message: scope.message });
+    const { branchScoped: isBranchScoped, bid } = scope;
     const {
       status,
       page = 1,

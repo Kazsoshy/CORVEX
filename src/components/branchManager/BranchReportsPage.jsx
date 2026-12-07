@@ -12,6 +12,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import apiClient from '../../api/apiClient.js';
 import {
   getReportCollection,
   getReportDelinquency,
@@ -34,6 +35,7 @@ import { RowActionMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
 import { InvoiceDetailsPage } from '../sales/InvoiceDetailsPage';
 import { SetBranchGoalModal } from './SetBranchGoalModal.jsx';
+import { ReportBranchSelect, canPickReportBranch } from './ReportBranchSelect.jsx';
 
 const CHART_COLORS = ['#153450', '#0B2133', '#5F7385', '#f59e0b', '#94A3B8'];
 
@@ -52,6 +54,8 @@ function parseReportsQuery(pageType) {
     let preset = String(q.get('preset') || '').toLowerCase();
     let from = String(q.get('from') || '').slice(0, 10);
     let to = String(q.get('to') || '').slice(0, 10);
+    const branchRaw = String(q.get('branch') || '').trim();
+    const branch = /^[1-9]\d{0,9}$/.test(branchRaw) ? branchRaw : '';
     if (!preset && !from && !to) preset = 'this_month';
     if (preset && preset !== 'custom' && (!from || !to)) {
       const r = getPresetDateRange(preset);
@@ -65,10 +69,10 @@ function parseReportsQuery(pageType) {
       to = r.endDate;
       if (preset === 'custom') preset = 'this_month';
     }
-    return { tab, preset, from, to };
+    return { tab, preset, from, to, branch };
   } catch {
     const r = getPresetDateRange('this_month');
-    return { tab: tabFromPage, preset: 'this_month', from: r.startDate, to: r.endDate };
+    return { tab: tabFromPage, preset: 'this_month', from: r.startDate, to: r.endDate, branch: '' };
   }
 }
 
@@ -321,8 +325,15 @@ export function BranchReportsPage({
   pageType,
   opsBase,
   branchName,
+  currentUser,
 }) {
+  // Only OM / Super Admin choose a branch. A branch manager is always pinned to their own branch
+  // (the server enforces this too), so for them the selector and the `branch` URL parameter do not exist.
+  const canPickBranch = canPickReportBranch(currentUser);
   const initialQuery = parseReportsQuery(pageType);
+  const [branchId, setBranchId] = useState(canPickBranch ? initialQuery.branch : '');
+  const [branchOptions, setBranchOptions] = useState([]);
+  const [branchesReady, setBranchesReady] = useState(!canPickBranch);
   const [tab, setTab] = useState(initialQuery.tab);
   const [preset, setPreset] = useState(initialQuery.preset);
   const [from, setFrom] = useState(initialQuery.from);
@@ -352,12 +363,20 @@ export function BranchReportsPage({
   const [drawerError, setDrawerError] = useState('');
   const [goalsOpen, setGoalsOpen] = useState(false);
 
-  const syncReportsUrl = ({ nextTab = tab, nextPreset = preset, nextFrom = from, nextTo = to, replace = false } = {}) => {
+  const syncReportsUrl = ({
+    nextTab = tab,
+    nextPreset = preset,
+    nextFrom = from,
+    nextTo = to,
+    nextBranch = branchId,
+    replace = false,
+  } = {}) => {
     const params = new URLSearchParams();
     params.set('tab', nextTab);
     params.set('preset', nextPreset);
     if (nextFrom) params.set('from', nextFrom);
     if (nextTo) params.set('to', nextTo);
+    if (canPickBranch && nextBranch) params.set('branch', nextBranch);
     navigate(`${reportsPathForTab(opsBase, nextTab)}?${params.toString()}`, { replace });
   };
 
@@ -367,12 +386,15 @@ export function BranchReportsPage({
     setPreset(q.preset);
     setFrom(q.from);
     setTo(q.to);
+    const urlBranch = canPickBranch ? q.branch : '';
+    setBranchId(urlBranch);
     if (pageType === 'reports') {
       syncReportsUrl({
         nextTab: 'collection',
         nextPreset: q.preset,
         nextFrom: q.from,
         nextTo: q.to,
+        nextBranch: urlBranch,
         replace: true,
       });
     } else if (pageType === 'reportInvoices') {
@@ -381,10 +403,35 @@ export function BranchReportsPage({
         nextPreset: q.preset,
         nextFrom: q.from,
         nextTo: q.to,
+        nextBranch: urlBranch,
         replace: true,
       });
     }
   }, [pageType, opsBase]);
+
+  // Active branches for the selector. A `branch` in the URL that is not an active branch falls back
+  // to All branches instead of showing an error.
+  useEffect(() => {
+    if (!canPickBranch) return undefined;
+    let cancelled = false;
+    apiClient.get('/branches')
+      .then((res) => {
+        if (cancelled) return;
+        const active = (res.data?.data || [])
+          .filter((b) => String(b.status) === 'Active')
+          .map((b) => ({ id: String(b.id), name: b.name }))
+          .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+        setBranchOptions(active);
+        // Runs once on mount, so `branchId` here is the one that came from the URL.
+        if (branchId && !active.some((b) => b.id === branchId)) {
+          setBranchId('');
+          syncReportsUrl({ nextBranch: '', replace: true });
+        }
+      })
+      .catch(() => { if (!cancelled) setBranchOptions([]); })
+      .finally(() => { if (!cancelled) setBranchesReady(true); });
+    return () => { cancelled = true; };
+  }, [canPickBranch]);
 
   useEffect(() => {
     setSortKey(tab === 'inventory' ? 'unitsSold' : 'primary');
@@ -403,7 +450,12 @@ export function BranchReportsPage({
     { key: 'inventory', label: 'Inventory' },
   ];
 
-  const rangeParams = useMemo(() => ({ from, to, preset }), [from, to, preset]);
+  const rangeParams = useMemo(
+    () => ({ from, to, preset, ...(canPickBranch && branchId ? { branch_id: branchId } : {}) }),
+    [from, to, preset, branchId, canPickBranch],
+  );
+  const selectedBranch = canPickBranch ? branchOptions.find((b) => b.id === branchId) : null;
+  const scopeLabel = canPickBranch ? (selectedBranch?.name || 'All branches') : branchName;
 
   const reloadCore = async (range = rangeParams) => {
     setLoading(true);
@@ -453,6 +505,7 @@ export function BranchReportsPage({
       from: rangeFrom,
       to: rangeTo,
     };
+    if (canPickBranch && branchId) params.branch_id = branchId;
     if (filter.day) params.day = filter.day;
     if (filter.salesAgentId) params.sales_agent_id = filter.salesAgentId;
     if (status && status !== 'All') params.status = status;
@@ -498,7 +551,10 @@ export function BranchReportsPage({
     setDrawerSearch(drawerSearchInput.trim());
   };
 
-  useEffect(() => { reloadCore(rangeParams); }, [from, to, preset]);
+  useEffect(() => {
+    if (!branchesReady) return;
+    reloadCore(rangeParams);
+  }, [from, to, preset, branchId, branchesReady]);
 
   useEffect(() => {
     if (!invoiceDrawer) return undefined;
@@ -522,6 +578,11 @@ export function BranchReportsPage({
     setFrom(nextFrom);
     setTo(nextTo);
     syncReportsUrl({ nextPreset, nextFrom, nextTo });
+  };
+
+  const applyBranch = (nextBranch) => {
+    setBranchId(nextBranch);
+    syncReportsUrl({ nextBranch });
   };
 
   const collectors = collectionData?.collectors || [];
@@ -618,7 +679,7 @@ export function BranchReportsPage({
           payments: r.paymentCount,
           last_payment: r.lastPaymentDate || '',
         }));
-        title = `Collections (${rangeHint || periodHint}) — ${branchName || 'Branch'}`;
+        title = `Collections (${rangeHint || periodHint}) — ${scopeLabel || 'Branch'}`;
       } else if (tab === 'sales') {
         if (loadErrors.sales || !salesData) {
           showToast('Sales report is unavailable. Retry before exporting.', 'error');
@@ -630,7 +691,7 @@ export function BranchReportsPage({
           invoices: r.invoiceCount,
           last_invoice: r.lastInvoiceDate || '',
         }));
-        title = `Sales (${rangeHint || periodHint}) — ${branchName || 'Branch'}`;
+        title = `Sales (${rangeHint || periodHint}) — ${scopeLabel || 'Branch'}`;
       } else if (tab === 'inventory') {
         if (loadErrors.inventory || !inventoryData) {
           showToast('Inventory report is unavailable. Retry before exporting.', 'error');
@@ -645,7 +706,7 @@ export function BranchReportsPage({
           on_hand: r.available_stock,
           status: r.status,
         }));
-        title = `Inventory (${rangeHint || periodHint}) — ${branchName || 'Branch'}`;
+        title = `Inventory (${rangeHint || periodHint}) — ${scopeLabel || 'Branch'}`;
       } else if (tab === 'delinquency') {
         if (loadErrors.delinquency || !delinquencyData) {
           showToast('Delinquency report is unavailable. Retry before exporting.', 'error');
@@ -660,7 +721,7 @@ export function BranchReportsPage({
           bucket: r.bucket,
           last_payment: r.lastPaymentDate || '',
         }));
-        title = `Delinquency as of ${formatDisplayDate(delinquencyData.asOf)} — ${branchName || 'Branch'}`;
+        title = `Delinquency as of ${formatDisplayDate(delinquencyData.asOf)} — ${scopeLabel || 'Branch'}`;
       } else {
         showToast('Nothing to export for this tab.', 'error');
         return;
@@ -688,6 +749,7 @@ export function BranchReportsPage({
         status: drawerStatus !== 'All' ? drawerStatus : undefined,
         sales_agent_id: invoiceDrawer.salesAgentId || undefined,
       };
+      if (canPickBranch && branchId) paramsBase.branch_id = branchId;
       if (invoiceDrawer.day) paramsBase.day = invoiceDrawer.day;
       do {
         const res = await getReportInvoices({
@@ -714,7 +776,7 @@ export function BranchReportsPage({
       const ok = exportRows(rows, {
         format,
         filename: 'branch-invoices-report',
-        title: `Sales Invoices (${formatDisplayDate(drawerRange.from)} – ${formatDisplayDate(drawerRange.to)}) — ${branchName || 'Branch'}`,
+        title: `Sales Invoices (${formatDisplayDate(drawerRange.from)} – ${formatDisplayDate(drawerRange.to)}) — ${scopeLabel || 'Branch'}`,
       });
       if (ok) showToast(format === 'pdf' ? 'Invoices exported as PDF.' : 'Invoices Excel downloaded.', 'success');
       else showToast('Nothing to export.', 'error');
@@ -743,10 +805,19 @@ export function BranchReportsPage({
           <div>
             <h3 className="bm-reports-card__title" style={{ fontSize: '1.05rem' }}>Reports & Analytics</h3>
             <p className="bm-reports-card__subtitle">
-              {branchName === 'All Branches' ? 'Organization-wide view' : (branchName || 'Branch')}
+              {canPickBranch
+                ? (selectedBranch ? selectedBranch.name : 'All branches')
+                : (branchName === 'All Branches' ? 'Organization-wide view' : (branchName || 'Branch'))}
             </p>
           </div>
           <div className="flex flex-wrap gap-2" style={{ alignItems: 'center' }}>
+            <ReportBranchSelect
+              currentUser={currentUser}
+              value={branchId}
+              options={branchOptions}
+              disabled={!branchesReady}
+              onChange={applyBranch}
+            />
             <DateRangePopover
               buttonLabel={rangeButtonLabel}
               preset={preset}
@@ -832,6 +903,12 @@ export function BranchReportsPage({
                     <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: '0 0.35rem', alignItems: 'baseline' }}>
                       <BranchGoalSub data={collectionData} metric="cash" onSetGoal={() => setGoalsOpen(true)} />
                       <CollectionsExpectedSub data={collectionData} />
+                      {canPickBranch ? (
+                        <InfoTip label="About collected vs expected">
+                          After a customer is transferred to another branch, cash already received stays with the
+                          branch that recorded it, while expected collection follows the customer&apos;s current branch.
+                        </InfoTip>
+                      ) : null}
                     </span>
                   ),
                 },
