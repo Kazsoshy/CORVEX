@@ -109,7 +109,8 @@ test('with a reportsBase the tab lives only in ?tab=; without one the Branch Man
   assert.match(src, /if \(tab === 'sales'\) return `\$\{opsBase\}\/reports\/sales`;/);
   assert.match(src, /return `\$\{opsBase\}\/reports\/collection`;/);
   // Back / Forward on the one path re-reads the URL
-  assert.match(src, /reportsBase \? urlSearch : ''/);
+  assert.match(src, /const searchKey = reportsBase \? urlSearch : '';/);
+  assert.match(src, /\[pageType, opsBase, searchKey\]/);
 });
 
 test('Branch Manager report routes are untouched', () => {
@@ -117,4 +118,11 @@ test('Branch Manager report routes are untouched', () => {
   for (const type of ['reports', 'reportCollection', 'reportSales', 'reportInventory', 'reportDelinquency', 'reportInvoices']) {
     assert.ok(bm.includes(`pageType: '${type}'`), type);
   }
+});
+
+test('the old Live reports page is deleted, its endpoint stays', () => {
+  const body = read('src/components/operatingManager/OperatingManagerPageBody.jsx');
+  assert.ok(!body.includes('LiveReportsPage'));
+  assert.ok(!body.includes('formatBranchCollectionGrowth'));
+  assert.ok(read('backend/routes/reports.js').includes("router.get('/operating-manager'"));
 });

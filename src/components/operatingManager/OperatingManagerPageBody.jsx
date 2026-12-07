@@ -4,7 +4,7 @@ import { usePagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePagination';
 import { StatusBadge } from '../../components/StatusBadge';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AreaChart, Area, BarChart, Bar, LineChart, Line, RadarChart, Radar, PolarGrid, PolarAngleAxis, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
+import { AreaChart, Area, BarChart, Bar, LineChart, Line, RadarChart, Radar, PolarGrid, PolarAngleAxis, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, Cell } from 'recharts';
 import { AdminPageBody } from '../admin/AdminPageBody';
 import { BranchManagerPageBody } from '../branchManager/BranchManagerPageBody';
 import { BranchReportsPage } from '../branchManager/BranchReportsPage.jsx';
@@ -18,7 +18,6 @@ import { formatCurrency, formatDisplayDate, formatDisplayDateTime, formatPhone }
 import { getPresetDateRange } from '../../utils/analyticsDateRange.js';
 import { formatMiddleNameDisplay } from '../../utils/customerDisplay.js';
 import { getExecutiveDashboard, getOperatingManagerAnalytics, getPerformanceHistory, savePerformanceTargets } from '../../api/reportsService';
-import { exportRows } from '../../utils/dataExport';
 import apiClient from '../../api/apiClient';
 import { fetchCustomers, fetchCustomerById } from '../../api/salesService';
 import { EmptyState } from '../shared/EmptyState';
@@ -1593,25 +1592,6 @@ function formatPctChangeValue(currentTotal, previousTotal) {
   };
 }
 
-/** Collections Summary Growth cell: 0% when branch collections are zero; else branch rate if present. */
-function formatBranchCollectionGrowth(branch, summary) {
-  const raw = branch?.totalCollections;
-  if (raw === null || raw === undefined) return '—';
-  const collections = Number(raw);
-  if (!Number.isFinite(collections)) return '—';
-  if (collections === 0) return '0%';
-
-  const branchRate = branch?.collectionGrowthRate;
-  const rate = branchRate !== null && branchRate !== undefined
-    ? Number(branchRate)
-    : summary?.collectionGrowthRate === null || summary?.collectionGrowthRate === undefined
-      ? null
-      : Number(summary.collectionGrowthRate);
-
-  if (rate === null || !Number.isFinite(rate)) return '—';
-  return `${rate >= 0 ? '+' : ''}${rate}%`;
-}
-
 function describePeriodChange({
   metricLabel,
   currentTotal,
@@ -2593,230 +2573,6 @@ function LiveBranchComparisonPage({
       variant: 'ghost'
     }]} onAction={action => navigate(action.to)} />
       <ChartDrilldownModal {...drilldown} onClose={closeDrilldown} showToast={showToast} />
-    </div>;
-}
-function LiveReportsPage({
-  navigate,
-  showToast
-}) {
-  const [filters, setFilters] = useState({
-    preset: 'this_month',
-    startDate: '',
-    endDate: '',
-    branchId: 'all'
-  });
-  const [activeTab, setActiveTab] = useState('collections');
-  const {
-    data,
-    loading,
-    error
-  } = useOperatingManagerAnalytics(filters);
-  if (loading) return <LoadingState message="Loading reports…" />;
-  if (error || !data) return <EmptyState title="Reports unavailable" description={error || 'No report data available.'} />;
-  const exportLiveReport = (format) => {
-    let rows = [];
-    if (activeTab === 'collections') {
-      rows = (data.branchSummary || []).map((branch) => ({
-        branch: branch.branchName,
-        collections: branch.totalCollections,
-        compliance: branch.routeCompliance,
-      }));
-    } else if (activeTab === 'sales') {
-      rows = (data.topProducts || []).map((product) => ({
-        product: product.productName,
-        category: product.categoryName,
-        quantity: product.quantitySold,
-        revenue: product.revenue,
-      }));
-    } else if (activeTab === 'inventory') {
-      rows = (data.lowStockItems || []).map((item) => ({
-        product: item.productName,
-        branch: item.branchName,
-        available: item.availableStock,
-        status: item.status,
-      }));
-    } else if (activeTab === 'delinquency') {
-      rows = (data.topCustomers || []).map((customer) => ({
-        customer: customer.customerName,
-        branch: customer.branchName,
-        outstanding: customer.outstandingBalance,
-        days_since_collection: customer.daysSinceCollection,
-      }));
-    } else {
-      rows = (data.branchSummary || []).map((branch) => ({
-        branch: branch.branchName,
-        collections: branch.totalCollections,
-        sales: branch.totalSales,
-        compliance: branch.routeCompliance,
-      }));
-    }
-    const ok = exportRows(rows, { format, filename: `operations-${activeTab}-report`, title: `Operations ${activeTab} Report` });
-    if (ok) showToast(format === 'pdf' ? 'Report exported as PDF.' : 'Excel file downloaded.', 'success');
-    else showToast('Nothing to export.', 'error');
-  };
-  return <div className="page">
-      <AnalyticsFilterBar filters={filters} setFilters={setFilters} branchOptions={data.branchSummary || []} />
-      <div className="segmented-control">
-        {[{
-        key: 'collections',
-        label: 'Collections'
-      }, {
-        key: 'sales',
-        label: 'Sales'
-      }, {
-        key: 'inventory',
-        label: 'Inventory'
-      }, {
-        key: 'delinquency',
-        label: 'Delinquency'
-      }, {
-        key: 'executive',
-        label: 'Executive'
-      }].map(tab => <button key={tab.key} className={activeTab === tab.key ? 'segment active' : 'segment'} type="button" onClick={() => setActiveTab(tab.key)}>
-            {tab.label}
-          </button>)}
-      </div>
-
-      {activeTab === 'collections' && <ChartCard title="Collections Summary" subtitle="Branch summary and collection trend">
-          <div className="table-shell">
-            <table className="corvex-table">
-              <thead><tr><th>Branch</th><th>Collections</th><th>Growth</th><th>Compliance</th></tr></thead>
-              <tbody>
-                {(data.branchSummary || []).map(branch => <tr key={branch.branchId}>
-                    <td>{branch.branchName}</td>
-                    <td>{formatCurrency(branch.totalCollections)}</td>
-                    <td>{formatBranchCollectionGrowth(branch, data.summary)}</td>
-                    <td>{branch.routeCompliance}%</td>
-                  </tr>)}
-              </tbody>
-            </table>
-          </div>
-        </ChartCard>}
-
-      {activeTab === 'sales' && <div className="grid two-up">
-          <ChartCard title="Top Products" subtitle="Revenue by product">
-            <div className="table-shell">
-              <table className="corvex-table">
-                <thead><tr><th>Product</th><th>Category</th><th>Qty Sold</th><th>Revenue</th></tr></thead>
-                <tbody>
-                  {data.topProducts.map(product => <tr key={product.productId}>
-                      <td>{product.productName}</td><td>{product.categoryName}</td><td>{product.quantitySold}</td><td>{formatCurrency(product.revenue)}</td>
-                    </tr>)}
-                </tbody>
-              </table>
-            </div>
-          </ChartCard>
-          <ChartCard title="Top Categories" subtitle="Revenue by category">
-            <div className="table-shell">
-              <table className="corvex-table">
-                <thead><tr><th>Category</th><th>Qty Sold</th><th>Revenue</th></tr></thead>
-                <tbody>
-                  {data.topCategories.map(category => <tr key={category.categoryName}>
-                      <td>{category.categoryName}</td><td>{category.quantitySold}</td><td>{formatCurrency(category.revenue)}</td>
-                    </tr>)}
-                </tbody>
-              </table>
-            </div>
-          </ChartCard>
-        </div>}
-
-      {activeTab === 'inventory' && <div className="grid two-up">
-          <ChartCard title="Low Stock Items" subtitle="Items at or below reorder level">
-            <div className="table-shell">
-              <table className="corvex-table">
-                <thead><tr><th>Product</th><th>Branch</th><th>Available</th><th>Status</th></tr></thead>
-                <tbody>
-                  {data.lowStockItems.map(item => <tr key={`${item.branchName}-${item.productName}`}>
-                      <td>{item.productName}</td><td>{item.branchName}</td><td>{item.availableStock}</td><td><StatusBadge status={item.status} /></td>
-                    </tr>)}
-                </tbody>
-              </table>
-            </div>
-          </ChartCard>
-          <ChartCard title="Inventory by Branch" subtitle="Current stock availability">
-            <div className="table-shell">
-              <table className="corvex-table">
-                <thead><tr><th>Branch</th><th>Available</th><th>Products</th><th>Low Stock</th><th>Out of Stock</th></tr></thead>
-                <tbody>
-                  {(data.inventoryByBranch || []).map(branch => <tr key={branch.branchId}>
-                      <td>{branch.branchName}</td><td>{branch.totalAvailable}</td><td>{branch.productCount}</td><td>{branch.lowStock}</td><td>{branch.outOfStock}</td>
-                    </tr>)}
-                </tbody>
-              </table>
-            </div>
-          </ChartCard>
-        </div>}
-
-      {activeTab === 'delinquency' && <div className="grid two-up">
-          <ChartCard title="Aging of Receivables" subtitle="Outstanding balances by age bucket">
-            <ResponsiveContainer width="100%" height={240}>
-              <PieChart>
-                <Pie data={data.overdueAging} dataKey="totalBalance" nameKey="bucket" cx="50%" cy="50%" innerRadius={60} outerRadius={90}>
-                  {data.overdueAging.map((entry, index) => <Cell key={entry.bucket} fill={COLORS[index % COLORS.length]} />)}
-                </Pie>
-                <Tooltip formatter={v => formatCurrency(v)} />
-                <Legend />
-              </PieChart>
-            </ResponsiveContainer>
-          </ChartCard>
-          <ChartCard title="Overdue Customers" subtitle="Highest outstanding balances">
-            <div className="table-shell">
-              <table className="corvex-table">
-                <thead><tr><th>Customer</th><th>Branch</th><th>Outstanding</th><th>Days Since Collection</th></tr></thead>
-                <tbody>
-                  {data.topCustomers.map(customer => <tr key={customer.customerId}>
-                      <td>{customer.customerName}</td><td>{customer.branchName}</td><td>{formatCurrency(customer.outstandingBalance)}</td><td>{customer.daysSinceCollection}</td>
-                    </tr>)}
-                </tbody>
-              </table>
-            </div>
-          </ChartCard>
-        </div>}
-
-      {activeTab === 'executive' && <div className="grid two-up">
-          <ChartCard title="Executive Snapshot" subtitle="Key operational indicators">
-            <StatsGrid stats={[{
-          label: 'Collections',
-          value: formatCurrency(data.summary.totalCollections)
-        }, {
-          label: 'Sales',
-          value: formatCurrency(data.summary.totalSales)
-        }, {
-          label: 'Outstanding',
-          value: formatCurrency(data.summary.totalOutstandingBalance)
-        }, {
-          label: 'Inventory Health',
-          value: `${data.summary.inventoryHealth}%`
-        }]} />
-          </ChartCard>
-          <ChartCard title="Branch Performance" subtitle="Comparative summary">
-            <div className="table-shell">
-              <table className="corvex-table">
-                <thead><tr><th>Branch</th><th>Collections</th><th>Sales</th><th>Compliance</th></tr></thead>
-                <tbody>
-                  {(data.branchSummary || []).map(branch => <tr key={branch.branchId}>
-                      <td>{branch.branchName}</td><td>{formatCurrency(branch.totalCollections)}</td><td>{formatCurrency(branch.totalSales)}</td><td>{branch.routeCompliance}%</td>
-                    </tr>)}
-                </tbody>
-              </table>
-            </div>
-          </ChartCard>
-        </div>}
-
-      <PageToolbar actions={[{
-      label: 'Export PDF',
-      action: 'pdf',
-      variant: 'secondary'
-    }, {
-      label: 'Export Excel',
-      action: 'excel',
-      variant: 'secondary'
-    }]} onAction={action => exportLiveReport(action.action)} />
-      <PageToolbar actions={[{
-      label: 'Back to Dashboard',
-      to: '/operating-manager/dashboard',
-      variant: 'ghost'
-    }]} onAction={action => navigate(action.to)} />
     </div>;
 }
 function LiveHistoricalTrendsPage() {

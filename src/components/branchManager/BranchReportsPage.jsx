@@ -171,6 +171,7 @@ export function BranchReportsPage({
 }) {
   // With a `reportsBase` (OM / Super Admin) every tab shares one path, so a Back / Forward step only changes the query.
   const urlSearch = useLocation().search;
+  const searchKey = reportsBase ? urlSearch : '';
   // Only OM / Super Admin choose a branch. A branch manager is always pinned to their own branch
   // (the server enforces this too), so for them the selector and the `branch` URL parameter do not exist.
   const canPickBranch = canPickReportBranch(currentUser);
@@ -260,7 +261,7 @@ export function BranchReportsPage({
         replace: true,
       });
     }
-  }, [pageType, opsBase, reportsBase ? urlSearch : '']);
+  }, [pageType, opsBase, searchKey]);
 
   // Active branches for the selector. A `branch` in the URL that is not an active branch falls back
   // to All branches instead of showing an error.
