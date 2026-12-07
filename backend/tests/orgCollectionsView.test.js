@@ -1,0 +1,57 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { register } from 'node:module';
+import { createElement } from 'react';
+import { renderToString } from 'react-dom/server';
+
+register('./helpers/jsxLoader.mjs', import.meta.url);
+
+const { OrgCollectionsView } = await import('../../src/components/branchManager/OrgCollectionsView.jsx');
+
+const up = { direction: 'up', pct: 100, label: 'up 100% vs previous period' };
+const none = { direction: null, pct: null, label: 'No prior data' };
+const row = (o) => ({
+  branchId: 1, branchName: 'Alpha', status: 'Active', isUnassigned: false, collected: 1000, paymentCount: 2,
+  expected: 2000, cashReceivedPct: 50, previousCollected: 500, trend: up, stopsClosed: 3, stopsAssigned: 4,
+  stopsClosedPct: 75, hasData: true, ...o,
+});
+const data = {
+  summary: { avgDaily: 33, cashReceivedPct: 50, trend: up },
+  series: [{ day: '2026-03-10', amount: 1000 }],
+  chartGroupBy: 'day',
+  byBranch: {
+    rows: [
+      row({}),
+      row({ branchId: 2, branchName: 'Beta', collected: 0, expected: 0, cashReceivedPct: null, trend: none, stopsClosed: 0, stopsAssigned: 0, stopsClosedPct: null, hasData: false }),
+      row({ branchId: 3, branchName: 'Gamma', status: 'Inactive' }),
+      row({ branchId: null, branchName: 'Unassigned', status: null, isUnassigned: true, collected: 0, expected: 100, cashReceivedPct: 0, trend: none, stopsClosedPct: null, hasData: true }),
+    ],
+    totals: { collected: 2000, expected: 2100, paymentCount: 4, stopsClosed: 6, stopsAssigned: 8, stopsClosedPct: 75 },
+  },
+};
+const html = renderToString(createElement(OrgCollectionsView, { data, onViewBranch: () => {} }))
+  .replaceAll('<!-- -->', '');
+
+test('shows the collected-of-expected line labelled cash received', () => {
+  assert.match(html, /Collected ₱2,000\.00 of ₱2,100\.00 expected/);
+  assert.match(html, /cash received/);
+  assert.match(html, /Stops closed/);
+});
+
+test('every active branch has one View branch link; Unassigned and deactivated do not act', () => {
+  assert.equal((html.match(/aria-label="View branch Alpha"/g) || []).length, 1);
+  assert.equal((html.match(/aria-label="View branch Beta"/g) || []).length, 1);
+  assert.doesNotMatch(html, /View branch Unassigned/);
+  assert.match(html, /aria-label="View branch Gamma"[^>]*disabled/);
+});
+
+test('a branch with nothing recorded says No data, and totals row is present', () => {
+  assert.match(html, /Beta<\/strong><\/td><td colSpan="5"[^>]*>No data/);
+  assert.match(html, /<tfoot>/);
+  assert.match(html, /Gamma<\/strong><span class="muted"> \(deactivated\)/);
+});
+
+test('Unassigned is always the last row', () => {
+  assert.ok(html.indexOf('Unassigned') > html.indexOf('Gamma'));
+  assert.ok(html.indexOf('Unassigned') > html.indexOf('Beta'));
+});

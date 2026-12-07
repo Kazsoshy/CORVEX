@@ -36,6 +36,8 @@ import { StatusBadge } from '../StatusBadge';
 import { InvoiceDetailsPage } from '../sales/InvoiceDetailsPage';
 import { SetBranchGoalModal } from './SetBranchGoalModal.jsx';
 import { ReportBranchSelect, canPickReportBranch } from './ReportBranchSelect.jsx';
+import { ChartEmpty, ReportCard, SortTh, TrendText, sortRows } from './ReportsShared.jsx';
+import { OrgCollectionsView } from './OrgCollectionsView.jsx';
 
 const CHART_COLORS = ['#153450', '#0B2133', '#5F7385', '#f59e0b', '#94A3B8'];
 
@@ -106,19 +108,6 @@ function formatAxisCurrency(v) {
   return formatCurrency(v);
 }
 
-function TrendText({ trend }) {
-  if (!trend?.label) return null;
-  if (trend.direction == null || trend.label === 'No prior data') {
-    return <span className="muted" style={{ fontSize: '0.85rem' }}>No prior data</span>;
-  }
-  const color = trend.direction === 'up'
-    ? '#047857'
-    : trend.direction === 'down'
-      ? '#b91c1c'
-      : 'var(--text-secondary)';
-  return <span style={{ fontSize: '0.85rem', color, fontWeight: 600 }}>{trend.label}</span>;
-}
-
 function CollectionsExpectedSub({ data }) {
   const expected = data?.expectedCollection || {};
   const y = Number(expected.branchExpected) || 0;
@@ -178,10 +167,6 @@ function BranchGoalSub({ data, metric, onSetGoal }) {
       {formatCurrency(actual)} of {formatCurrency(goal)} {label} · {pct}%
     </span>
   );
-}
-
-function ChartEmpty() {
-  return <p className="muted" style={{ margin: '24px 0', textAlign: 'center' }}>No data recorded for the selected period.</p>;
 }
 
 function DonutWithLegend({
@@ -273,49 +258,6 @@ function ScorecardLink({ onClick, name }) {
     >
       Scorecard →
     </button>
-  );
-}
-
-function ReportCard({ children, className = '', title, headerRight, style }) {
-  return (
-    <section className={`bm-reports-card ${className}`.trim()} style={style}>
-      {(title || headerRight) ? (
-        <div className="flex justify-between gap-2 items-start" style={{ marginBottom: title ? 12 : 0 }}>
-          {title ? <h4 className="bm-reports-card__title" style={{ fontSize: '0.95rem' }}>{title}</h4> : <span />}
-          {headerRight || null}
-        </div>
-      ) : null}
-      {children}
-    </section>
-  );
-}
-
-function sortRows(rows, key, dir, getters) {
-  const mult = dir === 'asc' ? 1 : -1;
-  return [...rows].sort((a, b) => {
-    const av = getters[key](a);
-    const bv = getters[key](b);
-    if (av == null && bv == null) return 0;
-    if (av == null) return 1;
-    if (bv == null) return -1;
-    if (typeof av === 'string') return av.localeCompare(bv) * mult;
-    return (av - bv) * mult || String(getters.name?.(a) || '').localeCompare(String(getters.name?.(b) || ''));
-  });
-}
-
-function SortTh({ label, active, dir, onClick, align = 'left' }) {
-  return (
-    <th style={{ textAlign: align }}>
-      <button
-        type="button"
-        className="button ghost"
-        onClick={onClick}
-        style={{ padding: 0, height: 'auto', fontWeight: 600 }}
-      >
-        {label}
-        {active ? (dir === 'asc' ? ' ↑' : ' ↓') : ''}
-      </button>
-    </th>
   );
 }
 
@@ -809,6 +751,11 @@ export function BranchReportsPage({
                 ? (selectedBranch ? selectedBranch.name : 'All branches')
                 : (branchName === 'All Branches' ? 'Organization-wide view' : (branchName || 'Branch'))}
             </p>
+            {canPickBranch && !branchId ? (
+              <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.8rem' }}>
+                All branches includes history from deactivated branches.
+              </p>
+            ) : null}
           </div>
           <div className="flex flex-wrap gap-2" style={{ alignItems: 'center' }}>
             <ReportBranchSelect
@@ -892,6 +839,8 @@ export function BranchReportsPage({
           <ReportCard>
             <EmptyState title="Collections report unavailable" description="The collections API failed for this date range." actionLabel="Retry" onAction={() => reloadCore(rangeParams)} />
           </ReportCard>
+        ) : canPickBranch && !branchId && collectionData?.byBranch ? (
+          <OrgCollectionsView data={collectionData} onViewBranch={applyBranch} />
         ) : (
           <>
             <ReportCard>
