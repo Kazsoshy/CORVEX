@@ -101,11 +101,14 @@ export async function loadCollectionReport(pool, { resolved, branchScoped, bid }
       `SELECT u.id,
               TRIM(u.first_name || ' ' || u.last_name) AS name,
               u.status,
+              u.branch_id,
+              ub.name AS branch_name,
               COALESCE(SUM(cp.amount), 0)::float AS collected,
               COUNT(cp.collectionpayment_id)::int AS payment_count,
               MAX(cp.payment_date)::text AS last_payment_date
        FROM users u
        JOIN roles r ON r.role_id = u.role_id
+       LEFT JOIN branches ub ON ub.id = u.branch_id
        LEFT JOIN collection_payment cp
          ON cp.collector_id = u.id
         AND cp.status = 'Completed'
@@ -114,7 +117,7 @@ export async function loadCollectionReport(pool, { resolved, branchScoped, bid }
        WHERE r.slug = 'collector'
          AND u.status = 'Active'
          ${branchScoped && bid != null ? 'AND u.branch_id = $3' : ''}
-       GROUP BY u.id, u.first_name, u.last_name, u.status
+       GROUP BY u.id, u.first_name, u.last_name, u.status, u.branch_id, ub.name
        ORDER BY collected DESC, name ASC`,
       params,
     ),
@@ -164,6 +167,8 @@ export async function loadCollectionReport(pool, { resolved, branchScoped, bid }
       id: String(r.id),
       name: r.name,
       status: r.status,
+      branchId: r.branch_id != null ? String(r.branch_id) : null,
+      branchName: r.branch_name || null,
       collected,
       expected: money(slot.expected),
       expectedCurrentDue: money(slot.currentDue),

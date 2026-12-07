@@ -16,6 +16,7 @@ import {
   loadInventoryReport,
 } from '../lib/branchReports.js';
 import { resolveReportBranchScope, describeReportScope } from '../lib/reportBranchScope.js';
+import { loadCollectionByBranch } from '../lib/reportByBranch.js';
 import { readCreditExposure } from '../lib/creditExposure.js';
 import {
   OVERDUE_CUSTOMER_SQL,
@@ -503,7 +504,14 @@ router.get('/collection', requireAuth, async (req, res) => {
       branchScoped: scope.branchScoped,
       bid: scope.bid,
     });
-    return res.status(200).json({ success: true, data: { ...data, scope: describeReportScope(scope) } });
+    // All-branches view (OM / Super Admin only): one row per branch + Unassigned.
+    const byBranch = scope.mode === 'all'
+      ? await loadCollectionByBranch(pool, { resolved, orgExpected: data.expectedCollection.branchExpected })
+      : undefined;
+    return res.status(200).json({
+      success: true,
+      data: { ...data, scope: describeReportScope(scope), ...(byBranch ? { byBranch } : {}) },
+    });
   } catch (err) {
     console.error('[Reports] GET /collection error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to fetch collection data.' });

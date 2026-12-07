@@ -26,7 +26,7 @@ export const WORKED_NO_CASH_OUTCOMES = Object.freeze([
   'Customer Unavailable',
 ]);
 
-const CONFIRMED_LEAVE_SQL = `
+export const CONFIRMED_LEAVE_SQL = `
   EXISTS (
     SELECT 1
     FROM collector_unavailability cu
