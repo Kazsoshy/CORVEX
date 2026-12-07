@@ -149,6 +149,78 @@ export function ReportCard({ children, className = '', title, headerRight, style
   );
 }
 
+/**
+ * Loading placeholder for one report card. The card keeps its title so the page does not jump;
+ * the body is a skeleton shaped like what will appear (`shape`: 'kpi' | 'chart' | 'table').
+ */
+export function ReportCardSkeleton({ title, shape = 'chart' }) {
+  const label = `Loading ${title || 'summary'}…`;
+  return (
+    <ReportCard title={title}>
+      <div role="status" aria-live="polite" aria-busy="true" className="bm-reports-skeleton">
+        <span className="loading-skeleton-label">{label}</span>
+        {shape === 'kpi' ? (
+          <div className="bm-reports-skeleton__kpis" aria-hidden="true">
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="bm-reports-skeleton__kpi">
+                <div className="skeleton-block skeleton-line" style={{ width: '45%' }} />
+                <div className="skeleton-block" style={{ width: '70%', height: 22 }} />
+              </div>
+            ))}
+          </div>
+        ) : shape === 'table' ? (
+          <div aria-hidden="true" className="bm-reports-skeleton__rows">
+            {[0, 1, 2, 3].map((i) => <div key={i} className="skeleton-block" style={{ height: 18 }} />)}
+          </div>
+        ) : (
+          <div aria-hidden="true" className="skeleton-block" style={{ height: 200 }} />
+        )}
+      </div>
+    </ReportCard>
+  );
+}
+
+/** Inline error for one report card, with its own Retry. Announced to screen readers. */
+export function ReportCardError({ title, message, onRetry }) {
+  return (
+    <ReportCard title={title}>
+      <div role="alert" className="bm-reports-card-error">
+        <p style={{ margin: 0 }}>{message || `${title || 'This card'} could not be loaded.`}</p>
+        {onRetry ? (
+          <button type="button" className="button secondary" onClick={onRetry}>Retry</button>
+        ) : null}
+      </div>
+    </ReportCard>
+  );
+}
+
+/**
+ * What a tab shows while its data is loading or failed: the same card layout as the loaded tab, each card in
+ * its own loading / error state. `layout` is a list of rows; a row is one card `{ title, shape }` or two cards
+ * (the chart row).
+ */
+export function ReportTabPlaceholder({ state, layout, onRetry, what }) {
+  const renderCard = (card, key) => (
+    state === 'error'
+      ? (
+        <ReportCardError
+          key={key}
+          title={card.title}
+          message={`${card.title || 'Summary'} could not be loaded${what ? ` (${what})` : ''}.`}
+          onRetry={onRetry}
+        />
+      )
+      : <ReportCardSkeleton key={key} title={card.title} shape={card.shape} />
+  );
+  return (
+    <>
+      {layout.map((row, i) => (Array.isArray(row)
+        ? <div key={i} className="bm-reports-chart-row">{row.map((card, j) => renderCard(card, `${i}-${j}`))}</div>
+        : renderCard(row, i)))}
+    </>
+  );
+}
+
 export function sortRows(rows, key, dir, getters) {
   const mult = dir === 'asc' ? 1 : -1;
   return [...rows].sort((a, b) => {
@@ -164,7 +236,7 @@ export function sortRows(rows, key, dir, getters) {
 
 export function SortTh({ label, active, dir, onClick, align = 'left' }) {
   return (
-    <th style={{ textAlign: align }}>
+    <th style={{ textAlign: align }} aria-sort={active ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
       <button
         type="button"
         className="button ghost"

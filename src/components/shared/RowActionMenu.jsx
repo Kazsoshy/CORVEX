@@ -3,9 +3,11 @@ import { useEffect, useRef, useState } from 'react';
 
 /**
  * Shared ⋮ overflow menu used across CORVEX list tables.
- * @param {{ items: Array<{ key: string, label: string, onSelect: () => void, disabled?: boolean, title?: string, danger?: boolean }|null|false>, label?: string }} props
+ * `triggerClassName` / `triggerChildren` / `disabled` let a page use the same keyboard-accessible menu behind a
+ * labelled button (for example "Export") instead of the ⋮ icon. Defaults keep the row-menu look unchanged.
+ * @param {{ items: Array<{ key: string, label: string, onSelect: () => void, disabled?: boolean, title?: string, danger?: boolean }|null|false>, label?: string, triggerClassName?: string, triggerChildren?: import('react').ReactNode, disabled?: boolean }} props
  */
-export function RowActionMenu({ items, label = 'Actions' }) {
+export function RowActionMenu({ items, label = 'Actions', triggerClassName, triggerChildren, disabled = false }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState(null);
   const buttonRef = useRef(null);
@@ -73,10 +75,11 @@ export function RowActionMenu({ items, label = 'Actions' }) {
       <button
         ref={buttonRef}
         type="button"
-        className="button ghost user-row-menu-trigger"
+        className={triggerClassName || 'button ghost user-row-menu-trigger'}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={label}
+        disabled={disabled}
         onClick={(event) => { event.stopPropagation(); setOpen((v) => !v); }}
         onKeyDown={(event) => {
           if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') {
@@ -86,7 +89,7 @@ export function RowActionMenu({ items, label = 'Actions' }) {
           }
         }}
       >
-        ⋮
+        {triggerChildren ?? '⋮'}
       </button>
       {open ? createPortal(
         <div

@@ -33,11 +33,12 @@ import { InfoTip } from '../shared/InfoTip.jsx';
 import { LoadingState } from '../shared/LoadingState';
 import { Pagination } from '../shared/Pagination';
 import { RowActionMenu } from '../shared/RowActionMenu';
+import { useDialogA11y } from '../../hooks/useDialogA11y';
 import { StatusBadge } from '../StatusBadge';
 import { InvoiceDetailsPage } from '../sales/InvoiceDetailsPage';
 import { SetBranchGoalModal } from './SetBranchGoalModal.jsx';
 import { ReportBranchSelect, canPickReportBranch } from './ReportBranchSelect.jsx';
-import { ChartEmpty, CollectionsExpectedSub, DonutWithLegend, ReportCard, SortTh, TrendText, sortRows } from './ReportsShared.jsx';
+import { ChartEmpty, CollectionsExpectedSub, DonutWithLegend, ReportCard, ReportTabPlaceholder, SortTh, TrendText, sortRows } from './ReportsShared.jsx';
 import { OrgCollectionsView } from './OrgCollectionsView.jsx';
 import { OrgDelinquencyAccounts, OrgDelinquencyView, parText } from './OrgDelinquencyView.jsx';
 import { OrgSalesView } from './OrgSalesView.jsx';
@@ -91,6 +92,30 @@ export function reportsPathForTab(opsBase, tab, reportsBase) {
   if (tab === 'delinquency') return `${opsBase}/reports/delinquency`;
   return `${opsBase}/reports/collection`;
 }
+
+/** Card layout of each tab, used for the per-card loading skeleton / inline error before the data arrives. */
+const REPORT_TAB_LAYOUTS = {
+  collection: [
+    { title: 'Collections summary', shape: 'kpi' },
+    [{ title: 'Collections trend', shape: 'chart' }, { title: 'By payment method', shape: 'chart' }],
+    { title: 'Collectors', shape: 'table' },
+  ],
+  sales: [
+    { title: 'Sales summary', shape: 'kpi' },
+    [{ title: 'Confirmed sales trend', shape: 'chart' }, { title: 'Cash vs Credit', shape: 'chart' }],
+    { title: 'Sales agents', shape: 'table' },
+  ],
+  delinquency: [
+    { title: 'Delinquency summary', shape: 'kpi' },
+    { title: 'Overdue aging', shape: 'chart' },
+    { title: 'Overdue accounts', shape: 'table' },
+  ],
+  inventory: [
+    { title: 'Inventory summary', shape: 'kpi' },
+    [{ title: 'Stock value by category', shape: 'chart' }, { title: 'Stock status', shape: 'chart' }],
+    { title: 'Product movement', shape: 'table' },
+  ],
+};
 
 function formatAxisCurrency(v) {
   if (!v) return '';
@@ -184,7 +209,6 @@ export function BranchReportsPage({
   const [from, setFrom] = useState(initialQuery.from);
   const [to, setTo] = useState(initialQuery.to);
   const [rangeOpen, setRangeOpen] = useState(false);
-  const [exportOpen, setExportOpen] = useState(false);
   const [collectionData, setCollectionData] = useState(null);
   const [salesData, setSalesData] = useState(null);
   const [inventoryData, setInventoryData] = useState(null);
@@ -198,9 +222,18 @@ export function BranchReportsPage({
   const [movementState, setMovementState] = useState({ data: null, loading: false, error: false });
   const movementRequest = useRef(0);
   const delinqLoadedPage = useRef(1);
-  const [loadErrors, setLoadErrors] = useState({});
+  // Each report loads on its own: 'loading' | 'ready' | 'error'. A slow or failed report never blocks the others.
+  const [status, setStatus] = useState({
+    collection: 'loading', sales: 'loading', inventory: 'loading', delinquency: 'loading',
+  });
+  const loadRequest = useRef({ collection: 0, sales: 0, inventory: 0, delinquency: 0 });
+  const loadErrors = {
+    collection: status.collection === 'error',
+    sales: status.sales === 'error',
+    inventory: status.inventory === 'error',
+    delinquency: status.delinquency === 'error',
+  };
   const [viewingInvoiceId, setViewingInvoiceId] = useState(null);
-  const [loading, setLoading] = useState(true);
   const [exportBusy, setExportBusy] = useState(false);
   const [exportingInvoices, setExportingInvoices] = useState(false);
   const [sortKey, setSortKey] = useState(initialQuery.tab === 'inventory' ? 'unitsSold' : 'primary');
@@ -311,29 +344,38 @@ export function BranchReportsPage({
   const selectedBranch = canPickBranch ? branchOptions.find((b) => b.id === branchId) : null;
   const scopeLabel = canPickBranch ? (selectedBranch?.name || 'All branches') : branchName;
 
-  const reloadCore = async (range = rangeParams) => {
-    setLoading(true);
-    setLoadErrors({});
-    const [collectionResult, salesResult, inventoryResult, delinquencyResult] = await Promise.all([
-      getReportCollection(range),
-      getReportSales(range),
-      getReportInventory(range),
-      getReportDelinquency(canPickBranch ? { ...range, page: 1 } : range),
-    ]);
-    const nextErrors = {};
-    if (collectionResult.success) setCollectionData(collectionResult.data);
-    else { setCollectionData(null); nextErrors.collection = true; }
-    if (salesResult.success) setSalesData(salesResult.data);
-    else { setSalesData(null); nextErrors.sales = true; }
-    if (inventoryResult.success) setInventoryData(inventoryResult.data);
-    else { setInventoryData(null); nextErrors.inventory = true; }
-    delinqLoadedPage.current = 1;
-    setDelinqPage(1);
-    if (delinquencyResult.success) setDelinquencyData(delinquencyResult.data);
-    else { setDelinquencyData(null); nextErrors.delinquency = true; }
-    setLoadErrors(nextErrors);
-    setLoading(false);
+  // One loader per report. A newer request for the same report replaces an older one (its answer is dropped).
+  const loaders = {
+    collection: { fetch: getReportCollection, apply: setCollectionData },
+    sales: { fetch: getReportSales, apply: setSalesData },
+    inventory: { fetch: getReportInventory, apply: setInventoryData },
+    delinquency: {
+      fetch: (range) => getReportDelinquency(canPickBranch ? { ...range, page: 1 } : range),
+      apply: (data) => {
+        delinqLoadedPage.current = 1;
+        setDelinqPage(1);
+        setDelinquencyData(data);
+      },
+    },
   };
+
+  const loadReport = async (key, range = rangeParams) => {
+    loadRequest.current[key] += 1;
+    const requestId = loadRequest.current[key];
+    setStatus((s) => ({ ...s, [key]: 'loading' }));
+    const result = await loaders[key].fetch(range);
+    if (requestId !== loadRequest.current[key]) return;
+    if (result.success) {
+      loaders[key].apply(result.data);
+      setStatus((s) => ({ ...s, [key]: 'ready' }));
+    } else {
+      loaders[key].apply(null);
+      setStatus((s) => ({ ...s, [key]: 'error' }));
+    }
+  };
+
+  /** Reload every report (range / branch change, the Refresh button, a saved goal). */
+  const reloadCore = (range = rangeParams) => Promise.all(Object.keys(loaders).map((key) => loadReport(key, range)));
 
   const drawerRange = useMemo(() => {
     if (!invoiceDrawer) return { from, to };
@@ -402,6 +444,12 @@ export function BranchReportsPage({
     setDrawerError('');
   };
 
+  // Keyboard: Esc closes, Tab stays inside, focus returns to the opener. The invoice modal sits on top of the drawer, so the drawer yields while the modal is open.
+  const drawerPanelRef = useRef(null);
+  const invoiceModalRef = useRef(null);
+  useDialogA11y({ active: Boolean(invoiceDrawer), containerRef: drawerPanelRef, onClose: () => { if (!viewingInvoiceId) closeInvoiceDrawer(); } });
+  useDialogA11y({ active: Boolean(viewingInvoiceId), containerRef: invoiceModalRef, onClose: () => setViewingInvoiceId(null) });
+
   const applyDrawerSearch = () => {
     setDrawerPage(1);
     setDrawerSearch(drawerSearchInput.trim());
@@ -468,6 +516,21 @@ export function BranchReportsPage({
     setViewingInvoiceId(null);
     setTab(nextTab);
     syncReportsUrl({ nextTab });
+  };
+
+  // Tabs: Left/Right (and Home/End) move between sections, as in a standard tab list.
+  const onTabKeyDown = (event) => {
+    const keys = tabs.map((t) => t.key);
+    const at = keys.indexOf(tab);
+    let next = -1;
+    if (event.key === 'ArrowRight') next = (at + 1) % keys.length;
+    else if (event.key === 'ArrowLeft') next = (at - 1 + keys.length) % keys.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = keys.length - 1;
+    if (next < 0) return;
+    event.preventDefault();
+    selectTab(keys[next]);
+    document.getElementById(`reports-tab-${keys[next]}`)?.focus();
   };
 
   const applyReportsRange = ({ preset: nextPreset, from: nextFrom, to: nextTo }) => {
@@ -562,6 +625,10 @@ export function BranchReportsPage({
   const exportBranchReport = async (format) => {
     setExportBusy(true);
     try {
+      if (status[tab] === 'loading') {
+        showToast('This report is still loading. Try again in a moment.', 'error');
+        return;
+      }
       let rows = [];
       let title = `Branch ${tab} Report`;
       let filename = `branch-${tab}-report`;
@@ -694,7 +761,6 @@ export function BranchReportsPage({
       else showToast('Nothing to export.', 'error');
     } finally {
       setExportBusy(false);
-      setExportOpen(false);
     }
   };
 
@@ -777,10 +843,6 @@ export function BranchReportsPage({
     }
   };
 
-  if (loading && !collectionData && !salesData) {
-    return <LoadingState message="Loading reports..." />;
-  }
-
   const openScorecard = (role, id) => {
     const params = new URLSearchParams();
     params.set('from', from);
@@ -827,38 +889,16 @@ export function BranchReportsPage({
               onOpenChange={setRangeOpen}
               onApply={applyReportsRange}
             />
-            <div style={{ position: 'relative' }}>
-              <button
-                className="button secondary"
-                type="button"
-                disabled={exportBusy}
-                aria-haspopup="menu"
-                aria-expanded={exportOpen}
-                onClick={() => setExportOpen((v) => !v)}
-              >
-                {exportBusy ? 'Preparing…' : 'Export'}
-              </button>
-              {exportOpen ? (
-                <div
-                  role="menu"
-                  style={{
-                    position: 'absolute',
-                    right: 0,
-                    top: 'calc(100% + 6px)',
-                    zIndex: 40,
-                    minWidth: 160,
-                    padding: 6,
-                    background: 'var(--surface, #fff)',
-                    border: '1px solid var(--border, #e2e8f0)',
-                    borderRadius: 8,
-                    boxShadow: '0 8px 24px rgba(11,33,51,0.14)',
-                  }}
-                >
-                  <button type="button" className="button ghost" role="menuitem" style={{ width: '100%', justifyContent: 'flex-start' }} onClick={() => { setExportOpen(false); exportBranchReport('pdf'); }}>Export PDF</button>
-                  <button type="button" className="button ghost" role="menuitem" style={{ width: '100%', justifyContent: 'flex-start' }} onClick={() => { setExportOpen(false); exportBranchReport('excel'); }}>Export Excel / CSV</button>
-                </div>
-              ) : null}
-            </div>
+            <RowActionMenu
+              label="Export report"
+              triggerClassName="button secondary"
+              triggerChildren={exportBusy ? 'Preparing…' : 'Export'}
+              disabled={exportBusy}
+              items={[
+                { key: 'pdf', label: 'Export PDF', onSelect: () => exportBranchReport('pdf') },
+                { key: 'excel', label: 'Export Excel / CSV', onSelect: () => exportBranchReport('excel') },
+              ]}
+            />
             <button
               className="icon-action-button"
               type="button"
@@ -871,10 +911,15 @@ export function BranchReportsPage({
           </div>
         </div>
         <div className="bm-reports-header-tabs">
-          <div className="segmented-control">
+          <div className="segmented-control" role="tablist" aria-label="Report sections" onKeyDown={onTabKeyDown}>
             {tabs.map((t) => (
               <button
                 key={t.key}
+                id={`reports-tab-${t.key}`}
+                role="tab"
+                aria-selected={tab === t.key}
+               
+                tabIndex={tab === t.key ? 0 : -1}
                 className={tab === t.key ? 'segment active' : 'segment'}
                 type="button"
                 onClick={() => selectTab(t.key)}
@@ -887,10 +932,8 @@ export function BranchReportsPage({
       </ReportCard>
 
       {tab === 'collection' && (
-        loadErrors.collection ? (
-          <ReportCard>
-            <EmptyState title="Collections report unavailable" description="The collections API failed for this date range." actionLabel="Retry" onAction={() => reloadCore(rangeParams)} />
-          </ReportCard>
+        status.collection !== 'ready' ? (
+          <ReportTabPlaceholder state={status.collection === 'error' ? 'error' : 'loading'} layout={REPORT_TAB_LAYOUTS.collection} what="collection report" onRetry={() => loadReport('collection')} />
         ) : canPickBranch && !branchId && collectionData?.byBranch ? (
           <OrgCollectionsView data={collectionData} onViewBranch={applyBranch} />
         ) : (
@@ -948,7 +991,7 @@ export function BranchReportsPage({
                 <EmptyState title="No collectors" description="No active collectors for this branch." />
               ) : (
                 <>
-                  <div className="corvex-table-wrapper">
+                  <div className="corvex-table-wrapper" role="region" aria-label="Collectors table" tabIndex={0}>
                     <table className="corvex-table">
                       <thead>
                         <tr>
@@ -1010,10 +1053,8 @@ export function BranchReportsPage({
       )}
 
       {tab === 'sales' && (
-        loadErrors.sales ? (
-          <ReportCard>
-            <EmptyState title="Sales report unavailable" description="The sales API failed for this date range." actionLabel="Retry" onAction={() => reloadCore(rangeParams)} />
-          </ReportCard>
+        status.sales !== 'ready' ? (
+          <ReportTabPlaceholder state={status.sales === 'error' ? 'error' : 'loading'} layout={REPORT_TAB_LAYOUTS.sales} what="sales report" onRetry={() => loadReport('sales')} />
         ) : canPickBranch && !branchId && salesData?.byBranch ? (
           <OrgSalesView
             data={salesData}
@@ -1101,7 +1142,7 @@ export function BranchReportsPage({
                 <EmptyState title="No sales agents" description="No active sales agents for this branch." />
               ) : (
                 <>
-                  <div className="corvex-table-wrapper">
+                  <div className="corvex-table-wrapper" role="region" aria-label="Sales agents table" tabIndex={0}>
                     <table className="corvex-table">
                       <thead>
                         <tr>
@@ -1138,10 +1179,8 @@ export function BranchReportsPage({
       )}
 
       {tab === 'delinquency' && (
-        loadErrors.delinquency ? (
-          <ReportCard>
-            <EmptyState title="Delinquency report unavailable" description="The delinquency API failed for this date range." actionLabel="Retry" onAction={() => reloadCore(rangeParams)} />
-          </ReportCard>
+        status.delinquency !== 'ready' ? (
+          <ReportTabPlaceholder state={status.delinquency === 'error' ? 'error' : 'loading'} layout={REPORT_TAB_LAYOUTS.delinquency} what="delinquency report" onRetry={() => loadReport('delinquency')} />
         ) : canPickBranch && !branchId && delinquencyData?.byBranch ? (
           <OrgDelinquencyView data={delinquencyData} onViewBranch={applyBranch} />
         ) : (
@@ -1201,7 +1240,7 @@ export function BranchReportsPage({
                 <EmptyState title="No overdue accounts" description="No installment accounts are overdue as of the range end." />
               ) : (
                 <>
-                  <div className="corvex-table-wrapper">
+                  <div className="corvex-table-wrapper" role="region" aria-label="Overdue accounts table" tabIndex={0}>
                     <table className="corvex-table">
                       <thead>
                         <tr>
@@ -1250,10 +1289,8 @@ export function BranchReportsPage({
       )}
 
       {tab === 'inventory' && (
-        loadErrors.inventory ? (
-          <ReportCard>
-            <EmptyState title="Inventory report unavailable" description="The inventory API failed." actionLabel="Retry" onAction={() => reloadCore(rangeParams)} />
-          </ReportCard>
+        status.inventory !== 'ready' ? (
+          <ReportTabPlaceholder state={status.inventory === 'error' ? 'error' : 'loading'} layout={REPORT_TAB_LAYOUTS.inventory} what="inventory report" onRetry={() => loadReport('inventory')} />
         ) : canPickBranch && !branchId && inventoryData?.byBranch ? (
           <>
             <OrgInventoryView data={inventoryData} onViewBranch={applyBranch} />
@@ -1336,7 +1373,7 @@ export function BranchReportsPage({
                 <EmptyState title="No inventory" description="No monitored stock products for this branch." />
               ) : (
                 <>
-                  <div className="corvex-table-wrapper">
+                  <div className="corvex-table-wrapper" role="region" aria-label="Product movement table" tabIndex={0}>
                     <table className="corvex-table">
                       <thead>
                         <tr>
@@ -1388,6 +1425,8 @@ export function BranchReportsPage({
       {invoiceDrawer ? (
         <div className="drawer-overlay" role="presentation" onClick={closeInvoiceDrawer}>
           <aside
+            ref={drawerPanelRef}
+            tabIndex={-1}
             className="invoice-review-drawer"
             role="dialog"
             aria-modal="true"
@@ -1473,7 +1512,7 @@ export function BranchReportsPage({
                 <EmptyState title="No invoices found" description="No sales invoices match this filter and date range." />
               ) : (
                 <>
-                  <div className="corvex-table-wrapper">
+                  <div className="corvex-table-wrapper" role="region" aria-label="Invoices table" tabIndex={0}>
                     <table className="corvex-table">
                       <thead>
                         <tr>
@@ -1531,7 +1570,7 @@ export function BranchReportsPage({
 
       {viewingInvoiceId ? (
         <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="Sales invoice details" onClick={() => setViewingInvoiceId(null)}>
-          <div className="modal-content" style={{ maxWidth: 880, width: 'min(880px, 100%)', maxHeight: 'calc(100vh - 48px)', overflowY: 'auto' }} onClick={(e) => e.stopPropagation()}>
+          <div ref={invoiceModalRef} tabIndex={-1} className="modal-content" style={{ maxWidth: 880, width: 'min(880px, 100%)', maxHeight: 'calc(100vh - 48px)', overflowY: 'auto' }} onClick={(e) => e.stopPropagation()}>
             <InvoiceDetailsPage invoiceId={viewingInvoiceId} onClose={() => setViewingInvoiceId(null)} />
           </div>
         </div>
