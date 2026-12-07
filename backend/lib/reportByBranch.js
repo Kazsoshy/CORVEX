@@ -9,7 +9,8 @@
  *
  * Anything with no branch goes on one "Unassigned" row, so branch rows + Unassigned equal the org total.
  */
-import { loadDelinquencyReport } from './branchReports.js';
+import { loadDelinquencyReport, sellThroughRate } from './branchReports.js';
+import { STOCK_STATUS_CASE_SQL_BI } from './inventoryHealth.js';
 import { loadExpectedCollection, cashReceivedPct } from './expectedCollection.js';
 import {
   CONFIRMED_LEAVE_SQL,
@@ -336,5 +337,184 @@ export async function loadSalesByBranch(pool, { resolved }) {
   return {
     rows,
     totals: { revenue, invoices, avgInvoice: invoices > 0 ? money(revenue / invoices) : null },
+  };
+}
+
+/** Fixed page size of the server-paged product movement list (GET /reports/inventory/movement?page=). */
+export const INVENTORY_PAGE_SIZE = 20;
+
+/**
+ * Inventory by branch for the OM / Super Admin "All branches" view.
+ * Stock (value at selling price, on hand, status) is as of today and keyed on branch_inventory.branch_id;
+ * units sold follow the date range, Confirmed only, keyed on customers.branch_id - the same keys and
+ * definitions as the Branch Manager's Inventory report. Anything with no known branch goes on one
+ * "Unassigned" row, so branch rows + Unassigned equal the org total. "Low" includes Critical, as on the BM page.
+ */
+export async function loadInventoryByBranch(pool, { resolved }) {
+  const [branches, stockRes, soldRes] = await Promise.all([
+    loadBranches(pool),
+    pool.query(
+      `SELECT bi.branch_id,
+              COUNT(*)::int AS products,
+              COALESCE(SUM(bi.available_stock * COALESCE(p.unit_price, 0)), 0)::float AS stock_value,
+              COALESCE(SUM(bi.available_stock), 0)::int AS units_on_hand,
+              COUNT(*) FILTER (WHERE (${STOCK_STATUS_CASE_SQL_BI}) IN ('Low Stock', 'Critical Stock'))::int AS low_stock,
+              COUNT(*) FILTER (WHERE (${STOCK_STATUS_CASE_SQL_BI}) = 'Out of Stock')::int AS out_of_stock
+       FROM branch_inventory bi
+       JOIN products p ON p.id = bi.product_id
+       GROUP BY bi.branch_id`,
+    ),
+    pool.query(
+      `SELECT c.branch_id, COALESCE(SUM(sii.quantity), 0)::int AS units_sold
+       FROM sales_invoice_items sii
+       JOIN sales_invoices si ON si.sales_invoices_id = sii.invoices_id
+       JOIN customers c ON c.customer_id = si.customer_id
+       JOIN products p ON p.id = sii.product_id
+       WHERE si.status = 'Confirmed'
+         AND si.invoices_date >= $1::date AND si.invoices_date <= $2::date
+       GROUP BY c.branch_id`,
+      [resolved.start, resolved.end],
+    ),
+  ]);
+
+  const stock = new Map(stockRes.rows.map((r) => [r.branch_id == null ? null : Number(r.branch_id), r]));
+  const sold = new Map(soldRes.rows.map((r) => [r.branch_id == null ? null : Number(r.branch_id), Number(r.units_sold) || 0]));
+  const blank = { products: 0, stock_value: 0, units_on_hand: 0, low_stock: 0, out_of_stock: 0 };
+
+  const makeRow = ({ id, name, status, unassigned = false }, s, unitsSold) => {
+    const unitsOnHand = Number(s.units_on_hand) || 0;
+    const products = Number(s.products) || 0;
+    return {
+      branchId: unassigned ? null : id,
+      branchName: name,
+      status,
+      isUnassigned: unassigned,
+      stockValue: money(s.stock_value),
+      unitsOnHand,
+      products,
+      lowStock: Number(s.low_stock) || 0,
+      outOfStock: Number(s.out_of_stock) || 0,
+      unitsSold,
+      sellThroughPct: sellThroughRate(unitsSold, unitsOnHand),
+      hasData: products > 0 || unitsSold > 0,
+    };
+  };
+
+  const rows = branches
+    .map((b) => makeRow(b, stock.get(b.id) || blank, sold.get(b.id) || 0))
+    .filter((row) => row.status === 'Active' || row.hasData);
+
+  const knownIds = new Set(branches.map((b) => b.id));
+  const rest = { ...blank };
+  let restSold = 0;
+  for (const [id, s] of stock.entries()) {
+    if (id != null && knownIds.has(id)) continue;
+    for (const k of Object.keys(blank)) rest[k] = (Number(rest[k]) || 0) + (Number(s[k]) || 0);
+  }
+  for (const [id, units] of sold.entries()) {
+    if (id == null || !knownIds.has(id)) restSold += units;
+  }
+  if (rest.products > 0 || restSold > 0) {
+    rows.push(makeRow({ id: null, name: 'Unassigned', status: null, unassigned: true }, rest, restSold));
+  }
+
+  const sum = (key) => rows.reduce((s, r) => s + (Number(r[key]) || 0), 0);
+  const unitsSold = sum('unitsSold');
+  const unitsOnHand = sum('unitsOnHand');
+  return {
+    rows,
+    totals: {
+      stockValue: money(sum('stockValue')),
+      unitsOnHand,
+      products: sum('products'),
+      lowStock: sum('lowStock'),
+      outOfStock: sum('outOfStock'),
+      unitsSold,
+      sellThroughPct: sellThroughRate(unitsSold, unitsOnHand),
+    },
+  };
+}
+
+/**
+ * Product movement, one row per product AND branch, server-paged with one fixed page size.
+ * Units sold (range, Confirmed only, customers.branch_id) are matched to the stock of the SAME branch, so a product
+ * sold in one branch is never credited to another branch's stock line. Products sold with no stock line show as
+ * Out of Stock with 0 on hand, as on the Branch Manager page.
+ *
+ * @param {{ resolved: object, branchId?: number|null, page?: number }} opts  branchId null = all branches
+ */
+export async function loadInventoryMovementPage(pool, { resolved, branchId = null, page = 1 }) {
+  const params = [resolved.start, resolved.end];
+  let stockBranch = '';
+  let soldBranch = '';
+  if (branchId != null) {
+    params.push(branchId);
+    stockBranch = 'WHERE bi.branch_id = $3';
+    soldBranch = 'AND c.branch_id = $3';
+  }
+  const cte = `
+    WITH stock AS (
+      SELECT bi.branch_id, bi.product_id, bi.available_stock, bi.reorder_level,
+             (${STOCK_STATUS_CASE_SQL_BI}) AS status
+      FROM branch_inventory bi
+      ${stockBranch}
+    ), sold AS (
+      SELECT c.branch_id, sii.product_id,
+             COALESCE(SUM(sii.quantity), 0)::int AS units_sold,
+             COALESCE(SUM(sii.line_total), 0)::float AS revenue
+      FROM sales_invoice_items sii
+      JOIN sales_invoices si ON si.sales_invoices_id = sii.invoices_id
+      JOIN customers c ON c.customer_id = si.customer_id
+      WHERE si.status = 'Confirmed'
+        AND si.invoices_date >= $1::date AND si.invoices_date <= $2::date
+        ${soldBranch}
+      GROUP BY c.branch_id, sii.product_id
+    ), merged AS (
+      SELECT COALESCE(s.branch_id, d.branch_id) AS branch_id,
+             COALESCE(s.product_id, d.product_id) AS product_id,
+             COALESCE(s.available_stock, 0) AS available_stock,
+             COALESCE(s.reorder_level, 0) AS reorder_level,
+             COALESCE(s.status, 'Out of Stock') AS status,
+             COALESCE(d.units_sold, 0) AS units_sold,
+             COALESCE(d.revenue, 0) AS revenue
+      FROM stock s
+      FULL OUTER JOIN sold d ON d.branch_id = s.branch_id AND d.product_id = s.product_id
+    )`;
+  const fromSql = `
+    FROM merged m
+    JOIN products p ON p.id = m.product_id
+    LEFT JOIN product_categories pc ON pc.category_id = p.category_id
+    LEFT JOIN branches b ON b.id = m.branch_id`;
+
+  const countRes = await pool.query(`${cte} SELECT COUNT(*)::int AS total ${fromSql}`, params);
+  const total = Number(countRes.rows[0]?.total) || 0;
+  const totalPages = Math.max(1, Math.ceil(total / INVENTORY_PAGE_SIZE));
+  const current = Math.min(Math.max(1, Number(page) || 1), totalPages);
+
+  const res = await pool.query(
+    `${cte}
+     SELECT m.branch_id, b.name AS branch_name, m.product_id, p.name AS product_name, p.sku,
+            COALESCE(pc.category_name, 'Uncategorized') AS category_name,
+            m.available_stock, m.reorder_level, m.status, m.units_sold, m.revenue
+     ${fromSql}
+     ORDER BY m.units_sold DESC, p.name ASC, b.name ASC NULLS LAST, m.product_id ASC
+     LIMIT ${INVENTORY_PAGE_SIZE} OFFSET ${(current - 1) * INVENTORY_PAGE_SIZE}`,
+    params,
+  );
+  return {
+    items: res.rows.map((r) => ({
+      productId: String(r.product_id),
+      product_name: r.product_name,
+      sku: r.sku,
+      category: r.category_name,
+      branchId: r.branch_id == null ? null : String(r.branch_id),
+      branchName: r.branch_name || 'Unassigned',
+      available_stock: Number(r.available_stock) || 0,
+      reorder_level: Number(r.reorder_level) || 0,
+      status: r.status,
+      unitsSold: Number(r.units_sold) || 0,
+      revenue: money(r.revenue),
+    })),
+    pagination: { page: current, pageSize: INVENTORY_PAGE_SIZE, total, totalPages },
   };
 }

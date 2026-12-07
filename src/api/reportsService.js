@@ -49,6 +49,21 @@ export async function getReportInventory(branchId) {
   }
 }
 
+/** Server-paged product movement (OM / Super Admin tables). params: from, to, preset, branch_id, movement_branch_id, page. */
+export async function getReportInventoryMovement(params) {
+  try {
+    const response = await apiClient.get('/reports/inventory/movement', { params: normalizeReportParams(params) });
+    return response.data;
+  } catch (error) {
+    console.error('Failed to fetch product movement:', error);
+    return {
+      success: false,
+      data: null,
+      message: error.response?.data?.message || 'Failed to load product movement.',
+    };
+  }
+}
+
 export async function getReportDelinquency(branchId) {
   try {
     const params = normalizeReportParams(branchId);

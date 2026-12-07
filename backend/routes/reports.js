@@ -17,7 +17,13 @@ import {
   DELINQUENCY_PAGE_SIZE,
 } from '../lib/branchReports.js';
 import { resolveReportBranchScope, describeReportScope } from '../lib/reportBranchScope.js';
-import { loadCollectionByBranch, loadDelinquencyByBranch, loadSalesByBranch } from '../lib/reportByBranch.js';
+import {
+  loadCollectionByBranch,
+  loadDelinquencyByBranch,
+  loadInventoryByBranch,
+  loadInventoryMovementPage,
+  loadSalesByBranch,
+} from '../lib/reportByBranch.js';
 import { readCreditExposure } from '../lib/creditExposure.js';
 import {
   OVERDUE_CUSTOMER_SQL,
@@ -568,10 +574,58 @@ router.get('/inventory', requireAuth, async (req, res) => {
       branchScoped: scope.branchScoped,
       bid: scope.bid,
     });
-    return res.status(200).json({ success: true, data: { ...data, scope: describeReportScope(scope) } });
+    const byBranch = scope.mode === 'all' ? await loadInventoryByBranch(pool, { resolved }) : undefined;
+    return res.status(200).json({
+      success: true,
+      data: { ...data, scope: describeReportScope(scope), ...(byBranch ? { byBranch } : {}) },
+    });
   } catch (err) {
     console.error('[Reports] GET /inventory error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to fetch inventory data.' });
+  }
+});
+
+// GET /api/reports/inventory/movement
+// Product movement per product AND branch, server-paged (fixed page size).
+// Branch roles are pinned to their own branch. OM / Super Admin: all branches, or one via
+// ?movement_branch_id= (the table's Branch filter) or ?branch_id= (the page's branch selector).
+router.get('/inventory/movement', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const scope = await resolveReportBranchScope(pool, user, req.query.branch_id);
+    if (!scope.ok) return res.status(scope.status).json({ success: false, message: scope.message });
+    const resolved = resolveReportsRange(req.query);
+    if (resolved.error) {
+      return res.status(400).json({ success: false, message: resolved.error });
+    }
+    let page = 1;
+    if (req.query.page !== undefined) {
+      if (!/^\d{1,6}$/.test(String(req.query.page)) || Number(req.query.page) < 1) {
+        return res.status(400).json({ success: false, message: 'page must be a positive whole number.' });
+      }
+      page = Number(req.query.page);
+    }
+    let branchId = scope.branchScoped && scope.bid != null ? scope.bid : null;
+    if (scope.mode === 'all' && req.query.movement_branch_id !== undefined && req.query.movement_branch_id !== '') {
+      const filter = await resolveReportBranchScope(pool, user, req.query.movement_branch_id);
+      if (!filter.ok) return res.status(filter.status).json({ success: false, message: filter.message });
+      branchId = filter.branchScoped && filter.bid != null ? filter.bid : null;
+    }
+    const data = await loadInventoryMovementPage(pool, { resolved, branchId, page });
+    return res.status(200).json({
+      success: true,
+      data: {
+        ...data,
+        asOf: resolved.end,
+        rangeNote: 'Units sold follow the date range. On hand and status are as of today.',
+        scope: describeReportScope(scope),
+        filterBranchId: scope.mode === 'all' && branchId != null ? branchId : null,
+      },
+    });
+  } catch (err) {
+    console.error('[Reports] GET /inventory/movement error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to fetch product movement.' });
   }
 });
 

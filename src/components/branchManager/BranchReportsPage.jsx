@@ -14,6 +14,7 @@ import {
   getReportCollection,
   getReportDelinquency,
   getReportInventory,
+  getReportInventoryMovement,
   getReportInvoices,
   getReportSales,
 } from '../../api/reportsService.js';
@@ -37,6 +38,7 @@ import { ChartEmpty, CollectionsExpectedSub, DonutWithLegend, ReportCard, SortTh
 import { OrgCollectionsView } from './OrgCollectionsView.jsx';
 import { OrgDelinquencyAccounts, OrgDelinquencyView, parText } from './OrgDelinquencyView.jsx';
 import { OrgSalesView } from './OrgSalesView.jsx';
+import { OrgInventoryMovement, OrgInventoryView } from './OrgInventoryView.jsx';
 
 function parseReportsQuery(pageType) {
   // Legacy /reports/invoices bookmarks land on Sales (drawer covers the list).
@@ -168,6 +170,12 @@ export function BranchReportsPage({
   const [delinquencyData, setDelinquencyData] = useState(null);
   const [delinqPage, setDelinqPage] = useState(1); // OM / Super Admin only: server-paged overdue accounts
   const [delinqPageLoading, setDelinqPageLoading] = useState(false);
+  // OM / Super Admin product movement: server-paged, loaded only while the Inventory tab is open
+  const [movementBranch, setMovementBranch] = useState(''); // the table's own Branch filter (All branches view)
+  const [movementPageState, setMovementPageState] = useState({ key: '', page: 1 });
+  const [movementReload, setMovementReload] = useState(0);
+  const [movementState, setMovementState] = useState({ data: null, loading: false, error: false });
+  const movementRequest = useRef(0);
   const delinqLoadedPage = useRef(1);
   const [loadErrors, setLoadErrors] = useState({});
   const [viewingInvoiceId, setViewingInvoiceId] = useState(null);
@@ -382,6 +390,30 @@ export function BranchReportsPage({
     if (!branchesReady) return;
     reloadCore(rangeParams);
   }, [from, to, preset, branchId, branchesReady]);
+
+  // Product movement (OM / Super Admin). Any change of range, branch or filter goes back to page 1.
+  const movementKey = `${from}|${to}|${preset}|${branchId}|${movementBranch}`;
+  const movementPage = movementPageState.key === movementKey ? movementPageState.page : 1;
+  useEffect(() => {
+    if (!canPickBranch || !branchesReady || tab !== 'inventory') return undefined;
+    movementRequest.current += 1;
+    const requestId = movementRequest.current;
+    setMovementState((s) => ({ ...s, loading: true, error: false }));
+    const params = { ...rangeParams, page: movementPage };
+    if (!branchId && movementBranch) params.movement_branch_id = movementBranch;
+    getReportInventoryMovement(params).then((res) => {
+      if (requestId !== movementRequest.current) return; // a newer request replaced this one
+      if (res.success) {
+        setMovementState({ data: res.data, loading: false, error: false });
+        if (res.data?.pagination?.page && res.data.pagination.page !== movementPage) {
+          setMovementPageState({ key: movementKey, page: res.data.pagination.page });
+        }
+      } else {
+        setMovementState({ data: null, loading: false, error: true });
+      }
+    });
+    return undefined;
+  }, [canPickBranch, branchesReady, tab, movementKey, movementPage, movementReload]);
 
   // OM / Super Admin: move through the overdue accounts without reloading the other reports.
   const goToDelinqPage = async (nextPage) => {
@@ -1114,6 +1146,21 @@ export function BranchReportsPage({
           <ReportCard>
             <EmptyState title="Inventory report unavailable" description="The inventory API failed." actionLabel="Retry" onAction={() => reloadCore(rangeParams)} />
           </ReportCard>
+        ) : canPickBranch && !branchId && inventoryData?.byBranch ? (
+          <>
+            <OrgInventoryView data={inventoryData} onViewBranch={applyBranch} />
+            <OrgInventoryMovement
+              movement={movementState.data}
+              loading={movementState.loading}
+              error={movementState.error}
+              onRetry={() => setMovementReload((n) => n + 1)}
+              onPage={(n) => setMovementPageState({ key: movementKey, page: n })}
+              branchOptions={branchOptions}
+              filterValue={movementBranch}
+              onFilter={setMovementBranch}
+              onOpenInventory={() => navigate(`${opsBase}/branch-inventory`)}
+            />
+          </>
         ) : (
           <>
             <ReportCard
@@ -1166,6 +1213,16 @@ export function BranchReportsPage({
                 <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.8rem' }}>Low includes Critical</p>
               </ReportCard>
             </div>
+            {canPickBranch ? (
+              <OrgInventoryMovement
+                movement={movementState.data}
+                loading={movementState.loading}
+                error={movementState.error}
+                onRetry={() => setMovementReload((n) => n + 1)}
+                onPage={(n) => setMovementPageState({ key: movementKey, page: n })}
+                onOpenInventory={() => navigate(`${opsBase}/branch-inventory`)}
+              />
+            ) : (
             <ReportCard title="Product movement">
               {!inventoryItems.length ? (
                 <EmptyState title="No inventory" description="No monitored stock products for this branch." />
@@ -1215,6 +1272,7 @@ export function BranchReportsPage({
                 </>
               )}
             </ReportCard>
+            )}
           </>
         )
       )}

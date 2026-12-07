@@ -82,6 +82,28 @@ export function fixtureKit(client, tag) {
         [branchId, label],
       )).customer_id;
     },
+    async product(label, price) {
+      const cat = (await one('SELECT category_id FROM product_categories ORDER BY 1 LIMIT 1')).category_id;
+      n += 1;
+      return (await one(
+        `INSERT INTO products (name, category_id, unit_price, sku) VALUES ($1, $2, $3, $4) RETURNING id`,
+        [`${tag} ${label}`, cat, price, `${tag}-P${n}`],
+      )).id;
+    },
+    async stock(branchId, productId, available, reorder = 0) {
+      await q(
+        `INSERT INTO branch_inventory (branch_id, product_id, available_stock, quantity, reorder_level)
+         VALUES ($1, $2, $3, $3, $4)`,
+        [branchId, productId, available, reorder],
+      );
+    },
+    async item(invoiceId, productId, quantity, price) {
+      await q(
+        `INSERT INTO sales_invoice_items (invoices_id, product_id, quantity, unit_price, line_total)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [invoiceId, productId, quantity, price, quantity * price],
+      );
+    },
     async payment({ collectorId, branchId, amount, date, status = 'Completed', pm }) {
       n += 1;
       await q(
