@@ -9,7 +9,8 @@
  *
  * Anything with no branch goes on one "Unassigned" row, so branch rows + Unassigned equal the org total.
  */
-import { loadDelinquencyReport, sellThroughRate } from './branchReports.js';
+import { loadActiveAccountsByBranch, loadDelinquencyReport, sellThroughRate } from './branchReports.js';
+import { averageAmount, usualPeriodsForPreset } from './staffPerformanceHistory.js';
 import { STOCK_STATUS_CASE_SQL_BI } from './inventoryHealth.js';
 import { loadExpectedCollection, cashReceivedPct } from './expectedCollection.js';
 import {
@@ -46,6 +47,35 @@ async function loadCashByBranch(pool, start, end) {
     });
   }
   return map;
+}
+
+/**
+ * "Usual" per branch: the average of the last 3 completed weeks / months, using the SAME rule as Staff Performance
+ * (week and month presets only; shown only when all 3 periods had data).
+ * Returns null when the range is not a week or month view, otherwise Map(branchId -> { kind, value, enoughHistory, periodsWithData }).
+ *
+ * @param {(start: string, end: string) => Promise<Map<number|null, object>>} loadPeriod  one branch map per period
+ * @param {(entry: object|undefined) => { total: number, hasData: boolean }} toRow
+ */
+async function loadUsualByBranch(resolved, branchIds, loadPeriod, toRow) {
+  const spec = usualPeriodsForPreset(resolved.preset);
+  if (!spec.kind) return null;
+  const periods = [];
+  for (const p of spec.periods) {
+    // sequential on purpose: a single pooled client (and the test transaction) must not interleave queries
+    periods.push(await loadPeriod(p.start, p.end));
+  }
+  const byBranch = new Map();
+  for (const id of branchIds) {
+    const avg = averageAmount(periods.map((m) => toRow(m.get(id))), 'total', 'hasData');
+    byBranch.set(id, {
+      kind: spec.kind,
+      value: avg.value,
+      enoughHistory: avg.enoughHistory,
+      periodsWithData: avg.periodsWithData,
+    });
+  }
+  return byBranch;
 }
 
 /**
@@ -106,12 +136,19 @@ export async function loadStopsClosedByBranch(pool, { start, end }) {
  * @param {{ resolved: object, orgExpected: number }} opts  resolved = resolveReportsRange(); orgExpected = unfiltered branchExpected
  */
 export async function loadCollectionByBranch(pool, { resolved, orgExpected }) {
-  const [branches, cashNow, cashPrev, stops] = await Promise.all([
+  const [branches, cashNow, cashPrev, stops, accountsByBranch] = await Promise.all([
     loadBranches(pool),
     loadCashByBranch(pool, resolved.start, resolved.end),
     loadCashByBranch(pool, resolved.previousStart, resolved.previousEnd),
     loadStopsClosedByBranch(pool, { start: resolved.start, end: resolved.end }),
+    loadActiveAccountsByBranch(pool, { asOf: resolved.end }),
   ]);
+  const usual = await loadUsualByBranch(
+    resolved,
+    branches.map((b) => b.id),
+    (start, end) => loadCashByBranch(pool, start, end),
+    (e) => ({ total: e?.amount || 0, hasData: (e?.payments || 0) > 0 }),
+  );
 
   // Same loader the branch manager's page uses, one call per branch.
   const expectedList = await Promise.all(branches.map((b) => loadExpectedCollection(pool, {
@@ -138,12 +175,15 @@ export async function loadCollectionByBranch(pool, { resolved, orgExpected }) {
       cashReceivedPct: cashReceivedPct(now.amount, expected),
       previousCollected: money(prev.amount),
       trend: trendVsPrevious(now.amount, prev.amount),
+      // "Usual" only for a real branch in a week / month view; the caller decides whether to show it
+      usual: unassigned ? null : (usual?.get(id) || null),
+      activeAccounts: unassigned ? 0 : (accountsByBranch.get(id) || 0),
       stopsClosed: stop.closed,
       stopsAssigned: stop.assigned,
       stopsClosedPct: pctOrNull(stop.closed, stop.assigned),
     };
   };
-  const hasData = (row) => row.collected > 0 || row.expected > 0 || row.stopsAssigned > 0;
+  const hasData = (row) => row.collected > 0 || row.expected > 0 || row.stopsAssigned > 0 || row.activeAccounts > 0;
 
   // Active branches always get a row (a branch with nothing recorded shows "No data").
   // A deactivated branch only appears when it still has history in the range.
@@ -165,7 +205,11 @@ export async function loadCollectionByBranch(pool, { resolved, orgExpected }) {
   for (const [id, v] of cashPrev.entries()) {
     if (id == null || !knownIds.has(id)) unassignedPrev += v.amount;
   }
-  if (unassignedCash > 0 || unassignedExpected > 0) {
+  let unassignedAccounts = 0;
+  for (const [id, n] of accountsByBranch.entries()) {
+    if (id == null || !knownIds.has(id)) unassignedAccounts += n;
+  }
+  if (unassignedCash > 0 || unassignedExpected > 0 || unassignedAccounts > 0) {
     const expected = unassignedExpected;
     rows.push({
       branchId: null,
@@ -178,6 +222,8 @@ export async function loadCollectionByBranch(pool, { resolved, orgExpected }) {
       cashReceivedPct: cashReceivedPct(unassignedCash, expected),
       previousCollected: money(unassignedPrev),
       trend: trendVsPrevious(unassignedCash, unassignedPrev),
+      usual: null,
+      activeAccounts: unassignedAccounts,
       stopsClosed: 0,
       stopsAssigned: 0,
       stopsClosedPct: null,
@@ -193,6 +239,7 @@ export async function loadCollectionByBranch(pool, { resolved, orgExpected }) {
       expected: money(sum('expected')),
       paymentCount: sum('paymentCount'),
       previousCollected: money(sum('previousCollected')),
+      activeAccounts: sum('activeAccounts'),
       stopsClosed: sum('stopsClosed'),
       stopsAssigned: sum('stopsAssigned'),
       stopsClosedPct: pctOrNull(sum('stopsClosed'), sum('stopsAssigned')),
@@ -224,6 +271,9 @@ export async function loadDelinquencyByBranch(pool, { resolved, org }) {
       portfolio,
       // no portfolio means no percentage (shown as "No data"), never 0%
       parPct: portfolio > 0 ? Math.round((money(s.overdueAmount) / portfolio) * 1000) / 10 : null,
+      // each branch against its OWN previous period (overdue as of the previous range end)
+      previousOverdue: money(s.previousOverdueAmount),
+      trend: trendVsPrevious(money(s.overdueAmount), money(s.previousOverdueAmount)),
       hasData: portfolio > 0 || money(s.overdueAmount) > 0,
     };
   };
@@ -244,18 +294,27 @@ export async function loadDelinquencyByBranch(pool, { resolved, org }) {
   const restAmount = money(money(org.overdueAmount) - sum('overdueAmount'));
   const restAccounts = (Number(org.overdueAccounts) || 0) - sum('overdueAccounts');
   const restPortfolio = money(money(org.portfolio) - sum('portfolio'));
+  const restPrevious = Math.max(0, money(money(org.previousOverdueAmount) - sum('previousOverdue')));
   if (restAmount > 0 || restAccounts > 0 || restPortfolio > 0) {
     rows.push(makeRow(
       { id: null, name: 'Unassigned', status: null, unassigned: true },
-      { overdueAmount: Math.max(0, restAmount), overdueAccounts: Math.max(0, restAccounts), portfolio: Math.max(0, restPortfolio) },
+      {
+        overdueAmount: Math.max(0, restAmount),
+        overdueAccounts: Math.max(0, restAccounts),
+        portfolio: Math.max(0, restPortfolio),
+        previousOverdueAmount: restPrevious,
+      },
     ));
   }
 
   const totalPortfolio = money(sum('portfolio'));
   const totalOverdue = money(sum('overdueAmount'));
+  const totalPrevious = money(sum('previousOverdue'));
   return {
     rows,
     totals: {
+      previousOverdue: totalPrevious,
+      trend: trendVsPrevious(totalOverdue, totalPrevious),
       overdueAmount: totalOverdue,
       overdueAccounts: sum('overdueAccounts'),
       portfolio: totalPortfolio,
@@ -299,6 +358,12 @@ export async function loadSalesByBranch(pool, { resolved }) {
     loadSalesTotalsByBranch(pool, resolved.start, resolved.end),
     loadSalesTotalsByBranch(pool, resolved.previousStart, resolved.previousEnd),
   ]);
+  const usual = await loadUsualByBranch(
+    resolved,
+    branches.map((b) => b.id),
+    (start, end) => loadSalesTotalsByBranch(pool, start, end),
+    (e) => ({ total: e?.revenue || 0, hasData: (e?.invoices || 0) > 0 }),
+  );
   const makeRow = ({ id, name, status, unassigned = false }, cur, before) => ({
     branchId: unassigned ? null : id,
     branchName: name,
@@ -309,6 +374,7 @@ export async function loadSalesByBranch(pool, { resolved }) {
     avgInvoice: cur.invoices > 0 ? money(cur.revenue / cur.invoices) : null,
     previousRevenue: money(before.revenue),
     trend: trendVsPrevious(cur.revenue, before.revenue),
+    usual: unassigned ? null : (usual?.get(id) || null),
     hasData: cur.invoices > 0,
   });
   const empty = { revenue: 0, invoices: 0 };

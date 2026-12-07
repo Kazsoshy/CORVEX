@@ -13,7 +13,7 @@ import { KpiStrip } from '../shared/KpiStrip.jsx';
 import { RowActionMenu } from '../shared/RowActionMenu.jsx';
 import { Pagination } from '../shared/Pagination.jsx';
 import { EmptyState } from '../shared/EmptyState';
-import { ChartEmpty, ReportCard, SortTh, TrendText, formatAxisShort, sortRows } from './ReportsShared.jsx';
+import { ChartEmpty, GrowthCell, ReportCard, SortTh, TrendText, formatAxisShort, sortRows } from './ReportsShared.jsx';
 
 const NO_DATA = 'No data';
 
@@ -23,6 +23,7 @@ const GETTERS = {
   accounts: (r) => r.overdueAccounts,
   portfolio: (r) => r.portfolio,
   par: (r) => r.parPct,
+  growth: (r) => r.trend?.pct ?? null,
 };
 
 /** PAR is shown only when there is a portfolio; otherwise "No data", never 0%. */
@@ -69,7 +70,7 @@ export function OrgDelinquencyView({ data, onViewBranch }) {
             value: parText(totals.parPct, totals.portfolio),
             sub: <span className="muted" style={{ fontSize: '0.8rem' }}>overdue ÷ portfolio of {formatCurrency(totals.portfolio || 0)}</span>,
           },
-          { label: 'Trend', value: <TrendText trend={summary.trend} /> },
+          { label: 'Trend', value: <TrendText trend={summary.trend} invert /> },
         ]}
         />
         <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.85rem' }}>
@@ -124,6 +125,7 @@ export function OrgDelinquencyView({ data, onViewBranch }) {
                 <SortTh label="Accounts" align="right" active={sortKey === 'accounts'} dir={sortDir} onClick={() => toggleSort('accounts')} />
                 <SortTh label="Portfolio" align="right" active={sortKey === 'portfolio'} dir={sortDir} onClick={() => toggleSort('portfolio')} />
                 <SortTh label="PAR %" align="right" active={sortKey === 'par'} dir={sortDir} onClick={() => toggleSort('par')} />
+                <SortTh label="Overdue vs previous" align="right" active={sortKey === 'growth'} dir={sortDir} onClick={() => toggleSort('growth')} />
                 <th style={{ textAlign: 'right' }}>Action</th>
               </tr>
             </thead>
@@ -140,9 +142,10 @@ export function OrgDelinquencyView({ data, onViewBranch }) {
                       <td style={{ textAlign: 'right' }}>{r.overdueAccounts}</td>
                       <td style={{ textAlign: 'right' }}>{formatCurrency(r.portfolio)}</td>
                       <td style={{ textAlign: 'right' }}>{parText(r.parPct, r.portfolio)}</td>
+                      <GrowthCell trend={r.trend} invert />
                     </>
                   ) : (
-                    <td colSpan={4} className="muted" style={{ textAlign: 'right' }}>{NO_DATA}</td>
+                    <td colSpan={5} className="muted" style={{ textAlign: 'right' }}>{NO_DATA}</td>
                   )}
                   <td className="table-actions" style={{ textAlign: 'right' }}>
                     {r.isUnassigned ? null : (
@@ -169,13 +172,16 @@ export function OrgDelinquencyView({ data, onViewBranch }) {
                 <td style={{ textAlign: 'right' }}><strong>{totals.overdueAccounts || 0}</strong></td>
                 <td style={{ textAlign: 'right' }}><strong>{formatCurrency(totals.portfolio || 0)}</strong></td>
                 <td style={{ textAlign: 'right' }}><strong>{parText(totals.parPct, totals.portfolio)}</strong></td>
+                <GrowthCell trend={totals.trend} invert total />
                 <td />
               </tr>
             </tfoot>
           </table>
         </div>
         <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.8rem' }}>
-          Branch rows add up to the total. The overdue accounts list is available after you pick a branch.
+          Branch rows add up to the total. PAR is shown next to the portfolio it is measured against. Overdue vs
+          previous compares each branch with its own previous period; a rise is shown in red. The overdue accounts
+          list is available after you pick a branch.
         </p>
       </ReportCard>
     </>

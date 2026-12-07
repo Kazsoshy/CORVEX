@@ -11,27 +11,26 @@ import {
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
 import { InfoTip } from '../shared/InfoTip.jsx';
 import { KpiStrip } from '../shared/KpiStrip.jsx';
-import { ChartEmpty, ReportCard, SortTh, TrendText, formatAxisShort, sortRows } from './ReportsShared.jsx';
+import {
+  ChartEmpty,
+  GrowthCell,
+  ReportCard,
+  SortTh,
+  TrendText,
+  UsualNote,
+  formatAxisShort,
+  sortRows,
+  usualFootnote,
+} from './ReportsShared.jsx';
 
 const NO_DATA = 'No data';
-
-function growthText(trend) {
-  if (!trend || trend.direction == null || trend.pct == null) return 'No prior data';
-  if (trend.direction === 'flat') return '0%';
-  return `${trend.pct > 0 ? '+' : ''}${trend.pct}%`;
-}
-
-function growthColor(trend) {
-  if (trend?.direction === 'up') return '#047857';
-  if (trend?.direction === 'down') return '#b91c1c';
-  return undefined;
-}
 
 const GETTERS = {
   name: (r) => r.branchName,
   collected: (r) => r.collected,
   expected: (r) => r.expected,
   received: (r) => r.cashReceivedPct,
+  accounts: (r) => r.activeAccounts,
   growth: (r) => r.trend?.pct ?? null,
   stops: (r) => r.stopsClosedPct,
 };
@@ -146,6 +145,7 @@ export function OrgCollectionsView({ data, onViewBranch }) {
                 <SortTh label="Collected" align="right" active={sortKey === 'collected'} dir={sortDir} onClick={() => toggleSort('collected')} />
                 <SortTh label="Expected" align="right" active={sortKey === 'expected'} dir={sortDir} onClick={() => toggleSort('expected')} />
                 <SortTh label="Collected vs expected (%)" align="right" active={sortKey === 'received'} dir={sortDir} onClick={() => toggleSort('received')} />
+                <SortTh label="Active accounts" align="right" active={sortKey === 'accounts'} dir={sortDir} onClick={() => toggleSort('accounts')} />
                 <SortTh label="Growth" align="right" active={sortKey === 'growth'} dir={sortDir} onClick={() => toggleSort('growth')} />
                 <SortTh label="Stops closed" align="right" active={sortKey === 'stops'} dir={sortDir} onClick={() => toggleSort('stops')} />
                 <th style={{ textAlign: 'right' }}>Action</th>
@@ -160,12 +160,14 @@ export function OrgCollectionsView({ data, onViewBranch }) {
                   </td>
                   {r.hasData ? (
                     <>
-                      <td style={{ textAlign: 'right' }}>{formatCurrency(r.collected)}</td>
+                      <td style={{ textAlign: 'right' }}>
+                        {formatCurrency(r.collected)}
+                        <UsualNote usual={r.usual} format={formatCurrency} />
+                      </td>
                       <td style={{ textAlign: 'right' }}>{r.expected > 0 ? formatCurrency(r.expected) : <span className="muted">{NO_DATA}</span>}</td>
                       <td style={{ textAlign: 'right' }}>{r.cashReceivedPct != null ? `${r.cashReceivedPct}%` : <span className="muted">{NO_DATA}</span>}</td>
-                      <td style={{ textAlign: 'right', color: growthColor(r.trend), fontWeight: r.trend?.direction ? 600 : undefined }}>
-                        {r.trend?.direction ? growthText(r.trend) : <span className="muted">No prior data</span>}
-                      </td>
+                      <td style={{ textAlign: 'right' }}>{r.activeAccounts}</td>
+                      <GrowthCell trend={r.trend} />
                       <td style={{ textAlign: 'right' }}>
                         {r.stopsClosedPct != null
                           ? <span title={`${r.stopsClosed} of ${r.stopsAssigned} assigned stops`}>{r.stopsClosedPct}%</span>
@@ -173,7 +175,7 @@ export function OrgCollectionsView({ data, onViewBranch }) {
                       </td>
                     </>
                   ) : (
-                    <td colSpan={5} className="muted" style={{ textAlign: 'right' }}>{NO_DATA}</td>
+                    <td colSpan={6} className="muted" style={{ textAlign: 'right' }}>{NO_DATA}</td>
                   )}
                   <td className="table-actions" style={{ textAlign: 'right' }}>
                     {r.isUnassigned ? null : (
@@ -199,7 +201,8 @@ export function OrgCollectionsView({ data, onViewBranch }) {
                 <td style={{ textAlign: 'right' }}><strong>{formatCurrency(collected)}</strong></td>
                 <td style={{ textAlign: 'right' }}><strong>{expected > 0 ? formatCurrency(expected) : NO_DATA}</strong></td>
                 <td style={{ textAlign: 'right' }}><strong>{summary.cashReceivedPct != null ? `${summary.cashReceivedPct}%` : NO_DATA}</strong></td>
-                <td style={{ textAlign: 'right' }}><strong>{growthText(summary.trend)}</strong></td>
+                <td style={{ textAlign: 'right' }}><strong>{totals.activeAccounts || 0}</strong></td>
+                <GrowthCell trend={summary.trend} total />
                 <td style={{ textAlign: 'right' }}><strong>{totals.stopsClosedPct != null ? `${totals.stopsClosedPct}%` : NO_DATA}</strong></td>
                 <td />
               </tr>
@@ -209,6 +212,14 @@ export function OrgCollectionsView({ data, onViewBranch }) {
         <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.8rem' }}>
           Branch rows add up to the total. Collector detail is available after you pick a branch.
         </p>
+        <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.8rem' }}>
+          Active accounts are customers with an open installment balance at the end of the range. Growth compares each
+          branch with its own previous period. Stops closed = (productive + worked, no cash) ÷ assigned collection
+          stops of active collectors, leave excluded; it is not a score and branches are not ranked.
+        </p>
+        {usualFootnote(rows) ? (
+          <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.8rem' }}>{usualFootnote(rows)}</p>
+        ) : null}
       </ReportCard>
     </>
   );

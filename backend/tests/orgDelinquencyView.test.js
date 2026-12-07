@@ -14,7 +14,8 @@ const strip = (s) => s.replaceAll('<!-- -->', '');
 
 const row = (o) => ({
   branchId: 1, branchName: 'Alpha', status: 'Active', isUnassigned: false,
-  overdueAmount: 3300, overdueAccounts: 24, portfolio: 5300, parPct: 62.3, hasData: true, ...o,
+  overdueAmount: 3300, overdueAccounts: 24, portfolio: 5300, parPct: 62.3, hasData: true,
+  trend: { label: 'up 30% vs previous period', direction: 'up', pct: 30 }, ...o,
 });
 const data = {
   asOf: '2026-12-07',
@@ -39,8 +40,18 @@ test('PAR is a percentage only with a portfolio; otherwise No data, never 0%', (
   assert.equal(parText(null, 0), 'No data');
   assert.equal(parText(0, 100), '0%'); // a real portfolio with nothing overdue is a real 0%
   assert.equal(parText(62.3, 5300), '62.3%');
-  assert.match(html, /Beta<\/strong><\/td><td colSpan="4"[^>]*>No data/);
+  assert.match(html, /Beta<\/strong><\/td><td colSpan="5"[^>]*>No data/);
   assert.doesNotMatch(html, /Beta<\/strong><\/td>.*?>0%</);
+});
+
+test('PAR sits next to the portfolio it is measured against; growth is each branch against its own previous period', () => {
+  const head = html.slice(html.indexOf('<thead>'), html.indexOf('</thead>'));
+  assert.ok(head.indexOf('Portfolio') < head.indexOf('PAR %'));
+  assert.ok(head.indexOf('PAR %') < head.indexOf('Overdue vs previous'));
+  assert.match(html, /₱5,300\.00<\/td><td[^>]*>62\.3%<\/td><td[^>]*>\+30%<\/td>/);
+  // a rise in overdue is bad news: red, not green
+  assert.match(html, /color:#b91c1c;font-weight:600">\+30%/);
+  assert.match(html, /<tfoot>.*No prior data/); // totals without a previous period
 });
 
 test('KPI strip, aging and by-branch charts, table, total row', () => {

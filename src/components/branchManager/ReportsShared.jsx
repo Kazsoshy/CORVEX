@@ -36,17 +36,65 @@ export function CollectionsExpectedSub({ data }) {
   );
 }
 
-export function TrendText({ trend }) {
+const GOOD = '#047857';
+const BAD = '#b91c1c';
+
+/** `invert`: a rise is bad news (overdue), so up is red and down is green. */
+function trendColor(direction, invert) {
+  if (direction === 'up') return invert ? BAD : GOOD;
+  if (direction === 'down') return invert ? GOOD : BAD;
+  return 'var(--text-secondary)';
+}
+
+export function TrendText({ trend, invert = false }) {
   if (!trend?.label) return null;
   if (trend.direction == null || trend.label === 'No prior data') {
     return <span className="muted" style={{ fontSize: '0.85rem' }}>No prior data</span>;
   }
-  const color = trend.direction === 'up'
-    ? '#047857'
-    : trend.direction === 'down'
-      ? '#b91c1c'
-      : 'var(--text-secondary)';
-  return <span style={{ fontSize: '0.85rem', color, fontWeight: 600 }}>{trend.label}</span>;
+  return <span style={{ fontSize: '0.85rem', color: trendColor(trend.direction, invert), fontWeight: 600 }}>{trend.label}</span>;
+}
+
+/**
+ * Growth cell of every by-branch table (Collections, Sales, Delinquency): each branch against its OWN previous
+ * period. The wording is identical in every row and in the Total row: "No prior data" when the previous period
+ * is empty, never a percentage computed from nothing.
+ */
+export function GrowthCell({ trend, invert = false, total = false }) {
+  const has = trend && trend.direction != null && trend.pct != null;
+  let content;
+  if (!has) {
+    content = total ? 'No prior data' : <span className="muted">No prior data</span>;
+  } else if (trend.direction === 'flat') {
+    content = '0%';
+  } else {
+    content = `${trend.pct > 0 ? '+' : ''}${trend.pct}%`;
+  }
+  const style = { textAlign: 'right' };
+  if (has && trend.direction !== 'flat') {
+    style.color = trendColor(trend.direction, invert);
+    style.fontWeight = 600;
+  }
+  return <td style={style}>{total ? <strong>{content}</strong> : content}</td>;
+}
+
+/**
+ * "Usual ₱X" under a figure: the average of the last 3 completed weeks / months. Rendered only when all 3 had data
+ * (same rule as Staff Performance); otherwise nothing, so a missing history is never shown as a number.
+ */
+export function UsualNote({ usual, format }) {
+  if (!usual || !usual.enoughHistory || usual.value == null) return null;
+  return (
+    <div className="muted" style={{ fontSize: '0.75rem' }} title={`Average of the last 3 completed ${usual.kind}s`}>
+      Usual {format(usual.value)}
+    </div>
+  );
+}
+
+/** Footnote explaining "Usual"; shown only when at least one row carries it. */
+export function usualFootnote(rows) {
+  const kind = (rows || []).map((r) => r.usual?.kind).find(Boolean);
+  if (!kind) return null;
+  return `Usual is the average of the last 3 completed ${kind}s, shown only when all 3 had data.`;
 }
 
 export function ChartEmpty() {

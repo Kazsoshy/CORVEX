@@ -383,18 +383,11 @@ export async function loadSalesReport(pool, { resolved, branchScoped, bid }) {
 }
 
 /**
- * Delinquency as of resolved.end — installment/monthly only.
+ * Open installment invoices as of $1 (the one definition of "portfolio"): shared by the delinquency report and the
+ * per-branch active-account count, so both always agree. `branchSql` is an optional `AND c.branch_id = $n` clause.
  */
-export async function loadDelinquencyReport(pool, { resolved, branchScoped, bid }) {
-  const asOf = resolved.end;
-  const params = [asOf];
-  let branchSql = '';
-  if (branchScoped && bid != null) {
-    params.push(bid);
-    branchSql = 'AND c.branch_id = $2';
-  }
-
-  const openSql = `
+function openInstallmentInvoicesCte(branchSql = '') {
+  return `
     WITH paid AS (
       SELECT sales_id, SUM(payment_amount)::float AS paid
       FROM credit_history
@@ -421,6 +414,40 @@ export async function loadDelinquencyReport(pool, { resolved, branchScoped, bid 
         ${branchSql}
     )
   `;
+}
+
+/**
+ * Active accounts per branch as of `asOf`: distinct customers (by customers.branch_id) with an open installment
+ * balance. This is the account base behind the delinquency portfolio. Map key null = customers with no branch.
+ */
+export async function loadActiveAccountsByBranch(pool, { asOf }) {
+  const res = await pool.query(
+    `${openInstallmentInvoicesCte('')}
+     SELECT c.branch_id, COUNT(DISTINCT oi.customer_id)::int AS accounts
+     FROM open_inv oi
+     JOIN customers c ON c.customer_id = oi.customer_id
+     WHERE oi.remainder > 0
+     GROUP BY c.branch_id`,
+    [asOf],
+  );
+  const map = new Map();
+  for (const r of res.rows) map.set(r.branch_id == null ? null : Number(r.branch_id), Number(r.accounts) || 0);
+  return map;
+}
+
+/**
+ * Delinquency as of resolved.end — installment/monthly only.
+ */
+export async function loadDelinquencyReport(pool, { resolved, branchScoped, bid }) {
+  const asOf = resolved.end;
+  const params = [asOf];
+  let branchSql = '';
+  if (branchScoped && bid != null) {
+    params.push(bid);
+    branchSql = 'AND c.branch_id = $2';
+  }
+
+  const openSql = openInstallmentInvoicesCte(branchSql);
 
   const [currentRes, prevRes] = await Promise.all([
     pool.query(
@@ -555,6 +582,8 @@ export async function loadDelinquencyReport(pool, { resolved, branchScoped, bid 
       overdueAmount: money(overdueAmount),
       overdueAccounts,
       portfolio: money(portfolio),
+      portfolioAccounts: new Set(currentRes.rows.map((r) => Number(r.customer_id))).size,
+      previousOverdueAmount: money(prevRes),
       parPct,
       trend,
       avgRate: parPct,

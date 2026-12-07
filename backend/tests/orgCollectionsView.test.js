@@ -13,7 +13,7 @@ const none = { direction: null, pct: null, label: 'No prior data' };
 const row = (o) => ({
   branchId: 1, branchName: 'Alpha', status: 'Active', isUnassigned: false, collected: 1000, paymentCount: 2,
   expected: 2000, cashReceivedPct: 50, previousCollected: 500, trend: up, stopsClosed: 3, stopsAssigned: 4,
-  stopsClosedPct: 75, hasData: true, ...o,
+  stopsClosedPct: 75, activeAccounts: 12, usual: null, hasData: true, ...o,
 });
 const data = {
   summary: { avgDaily: 33, cashReceivedPct: 50, trend: up },
@@ -26,7 +26,7 @@ const data = {
       row({ branchId: 3, branchName: 'Gamma', status: 'Inactive' }),
       row({ branchId: null, branchName: 'Unassigned', status: null, isUnassigned: true, collected: 0, expected: 100, cashReceivedPct: 0, trend: none, stopsClosedPct: null, hasData: true }),
     ],
-    totals: { collected: 2000, expected: 2100, paymentCount: 4, stopsClosed: 6, stopsAssigned: 8, stopsClosedPct: 75 },
+    totals: { collected: 2000, expected: 2100, paymentCount: 4, activeAccounts: 24, stopsClosed: 6, stopsAssigned: 8, stopsClosedPct: 75 },
   },
 };
 const html = renderToString(createElement(OrgCollectionsView, { data, onViewBranch: () => {} }))
@@ -68,9 +68,37 @@ test('every active branch has one View branch link; Unassigned and deactivated d
 });
 
 test('a branch with nothing recorded says No data, and totals row is present', () => {
-  assert.match(html, /Beta<\/strong><\/td><td colSpan="5"[^>]*>No data/);
+  assert.match(html, /Beta<\/strong><\/td><td colSpan="6"[^>]*>No data/);
   assert.match(html, /<tfoot>/);
   assert.match(html, /Gamma<\/strong><span class="muted"> \(deactivated\)/);
+});
+
+test('the rate sits next to its size: Collected vs expected (%) then Active accounts', () => {
+  const head = html.slice(html.indexOf('<thead>'), html.indexOf('</thead>'));
+  assert.ok(head.indexOf('Collected vs expected (%)') < head.indexOf('Active accounts'));
+  assert.ok(head.indexOf('Active accounts') < head.indexOf('Growth'));
+  assert.match(html, /<td[^>]*>50%<\/td><td[^>]*>12<\/td>/); // Alpha: 50% of expected, 12 active accounts
+  assert.match(html, /<tfoot>.*<strong>24<\/strong>/); // total accounts
+  assert.match(html, /Active accounts are customers with an open installment balance/);
+});
+
+test('"Usual" appears only when the branch has enough completed periods, with its footnote', () => {
+  const usual = { kind: 'month', value: 800, enoughHistory: true, periodsWithData: 3 };
+  const notEnough = { kind: 'month', value: null, enoughHistory: false, periodsWithData: 2 };
+  const render = (rows) => renderToString(createElement(OrgCollectionsView, {
+    data: { ...data, byBranch: { ...data.byBranch, rows } },
+    onViewBranch: () => {},
+  })).replaceAll('<!-- -->', '');
+  const withUsual = render([row({ usual }), row({ branchId: 2, branchName: 'Beta', usual: notEnough })]);
+  assert.equal((withUsual.match(/Usual ₱800\.00/g) || []).length, 1); // Alpha only
+  assert.doesNotMatch(withUsual, /Not enough history/);
+  assert.match(withUsual, /Usual is the average of the last 3 completed months, shown only when all 3 had data/);
+  assert.doesNotMatch(html, /Usual/); // no Usual at all outside week / month views
+});
+
+test('stops closed is described as one definition and is not a score', () => {
+  assert.match(html, /Stops closed = \(productive \+ worked, no cash\)/);
+  assert.doesNotMatch(html, /Compliance/);
 });
 
 test('Unassigned is always the last row', () => {

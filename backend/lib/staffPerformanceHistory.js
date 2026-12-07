@@ -261,7 +261,8 @@ async function loadBranchConfirmedRevenue(pool, { start, end, branchScoped, bid 
   };
 }
 
-function averageAmount(rows, amountKey, hasDataKey) {
+/** "Usual" = average of the 3 completed periods, only when all 3 have data (shared by the branch reports). */
+export function averageAmount(rows, amountKey, hasDataKey) {
   const usable = (rows || []).filter((r) => r[hasDataKey] && r[amountKey] != null);
   if (usable.length < 3) {
     return { value: null, enoughHistory: false, periodsWithData: usable.length };
