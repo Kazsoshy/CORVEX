@@ -25,9 +25,10 @@ function parseScorecardQuery() {
     if (!preset && !from && !to) {
       preset = legacyPeriod === 'month' ? 'this_month' : 'this_week';
     }
-    return { tab, from, to, preset: preset || (from && to ? 'custom' : 'this_week') };
+    const branchId = String(q.get('branch_id') || '').trim();
+    return { tab, from, to, branchId, preset: preset || (from && to ? 'custom' : 'this_week') };
   } catch {
-    return { tab: 'collectors', from: '', to: '', preset: 'this_week' };
+    return { tab: 'collectors', from: '', to: '', branchId: '', preset: 'this_week' };
   }
 }
 
@@ -63,6 +64,7 @@ export function StaffPerformanceScorecardPage({
       const params = { preset: query.preset };
       if (query.from) params.from = query.from;
       if (query.to) params.to = query.to;
+      if (query.branchId) params.branch_id = query.branchId; // OM / Super Admin: the branch they came from
       const res = await getStaffPerformanceScorecard(role, id, params);
       if (cancelled) return;
       if (res.success && res.data) {
@@ -76,7 +78,7 @@ export function StaffPerformanceScorecardPage({
     }
     load();
     return () => { cancelled = true; };
-  }, [role, id, query.preset, query.from, query.to, showToast]);
+  }, [role, id, query.preset, query.from, query.to, query.branchId, showToast]);
 
   const backToList = () => {
     const params = new URLSearchParams();

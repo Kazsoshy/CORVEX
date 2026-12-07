@@ -539,7 +539,7 @@ router.get('/staff-performance/targets', requireAuth, async (req, res) => {
   }
 });
 
-router.put('/staff-performance/targets', requireAuth, async (req, res) => {
+router.put('/staff-performance/targets', requireAuth, requireRole(ROLE_SETS.branchGoalWrite), async (req, res) => {
   try {
     const pool = req.app.locals.pool;
     const { branchScoped, bid } = scopeUser(req.currentUser);
@@ -584,11 +584,21 @@ router.get('/staff-performance/:role/:id', requireAuth, async (req, res) => {
     }
     const pool = req.app.locals.pool;
     const { branchScoped, bid } = scopeUser(req.currentUser);
+    // OM / Super Admin carry the branch they were looking at; it must be the person's own branch. A Branch Manager's
+    // own scope always wins and the parameter is ignored.
+    let expectBranchId = null;
+    if (!branchScoped && req.query.branch_id != null && req.query.branch_id !== '') {
+      expectBranchId = Number(req.query.branch_id);
+      if (!Number.isInteger(expectBranchId) || expectBranchId <= 0) {
+        return res.status(400).json({ success: false, message: 'Invalid branch id.' });
+      }
+    }
     const data = await loadStaffPerformanceScorecard(pool, {
       role: roleRaw,
       staffId,
       branchScoped,
       bid,
+      expectBranchId,
       period: req.query.period,
       from: req.query.from,
       to: req.query.to,
@@ -653,10 +663,29 @@ router.get('/map', requireAuth, async (req, res) => {
 
     const [branchResult, staffResult, customerResult, visitResult, territoryResult, areaAssignResult] = await Promise.all([
       pool.query(
-        `SELECT id, name, latitude, longitude, address
-         FROM branches
-         WHERE status = 'Active' ${branchScoped ? 'AND id = $1' : ''}
-         ORDER BY name`,
+        `SELECT b.id, b.name, b.latitude, b.longitude, b.address,
+                COALESCE(
+                  NULLIF(TRIM(bm.full_name), ''),
+                  NULLIF(TRIM(CONCAT_WS(' ', bm.first_name, bm.last_name)), ''),
+                  NULLIF(TRIM(linked.full_name), ''),
+                  NULLIF(TRIM(CONCAT_WS(' ', linked.first_name, linked.last_name)), '')
+                ) AS manager_name
+         FROM branches b
+         LEFT JOIN LATERAL (
+           SELECT u.id, u.full_name, u.first_name, u.last_name
+             FROM users u
+             JOIN roles r ON r.role_id = u.role_id
+            WHERE r.slug = 'branch_manager'
+              AND u.status = 'Active'
+              AND u.branch_id = b.id
+            ORDER BY
+              CASE WHEN b.manager_id IS NOT NULL AND u.id = b.manager_id THEN 0 ELSE 1 END,
+              u.id
+            LIMIT 1
+         ) bm ON TRUE
+         LEFT JOIN users linked ON linked.id = b.manager_id AND linked.status = 'Active'
+         WHERE b.status = 'Active' ${branchScoped ? 'AND b.id = $1' : ''}
+         ORDER BY b.name`,
         branchScoped ? [bid] : []
       ),
       pool.query(
@@ -901,6 +930,7 @@ router.get('/map', requireAuth, async (req, res) => {
           lat: row.latitude != null ? Number(row.latitude) : null,
           lng: row.longitude != null ? Number(row.longitude) : null,
           address: row.address,
+          managerName: row.manager_name || null,
         })),
         staff: { collectors, salesAgents },
         accounts,

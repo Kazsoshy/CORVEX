@@ -20,6 +20,9 @@ backups/
 *.old
 note..txt
 
+.cursor/skills/antislop/
+.cursor/skills/antislop-*/
+
 backend/__pycache__
 backend/data/backups
 backend/uploads/avatars/*

@@ -1,27 +1,34 @@
 import { useEffect, useState } from 'react';
 import apiClient from '../../api/apiClient';
 import { formatDisplayDateTime } from '../../utils/formatters.js';
+import {
+  OrgPolicyCheckRow,
+  OrgPolicyField,
+  OrgPolicyLayout,
+  OrgPolicyModeCards,
+} from './OrgPolicyLayout.jsx';
 
 const MODE_OPTIONS = [
   {
     value: 'off',
     label: 'Off',
-    detail: 'No inactivity checks. Branch Active/Inactive changes only through recorded operations or future manual admin tools.',
+    detail: 'No inactivity checks. Active/Inactive changes only through recorded operations.',
   },
   {
     value: 'notify',
     label: 'Notify only',
-    detail: 'Daily check notifies Operating Managers of branches with no qualifying activity. Status is not changed automatically.',
+    detail: 'Daily check notifies Operating Managers. Status is not changed automatically.',
   },
   {
     value: 'auto',
     label: 'Automatically set Inactive',
-    detail: 'Daily check sets matching operating branches to Inactive and can reactivate them when activity resumes (if enabled).',
+    detail: 'Sets matching operating branches to Inactive and can reactivate when activity resumes.',
   },
 ];
 
-export function BranchPoliciesPanel({ showToast }) {
+export function BranchPoliciesPanel({ showToast, navigate }) {
   const [policy, setPolicy] = useState(null);
+  const [meta, setMeta] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [preview, setPreview] = useState(null);
@@ -31,7 +38,9 @@ export function BranchPoliciesPanel({ showToast }) {
     let cancelled = false;
     apiClient.get('/branches/policies')
       .then((res) => {
-        if (!cancelled) setPolicy(res.data?.data?.inactivity || null);
+        if (cancelled) return;
+        setPolicy(res.data?.data?.inactivity || null);
+        setMeta(res.data?.meta || null);
       })
       .catch((err) => {
         if (!cancelled) showToast?.(err.response?.data?.message || 'Failed to load branch policies.', 'error');
@@ -82,6 +91,7 @@ export function BranchPoliciesPanel({ showToast }) {
         },
       });
       setPolicy(res.data?.data?.inactivity || policy);
+      setMeta(res.data?.meta || meta);
       showToast?.(res.data?.message || 'Branch policies saved.', 'success');
     } catch (err) {
       showToast?.(err.response?.data?.message || 'Failed to save branch policies.', 'error');
@@ -90,131 +100,106 @@ export function BranchPoliciesPanel({ showToast }) {
     }
   }
 
-  if (loading) return <p className="muted">Loading branch policies…</p>;
-  if (!policy) return <p className="muted">Branch policies unavailable.</p>;
+  if (loading) return <p className="muted" style={{ padding: 20 }}>Loading branch policies…</p>;
+  if (!policy) return <p className="muted" style={{ padding: 20 }}>Branch policies unavailable.</p>;
 
   const set = (patch) => setPolicy((prev) => ({ ...prev, ...patch }));
+  const matchCount = preview?.length ?? null;
 
   return (
-    <div>
-      <header style={{ marginBottom: 12 }}>
-        <h4 style={{ margin: 0 }}>Branch Inactivity</h4>
-        <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
-          Qualifying activity includes recorded sales invoices, collection payments, inventory restocks/transfers,
-          and field activity reports by branch staff. Formal suspension or cessation is recorded separately on the
-          Branch Details page and is never invented by this policy.
-        </p>
-      </header>
-
-      <div className="account-detail-grid two-up" style={{ marginBottom: 12 }}>
-        <div className="form-group">
-          <label htmlFor="bp-months">
-            Months without qualifying activity {policy.mode !== 'off' ? <span className="required">*</span> : null}
-          </label>
-          <input
-            id="bp-months"
-            type="number"
-            min={1}
-            max={36}
-            placeholder="e.g. 6"
-            value={policy.inactivityMonths ?? ''}
-            onChange={(e) => set({ inactivityMonths: e.target.value === '' ? null : Number(e.target.value) })}
-          />
-          <small className="muted">Choose a threshold that matches company policy (1–36 months). No default is assumed.</small>
-        </div>
-        <div className="form-group">
-          <label>Policy mode</label>
-          <div className="settings-choice settings-choice-segment" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-            {MODE_OPTIONS.map((option) => {
-              const selected = policy.mode === option.value;
-              return (
-                <label
-                  key={option.value}
-                  className={selected ? 'settings-choice-btn active' : 'settings-choice-btn'}
-                  style={{ flex: '1 1 140px' }}
-                >
-                  <input
-                    type="radio"
-                    name="branch-policy-mode"
-                    value={option.value}
-                    checked={selected}
-                    onChange={() => set({ mode: option.value })}
-                  />
-                  <span>
-                    <strong>{option.label}</strong>
-                    <small style={{ display: 'block' }}>{option.detail}</small>
-                  </span>
-                </label>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-
-      <div className="account-detail-grid two-up" style={{ marginBottom: 12 }}>
-        <label className="settings-switch settings-switch-inline">
-          <span>
-            <strong>Reactivate when activity resumes</strong>
-            <small style={{ display: 'block' }}>
-              Only for branches that were set Inactive by this inactivity policy (not for formal suspension/cessation).
-            </small>
-          </span>
-          <input
-            type="checkbox"
-            checked={Boolean(policy.reactivateOnActivity)}
-            onChange={(e) => set({ reactivateOnActivity: e.target.checked })}
-          />
-        </label>
-        <label className="settings-switch settings-switch-inline">
-          <span>
-            <strong>Notify Operating Managers</strong>
-            <small style={{ display: 'block' }}>In-app notification after each daily check that finds matches.</small>
-          </span>
-          <input
-            type="checkbox"
-            checked={Boolean(policy.notifyOperatingManagers)}
-            onChange={(e) => set({ notifyOperatingManagers: e.target.checked })}
-          />
-        </label>
-      </div>
-
-      <h5 style={{ marginBottom: 8 }}>Branches matching this threshold today</h5>
-      {!monthsValid ? (
-        <p className="muted" style={{ fontSize: '0.88rem' }}>Enter a threshold to preview affected branches.</p>
-      ) : previewLoading ? (
-        <p className="muted">Checking branches…</p>
-      ) : preview && preview.length ? (
-        <div className="corvex-table-wrapper" style={{ marginBottom: 12 }}>
-          <table className="corvex-table">
-            <thead>
-              <tr>
-                <th>Branch Code</th>
-                <th>Name</th>
-                <th>Last Activity</th>
-                <th>Months</th>
-              </tr>
-            </thead>
-            <tbody>
-              {preview.map((row) => (
-                <tr key={row.id}>
-                  <td style={{ fontFamily: 'monospace' }}>{row.branchCode || '—'}</td>
-                  <td>{row.name}</td>
-                  <td>{formatDisplayDateTime(row.lastActivityAt)}</td>
-                  <td>{row.monthsInactive}</td>
-                </tr>
+    <OrgPolicyLayout
+      title="Branch Inactivity"
+      description="Qualifying activity includes sales invoices, collections, inventory restocks/transfers, and field reports. Formal suspension stays on Branch Details."
+      meta={meta}
+      impact={(
+        <>
+          <p className="org-policy-metric">
+            {!monthsValid ? '—' : previewLoading ? '…' : (matchCount ?? 0)}
+          </p>
+          <p className="org-policy-metric-note">
+            {!monthsValid
+              ? 'Enter a valid threshold to preview matching branches.'
+              : previewLoading
+                ? 'Checking branches…'
+                : matchCount
+                  ? `${matchCount} operating branch${matchCount === 1 ? '' : 'es'} currently exceed this threshold.`
+                  : 'No operating branches currently exceed this threshold.'}
+          </p>
+          {preview?.length ? (
+            <ul className="org-policy-escalation-list" style={{ marginTop: 8 }}>
+              {preview.slice(0, 4).map((row) => (
+                <li key={row.id}>
+                  {row.name} · {row.monthsInactive} mo
+                  {row.lastActivityAt ? ` · last ${formatDisplayDateTime(row.lastActivityAt)}` : ''}
+                </li>
               ))}
-            </tbody>
-          </table>
-        </div>
-      ) : (
-        <p className="muted" style={{ fontSize: '0.88rem' }}>No operating branches currently exceed this threshold.</p>
+              {preview.length > 4 ? <li>+{preview.length - 4} more</li> : null}
+            </ul>
+          ) : null}
+        </>
       )}
+      links={[
+        {
+          key: 'branches',
+          label: 'Manage Branches →',
+          onClick: () => navigate?.('/operating-manager/admin/branches'),
+        },
+        {
+          key: 'approval',
+          label: 'Open Approval Center →',
+          onClick: () => navigate?.('/operating-manager/operations/approval-center'),
+        },
+      ]}
+      footer={(
+        <div className="org-policy-actions">
+          <button type="button" className="button" disabled={saving} onClick={handleSave}>
+            {saving ? 'Saving…' : 'Save branch policies'}
+          </button>
+        </div>
+      )}
+    >
+      <OrgPolicyField
+        id="bp-months"
+        label="Months without qualifying activity"
+        suffix="months"
+        hint="Choose 1–36 months. No default is assumed."
+      >
+        <input
+          id="bp-months"
+          type="number"
+          min={1}
+          max={36}
+          className="filter-input"
+          placeholder="e.g. 6"
+          value={policy.inactivityMonths ?? ''}
+          onChange={(e) => set({ inactivityMonths: e.target.value === '' ? null : Number(e.target.value) })}
+        />
+      </OrgPolicyField>
 
-      <div className="modal-actions" style={{ justifyContent: 'flex-start' }}>
-        <button type="button" className="button" disabled={saving} onClick={handleSave}>
-          {saving ? 'Saving…' : 'Save Branch Policies'}
-        </button>
+      <p className="org-policy-group-title">Policy mode</p>
+      <OrgPolicyModeCards
+        name="branch-policy-mode"
+        value={policy.mode}
+        options={MODE_OPTIONS}
+        onChange={(mode) => set({ mode })}
+      />
+
+      <div className="org-policy-check-stack">
+        <OrgPolicyCheckRow
+          id="bp-reactivate"
+          label="Reactivate when activity resumes"
+          hint="Only for branches set Inactive by this policy — not formal suspension/cessation."
+          checked={Boolean(policy.reactivateOnActivity)}
+          onChange={(e) => set({ reactivateOnActivity: e.target.checked })}
+        />
+        <OrgPolicyCheckRow
+          id="bp-notify"
+          label="Notify Operating Managers"
+          hint="In-app notification after each daily check that finds matches."
+          checked={Boolean(policy.notifyOperatingManagers)}
+          onChange={(e) => set({ notifyOperatingManagers: e.target.checked })}
+        />
       </div>
-    </div>
+    </OrgPolicyLayout>
   );
 }

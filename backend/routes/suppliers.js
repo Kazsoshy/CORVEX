@@ -1,6 +1,7 @@
 import express from 'express';
 import { allow, isUnscoped, ROLE_SETS } from '../middleware/auth.js';
 import { AUDIT_STATUS, writeAuditFromReq } from '../lib/auditLog.js';
+import { notifyCatalogStakeholders } from '../lib/catalogNotifications.js';
 
 const router = express.Router();
 // Warehouse/BM: read-only. OM/super_admin: create, edit, archive.
@@ -48,7 +49,13 @@ router.get('/', async (req, res) => {
          s.address,
          s.status,
          s.created_at,
-         s.updated_at
+         s.updated_at,
+         COALESCE(s.catalog_review_needed, FALSE) AS catalog_review_needed,
+         COALESCE((
+           SELECT COUNT(*)::int FROM products p
+           WHERE p.supplier_id = s.suppliers_id
+             AND COALESCE(p.status, 'Active') = 'Active'
+         ), 0) AS product_count
        FROM suppliers s
        ${where}
        ORDER BY s.supplier_name
@@ -90,7 +97,13 @@ router.get('/:id', async (req, res) => {
          s.address,
          s.status,
          s.created_at,
-         s.updated_at
+         s.updated_at,
+         COALESCE(s.catalog_review_needed, FALSE) AS catalog_review_needed,
+         COALESCE((
+           SELECT COUNT(*)::int FROM products p
+           WHERE p.supplier_id = s.suppliers_id
+             AND COALESCE(p.status, 'Active') = 'Active'
+         ), 0) AS product_count
        FROM suppliers s
        WHERE s.suppliers_id = $1`,
       [req.params.id]
@@ -235,6 +248,12 @@ router.put('/:id', async (req, res) => {
       status: AUDIT_STATUS.UPDATED,
       affectedRecord: `supplier:${result.rows[0].suppliers_id}`,
     });
+    await notifyCatalogStakeholders(pool, {
+      title: 'Supplier updated',
+      message: `Supplier ${result.rows[0].supplier_name} was edited by Operating Manager.`,
+      relatedEntity: 'supplier',
+      relatedId: result.rows[0].suppliers_id,
+    });
 
     return res.status(200).json({
       success: true,
@@ -267,10 +286,35 @@ router.delete('/:id', async (req, res) => {
     }
 
     const linked = await pool.query(
-      `SELECT COUNT(*)::int AS c FROM restock_headers WHERE supplier_id = $1`,
+      `SELECT
+         (SELECT COUNT(*)::int FROM products
+           WHERE supplier_id = $1 AND COALESCE(status, 'Active') = 'Active') AS active_products,
+         (SELECT COUNT(*)::int FROM restock_headers
+           WHERE supplier_id = $1 AND status IN ('Pending', 'Submitted', 'Pending Approval')) AS open_restocks,
+         (SELECT COUNT(*)::int FROM restock_headers WHERE supplier_id = $1) AS linked_restocks`,
       [supplierId]
     );
-    const linkedCount = Number(linked.rows[0]?.c) || 0;
+    const counts = linked.rows[0] || {};
+    const reasons = [];
+    if (Number(counts.active_products) > 0) {
+      reasons.push(`${Number(counts.active_products)} active product(s) still assigned`);
+    }
+    if (Number(counts.open_restocks) > 0) {
+      reasons.push(`${Number(counts.open_restocks)} open restock(s)`);
+    }
+    if (reasons.length) {
+      return res.status(409).json({
+        success: false,
+        message: `Cannot archive this supplier because ${reasons.join(' and ')}. Reassign products and close restocks first.`,
+        data: counts,
+      });
+    }
+
+    const nameRes = await pool.query(
+      `SELECT supplier_name FROM suppliers WHERE suppliers_id = $1`,
+      [supplierId]
+    );
+    const supplierName = nameRes.rows[0]?.supplier_name || `#${supplierId}`;
 
     await pool.query(
       `UPDATE suppliers SET status = 'Inactive', updated_at = NOW() WHERE suppliers_id = $1`,
@@ -281,17 +325,23 @@ router.delete('/:id', async (req, res) => {
       module: 'Suppliers',
       activity: 'Archive Supplier',
       action: 'Archive Supplier',
-      description: `Archived supplier #${supplierId}. Record preserved.`,
+      description: `Archived supplier ${supplierName}. Record preserved.`,
       status: AUDIT_STATUS.ARCHIVED,
       affectedRecord: `supplier:${supplierId}`,
+    });
+    await notifyCatalogStakeholders(pool, {
+      title: 'Supplier archived',
+      message: `Supplier ${supplierName} was archived and cannot be used on new restocks.`,
+      relatedEntity: 'supplier',
+      relatedId: supplierId,
     });
 
     return res.status(200).json({
       success: true,
-      message: linkedCount > 0
-        ? `Supplier archived. ${linkedCount} historical restock(s) are preserved; this supplier cannot be used on new restocks.`
+      message: Number(counts.linked_restocks) > 0
+        ? `Supplier archived. ${Number(counts.linked_restocks)} historical restock(s) are preserved; this supplier cannot be used on new restocks.`
         : 'Supplier archived successfully. The record is preserved.',
-      data: { linked_restocks: linkedCount },
+      data: { linked_restocks: Number(counts.linked_restocks) || 0 },
     });
   } catch (err) {
     console.error('[Suppliers] DELETE /:id error:', err.message);

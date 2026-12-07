@@ -47,8 +47,8 @@ Write these down before you buy anything:
 
 | Item | Your value |
 |------|------------|
-| Domain | `________________.com` |
-| App URL | `https://app.________________.com` |
+| Domain | `corvexph.com` |
+| App URL | `app.corvexph.com` |
 | VPS region | Indonesia **or** Malaysia (Singapore only if Hostinger offers it at checkout) |
 | Admin email for Let’s Encrypt | `________________` |
 

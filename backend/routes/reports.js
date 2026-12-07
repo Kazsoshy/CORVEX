@@ -8,13 +8,28 @@ import {
   STOCK_STATUS_CASE_SQL_BI,
 } from '../lib/inventoryHealth.js';
 import { parseTargetAmount, readPerformanceTargets, savePerformanceTargets, tryReadPerformanceTargets } from '../lib/performanceTargets.js';
-import { resolveReportsRange } from '../lib/reportsDateRange.js';
+import { resolveReportsRange, delinquencyAsOfToday, manilaToday } from '../lib/reportsDateRange.js';
 import {
   loadCollectionReport,
   loadSalesReport,
   loadDelinquencyReport,
   loadInventoryReport,
+  DELINQUENCY_PAGE_SIZE,
 } from '../lib/branchReports.js';
+import { resolveReportBranchScope, describeReportScope } from '../lib/reportBranchScope.js';
+import {
+  loadBranchComparison,
+  loadCollectionByBranch,
+  loadDelinquencyByBranch,
+  loadInventoryByBranch,
+  loadInventoryMovementPage,
+  loadSalesByBranch,
+  loadStopsClosedByBranch,
+  DELINQUENCY_SORT_KEYS,
+  sortDelinquencyAccounts,
+  stopsClosedFields,
+  sumStopsClosed,
+} from '../lib/reportByBranch.js';
 import { readCreditExposure } from '../lib/creditExposure.js';
 import {
   OVERDUE_CUSTOMER_SQL,
@@ -22,6 +37,9 @@ import {
 } from '../lib/customerStanding.js';
 import { requireIsoDate, optionalBranchClause } from '../lib/sqlSafety.js';
 import { AUDIT_STATUS, writeAuditFromReq } from '../lib/auditLog.js';
+import { recordReportExport } from '../lib/reportExportAudit.js';
+import { computeOmPerformanceScore, OM_SCORE_WEIGHTS } from '../lib/omPerformanceScore.js';
+import { loadOmStaffOversight } from '../lib/omStaffOversight.js';
 
 /** Branch roles are always scoped; only OM / super_admin may see all branches. */
 function branchScope(user, queryBranchId) {
@@ -38,7 +56,14 @@ function branchScope(user, queryBranchId) {
 }
 
 const router = express.Router();
-const ORG_REPORT_PATHS = new Set(['/executive', '/operating-manager', '/performance-history', '/targets']);
+const ORG_REPORT_PATHS = new Set([
+  '/executive',
+  '/operating-manager',
+  '/performance-history',
+  '/targets',
+  '/branch-comparison',
+  '/staff-oversight',
+]);
 const CHART_DETAILS_PATHS = new Set(['/chart-details']);
 
 function isCreditHistoryPath(path) {
@@ -296,14 +321,25 @@ function addYears(value, years) {
 
 function resolveAnalyticsWindow(query = {}) {
   const now = toManilaDateString();
-  const preset = (query.preset || query.range || 'this_month').toLowerCase();
-  const requestedStart = parseDateString(query.start_date || query.startDate);
-  const requestedEnd = parseDateString(query.end_date || query.endDate) || requestedStart;
+  let preset = (query.preset || query.range || 'this_month').toLowerCase();
+  const requestedStart = parseDateString(
+    query.start_date || query.startDate || query.from,
+  );
+  const requestedEnd = parseDateString(
+    query.end_date || query.endDate || query.to,
+  ) || requestedStart;
 
   let startDate = requestedStart;
   let endDate = requestedEnd;
   let label = 'Custom Range';
-  const usesPresetWindow = !requestedStart && !requestedEnd;
+  const namedPreset = preset && preset !== 'custom';
+  // Named presets keep calendar comparison even when the client also sends from/to.
+  const usesPresetComparison = namedPreset && [
+    'this_week', 'thisweek',
+    'this_month', 'thismonth',
+    'this_quarter', 'thisquarter',
+    'this_year', 'thisyear',
+  ].includes(preset);
 
   if (!startDate || !endDate) {
     switch (preset) {
@@ -322,6 +358,7 @@ function resolveAnalyticsWindow(query = {}) {
         startDate = startOfWeek(now);
         endDate = now;
         label = 'This Week';
+        preset = 'this_week';
         break;
       case 'last_week':
       case 'lastweek': {
@@ -329,6 +366,7 @@ function resolveAnalyticsWindow(query = {}) {
         startDate = addDays(thisWeekStart, -7);
         endDate = addDays(thisWeekStart, -1);
         label = 'Last Week';
+        preset = 'last_week';
         break;
       }
       case 'this_month':
@@ -336,6 +374,7 @@ function resolveAnalyticsWindow(query = {}) {
         startDate = startOfMonth(now);
         endDate = now;
         label = 'This Month';
+        preset = 'this_month';
         break;
       case 'last_month':
       case 'lastmonth': {
@@ -343,6 +382,7 @@ function resolveAnalyticsWindow(query = {}) {
         startDate = startOfMonth(addDays(thisMonthStart, -1));
         endDate = addDays(thisMonthStart, -1);
         label = 'Last Month';
+        preset = 'last_month';
         break;
       }
       case 'this_quarter':
@@ -350,6 +390,7 @@ function resolveAnalyticsWindow(query = {}) {
         startDate = startOfQuarter(now);
         endDate = now;
         label = 'This Quarter';
+        preset = 'this_quarter';
         break;
       case 'last_quarter':
       case 'lastquarter': {
@@ -357,6 +398,7 @@ function resolveAnalyticsWindow(query = {}) {
         endDate = addDays(thisQuarterStart, -1);
         startDate = startOfQuarter(endDate);
         label = 'Last Quarter';
+        preset = 'last_quarter';
         break;
       }
       case 'this_year':
@@ -364,6 +406,7 @@ function resolveAnalyticsWindow(query = {}) {
         startDate = startOfYear(now);
         endDate = now;
         label = 'This Year';
+        preset = 'this_year';
         break;
       case 'last_year':
       case 'lastyear': {
@@ -371,8 +414,17 @@ function resolveAnalyticsWindow(query = {}) {
         endDate = addDays(thisYearStart, -1);
         startDate = startOfYear(endDate);
         label = 'Last Year';
+        preset = 'last_year';
         break;
       }
+      case 'last_7_days':
+      case 'last7days':
+      case 'last_7':
+        startDate = addDays(now, -6);
+        endDate = now;
+        label = 'Last 7 Days';
+        preset = 'last_7_days';
+        break;
       case 'last_month_to_date':
         startDate = startOfMonth(addDays(now, -30));
         endDate = now;
@@ -382,8 +434,43 @@ function resolveAnalyticsWindow(query = {}) {
       default:
         startDate = startDate || startOfMonth(now);
         endDate = endDate || now;
+        preset = preset === 'custom' ? 'custom' : (preset || 'custom');
         break;
     }
+  } else if (namedPreset) {
+    // Client sent dates with a named preset — keep the preset label (never "Custom Range").
+    const presetLabels = {
+      today: 'Today',
+      yesterday: 'Yesterday',
+      this_week: 'This Week',
+      thisweek: 'This Week',
+      last_week: 'Last Week',
+      lastweek: 'Last Week',
+      this_month: 'This Month',
+      thismonth: 'This Month',
+      last_month: 'Last Month',
+      lastmonth: 'Last Month',
+      this_quarter: 'This Quarter',
+      thisquarter: 'This Quarter',
+      last_quarter: 'Last Quarter',
+      lastquarter: 'Last Quarter',
+      this_year: 'This Year',
+      thisyear: 'This Year',
+      last_year: 'Last Year',
+      lastyear: 'Last Year',
+      last_7_days: 'Last 7 Days',
+      last7days: 'Last 7 Days',
+      last_7: 'Last 7 Days',
+      last_month_to_date: 'Last Month to Date',
+    };
+    label = presetLabels[preset] || label;
+    if (preset === 'thisweek') preset = 'this_week';
+    if (preset === 'thismonth') preset = 'this_month';
+    if (preset === 'thisquarter') preset = 'this_quarter';
+    if (preset === 'thisyear') preset = 'this_year';
+    if (preset === 'lastweek') preset = 'last_week';
+    if (preset === 'lastmonth') preset = 'last_month';
+    if (preset === 'last7days' || preset === 'last_7') preset = 'last_7_days';
   }
 
   if (!startDate) startDate = startOfMonth(now);
@@ -395,12 +482,32 @@ function resolveAnalyticsWindow(query = {}) {
     endDate = swap;
   }
 
+  const isToDate = endDate === now;
+  if (isToDate) {
+    if (preset === 'this_week') label = 'This Week (to date)';
+    else if (preset === 'this_month') label = 'This Month (to date)';
+    else if (preset === 'this_quarter') label = 'This Quarter (to date)';
+    else if (preset === 'this_year') label = 'This Year (to date)';
+  }
+
+  const displayRange = `${new Intl.DateTimeFormat('en-PH', {
+    timeZone: MANILA_TIME_ZONE,
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(dateStringToDate(startDate))} – ${new Intl.DateTimeFormat('en-PH', {
+    timeZone: MANILA_TIME_ZONE,
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(dateStringToDate(endDate))}${isToDate ? ' (to date)' : ''}`;
+
   const comparisonEnabled = String(query.compare_to_previous ?? query.compareToPrevious ?? 'true') !== 'false';
   const duration = diffDaysInclusive(startDate, endDate);
   let compareStartDate;
   let compareEndDate;
 
-  if (usesPresetWindow) {
+  if (usesPresetComparison) {
     if (preset === 'this_week' || preset === 'thisweek') {
       compareStartDate = addDays(startDate, -7);
       compareEndDate = addDays(endDate, -7);
@@ -424,6 +531,8 @@ function resolveAnalyticsWindow(query = {}) {
   return {
     preset,
     label,
+    displayRange,
+    isToDate,
     startDate,
     endDate,
     comparisonEnabled,
@@ -483,6 +592,68 @@ router.patch('/targets', requireAuth, async (req, res) => {
   }
 });
 
+// GET /api/reports/staff-oversight — OM / Super Admin only. Read-only staff oversight aggregates.
+router.get('/staff-oversight', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const scope = await resolveReportBranchScope(pool, user, req.query.branch_id);
+    if (!scope.ok) return res.status(scope.status).json({ success: false, message: scope.message });
+    if (!isUnscoped(user)) {
+      return res.status(403).json({ success: false, message: 'Staff oversight is available for organization roles only.' });
+    }
+    const data = await loadOmStaffOversight(pool, {
+      from: req.query.from,
+      to: req.query.to,
+      preset: req.query.preset,
+      period: req.query.period,
+      branch_id: scope.mode === 'branch' ? scope.bid : undefined,
+      directoryRole: req.query.directory_role,
+      directoryPage: req.query.directory_page,
+      directoryPageSize: req.query.directory_page_size,
+      sort: req.query.sort,
+    });
+    return res.status(200).json({
+      success: true,
+      data: { ...data, scope: describeReportScope(scope) },
+    });
+  } catch (err) {
+    const status = err.status || 500;
+    if (status >= 500) console.error('[Reports] GET /staff-oversight error:', err.message);
+    return res.status(status).json({
+      success: false,
+      message: status === 400 ? err.message : 'Failed to fetch staff oversight.',
+    });
+  }
+});
+
+// GET /api/reports/branch-comparison — OM / Super Admin only (ORG_REPORT_PATHS).
+// Shared loaders only; no composite score. Branch Managers cannot call this path.
+router.get('/branch-comparison', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    // Org-wide only: a branch_id query is ignored so BM-style scoping cannot slip in via query.
+    const scope = await resolveReportBranchScope(pool, user, undefined);
+    if (!scope.ok) return res.status(scope.status).json({ success: false, message: scope.message });
+    if (scope.mode !== 'all') {
+      return res.status(403).json({ success: false, message: 'Branch Comparison is available for organization scope only.' });
+    }
+    const resolved = resolveReportsRange(req.query);
+    if (resolved.error) {
+      return res.status(400).json({ success: false, message: resolved.error });
+    }
+    const data = await loadBranchComparison(pool, { resolved });
+    return res.status(200).json({
+      success: true,
+      data: { ...data, scope: describeReportScope(scope) },
+    });
+  } catch (err) {
+    console.error('[Reports] GET /branch-comparison error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to fetch branch comparison.' });
+  }
+});
+
 // ─────────────────────────────────────────────────────────────────────────────
 // GET /api/reports/collection
 // Returns daily collection data for the branch
@@ -491,17 +662,27 @@ router.get('/collection', requireAuth, async (req, res) => {
   try {
     const pool = req.app.locals.pool;
     const user = req.currentUser;
-    const { isBranchScoped, bid } = branchScope(user, req.query.branch_id);
+    const scope = await resolveReportBranchScope(pool, user, req.query.branch_id);
+    if (!scope.ok) return res.status(scope.status).json({ success: false, message: scope.message });
     const resolved = resolveReportsRange(req.query);
     if (resolved.error) {
       return res.status(400).json({ success: false, message: resolved.error });
     }
+    // "All branches" is one row per branch: collector rows are loaded only once a branch is chosen.
     const data = await loadCollectionReport(pool, {
       resolved,
-      branchScoped: isBranchScoped,
-      bid,
+      branchScoped: scope.branchScoped,
+      bid: scope.bid,
+      includeStaff: scope.mode !== 'all',
     });
-    return res.status(200).json({ success: true, data });
+    // All-branches view (OM / Super Admin only): one row per branch + Unassigned.
+    const byBranch = scope.mode === 'all'
+      ? await loadCollectionByBranch(pool, { resolved, orgExpected: data.expectedCollection.branchExpected })
+      : undefined;
+    return res.status(200).json({
+      success: true,
+      data: { ...data, scope: describeReportScope(scope), ...(byBranch ? { byBranch } : {}) },
+    });
   } catch (err) {
     console.error('[Reports] GET /collection error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to fetch collection data.' });
@@ -516,17 +697,23 @@ router.get('/sales', requireAuth, async (req, res) => {
   try {
     const pool = req.app.locals.pool;
     const user = req.currentUser;
-    const { isBranchScoped, bid } = branchScope(user, req.query.branch_id);
+    const scope = await resolveReportBranchScope(pool, user, req.query.branch_id);
+    if (!scope.ok) return res.status(scope.status).json({ success: false, message: scope.message });
     const resolved = resolveReportsRange(req.query);
     if (resolved.error) {
       return res.status(400).json({ success: false, message: resolved.error });
     }
     const data = await loadSalesReport(pool, {
       resolved,
-      branchScoped: isBranchScoped,
-      bid,
+      branchScoped: scope.branchScoped,
+      bid: scope.bid,
+      includeStaff: scope.mode !== 'all', // see /collection: staff rows only after a branch is chosen
     });
-    return res.status(200).json({ success: true, data });
+    const byBranch = scope.mode === 'all' ? await loadSalesByBranch(pool, { resolved }) : undefined;
+    return res.status(200).json({
+      success: true,
+      data: { ...data, scope: describeReportScope(scope), ...(byBranch ? { byBranch } : {}) },
+    });
   } catch (err) {
     console.error('[Reports] GET /sales error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to fetch sales data.' });
@@ -541,20 +728,69 @@ router.get('/inventory', requireAuth, async (req, res) => {
   try {
     const pool = req.app.locals.pool;
     const user = req.currentUser;
-    const { isBranchScoped, bid } = branchScope(user, req.query.branch_id);
+    const scope = await resolveReportBranchScope(pool, user, req.query.branch_id);
+    if (!scope.ok) return res.status(scope.status).json({ success: false, message: scope.message });
     const resolved = resolveReportsRange(req.query);
     if (resolved.error) {
       return res.status(400).json({ success: false, message: resolved.error });
     }
     const data = await loadInventoryReport(pool, {
       resolved,
-      branchScoped: isBranchScoped,
-      bid,
+      branchScoped: scope.branchScoped,
+      bid: scope.bid,
     });
-    return res.status(200).json({ success: true, data });
+    const byBranch = scope.mode === 'all' ? await loadInventoryByBranch(pool, { resolved }) : undefined;
+    return res.status(200).json({
+      success: true,
+      data: { ...data, scope: describeReportScope(scope), ...(byBranch ? { byBranch } : {}) },
+    });
   } catch (err) {
     console.error('[Reports] GET /inventory error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to fetch inventory data.' });
+  }
+});
+
+// GET /api/reports/inventory/movement
+// Product movement per product AND branch, server-paged (fixed page size).
+// Branch roles are pinned to their own branch. OM / Super Admin: all branches, or one via
+// ?movement_branch_id= (the table's Branch filter) or ?branch_id= (the page's branch selector).
+router.get('/inventory/movement', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const scope = await resolveReportBranchScope(pool, user, req.query.branch_id);
+    if (!scope.ok) return res.status(scope.status).json({ success: false, message: scope.message });
+    const resolved = resolveReportsRange(req.query);
+    if (resolved.error) {
+      return res.status(400).json({ success: false, message: resolved.error });
+    }
+    let page = 1;
+    if (req.query.page !== undefined) {
+      if (!/^\d{1,6}$/.test(String(req.query.page)) || Number(req.query.page) < 1) {
+        return res.status(400).json({ success: false, message: 'page must be a positive whole number.' });
+      }
+      page = Number(req.query.page);
+    }
+    let branchId = scope.branchScoped && scope.bid != null ? scope.bid : null;
+    if (scope.mode === 'all' && req.query.movement_branch_id !== undefined && req.query.movement_branch_id !== '') {
+      const filter = await resolveReportBranchScope(pool, user, req.query.movement_branch_id);
+      if (!filter.ok) return res.status(filter.status).json({ success: false, message: filter.message });
+      branchId = filter.branchScoped && filter.bid != null ? filter.bid : null;
+    }
+    const data = await loadInventoryMovementPage(pool, { resolved, branchId, page });
+    return res.status(200).json({
+      success: true,
+      data: {
+        ...data,
+        asOf: resolved.end,
+        rangeNote: 'Units sold follow the date range. On hand and status are as of today.',
+        scope: describeReportScope(scope),
+        filterBranchId: scope.mode === 'all' && branchId != null ? branchId : null,
+      },
+    });
+  } catch (err) {
+    console.error('[Reports] GET /inventory/movement error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to fetch product movement.' });
   }
 });
 
@@ -566,20 +802,90 @@ router.get('/delinquency', requireAuth, async (req, res) => {
   try {
     const pool = req.app.locals.pool;
     const user = req.currentUser;
-    const { isBranchScoped, bid } = branchScope(user, req.query.branch_id);
+    const scope = await resolveReportBranchScope(pool, user, req.query.branch_id);
+    if (!scope.ok) return res.status(scope.status).json({ success: false, message: scope.message });
     const resolved = resolveReportsRange(req.query);
     if (resolved.error) {
       return res.status(400).json({ success: false, message: resolved.error });
     }
+    // Optional server-side paging of the overdue accounts list (fixed page size). Without ?page the full
+    // list is returned exactly as before, which is what the Branch Manager page expects.
+    let page = null;
+    if (req.query.page !== undefined) {
+      if (!/^\d{1,6}$/.test(String(req.query.page)) || Number(req.query.page) < 1) {
+        return res.status(400).json({ success: false, message: 'page must be a positive whole number.' });
+      }
+      page = Number(req.query.page);
+    }
+    // Optional sort of the overdue accounts list (applies before paging and to the full list alike).
+    const sort = req.query.sort === undefined ? null : String(req.query.sort);
+    if (sort != null && !Object.hasOwn(DELINQUENCY_SORT_KEYS, sort)) {
+      return res.status(400).json({ success: false, message: 'Unknown sort column.' });
+    }
+    const dir = req.query.dir === undefined ? 'desc' : String(req.query.dir);
+    if (dir !== 'asc' && dir !== 'desc') {
+      return res.status(400).json({ success: false, message: 'dir must be asc or desc.' });
+    }
     const data = await loadDelinquencyReport(pool, {
       resolved,
-      branchScoped: isBranchScoped,
-      bid,
+      branchScoped: scope.branchScoped,
+      bid: scope.bid,
     });
-    return res.status(200).json({ success: true, data });
+    if (sort != null) data.accounts = sortDelinquencyAccounts(data.accounts, sort, dir);
+    // KPI strip: overdue exposure as of TODAY, same loader and scope as the BM dashboard's "Overdue exposure"
+    // card. Aging, trend, by-branch rows and the accounts list stay as of the range end.
+    const todayReport = await loadDelinquencyReport(pool, {
+      resolved: delinquencyAsOfToday(resolved),
+      branchScoped: scope.branchScoped,
+      bid: scope.bid,
+    });
+    const pointInTime = {
+      asOf: todayReport.asOf,
+      overdueAmount: todayReport.summary?.overdueAmount ?? 0,
+      overdueAccounts: todayReport.summary?.overdueAccounts ?? 0,
+      parPct: todayReport.summary?.parPct ?? 0,
+      portfolio: todayReport.summary?.portfolio ?? 0,
+    };
+    const byBranch = scope.mode === 'all'
+      ? await loadDelinquencyByBranch(pool, { resolved, org: data.summary })
+      : undefined;
+    let accountsPage = {};
+    if (page != null) {
+      const total = data.accounts.length;
+      const totalPages = Math.max(1, Math.ceil(total / DELINQUENCY_PAGE_SIZE));
+      const current = Math.min(page, totalPages);
+      accountsPage = {
+        accounts: data.accounts.slice((current - 1) * DELINQUENCY_PAGE_SIZE, current * DELINQUENCY_PAGE_SIZE),
+        accountsPagination: { page: current, pageSize: DELINQUENCY_PAGE_SIZE, total, totalPages },
+      };
+    }
+    return res.status(200).json({
+      success: true,
+      data: {
+        ...data,
+        ...accountsPage,
+        pointInTime,
+        scope: describeReportScope(scope),
+        ...(byBranch ? { byBranch } : {}),
+      },
+    });
   } catch (err) {
     console.error('[Reports] GET /delinquency error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to fetch delinquency data.' });
+  }
+});
+
+// POST /api/reports/export-audit
+// One audit_logs row per export from the Reports & Analytics page (who, branches, tab, range, format, rows).
+// Metadata only. Branches are resolved here with the same scope rules as the report endpoints.
+router.post('/export-audit', requireAuth, async (req, res) => {
+  try {
+    const result = await recordReportExport(req.app.locals.pool, req);
+    if (!result.ok) return res.status(result.status).json({ success: false, message: result.message });
+    return res.status(200).json({ success: true });
+  } catch (err) {
+    console.error('[Reports] POST /export-audit error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to record the export.' });
   }
 });
 
@@ -1145,7 +1451,9 @@ router.get('/invoices', requireAuth, async (req, res) => {
   try {
     const pool = req.app.locals.pool;
     const user = req.currentUser;
-    const { isBranchScoped, bid } = branchScope(user, req.query.branch_id);
+    const scope = await resolveReportBranchScope(pool, user, req.query.branch_id);
+    if (!scope.ok) return res.status(scope.status).json({ success: false, message: scope.message });
+    const { branchScoped: isBranchScoped, bid } = scope;
     const {
       status,
       page = 1,
@@ -1417,19 +1725,20 @@ router.get('/operating-manager', requireAuth, async (req, res) => {
       overdueAgingResult,
     ] = await Promise.all([
       pool.query(
-        `SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS count FROM collection_payment WHERE payment_date >= $1::date AND payment_date <= $2::date${paymentCurrent.sql}`,
+        `SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS count FROM collection_payment WHERE status = 'Completed' AND payment_date >= $1::date AND payment_date <= $2::date${paymentCurrent.sql}`,
         [...currentRange, ...paymentCurrent.params],
       ),
       pool.query(
-        `SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS count FROM collection_payment WHERE payment_date >= $1::date AND payment_date <= $2::date${paymentPrevious.sql}`,
+        `SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS count FROM collection_payment WHERE status = 'Completed' AND payment_date >= $1::date AND payment_date <= $2::date${paymentPrevious.sql}`,
         [...previousRange, ...paymentPrevious.params],
       ),
+      // Confirmed-only — same definition as BM Sales KPI / loadSalesReport
       pool.query(
-        `SELECT COALESCE(SUM(total_amount), 0) AS total, COUNT(*) AS count FROM sales_invoices WHERE invoices_date >= $1::date AND invoices_date <= $2::date AND ${COUNTED_INVOICE_STATUS}${invoiceCurrent.sql}`,
+        `SELECT COALESCE(SUM(total_amount), 0) AS total, COUNT(*)::int AS count FROM sales_invoices WHERE invoices_date >= $1::date AND invoices_date <= $2::date AND status = 'Confirmed'${invoiceCurrent.sql}`,
         [...currentRange, ...invoiceCurrent.params],
       ),
       pool.query(
-        `SELECT COALESCE(SUM(total_amount), 0) AS total, COUNT(*) AS count FROM sales_invoices WHERE invoices_date >= $1::date AND invoices_date <= $2::date AND ${COUNTED_INVOICE_STATUS}${invoicePrevious.sql}`,
+        `SELECT COALESCE(SUM(total_amount), 0) AS total, COUNT(*)::int AS count FROM sales_invoices WHERE invoices_date >= $1::date AND invoices_date <= $2::date AND status = 'Confirmed'${invoicePrevious.sql}`,
         [...previousRange, ...invoicePrevious.params],
       ),
       pool.query(
@@ -1449,11 +1758,11 @@ router.get('/operating-manager', requireAuth, async (req, res) => {
         [...currentRange, ...visitUserBranch.params],
       ),
       pool.query(
-        `SELECT TO_CHAR(payment_date, 'YYYY-MM-DD') AS day, COALESCE(SUM(amount), 0) AS amount FROM collection_payment WHERE payment_date >= $1::date AND payment_date <= $2::date${paymentCurrent.sql} GROUP BY TO_CHAR(payment_date, 'YYYY-MM-DD') ORDER BY day`,
+        `SELECT TO_CHAR(payment_date, 'YYYY-MM-DD') AS day, COALESCE(SUM(amount), 0) AS amount FROM collection_payment WHERE status = 'Completed' AND payment_date >= $1::date AND payment_date <= $2::date${paymentCurrent.sql} GROUP BY TO_CHAR(payment_date, 'YYYY-MM-DD') ORDER BY day`,
         [...currentRange, ...paymentCurrent.params],
       ),
       pool.query(
-        `SELECT TO_CHAR(payment_date, 'YYYY-MM-DD') AS day, COALESCE(SUM(amount), 0) AS amount FROM collection_payment WHERE payment_date >= $1::date AND payment_date <= $2::date${paymentPrevious.sql} GROUP BY TO_CHAR(payment_date, 'YYYY-MM-DD') ORDER BY day`,
+        `SELECT TO_CHAR(payment_date, 'YYYY-MM-DD') AS day, COALESCE(SUM(amount), 0) AS amount FROM collection_payment WHERE status = 'Completed' AND payment_date >= $1::date AND payment_date <= $2::date${paymentPrevious.sql} GROUP BY TO_CHAR(payment_date, 'YYYY-MM-DD') ORDER BY day`,
         [...previousRange, ...paymentPrevious.params],
       ),
       pool.query(
@@ -1466,7 +1775,7 @@ router.get('/operating-manager', requireAuth, async (req, res) => {
       ),
       pool.query(
         `SELECT b.id, b.name AS branch_name,
-          COALESCE((SELECT SUM(cp.amount) FROM collection_payment cp WHERE cp.branch_id = b.id AND cp.payment_date >= $1::date AND cp.payment_date <= $2::date), 0) AS total_collections,
+          COALESCE((SELECT SUM(cp.amount) FROM collection_payment cp WHERE cp.status = 'Completed' AND cp.branch_id = b.id AND cp.payment_date >= $1::date AND cp.payment_date <= $2::date), 0) AS total_collections,
           COALESCE((SELECT SUM(si.total_amount) FROM sales_invoices si WHERE si.branch_id = b.id AND si.invoices_date >= $1::date AND si.invoices_date <= $2::date AND ${COUNTED_INVOICE_STATUS_SI}), 0) AS total_sales,
           COALESCE((SELECT SUM(ca.outstanding_balance) FROM customers c2 JOIN customer_activity ca ON ca.customer_id = c2.customer_id WHERE c2.branch_id = b.id), 0) AS total_outstanding,
           (SELECT COUNT(*) FROM customers c3 WHERE c3.branch_id = b.id) AS customer_count,
@@ -1535,14 +1844,77 @@ router.get('/operating-manager', requireAuth, async (req, res) => {
     const collectionPrevious = Number(collectionPreviousResult.rows[0]?.total || 0);
     const salesCurrent = Number(salesCurrentResult.rows[0]?.total || 0);
     const salesPrevious = Number(salesPreviousResult.rows[0]?.total || 0);
+    const invoiceCount = Number(salesCurrentResult.rows[0]?.count || 0);
     const outstandingTotal = Number(outstandingResult.rows[0]?.total || 0);
     const overdueCount = Number(outstandingResult.rows[0]?.overdue_count || 0);
     const totalCustomers = Number(customerResult.rows[0]?.total_customers || 0);
     const activeCustomers = Number(customerResult.rows[0]?.active_customers || 0);
     const activeCollectors = Number(staffResult.rows[0]?.active_collectors || 0);
     const activeSalesAgents = Number(staffResult.rows[0]?.active_sales_agents || 0);
+
+    const todayIso = manilaToday();
+    const delinquencyResolved = delinquencyAsOfToday({
+      start: todayIso,
+      end: todayIso,
+      previousStart: todayIso,
+      previousEnd: todayIso,
+      dayCount: 1,
+    });
+    const delinquencyToday = await loadDelinquencyReport(pool, {
+      resolved: delinquencyResolved,
+      branchScoped: Number.isFinite(branchId),
+      bid: Number.isFinite(branchId) ? branchId : null,
+    });
+    // loadDelinquencyByBranch returns { rows, totals } — never treat the object as an array.
+    let delinquencyByBranchRows;
+    if (Number.isFinite(branchId)) {
+      delinquencyByBranchRows = [{
+        branchId,
+        overdueAmount: Number(delinquencyToday.summary?.overdueAmount || 0),
+        overdueAccounts: Number(delinquencyToday.summary?.overdueAccounts || 0),
+        parPct: delinquencyToday.summary?.parPct ?? null,
+        portfolio: Number(delinquencyToday.summary?.portfolio || 0),
+      }];
+    } else {
+      const delinquencyByBranch = await loadDelinquencyByBranch(pool, {
+        resolved: delinquencyResolved,
+        org: delinquencyToday.summary || {},
+      });
+      delinquencyByBranchRows = Array.isArray(delinquencyByBranch?.rows)
+        ? delinquencyByBranch.rows
+        : [];
+    }
+    const managersResult = await pool.query(
+      `SELECT b.id AS branch_id,
+              TRIM(CONCAT(COALESCE(u.first_name, ''), ' ', COALESCE(u.last_name, ''))) AS manager_name
+       FROM branches b
+       LEFT JOIN LATERAL (
+         SELECT u2.first_name, u2.last_name
+         FROM users u2
+         JOIN roles r ON r.role_id = u2.role_id
+         WHERE u2.branch_id = b.id
+           AND u2.status = 'Active'
+           AND r.slug = 'branch_manager'
+         ORDER BY u2.id
+         LIMIT 1
+       ) u ON TRUE
+       WHERE b.status = 'Active'`
+    );
+    const managerByBranch = new Map(
+      managersResult.rows.map((row) => [Number(row.branch_id), String(row.manager_name || '').trim() || null])
+    );
+    const delinquencyMap = new Map(
+      delinquencyByBranchRows
+        .filter((row) => row.branchId != null)
+        .map((row) => [Number(row.branchId), row])
+    );
     const routeCompliance = Number(visitResult.rows[0]?.total_visits || 0) > 0 ? Math.round((Number(visitResult.rows[0]?.completed_visits || 0) / Number(visitResult.rows[0]?.total_visits || 1)) * 100) : 0;
     const salesVisitCompletion = Number(visitResult.rows[0]?.sales_visits || 0) > 0 ? Math.round((Number(visitResult.rows[0]?.completed_sales_visits || 0) / Number(visitResult.rows[0]?.sales_visits || 1)) * 100) : 0;
+    // "Stops closed" is the one field-execution measure shown to OMs (same definition as Staff Performance and
+    // the Reports page); it also drives the performance score. routeCompliance above is kept in the response only
+    // for older consumers and no longer feeds the score.
+    const stopsByBranch = await loadStopsClosedByBranch(pool, { start: startDate, end: endDate });
+    const stopsSummary = sumStopsClosed(stopsByBranch, Number.isFinite(branchId) ? branchId : null);
 
     const targets = await tryReadPerformanceTargets(pool);
     const credit = await readCreditExposure(pool, Number.isFinite(branchId) ? branchId : null);
@@ -1573,20 +1945,35 @@ router.get('/operating-manager', requireAuth, async (req, res) => {
         ? inventoryHealthPercent(inventoryRow.sufficient, inventoryRow.product_count)
         : 0;
 
+      const stops = stopsClosedFields(stopsByBranch.get(Number(row.id)));
+      const delinquency = delinquencyMap.get(Number(row.id));
+      const performanceScore = computeOmPerformanceScore({
+        stopsClosedPct: stops.stopsClosedPct,
+        salesVisitCompletion: compliance,
+        inventoryHealth,
+        overdueCount: Number(delinquency?.overdueAccounts || 0),
+        stockAlerts: Number(row.stock_alerts || 0),
+      });
       return {
         branchId: Number(row.id),
         branchName: row.branch_name,
+        branchManagerName: managerByBranch.get(Number(row.id)) || null,
         totalCollections: collections,
         totalSales: sales,
         totalOutstanding: outstanding,
+        overdueAmount: Number(delinquency?.overdueAmount || 0),
+        overdueAccounts: Number(delinquency?.overdueAccounts || 0),
+        parPct: delinquency?.parPct ?? null,
         customerCount: Number(row.customer_count || 0),
         activeCustomers: Number(row.active_customers || 0),
         routeCompliance: compliance,
+        ...stops,
         inventoryHealth,
         stockAlerts: Number(row.stock_alerts || 0),
         stockouts: Number(row.stockouts || 0),
         totalVisits: visits,
         completedVisits,
+        performanceScore,
       };
     });
 
@@ -1596,7 +1983,13 @@ router.get('/operating-manager', requireAuth, async (req, res) => {
     const stockAlerts = inventorySummaryResult.rows.reduce((sum, row) => sum + Number(row.low_stock || 0) + Number(row.out_of_stock || 0), 0);
     const collectionsGrowthRate = dateWindow.comparisonEnabled && collectionPrevious > 0 ? Math.round((((collectionCurrent - collectionPrevious) / collectionPrevious) * 100) * 10) / 10 : null;
     const salesGrowthRate = dateWindow.comparisonEnabled && salesPrevious > 0 ? Math.round((((salesCurrent - salesPrevious) / salesPrevious) * 100) * 10) / 10 : null;
-    const performanceScore = Math.max(0, Math.min(100, Math.round((routeCompliance * 0.25) + (salesVisitCompletion * 0.15) + (inventoryHealth * 0.2) + (Math.max(0, 100 - Math.min(100, overdueCount * 5)) * 0.2) + (Math.max(0, 100 - Math.min(100, stockAlerts * 2)) * 0.2))));
+    const performanceScore = computeOmPerformanceScore({
+      stopsClosedPct: stopsSummary.stopsClosedPct,
+      salesVisitCompletion,
+      inventoryHealth,
+      overdueCount,
+      stockAlerts,
+    });
 
     return res.status(200).json({
       success: true,
@@ -1610,17 +2003,37 @@ router.get('/operating-manager', requireAuth, async (req, res) => {
           totalSales: salesCurrent,
           totalSalesPrevious: salesPrevious,
           salesGrowthRate,
-          totalOutstandingBalance: outstandingTotal,
+          invoiceCount,
+          // Portfolio (installment outstanding) aligns overdue ÷ outstanding PAR with BM.
+          totalOutstandingBalance: Number(
+            delinquencyToday.summary?.portfolio ?? outstandingTotal,
+          ),
+          portfolio: Number(delinquencyToday.summary?.portfolio || 0),
           overdueCount,
+          overdueAmount: Number(delinquencyToday.summary?.overdueAmount || 0),
+          overdueAccounts: Number(delinquencyToday.summary?.overdueAccounts || overdueCount || 0),
+          parPct: delinquencyToday.summary?.parPct ?? null,
           totalCustomers,
           activeCustomers,
           activeCollectors,
           activeSalesAgents,
+          activeBranches: branchSummary.length,
           routeCompliance,
+          ...stopsSummary,
           salesVisitCompletion,
           inventoryHealth,
           stockAlerts,
           performanceScore,
+          performanceScoreTooltip: [
+            `Stops closed ${Math.round(OM_SCORE_WEIGHTS.stopsClosed * 100)}%`,
+            `Sales visit completion ${Math.round(OM_SCORE_WEIGHTS.salesVisitCompletion * 100)}%`,
+            `Inventory health ${Math.round(OM_SCORE_WEIGHTS.inventoryHealth * 100)}%`,
+            `Overdue control ${Math.round(OM_SCORE_WEIGHTS.overdueControl * 100)}%`,
+            `Stock control ${Math.round(OM_SCORE_WEIGHTS.stockControl * 100)}%`,
+            'Healthy ≥ 80',
+            'Watch 50–79',
+            'Needs Attention < 50',
+          ].join(' · '),
           totalCreditLimit: credit.totalCreditLimit,
           creditUsed: credit.creditUsed,
           creditRemaining: credit.creditRemaining,

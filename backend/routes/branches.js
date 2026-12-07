@@ -10,7 +10,9 @@ import {
   refreshBranchLastActivity,
   saveBranchPolicies,
   validateBranchPolicies,
+  BRANCH_POLICY_KEY,
 } from '../lib/branchPolicies.js';
+import { getSystemSettingMeta } from '../lib/systemSettingMeta.js';
 
 const router = express.Router();
 router.use(requireRole(ROLE_SETS.branches), requireAssignedBranch);
@@ -283,8 +285,10 @@ router.patch('/me/payment-settings', requireAuth, async (req, res) => {
 
 router.get('/policies', requireAuth, requireOrgScope, async (req, res) => {
   try {
-    const policies = await loadBranchPolicies(req.app.locals.pool);
-    return res.status(200).json({ success: true, data: policies });
+    const pool = req.app.locals.pool;
+    const policies = await loadBranchPolicies(pool);
+    const meta = await getSystemSettingMeta(pool, BRANCH_POLICY_KEY);
+    return res.status(200).json({ success: true, data: policies, meta });
   } catch (err) {
     console.error('[Branches] GET /policies error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to load branch policies.' });
@@ -297,16 +301,18 @@ router.put('/policies', requireAuth, requireOrgScope, async (req, res) => {
     if (validated.error) {
       return res.status(400).json({ success: false, message: validated.error });
     }
-    const policies = await saveBranchPolicies(req.app.locals.pool, validated.policies);
-    await writeAuditFromReq(req.app.locals.pool, req, {
-      module: 'System Configuration',
+    const pool = req.app.locals.pool;
+    const policies = await saveBranchPolicies(pool, validated.policies);
+    await writeAuditFromReq(pool, req, {
+      module: 'Org Policies',
       activity: 'Update Branch Policies',
       action: 'Update Branch Policies',
       description: `Updated branch inactivity policy (mode=${policies.inactivity.mode}, months=${policies.inactivity.inactivityMonths ?? 'n/a'}).`,
       status: AUDIT_STATUS.UPDATED,
       affectedRecord: 'system_settings:branch_policies',
     });
-    return res.status(200).json({ success: true, message: 'Branch policies saved.', data: policies });
+    const meta = await getSystemSettingMeta(pool, BRANCH_POLICY_KEY);
+    return res.status(200).json({ success: true, message: 'Branch policies saved.', data: policies, meta });
   } catch (err) {
     console.error('[Branches] PUT /policies error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to save branch policies.' });

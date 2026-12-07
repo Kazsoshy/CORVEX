@@ -92,7 +92,11 @@ export function validateStaffPerformanceTargets(input) {
   return { targets: out };
 }
 
-export async function loadStaffPerformanceTargets(pool, branchId) {
+/**
+ * @param {{ persistLegacyClear?: boolean }} [opts] persistLegacyClear=false makes this a pure read (the OM's read-only
+ *   goal view): legacy goals are still shown cleared, but nothing is written back.
+ */
+export async function loadStaffPerformanceTargets(pool, branchId, { persistLegacyClear = true } = {}) {
   const id = Number(branchId);
   if (!Number.isFinite(id) || id <= 0) return emptyStaffPerformanceTargets();
   try {
@@ -105,7 +109,7 @@ export async function loadStaffPerformanceTargets(pool, branchId) {
     const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
     const legacy = rawHasLegacyTargetKeys(parsed);
     const normalized = normalizeStaffPerformanceTargets(parsed, { clearBranchGoals: legacy });
-    if (legacy) {
+    if (legacy && persistLegacyClear) {
       // Persist cleaned shape so BM re-enters branch goals once.
       await saveStaffPerformanceTargets(pool, id, normalized);
     }

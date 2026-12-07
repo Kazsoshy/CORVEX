@@ -225,8 +225,15 @@ export async function listOperationalAlerts(pool, opts = {}) {
   }
 
   if (severity && severity !== 'All') {
-    conditions.push(`oa.severity = $${idx++}`);
-    params.push(severity);
+    // Warning is the legacy label for Medium on older rows.
+    if (String(severity) === 'Medium') {
+      conditions.push(`oa.severity IN ($${idx}, $${idx + 1})`);
+      params.push('Medium', 'Warning');
+      idx += 2;
+    } else {
+      conditions.push(`oa.severity = $${idx++}`);
+      params.push(severity);
+    }
   }
 
   if (assignedToMe && userId != null) {

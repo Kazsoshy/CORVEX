@@ -1,20 +1,17 @@
 import { Pagination } from '../shared/Pagination';
 import { StatsGrid, Stats } from '../shared/StatsGrid';
+import { stopsClosedDisplay, STOPS_CLOSED_TOOLTIP } from '../../utils/stopsClosed.js';
 import { usePagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePagination';
 import { StatusBadge } from '../../components/StatusBadge';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AreaChart, Area, BarChart, Bar, LineChart, Line, RadarChart, Radar, PolarGrid, PolarAngleAxis, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
+import { AreaChart, Area, BarChart, Bar, LineChart, Line, RadarChart, Radar, PolarGrid, PolarAngleAxis, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, Cell } from 'recharts';
 import { AdminPageBody } from '../admin/AdminPageBody';
 import { BranchManagerPageBody } from '../branchManager/BranchManagerPageBody';
+import { BranchReportsPage } from '../branchManager/BranchReportsPage.jsx';
 import { OrgLeafletPage } from './OrgLeafletPage';
+import { OmStaffPerformancePage } from './OmStaffPerformancePage.jsx';
 import { SawResultsPage } from './SawResultsPage';
-import {
-  fetchOperationalAlerts,
-  patchOperationalAlert,
-  mapOperationalAlertRow,
-  alertSeverityLabel,
-} from '../../api/operationalAlertsService.js';
 import { fetchNotifications, markNotificationRead, markAllNotificationsRead, mapNotificationRow, countUnreadNotifications, resolveNotificationNavForRole } from '../../api/notificationService.js';
 import { useSelectedNotificationFlash } from '../../hooks/useNotificationHighlight.js';
 import { navigateWithHighlight } from '../../utils/notificationHighlight.js';
@@ -23,7 +20,6 @@ import { formatCurrency, formatDisplayDate, formatDisplayDateTime, formatPhone }
 import { getPresetDateRange } from '../../utils/analyticsDateRange.js';
 import { formatMiddleNameDisplay } from '../../utils/customerDisplay.js';
 import { getExecutiveDashboard, getOperatingManagerAnalytics, getPerformanceHistory, savePerformanceTargets } from '../../api/reportsService';
-import { exportRows } from '../../utils/dataExport';
 import apiClient from '../../api/apiClient';
 import { fetchCustomers, fetchCustomerById } from '../../api/salesService';
 import { EmptyState } from '../shared/EmptyState';
@@ -45,10 +41,14 @@ import { NavIcon } from '../../navIcons';
 import { getCurrentUser } from '../../api/authService';
 import { TerritoriesPage } from '../territories/TerritoriesPage';
 import { SalesHistoryPage } from '../sales/SalesPageBody';
+import { CreditHistoryListPage } from '../shared/CreditHistoryPages.jsx';
+import { OmLedgerPage, OmLedgerLegacyRedirect } from './OmLedgerPage.jsx';
+import { OmLegacyRedirect } from './OmLegacyRedirect.jsx';
+import { OmDashboardPage } from './OmDashboardPage.jsx';
+import { OM_LEDGER_PATH, buildLedgerUrl } from '../../utils/omLedgerRoutes.js';
 import { InvoiceDetailsPage } from '../sales/InvoiceDetailsPage';
-import { fetchDigitalReceipts } from '../../api/digitalReceiptsService';
-import { patchCollectionReview } from '../../api/approvalsService.js';
 import { useI18n } from '../../i18n/I18nProvider.jsx';
+import { DigitalReceiptsPage } from './DigitalReceiptsPage.jsx';
 const COLORS = ['#153450', '#0B2133', '#ef4444', '#f59e0b'];
 function actionButtonClass(v) {
   if (v === 'secondary') return 'button secondary';
@@ -69,11 +69,6 @@ function PageToolbar({
         </div>
       </div>
     </header>;
-}
-function SeverityBadge({
-  severity
-}) {
-  return <StatusBadge status={severity} />;
 }
 function ChartCard({
   title,
@@ -737,9 +732,9 @@ function DashboardPage({
 
       <PageToolbar actions={[{
       label: 'Compare Branches',
-      to: '/operating-manager/branch-performance/comparison'
+      to: '/operating-manager/reports?tab=comparison'
     }, {
-      label: 'Leaflet | OpenStreetMap',
+      label: 'Network Map',
       to: '/operating-manager/leaflet',
       variant: 'secondary'
     }, {
@@ -841,126 +836,6 @@ function PerformanceHistoryPanel() {
       </div>
     </section>;
 }
-function BranchPerformanceHub({
-  navigate
-}) {
-  const [activeTab, setActiveTab] = useState('overview');
-  const [branches, setBranches] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const tabs = [{
-    key: 'overview',
-    label: 'Overview'
-  }, {
-    key: 'comparison',
-    label: 'Comparison'
-  }, {
-    key: 'trends',
-    label: 'Trends'
-  }];
-  useEffect(() => {
-    async function load() {
-      setLoading(true);
-      try {
-        const res = await apiClient.get('/branches');
-        if (res.data.success) setBranches(res.data.data);
-      } catch (err) {
-        console.error('[BranchPerformanceHub] load error:', err.message);
-      }
-      setLoading(false);
-    }
-    load();
-  }, []);
-  if (loading) return <LoadingState message="Loading branch data…" />;
-
-  // Build chart data from real DB fields
-  const branchBarData = branches.map(b => ({
-    name: (b.branch_name || '').replace(' Branch', ''),
-    Staff: Number(b.active_staff) || 0,
-    Customers: Number(b.customer_count) || 0,
-    LowStock: Number(b.low_stock_count) || 0
-  }));
-  return <div className="page">
-      <div className="segmented-control">
-        {tabs.map(t => <button key={t.key} className={activeTab === t.key ? 'segment active' : 'segment'} type="button" onClick={() => setActiveTab(t.key)}>
-            {t.label}
-          </button>)}
-      </div>
-
-      {activeTab === 'overview' && <>
-          {/* Staff / Customers / Low Stock bar — real DB data */}
-          {branchBarData.length > 0 && <ChartCard title="Branch Staff & Customer Overview" subtitle="Source: branches, users, customers, branch_inventory tables">
-              <ResponsiveContainer width="100%" height={220}>
-                <BarChart data={branchBarData} barGap={4}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                  <XAxis dataKey="name" tick={{
-              fontSize: 12
-            }} />
-                  <YAxis tick={{
-              fontSize: 12
-            }} />
-                  <Tooltip />
-                  <Legend />
-                  <Bar dataKey="Staff" fill="#153450" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="Customers" fill="#0B2133" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="LowStock" name="Low Stock Items" fill="#ef4444" radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </ChartCard>}
-
-          {/* Branch directory — real fields: phone, email, region, manager */}
-          <section className="panel content-panel">
-            <div className="panel-section-header">
-              <h3>Branch Directory</h3>
-              <p className="muted" style={{
-            margin: 0,
-            fontSize: '0.82rem'
-          }}>Source: branches table — phone, email, region, manager_id</p>
-            </div>
-            <div className="table-shell">
-              <table className="corvex-table">
-                <thead>
-                  <tr>
-                    <th>Branch</th>
-                    <th>Region</th>
-                    <th>Phone</th>
-                    <th>Email</th>
-                    <th>Manager</th>
-                    <th>Active Staff</th>
-                    <th>Customers</th>
-                    <th>Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {branches.length === 0 ? <tr><td colSpan={8} style={{
-                  textAlign: 'center',
-                  color: '#5F7385'
-                }}>No branches found.</td></tr> : branches.map(b => <tr key={b.branch_id ?? b.id}>
-                      <td>
-                        <strong>{b.branch_name}</strong>
-                        <br /><span className="muted" style={{
-                    fontSize: '0.75rem'
-                  }}>{b.address}</span>
-                      </td>
-                      <td>{b.region || '—'}</td>
-                      <td>{formatPhone(b.contact_no || b.phone)}</td>
-                      <td>{b.email || '—'}</td>
-                      <td>{b.manager_name || '—'}</td>
-                      <td>{b.active_staff || 0}</td>
-                      <td>{b.customer_count || 0}</td>
-                      <td>
-                        <StatusBadge status={b.status} />
-                      </td>
-                    </tr>)}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </>}
-
-      {activeTab === 'comparison' && <LiveBranchComparisonPage navigate={navigate} showToast={() => {}} />}
-      {activeTab === 'trends' && <LiveHistoricalTrendsPage />}
-    </div>;
-}
 function BranchDetailPage({
   branchId,
   navigate
@@ -1018,9 +893,9 @@ function BranchDetailPage({
   if (metaError || !branchMeta) {
     return <EmptyState
       title="Branch not found"
-      description={metaError || 'Select a branch from Branch Performance.'}
+      description={metaError || 'Select a branch from Branch Comparison.'}
       actionLabel="Back"
-      onAction={() => navigate('/operating-manager/branch-performance')}
+      onAction={() => navigate('/operating-manager/reports?tab=comparison')}
     />;
   }
   if (error || !data) {
@@ -1035,7 +910,7 @@ function BranchDetailPage({
   const collections = Number(row.totalCollections ?? summary.totalCollections) || 0;
   const sales = Number(row.totalSales ?? summary.totalSales) || 0;
   const outstanding = Number(row.totalOutstanding ?? summary.totalOutstandingBalance) || 0;
-  const routeCompliance = Number(row.routeCompliance ?? summary.routeCompliance) || 0;
+  const stops = stopsClosedDisplay(row.stopsAssigned != null ? row : summary);
   const inventoryHealth = Number(row.inventoryHealth ?? summary.inventoryHealth) || 0;
   const salesVisitCompletion = Number(summary.salesVisitCompletion) || 0;
   const performanceScore = Number(summary.performanceScore);
@@ -1046,7 +921,7 @@ function BranchDetailPage({
       : 0
   )));
   const kpiData = [
-    { metric: 'Compliance', value: routeCompliance },
+    { metric: 'Stops closed', value: stops.pct ?? 0 },
     { metric: 'Sales Visits', value: salesVisitCompletion },
     { metric: 'Inventory', value: inventoryHealth },
     { metric: 'Collections', value: collectionShare },
@@ -1075,7 +950,7 @@ function BranchDetailPage({
         Number.isFinite(performanceScore)
           ? { label: 'Performance Score', value: `${performanceScore}/100` }
           : null,
-        { label: 'Route Compliance', value: `${routeCompliance}%` },
+        { label: 'Stops closed', value: stops.value, sub: stops.sub, title: STOPS_CLOSED_TOOLTIP },
         { label: 'Sales Visit Completion', value: `${salesVisitCompletion}%` },
         { label: 'Inventory Health', value: `${inventoryHealth}%` },
         { label: 'Collections (period)', value: formatCurrency(collections) },
@@ -1118,126 +993,18 @@ function BranchDetailPage({
       </div>
 
       <PageToolbar actions={[{
-      label: 'View Leaflet | OpenStreetMap',
+      label: 'View Network Map',
       to: '/operating-manager/leaflet',
       variant: 'secondary'
     }, {
       label: 'View Alerts',
-      to: '/operating-manager/alerts',
+      to: '/operating-manager/operations/alerts',
       variant: 'secondary'
     }, {
       label: 'Back',
-      to: '/operating-manager/branch-performance',
+      to: '/operating-manager/reports?tab=comparison',
       variant: 'ghost'
     }]} onAction={(a) => navigate(a.to)} />
-    </div>;
-}
-function AlertsPage({
-  navigate,
-  showToast
-}) {
-  const [alerts, setAlerts] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [view, setView] = useState('escalated'); // OM default: org escalations
-  const load = async () => {
-    setLoading(true);
-    const params = { limit: 200 };
-    if (view === 'open') params.status = 'Open';
-    else if (view === 'escalated') params.status = 'Escalated';
-    else if (view === 'resolved') params.status = 'Resolved';
-    const res = await fetchOperationalAlerts(params);
-    if (res.success) setAlerts((res.data || []).map(mapOperationalAlertRow));
-    else setAlerts([]);
-    setLoading(false);
-  };
-  useEffect(() => {
-    load();
-  }, [view]);
-  const resolveAlert = async (id) => {
-    const note = window.prompt('Resolution note (required)');
-    if (note == null) return;
-    if (!String(note).trim()) {
-      showToast('Resolution note is required.', 'error');
-      return;
-    }
-    const result = await patchOperationalAlert(id, {
-      status: 'Resolved',
-      resolution_note: String(note).trim(),
-    });
-    if (result.success) {
-      showToast('Alert resolved.', 'success');
-      load();
-    } else showToast(result.message || 'Resolve failed.', 'error');
-  };
-  if (loading && !alerts.length) return <LoadingState message="Loading alerts..." />;
-  return <div className="page">
-      <section className="panel content-panel">
-        <div className="list-section-header">
-          <div>
-            <h3>Alerts</h3>
-            <p className="muted" style={{ margin: '4px 0 0' }}>
-              Organization view — escalated items from all branches.
-            </p>
-          </div>
-        </div>
-        <div className="segmented-control" style={{ marginBottom: 12 }} role="group" aria-label="Status">
-          {[
-            { key: 'open', label: 'Open' },
-            { key: 'escalated', label: 'Escalated' },
-            { key: 'resolved', label: 'Resolved' },
-          ].map((f) => (
-            <button
-              key={f.key}
-              className={view === f.key ? 'segment active' : 'segment'}
-              type="button"
-              onClick={() => setView(f.key)}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
-        {alerts.length === 0 ? (
-          <EmptyState
-            title={view === 'escalated' ? 'No escalated exceptions' : 'No alerts'}
-            description={view === 'open'
-              ? 'No urgent items. Refused and follow-up cases are in Collector Dispatch.'
-              : 'No alerts match this filter.'}
-          />
-        ) : (
-            <div className="table-shell">
-              <table className="corvex-table">
-                <thead><tr><th>Type</th><th>Branch</th><th>Message</th><th>Severity</th><th>Date</th><th>Status</th><th>Actions</th></tr></thead>
-                <tbody>
-                  {alerts.map(a => <tr key={a.id}>
-                      <td>{a.type}</td>
-                      <td>{a.branch}</td>
-                      <td>
-                        {a.message}
-                        {a.escalated ? (
-                          <div className="muted" style={{ fontSize: '0.78rem', marginTop: 2 }}>
-                            Escalated to OM{a.escalationReason ? `: ${a.escalationReason}` : ''}
-                          </div>
-                        ) : null}
-                      </td>
-                      <td><SeverityBadge severity={alertSeverityLabel(a.severity)} /></td>
-                      <td>{formatDisplayDate(a.date)}</td>
-                      <td><StatusBadge status={a.resolved ? 'Resolved' : (a.escalated ? 'Escalated' : 'Open')} /></td>
-                      <td className="table-actions">
-                        {!a.resolved ? (
-                          <button className="icon-action-button" type="button" title="Resolve" onClick={() => resolveAlert(a.id)}>
-                            <NavIcon name="check" />
-                          </button>
-                        ) : null}
-                        {a.branchId ? <button className="icon-action-button" type="button" title="View" onClick={() => navigate(`/operating-manager/branch-performance/branch/${a.branchId}`)}>
-                          <NavIcon name="view" />
-                        </button> : null}
-                      </td>
-                    </tr>)}
-                </tbody>
-              </table>
-            </div>
-          )}
-      </section>
     </div>;
 }
 function NotificationsPage({
@@ -1713,25 +1480,6 @@ function formatPctChangeValue(currentTotal, previousTotal) {
   };
 }
 
-/** Collections Summary Growth cell: 0% when branch collections are zero; else branch rate if present. */
-function formatBranchCollectionGrowth(branch, summary) {
-  const raw = branch?.totalCollections;
-  if (raw === null || raw === undefined) return '—';
-  const collections = Number(raw);
-  if (!Number.isFinite(collections)) return '—';
-  if (collections === 0) return '0%';
-
-  const branchRate = branch?.collectionGrowthRate;
-  const rate = branchRate !== null && branchRate !== undefined
-    ? Number(branchRate)
-    : summary?.collectionGrowthRate === null || summary?.collectionGrowthRate === undefined
-      ? null
-      : Number(summary.collectionGrowthRate);
-
-  if (rate === null || !Number.isFinite(rate)) return '—';
-  return `${rate >= 0 ? '+' : ''}${rate}%`;
-}
-
 function describePeriodChange({
   metricLabel,
   currentTotal,
@@ -1793,18 +1541,23 @@ function describeBranchSummary(branches, complianceThreshold = 70, inventoryThre
     return 'No branch data recorded for the selected period.';
   }
   const count = list.length;
-  const avgCompliance = list.reduce((sum, b) => sum + Number(b.routeCompliance || 0), 0) / count;
+  const withStops = list.filter(b => b.stopsClosedPct != null);
+  const stopsCount = withStops.length;
+  const avgCompliance = stopsCount ? withStops.reduce((sum, b) => sum + Number(b.stopsClosedPct), 0) / stopsCount : 0;
   const avgInventory = list.reduce((sum, b) => sum + Number(b.inventoryHealth || 0), 0) / count;
-  const lowCompliance = list.filter(b => Number(b.routeCompliance || 0) < complianceThreshold).length;
+  const lowCompliance = withStops.filter(b => Number(b.stopsClosedPct) < complianceThreshold).length;
   const lowInventory = list.filter(b => Number(b.inventoryHealth || 0) < inventoryThreshold).length;
   const allInventoryAt100 = list.every(b => Number(b.inventoryHealth || 0) === 100);
   const parts = [];
-  if (lowCompliance === 0) {
-    parts.push(`None of the ${count} branch${count === 1 ? '' : 'es'} recorded route compliance below ${complianceThreshold}%, with an average compliance rate of ${avgCompliance.toFixed(1)}%.`);
-  } else if (lowCompliance === count) {
-    parts.push(`All ${count} branch${count === 1 ? '' : 'es'} recorded route compliance below ${complianceThreshold}%, with an average compliance rate of ${avgCompliance.toFixed(1)}%.`);
+  const stopsBranches = `${stopsCount} branch${stopsCount === 1 ? '' : 'es'} with assigned stops`;
+  if (stopsCount === 0) {
+    parts.push('No branch had assigned collection stops in the selected period.');
+  } else if (lowCompliance === 0) {
+    parts.push(`None of the ${stopsBranches} closed fewer than ${complianceThreshold}% of them, with an average stops closed rate of ${avgCompliance.toFixed(1)}%.`);
+  } else if (lowCompliance === stopsCount) {
+    parts.push(`All ${stopsBranches} closed fewer than ${complianceThreshold}% of them, with an average stops closed rate of ${avgCompliance.toFixed(1)}%.`);
   } else {
-    parts.push(`${lowCompliance} of the ${count} branch${count === 1 ? '' : 'es'} recorded route compliance below ${complianceThreshold}%, with an average compliance rate of ${avgCompliance.toFixed(1)}%.`);
+    parts.push(`${lowCompliance} of the ${stopsBranches} closed fewer than ${complianceThreshold}% of them, with an average stops closed rate of ${avgCompliance.toFixed(1)}%.`);
   }
   if (allInventoryAt100) {
     parts.push(`All ${count} branch${count === 1 ? '' : 'es'} recorded 100% inventory health based on the displayed metric.`);
@@ -1815,7 +1568,7 @@ function describeBranchSummary(branches, complianceThreshold = 70, inventoryThre
   } else {
     parts.push(`${lowInventory} of the ${count} branch${count === 1 ? '' : 'es'} recorded inventory health below ${inventoryThreshold}%, with an average inventory health of ${avgInventory.toFixed(1)}%.`);
   }
-  parts.push('The summary presents branch-level differences in compliance and inventory health during the selected period.');
+  parts.push('The summary presents branch-level differences in stops closed and inventory health during the selected period.');
   return parts.join(' ');
 }
 
@@ -1882,1063 +1635,9 @@ function LiveOperationsDashboardPage({
   navigate,
   showToast
 }) {
-  const { drilldown, closeDrilldown, openApiDrilldown } = useChartDrilldown({ showToast });
-  const [filters, setFilters] = useState(() => {
-    const range = getPresetDateRange('this_month');
-    return {
-      preset: 'this_month',
-      startDate: range.startDate,
-      endDate: range.endDate,
-      branchId: 'all',
-    };
-  });
-  const {
-    data,
-    loading,
-    error
-  } = useOperatingManagerAnalytics(filters);
-  if (loading) return <LoadingState variant="dashboard" message="Loading operating manager analytics…" />;
-  if (error || !data) {
-    return <EmptyState title="Analytics unavailable" description={error || 'No analytics data available.'} />;
-  }
-  const branchOptions = data.branchSummary || [];
-  const trendCollections = data.trends.collections.map((point, index) => ({
-    ...point,
-    previous: data.trends.collectionsPrevious[index]?.amount ?? 0
-  }));
-  const trendSales = data.trends.sales.map((point, index) => ({
-    ...point,
-    previous: data.trends.salesPrevious[index]?.amount ?? 0
-  }));
-  return <div className="page">
-      <AnalyticsFilterBar
-        filters={filters}
-        setFilters={setFilters}
-        branchOptions={branchOptions}
-        showInlineCustomDateRange
-      />
-
-      <section className="panel content-panel" style={{
-      marginBottom: 16
-    }}>
-        <div className="panel-section-header">
-          <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8
-        }}>
-            <NavIcon name="layout-dashboard" style={{
-            width: 20,
-            height: 20,
-            color: '#0B2133'
-          }} />
-            <div>
-              <h3>Key Performance Indicators</h3>
-              <p className="muted" style={{
-              margin: '2px 0 0',
-              fontSize: '0.82rem'
-            }}>
-                Real-time operational metrics tracking credit exposure, overdue risk, route execution, and inventory health across the organization.
-              </p>
-            </div>
-          </div>
-        </div>
-        <StatsGrid stats={[{
-          label: 'Outstanding Balance',
-          value: formatCurrency(data.summary.totalOutstandingBalance),
-          icon: 'credit-card',
-          title: 'Total unpaid balances as of the reporting date.'
-        }, {
-          label: 'Credit Remaining',
-          value: formatCurrency(data.summary.creditRemaining),
-          icon: 'credit-card',
-          title: 'Credit limit minus the outstanding balance.'
-        }, {
-          label: 'Overdue Accounts',
-          value: String(data.summary.overdueCount),
-          icon: 'clock',
-          title: 'Customers with an invoice past its due date.'
-        }, {
-          label: 'Route Compliance',
-          value: `${data.summary.routeCompliance}%`,
-          icon: 'route',
-          title: 'Route compliance = Completed visits ÷ Scheduled visits × 100.'
-          // Kindly check whether this is still applicable, it needs to be updated to reflect the new definition of route compliance.
-        }]} />
-      </section>
-
-      <section className="panel content-panel">
-        <div className="panel-section-header">
-          <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8
-        }}>
-            <NavIcon name="bar-chart-2" style={{
-            width: 20,
-            height: 20,
-            color: '#0B2133'
-          }} />
-            <div>
-              <h3>Period-over-Period Analysis</h3>
-              <p className="muted" style={{
-              margin: '2px 0 0',
-              fontSize: '0.82rem'
-            }}>
-                Current-period totals with percentage change from the previous equivalent period, plus a derived composite performance score.
-              </p>
-            </div>
-          </div>
-        </div>
-        <div className="pop-grid">
-          {(() => {
-          const getCardClass = (value, thresholds) => {
-            if (value === null || value === undefined) return 'neutral';
-            if (thresholds) {
-              if (value >= thresholds.good) return 'good';
-              if (value >= thresholds.medium) return 'neutral';
-              return 'bad';
-            }
-            return value >= 0 ? 'good' : 'bad';
-          };
-          const formatPctChange = delta => {
-            if (delta === null || delta === undefined || Number.isNaN(Number(delta))) return null;
-            const abs = Math.abs(delta);
-            const formatted = abs > 999 ? '>999' : abs.toLocaleString('en-US', {
-              minimumFractionDigits: 1,
-              maximumFractionDigits: 1
-            });
-            if (delta === 0 || Math.abs(delta) <= 0.05) return '0.0%';
-            return `${delta > 0 ? '+' : '-'}${formatted}%`;
-          };
-          const getPerformanceClassification = score => {
-            if (score === null || score === undefined || Number.isNaN(Number(score))) return null;
-            if (score >= 80) return 'Excellent';
-            if (score >= 60) return 'Good';
-            return 'Needs Attention';
-          };
-          const collectionClass = getCardClass(data.summary.collectionGrowthRate);
-          const salesClass = getCardClass(data.summary.salesGrowthRate);
-          const performanceClass = data.summary.performanceScore >= 80 ? 'good' : data.summary.performanceScore >= 60 ? 'neutral' : 'bad';
-          const performanceClassification = getPerformanceClassification(data.summary.performanceScore);
-          return [{
-            key: 'collections',
-            label: 'Collections',
-            icon: 'philippine-peso',
-            trendIcon: data.summary.collectionGrowthRate > 0 ? 'trending-up' : data.summary.collectionGrowthRate < 0 ? 'trending-down' : 'minus',
-            value: formatCurrency(data.summary.totalCollections),
-            previousValue: data.summary.totalCollectionsPrevious != null ? formatCurrency(data.summary.totalCollectionsPrevious) : null,
-            delta: data.summary.collectionGrowthRate,
-            deltaLabel: formatPctChange(data.summary.collectionGrowthRate),
-            deltaType: '%',
-            cardClass: collectionClass,
-            description: 'Total customer payment amount recorded during the selected period, presented with its percentage change from the previous equivalent period.',
-            methodology: null
-          }, {
-            key: 'sales',
-            label: 'Sales',
-            icon: 'shopping-cart',
-            trendIcon: data.summary.salesGrowthRate > 0 ? 'trending-up' : data.summary.salesGrowthRate < 0 ? 'trending-down' : 'minus',
-            value: formatCurrency(data.summary.totalSales),
-            previousValue: data.summary.totalSalesPrevious != null ? formatCurrency(data.summary.totalSalesPrevious) : null,
-            delta: data.summary.salesGrowthRate,
-            deltaLabel: formatPctChange(data.summary.salesGrowthRate),
-            deltaType: '%',
-            cardClass: salesClass,
-            description: 'Total sales revenue recorded during the selected period, presented with its percentage change from the previous equivalent period.',
-            methodology: null
-          }, {
-            key: 'performance',
-            label: 'Performance Score',
-            icon: 'shield-check',
-            trendIcon: data.summary.performanceScore >= 80 ? 'award' : data.summary.performanceScore >= 60 ? 'star' : 'alert-circle',
-            value: `${data.summary.performanceScore}/100`,
-            previousValue: null,
-            delta: performanceClassification,
-            deltaLabel: performanceClassification,
-            deltaType: 'label',
-            cardClass: performanceClass,
-            description: 'Composite performance score calculated from the defined weights and measures for route compliance, inventory health, collection efficiency, and operational execution.',
-          }].map(card => <div key={card.key} className={`pop-card ${card.cardClass}`} title={card.methodology || undefined}>
-                <div className="pop-card-header">
-                  <div className="pop-card-label">
-                    <NavIcon name={card.icon} style={{
-                  width: 16,
-                  height: 16,
-                  color: '#5F7385'
-                }} />
-                    {card.label}
-                    {card.key === 'performance' && <span className="pop-card-badge">Derived</span>}
-                  </div>
-                  <NavIcon name={card.trendIcon} style={{
-                width: 16,
-                height: 16,
-                color: card.cardClass === 'good' ? '#153450' : card.cardClass === 'bad' ? '#ef4444' : '#5F7385'
-              }} />
-                </div>
-                <div className="pop-card-value">{card.value}</div>
-                <div className={`pop-card-delta ${card.cardClass}`}>
-                  {card.deltaType === '%' ? card.deltaLabel !== null ? <>
-                        <span>{card.deltaLabel}</span>
-                        <span className="pop-card-delta-note">vs previous equivalent period</span>
-                      </> : <span className="pop-card-delta-note">No previous equivalent period</span> : card.deltaLabel}
-                </div>
-                {card.deltaType === '%' && card.previousValue != null && card.deltaLabel !== null && <div className="pop-card-previous">
-                    Previous equivalent period: {card.previousValue}
-                  </div>}
-                <p className="muted" style={{
-              fontSize: '0.75rem',
-              marginTop: 8,
-              marginBottom: 0
-            }}>
-                  {card.description}
-                </p>
-                {card.methodology && <p className="pop-card-methodology">{card.methodology}</p>}
-              </div>);
-        })()}
-        </div>
-      </section>
-
-      <div className="grid two-up">
-        <section className="panel content-panel">
-          <div className="panel-section-header">
-            <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8
-          }}>
-              <NavIcon name="line-chart" style={{
-              width: 18,
-              height: 18,
-              color: '#0B2133'
-            }} />
-              <div>
-                <h3>Collections Trend</h3>
-                <p className="muted" style={{
-                margin: '2px 0 0',
-                fontSize: '0.82rem'
-              }}>{data.filters.label} vs previous equivalent period</p>
-              </div>
-            </div>
-          </div>
-          <p className="muted" style={{
-          fontSize: '0.82rem',
-          marginTop: 0,
-          marginBottom: 16
-        }}>
-            Daily customer payment amounts recorded during the selected period compared with the previous equivalent period, showing changes in collection activity over time.
-          </p>
-          <ResponsiveContainer width="100%" height={230}>
-            <LineChart
-              data={trendCollections}
-              style={{ cursor: 'pointer' }}
-              onClick={(state) => {
-                const point = state?.activePayload?.[0]?.payload;
-                if (!point?.day) return;
-                openApiDrilldown(
-                  {
-                    type: 'om_collections',
-                    date: point.day,
-                    start_date: data.filters.startDate,
-                    end_date: data.filters.endDate,
-                    branch_id: filters.branchId === 'all' ? undefined : filters.branchId,
-                  },
-                  {
-                    title: 'Collection records',
-                    category: point.label || point.day,
-                    dateRange: point.day,
-                    columnSet: 'collection',
-                    legend: [{ label: 'Current', value: formatCurrency(point.amount || 0) }],
-                    filenameBase: `om-collections-${point.day}`,
-                  }
-                );
-              }}
-            >
-              <CartesianGrid strokeDasharray="2 4" stroke="#E2E8F0" vertical={false} />
-              <XAxis dataKey="label" tick={{
-              fill: '#5F7385',
-              fontSize: 11
-            }} axisLine={{
-              stroke: '#E2E8F0'
-            }} tickLine={false} minTickGap={28} />
-              <YAxis tick={{
-              fill: '#5F7385',
-              fontSize: 11
-            }} tickFormatter={v => `${(v / 1000).toFixed(0)}k`} axisLine={false} tickLine={false} width={30} />
-              <Tooltip contentStyle={{
-              background: '#ffffff',
-              border: '1px solid #E2E8F0',
-              borderRadius: 4,
-              fontSize: 12
-            }} labelStyle={{
-              color: '#0B2133'
-            }} formatter={v => formatCurrency(v)} />
-              <Legend wrapperStyle={{
-              fontSize: 12,
-              color: '#5F7385'
-            }} />
-              <Line type="monotone" dataKey="amount" name="Current" stroke="#153450" strokeWidth={2} dot={{ r: 3 }} activeDot={{ r: 5 }} />
-              <Line type="monotone" dataKey="previous" name="Previous" stroke="#5F7385" strokeWidth={2} strokeDasharray="5 5" dot={false} />
-            </LineChart>
-          </ResponsiveContainer>
-          <div className="analysis-box analysis-box-blue">
-            <p style={{
-            margin: 0
-          }}>
-              {describePeriodChange({
-              metricLabel: 'collections',
-              currentTotal: data.summary.totalCollections,
-              previousTotal: data.summary.totalCollectionsPrevious,
-              comparisonEnabled: data.filters.comparisonEnabled
-            })}
-            </p>
-          </div>
-        </section>
-
-        <section className="panel content-panel">
-          <div className="panel-section-header">
-            <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8
-          }}>
-              <NavIcon name="line-chart" style={{
-              width: 18,
-              height: 18,
-              color: '#153450'
-            }} />
-              <div>
-                <h3>Sales Trend</h3>
-                <p className="muted" style={{
-                margin: '2px 0 0',
-                fontSize: '0.82rem'
-              }}>{data.filters.label} vs previous equivalent period</p>
-              </div>
-            </div>
-          </div>
-          <p className="muted" style={{
-          fontSize: '0.82rem',
-          marginTop: 0,
-          marginBottom: 16
-        }}>
-            Daily sales revenue recorded during the selected period compared with the previous equivalent period, showing changes in sales activity over time.
-          </p>
-          <ResponsiveContainer width="100%" height={230}>
-            <LineChart
-              data={trendSales}
-              style={{ cursor: 'pointer' }}
-              onClick={(state) => {
-                const point = state?.activePayload?.[0]?.payload;
-                if (!point?.day) return;
-                openApiDrilldown(
-                  {
-                    type: 'om_sales',
-                    date: point.day,
-                    start_date: data.filters.startDate,
-                    end_date: data.filters.endDate,
-                    branch_id: filters.branchId === 'all' ? undefined : filters.branchId,
-                  },
-                  {
-                    title: 'Sales invoices',
-                    category: point.label || point.day,
-                    dateRange: point.day,
-                    columnSet: 'sales',
-                    legend: [{ label: 'Current', value: formatCurrency(point.amount || 0) }],
-                    filenameBase: `om-sales-${point.day}`,
-                  }
-                );
-              }}
-            >
-              <CartesianGrid strokeDasharray="2 4" stroke="#E2E8F0" vertical={false} />
-              <XAxis dataKey="label" tick={{
-              fill: '#5F7385',
-              fontSize: 11
-            }} axisLine={{
-              stroke: '#E2E8F0'
-            }} tickLine={false} minTickGap={28} />
-              <YAxis tick={{
-              fill: '#5F7385',
-              fontSize: 11
-            }} tickFormatter={v => `${(v / 1000).toFixed(0)}k`} axisLine={false} tickLine={false} width={30} />
-              <Tooltip contentStyle={{
-              background: '#ffffff',
-              border: '1px solid #E2E8F0',
-              borderRadius: 4,
-              fontSize: 12
-            }} labelStyle={{
-              color: '#0B2133'
-            }} formatter={v => formatCurrency(v)} />
-              <Legend wrapperStyle={{
-              fontSize: 12,
-              color: '#5F7385'
-            }} />
-              <Line type="monotone" dataKey="amount" name="Current" stroke="#153450" strokeWidth={2} dot={{ r: 3 }} activeDot={{ r: 5 }} />
-              <Line type="monotone" dataKey="previous" name="Previous" stroke="#5F7385" strokeWidth={2} strokeDasharray="5 5" dot={false} />
-            </LineChart>
-          </ResponsiveContainer>
-          <div className="analysis-box analysis-box-green">
-            <p style={{
-            margin: 0
-          }}>
-              {describePeriodChange({
-              metricLabel: 'sales revenue',
-              currentTotal: data.summary.totalSales,
-              previousTotal: data.summary.totalSalesPrevious,
-              comparisonEnabled: data.filters.comparisonEnabled
-            })}
-            </p>
-          </div>
-        </section>
-      </div>
-
-      <section className="panel content-panel">
-        <div className="panel-section-header">
-          <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8
-        }}>
-            <NavIcon name="bar-chart-3" style={{
-            width: 18,
-            height: 18,
-            color: '#0B2133'
-          }} />
-            <div>
-              <h3>Branch Comparison</h3>
-              <p className="muted" style={{
-              margin: '2px 0 0',
-              fontSize: '0.82rem'
-            }}>Collections, sales, and outstanding balances by branch</p>
-            </div>
-          </div>
-        </div>
-        <p className="muted" style={{
-        fontSize: '0.82rem',
-        marginTop: 0,
-        marginBottom: 16
-      }}>
-          Compares recorded collections, sales, and outstanding balances across branches during the selected period to show differences in financial activity.
-        </p>
-        <ResponsiveContainer width="100%" height={260}>
-          <BarChart data={branchOptions.map(branch => ({
-          name: branch.branchName.replace(' Branch', ''),
-          Collections: branch.totalCollections,
-          Sales: branch.totalSales,
-          Balance: branch.totalOutstanding
-        }))}>
-            <CartesianGrid strokeDasharray="2 4" stroke="#E2E8F0" vertical={false} />
-            <XAxis dataKey="name" tick={{
-            fill: '#5F7385',
-            fontSize: 11
-          }} axisLine={{
-            stroke: '#E2E8F0'
-          }} tickLine={false} />
-            <YAxis tick={{
-            fill: '#5F7385',
-            fontSize: 11
-          }} tickFormatter={v => `${(v / 1000).toFixed(0)}k`} axisLine={false} tickLine={false} width={28} />
-            <Tooltip contentStyle={{
-            background: '#ffffff',
-            border: '1px solid #E2E8F0',
-            borderRadius: 4,
-            fontSize: 12
-          }} labelStyle={{
-            color: '#0B2133'
-          }} formatter={v => formatCurrency(v)} />
-            <Legend wrapperStyle={{
-            fontSize: 12,
-            color: '#5F7385'
-          }} />
-            <Bar dataKey="Collections" fill="#153450" radius={[0, 0, 0, 0]} />
-            <Bar dataKey="Sales" fill="#0B2133" radius={[0, 0, 0, 0]} />
-            <Bar dataKey="Balance" fill="#ef4444" radius={[2, 2, 0, 0]} />
-          </BarChart>
-          </ResponsiveContainer>
-          <div className="analysis-box analysis-box-purple">
-            <p style={{
-          margin: 0
-        }}>
-              {describeBranchCollectionsComparison(branchOptions)}
-            </p>
-          </div>
-        </section>
-
-      <div className="grid two-up">
-        <section className="panel content-panel">
-          <div className="panel-section-header">
-            <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8
-          }}>
-              <NavIcon name="building-2" style={{
-              width: 18,
-              height: 18,
-              color: '#0B2133'
-            }} />
-              <div>
-                <h3>Branch Summary</h3>
-                <p className="muted" style={{
-                margin: '2px 0 0',
-                fontSize: '0.82rem'
-              }}>
-                  Summarizes collections, sales, route compliance, and inventory health metrics for each branch during the selected period.
-                </p>
-              </div>
-            </div>
-          </div>
-          {branchOptions.length ? <>
-          <div className="table-shell">
-            <table className="corvex-table">
-              <thead>
-                <tr>
-                  <th>Branch</th>
-                  <th>Collections</th>
-                  <th>Sales</th>
-                  <th>Compliance</th>
-                  <th>Inventory</th>
-                </tr>
-              </thead>
-              <tbody>
-                {branchOptions.map(branch => <tr key={branch.branchId}>
-                    <td><strong>{branch.branchName}</strong></td>
-                    <td>{formatCurrency(branch.totalCollections)}</td>
-                    <td>{formatCurrency(branch.totalSales)}</td>
-                    <td>{branch.routeCompliance}%</td>
-                    <td>{branch.inventoryHealth}%</td>
-                  </tr>)}
-              </tbody>
-            </table>
-          </div>
-          <div className="analysis-box analysis-box-blue">
-            <p style={{
-            margin: 0
-          }}>
-              {describeBranchSummary(branchOptions)}
-            </p>
-          </div>
-          </> : <EmptyState title="No branch data recorded" description="No branch data recorded for the selected period." />}
-        </section>
-
-        <section className="panel content-panel">
-          <div className="panel-section-header">
-            <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8
-          }}>
-              <NavIcon name="alert-triangle" style={{
-              width: 18,
-              height: 18,
-              color: '#f59e0b'
-            }} />
-              <div>
-                <h3>Exception Monitoring</h3>
-                <p className="muted" style={{
-                margin: '2px 0 0',
-                fontSize: '0.82rem'
-              }}>
-                  Displays recorded operational exceptions, including pending field visits and inventory items that meet the defined low-stock threshold across branches.
-                </p>
-              </div>
-            </div>
-          </div>
-          {(data.lowStockItems?.length || data.pendingVisits?.length) ? <>
-          <div className="table-shell">
-            <table className="corvex-table">
-              <thead>
-                <tr><th>Type</th><th>Branch</th><th>Details</th></tr>
-              </thead>
-              <tbody>
-                {(data.lowStockItems || []).slice(0, 5).map((item, index) => <tr key={`${item.branchName}-${item.productName}-${index}`}>
-                    <td>Low stock</td>
-                    <td>{item.branchName}</td>
-                    <td>{item.productName} · {item.availableStock} remaining</td>
-                  </tr>)}
-                {(data.pendingVisits || []).slice(0, 5).map(visit => <tr key={visit.visitId}>
-                    <td>Pending visit</td>
-                    <td>{visit.branchName}</td>
-                    <td>{visit.customerName} · {visit.visitType} · {formatDisplayDate(visit.scheduledDate)}</td>
-                  </tr>)}
-              </tbody>
-            </table>
-          </div>
-          <div className="analysis-box analysis-box-amber">
-            <p style={{
-            margin: 0
-          }}>
-              {describeExceptionMonitoring(data.lowStockItems, data.pendingVisits)}
-            </p>
-          </div>
-          </> : <EmptyState title="No exceptions recorded" description="No operational exceptions recorded for the selected period." />}
-        </section>
-      </div>
-
-      <div className="grid two-up">
-        <section className="panel content-panel">
-          <div className="panel-section-header">
-            <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8
-          }}>
-              <NavIcon name="users" style={{
-              width: 18,
-              height: 18,
-              color: '#0B2133'
-            }} />
-              <div>
-                <h3>Top Customers</h3>
-                <p className="muted" style={{
-                margin: '2px 0 0',
-                fontSize: '0.82rem'
-              }}>
-                  Lists customers with the highest recorded outstanding balances as of the reporting date, including their associated branches and days since the last collection.
-                </p>
-              </div>
-            </div>
-          </div>
-          {(data.topCustomers || []).length ? <>
-          <div className="table-shell">
-            <table className="corvex-table">
-              <thead>
-                <tr><th>Customer</th><th>Branch</th><th>Outstanding</th><th>Days Since Collection</th></tr>
-              </thead>
-              <tbody>
-                {data.topCustomers.map(customer => <tr key={customer.customerId}>
-                    <td>{customer.customerName}</td>
-                    <td>{customer.branchName}</td>
-                    <td>{formatCurrency(customer.outstandingBalance)}</td>
-                    <td>{formatDaysSinceCollection(customer)}</td>
-                  </tr>)}
-              </tbody>
-            </table>
-          </div>
-          <div className="analysis-box analysis-box-blue">
-            <p style={{
-            margin: 0
-          }}>
-              {describeTopCustomers(data.topCustomers)}
-            </p>
-          </div>
-          </> : <EmptyState title="No customer balances available" description="No customer balances available for the selected period." />}
-        </section>
-
-        <section className="panel content-panel">
-          <div className="panel-section-header">
-            <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8
-          }}>
-              <NavIcon name="package" style={{
-              width: 18,
-              height: 18,
-              color: '#153450'
-            }} />
-              <div>
-                <h3>Top Products</h3>
-                <p className="muted" style={{
-                margin: '2px 0 0',
-                fontSize: '0.82rem'
-              }}>
-                  Lists the top-selling products based on recorded sales revenue and quantity sold during the selected period, including their product categories.
-                </p>
-              </div>
-            </div>
-          </div>
-          {(data.topProducts || []).length ? <>
-          <div className="table-shell">
-            <table className="corvex-table">
-              <thead>
-                <tr><th>Product</th><th>Category</th><th>Qty Sold</th><th>Revenue</th></tr>
-              </thead>
-              <tbody>
-                {data.topProducts.map(product => <tr key={product.productId}>
-                    <td>{product.productName}</td>
-                    <td>{product.categoryName}</td>
-                    <td>{product.quantitySold}</td>
-                    <td>{formatCurrency(product.revenue)}</td>
-                  </tr>)}
-              </tbody>
-            </table>
-          </div>
-          <div className="analysis-box analysis-box-green">
-            <p style={{
-            margin: 0
-          }}>
-              {describeTopProducts(data.topProducts)}
-            </p>
-          </div>
-          </> : <EmptyState title="No product sales recorded" description="No product sales recorded for the selected period." />}
-        </section>
-      </div>
-
-      <PageToolbar actions={[{
-      label: 'Compare Branches',
-      to: '/operating-manager/branch-performance/comparison'
-    }, {
-      label: 'Leaflet | OpenStreetMap',
-      to: '/operating-manager/leaflet',
-      variant: 'secondary'
-    }, {
-      label: 'Reports',
-      to: '/operating-manager/reports',
-      variant: 'secondary'
-    }]} onAction={action => navigate(action.to)} />
-      <ChartDrilldownModal {...drilldown} onClose={closeDrilldown} showToast={showToast} />
-    </div>;
+  return <OmDashboardPage navigate={navigate} showToast={showToast} />;
 }
-function LiveBranchComparisonPage({
-  navigate,
-  showToast
-}) {
-  const { drilldown, closeDrilldown, openApiDrilldown } = useChartDrilldown({ showToast });
-  const [filters, setFilters] = useState({
-    preset: 'this_month',
-    startDate: '',
-    endDate: '',
-    branchId: 'all'
-  });
-  const {
-    data,
-    loading,
-    error
-  } = useOperatingManagerAnalytics(filters);
-  if (loading) return <LoadingState message="Loading branch comparison…" />;
-  if (error || !data) return <EmptyState title="Branch comparison unavailable" description={error || 'No comparison data available.'} />;
 
-  function openBranchMetric(branchName, metric) {
-    const branch = (data.branchSummary || []).find((b) => b.branchName === branchName);
-    if (!branch) return;
-    openApiDrilldown(
-      {
-        type: 'om_branch',
-        detail_branch_id: branch.branchId,
-        metric,
-        name: branch.branchName,
-        start_date: data.filters?.startDate || filters.startDate,
-        end_date: data.filters?.endDate || filters.endDate,
-      },
-      {
-        title: `${metric} · ${branch.branchName}`,
-        category: branch.branchName,
-        dateRange: data.filters?.label || `${data.filters?.startDate || ''} – ${data.filters?.endDate || ''}`,
-        columnSet: metric === 'Sales' ? 'sales' : metric === 'Outstanding' ? 'customers' : 'collection',
-        filenameBase: `branch-${branch.branchId}-${metric}`,
-      }
-    );
-  }
-
-  return <div className="page">
-      <AnalyticsFilterBar filters={filters} setFilters={setFilters} branchOptions={data.branchSummary || []} />
-      <div className="grid two-up">
-        <ChartCard title="Collections by Branch" subtitle="Click a bar for payment records">
-          <ResponsiveContainer width="100%" height={240}>
-            <BarChart
-              data={(data.branchSummary || []).map(branch => ({
-            name: branch.branchName,
-            value: branch.totalCollections
-          }))}
-              style={{ cursor: 'pointer' }}
-              onClick={(state) => {
-                const name = state?.activeLabel;
-                if (name) openBranchMetric(name, 'Collections');
-              }}
-            >
-              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-              <XAxis dataKey="name" tick={{
-              fontSize: 12
-            }} />
-              <YAxis tick={{
-              fontSize: 11
-            }} tickFormatter={v => `${(v / 1000).toFixed(0)}k`} />
-              <Tooltip formatter={v => formatCurrency(v)} />
-              <Bar dataKey="value" fill="#153450" radius={[4, 4, 0, 0]} />
-            </BarChart>
-          </ResponsiveContainer>
-        </ChartCard>
-        <ChartCard title="Sales by Branch" subtitle="Click a bar for invoices">
-          <ResponsiveContainer width="100%" height={240}>
-            <BarChart
-              data={(data.branchSummary || []).map(branch => ({
-            name: branch.branchName,
-            value: branch.totalSales
-          }))}
-              style={{ cursor: 'pointer' }}
-              onClick={(state) => {
-                const name = state?.activeLabel;
-                if (name) openBranchMetric(name, 'Sales');
-              }}
-            >
-              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-              <XAxis dataKey="name" tick={{
-              fontSize: 12
-            }} />
-              <YAxis tick={{
-              fontSize: 11
-            }} tickFormatter={v => `${(v / 1000).toFixed(0)}k`} />
-              <Tooltip formatter={v => formatCurrency(v)} />
-              <Bar dataKey="value" fill="#153450" radius={[4, 4, 0, 0]} />
-            </BarChart>
-          </ResponsiveContainer>
-        </ChartCard>
-      </div>
-      <section className="panel content-panel">
-        <div className="panel-section-header"><h3>Branch Scorecard</h3></div>
-        <div className="table-shell">
-          <table className="corvex-table">
-            <thead><tr><th>Branch</th><th>Collections</th><th>Sales</th><th>Balance</th><th>Compliance</th><th>Inventory</th></tr></thead>
-            <tbody>
-              {(data.branchSummary || []).map(branch => <tr
-                key={branch.branchId}
-                className="clickable-row"
-                onClick={() => navigate(`/operating-manager/branch-performance/branch/${branch.branchId}`)}
-                style={{ cursor: 'pointer' }}
-              >
-                  <td><strong>{branch.branchName}</strong></td>
-                  <td>{formatCurrency(branch.totalCollections)}</td>
-                  <td>{formatCurrency(branch.totalSales)}</td>
-                  <td>{formatCurrency(branch.totalOutstanding)}</td>
-                  <td>{branch.routeCompliance}%</td>
-                  <td>{branch.inventoryHealth}%</td>
-                </tr>)}
-            </tbody>
-          </table>
-        </div>
-      </section>
-      <PageToolbar actions={[{
-      label: 'Back to Dashboard',
-      to: '/operating-manager/dashboard',
-      variant: 'ghost'
-    }]} onAction={action => navigate(action.to)} />
-      <ChartDrilldownModal {...drilldown} onClose={closeDrilldown} showToast={showToast} />
-    </div>;
-}
-function LiveReportsPage({
-  navigate,
-  showToast
-}) {
-  const [filters, setFilters] = useState({
-    preset: 'this_month',
-    startDate: '',
-    endDate: '',
-    branchId: 'all'
-  });
-  const [activeTab, setActiveTab] = useState('collections');
-  const {
-    data,
-    loading,
-    error
-  } = useOperatingManagerAnalytics(filters);
-  if (loading) return <LoadingState message="Loading reports…" />;
-  if (error || !data) return <EmptyState title="Reports unavailable" description={error || 'No report data available.'} />;
-  const exportLiveReport = (format) => {
-    let rows = [];
-    if (activeTab === 'collections') {
-      rows = (data.branchSummary || []).map((branch) => ({
-        branch: branch.branchName,
-        collections: branch.totalCollections,
-        compliance: branch.routeCompliance,
-      }));
-    } else if (activeTab === 'sales') {
-      rows = (data.topProducts || []).map((product) => ({
-        product: product.productName,
-        category: product.categoryName,
-        quantity: product.quantitySold,
-        revenue: product.revenue,
-      }));
-    } else if (activeTab === 'inventory') {
-      rows = (data.lowStockItems || []).map((item) => ({
-        product: item.productName,
-        branch: item.branchName,
-        available: item.availableStock,
-        status: item.status,
-      }));
-    } else if (activeTab === 'delinquency') {
-      rows = (data.topCustomers || []).map((customer) => ({
-        customer: customer.customerName,
-        branch: customer.branchName,
-        outstanding: customer.outstandingBalance,
-        days_since_collection: customer.daysSinceCollection,
-      }));
-    } else {
-      rows = (data.branchSummary || []).map((branch) => ({
-        branch: branch.branchName,
-        collections: branch.totalCollections,
-        sales: branch.totalSales,
-        compliance: branch.routeCompliance,
-      }));
-    }
-    const ok = exportRows(rows, { format, filename: `operations-${activeTab}-report`, title: `Operations ${activeTab} Report` });
-    if (ok) showToast(format === 'pdf' ? 'Report exported as PDF.' : 'Excel file downloaded.', 'success');
-    else showToast('Nothing to export.', 'error');
-  };
-  return <div className="page">
-      <AnalyticsFilterBar filters={filters} setFilters={setFilters} branchOptions={data.branchSummary || []} />
-      <div className="segmented-control">
-        {[{
-        key: 'collections',
-        label: 'Collections'
-      }, {
-        key: 'sales',
-        label: 'Sales'
-      }, {
-        key: 'inventory',
-        label: 'Inventory'
-      }, {
-        key: 'delinquency',
-        label: 'Delinquency'
-      }, {
-        key: 'executive',
-        label: 'Executive'
-      }].map(tab => <button key={tab.key} className={activeTab === tab.key ? 'segment active' : 'segment'} type="button" onClick={() => setActiveTab(tab.key)}>
-            {tab.label}
-          </button>)}
-      </div>
-
-      {activeTab === 'collections' && <ChartCard title="Collections Summary" subtitle="Branch summary and collection trend">
-          <div className="table-shell">
-            <table className="corvex-table">
-              <thead><tr><th>Branch</th><th>Collections</th><th>Growth</th><th>Compliance</th></tr></thead>
-              <tbody>
-                {(data.branchSummary || []).map(branch => <tr key={branch.branchId}>
-                    <td>{branch.branchName}</td>
-                    <td>{formatCurrency(branch.totalCollections)}</td>
-                    <td>{formatBranchCollectionGrowth(branch, data.summary)}</td>
-                    <td>{branch.routeCompliance}%</td>
-                  </tr>)}
-              </tbody>
-            </table>
-          </div>
-        </ChartCard>}
-
-      {activeTab === 'sales' && <div className="grid two-up">
-          <ChartCard title="Top Products" subtitle="Revenue by product">
-            <div className="table-shell">
-              <table className="corvex-table">
-                <thead><tr><th>Product</th><th>Category</th><th>Qty Sold</th><th>Revenue</th></tr></thead>
-                <tbody>
-                  {data.topProducts.map(product => <tr key={product.productId}>
-                      <td>{product.productName}</td><td>{product.categoryName}</td><td>{product.quantitySold}</td><td>{formatCurrency(product.revenue)}</td>
-                    </tr>)}
-                </tbody>
-              </table>
-            </div>
-          </ChartCard>
-          <ChartCard title="Top Categories" subtitle="Revenue by category">
-            <div className="table-shell">
-              <table className="corvex-table">
-                <thead><tr><th>Category</th><th>Qty Sold</th><th>Revenue</th></tr></thead>
-                <tbody>
-                  {data.topCategories.map(category => <tr key={category.categoryName}>
-                      <td>{category.categoryName}</td><td>{category.quantitySold}</td><td>{formatCurrency(category.revenue)}</td>
-                    </tr>)}
-                </tbody>
-              </table>
-            </div>
-          </ChartCard>
-        </div>}
-
-      {activeTab === 'inventory' && <div className="grid two-up">
-          <ChartCard title="Low Stock Items" subtitle="Items at or below reorder level">
-            <div className="table-shell">
-              <table className="corvex-table">
-                <thead><tr><th>Product</th><th>Branch</th><th>Available</th><th>Status</th></tr></thead>
-                <tbody>
-                  {data.lowStockItems.map(item => <tr key={`${item.branchName}-${item.productName}`}>
-                      <td>{item.productName}</td><td>{item.branchName}</td><td>{item.availableStock}</td><td><StatusBadge status={item.status} /></td>
-                    </tr>)}
-                </tbody>
-              </table>
-            </div>
-          </ChartCard>
-          <ChartCard title="Inventory by Branch" subtitle="Current stock availability">
-            <div className="table-shell">
-              <table className="corvex-table">
-                <thead><tr><th>Branch</th><th>Available</th><th>Products</th><th>Low Stock</th><th>Out of Stock</th></tr></thead>
-                <tbody>
-                  {(data.inventoryByBranch || []).map(branch => <tr key={branch.branchId}>
-                      <td>{branch.branchName}</td><td>{branch.totalAvailable}</td><td>{branch.productCount}</td><td>{branch.lowStock}</td><td>{branch.outOfStock}</td>
-                    </tr>)}
-                </tbody>
-              </table>
-            </div>
-          </ChartCard>
-        </div>}
-
-      {activeTab === 'delinquency' && <div className="grid two-up">
-          <ChartCard title="Aging of Receivables" subtitle="Outstanding balances by age bucket">
-            <ResponsiveContainer width="100%" height={240}>
-              <PieChart>
-                <Pie data={data.overdueAging} dataKey="totalBalance" nameKey="bucket" cx="50%" cy="50%" innerRadius={60} outerRadius={90}>
-                  {data.overdueAging.map((entry, index) => <Cell key={entry.bucket} fill={COLORS[index % COLORS.length]} />)}
-                </Pie>
-                <Tooltip formatter={v => formatCurrency(v)} />
-                <Legend />
-              </PieChart>
-            </ResponsiveContainer>
-          </ChartCard>
-          <ChartCard title="Overdue Customers" subtitle="Highest outstanding balances">
-            <div className="table-shell">
-              <table className="corvex-table">
-                <thead><tr><th>Customer</th><th>Branch</th><th>Outstanding</th><th>Days Since Collection</th></tr></thead>
-                <tbody>
-                  {data.topCustomers.map(customer => <tr key={customer.customerId}>
-                      <td>{customer.customerName}</td><td>{customer.branchName}</td><td>{formatCurrency(customer.outstandingBalance)}</td><td>{customer.daysSinceCollection}</td>
-                    </tr>)}
-                </tbody>
-              </table>
-            </div>
-          </ChartCard>
-        </div>}
-
-      {activeTab === 'executive' && <div className="grid two-up">
-          <ChartCard title="Executive Snapshot" subtitle="Key operational indicators">
-            <StatsGrid stats={[{
-          label: 'Collections',
-          value: formatCurrency(data.summary.totalCollections)
-        }, {
-          label: 'Sales',
-          value: formatCurrency(data.summary.totalSales)
-        }, {
-          label: 'Outstanding',
-          value: formatCurrency(data.summary.totalOutstandingBalance)
-        }, {
-          label: 'Inventory Health',
-          value: `${data.summary.inventoryHealth}%`
-        }]} />
-          </ChartCard>
-          <ChartCard title="Branch Performance" subtitle="Comparative summary">
-            <div className="table-shell">
-              <table className="corvex-table">
-                <thead><tr><th>Branch</th><th>Collections</th><th>Sales</th><th>Compliance</th></tr></thead>
-                <tbody>
-                  {(data.branchSummary || []).map(branch => <tr key={branch.branchId}>
-                      <td>{branch.branchName}</td><td>{formatCurrency(branch.totalCollections)}</td><td>{formatCurrency(branch.totalSales)}</td><td>{branch.routeCompliance}%</td>
-                    </tr>)}
-                </tbody>
-              </table>
-            </div>
-          </ChartCard>
-        </div>}
-
-      <PageToolbar actions={[{
-      label: 'Export PDF',
-      action: 'pdf',
-      variant: 'secondary'
-    }, {
-      label: 'Export Excel',
-      action: 'excel',
-      variant: 'secondary'
-    }]} onAction={action => exportLiveReport(action.action)} />
-      <PageToolbar actions={[{
-      label: 'Back to Dashboard',
-      to: '/operating-manager/dashboard',
-      variant: 'ghost'
-    }]} onAction={action => navigate(action.to)} />
-    </div>;
-}
 function LiveHistoricalTrendsPage() {
   const [filters, setFilters] = useState({
     preset: 'this_year',
@@ -3033,313 +1732,6 @@ function LiveHistoricalTrendsPage() {
     </div>;
 }
 
-// ── Digital Receipts ──────────────────────────────────────────────────────────
-function DigitalReceiptsPage({
-  showToast
-}) {
-  const [receipts, setReceipts] = useState([]);
-  const [branches, setBranches] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState('');
-  const [branchId, setBranchId] = useState('');
-  const [paymentStatus, setPaymentStatus] = useState('');
-  const [reloadKey, setReloadKey] = useState(0);
-  const [reviewModal, setReviewModal] = useState(null);
-  const [reviewReason, setReviewReason] = useState('');
-  const [reviewSubmitting, setReviewSubmitting] = useState(false);
-  useEffect(() => {
-    apiClient.get('/branches').then((res) => {
-      if (res.data?.success) setBranches(res.data.data || []);
-    }).catch(() => {});
-  }, []);
-  useEffect(() => {
-    async function load() {
-      setLoading(true);
-      try {
-        const params = {};
-        if (search.trim()) params.search = search.trim();
-        if (branchId) params.branch_id = branchId;
-        if (paymentStatus) params.payment_status = paymentStatus;
-        const result = await fetchDigitalReceipts(params);
-        if (result.success) setReceipts(result.data || []);
-        else {
-          setReceipts([]);
-          showToast(result.message || 'Failed to load digital receipts.', 'error');
-        }
-      } catch (err) {
-        setReceipts([]);
-        showToast('Failed to load digital receipts.', 'error');
-      }
-      setLoading(false);
-    }
-    const t = setTimeout(load, 300);
-    return () => clearTimeout(t);
-  }, [search, branchId, paymentStatus, reloadKey]);
-  const closeReviewModal = () => {
-    if (reviewSubmitting) return;
-    setReviewModal(null);
-    setReviewReason('');
-  };
-  const openReviewModal = (collectionId, action, receipt) => {
-    setReviewModal({
-      collectionId,
-      action,
-      receiptNumber: receipt?.receipt_number || '',
-      customerName: receipt?.customer_name || '',
-      amount: receipt?.collection_amount,
-    });
-    setReviewReason('');
-  };
-  const reviewReceipt = async (collectionId, action, reviewNote) => {
-    const result = await patchCollectionReview(collectionId, { action, review_note: reviewNote });
-    if (result.success) {
-      showToast(result.message || 'Collection updated.', 'success');
-      setReloadKey((current) => current + 1);
-      return true;
-    }
-    showToast(result.message || 'Update failed.', 'error');
-    return false;
-  };
-  const confirmReceipt = (collectionId) => reviewReceipt(collectionId, 'confirm');
-  const submitReviewModal = async (event) => {
-    event.preventDefault();
-    if (!reviewModal) return;
-    const reason = reviewReason.trim();
-    if (!reason) {
-      showToast('Reason required.', 'error');
-      return;
-    }
-    setReviewSubmitting(true);
-    const ok = await reviewReceipt(reviewModal.collectionId, reviewModal.action, reason);
-    setReviewSubmitting(false);
-    if (ok) {
-      setReviewModal(null);
-      setReviewReason('');
-    }
-  };
-  const pagination_receipts = usePagination(receipts, {
-    resetKey: `${search}|${branchId}|${paymentStatus}`
-  });
-  const paginated_receipts = pagination_receipts.paginatedData;
-  const reviewIsReverse = reviewModal?.action === 'reverse';
-  if (loading) return <LoadingState message="Loading digital receipts…" />;
-  return <div className="page">
-      <section className="panel content-panel">
-        <div className="list-section-header">
-          <h3>Digital Receipts <span className="text-ink/70" style={{
-            fontWeight: 400,
-            fontSize: '0.88rem'
-          }}>({receipts.length})</span></h3>
-          
-        </div>
-        <div className="list-section-toolbar">
-          <div className="list-section-controls">
-            <div className="search-bar">
-              <NavIcon name="search" />
-              <input className="search-input" type="search" placeholder="Search by receipt # or name…" value={search} onChange={e => setSearch(e.target.value)} />
-            </div>
-            <select className="filter-select" value={branchId} onChange={e => setBranchId(e.target.value)} aria-label="Branch">
-              <option value="">All branches</option>
-              {branches.map((branch) => <option key={branch.branch_id} value={branch.branch_id}>{branch.branch_name}</option>)}
-            </select>
-            <select className="filter-select" value={paymentStatus} onChange={e => setPaymentStatus(e.target.value)} aria-label="Payment status">
-              <option value="">All payment statuses</option>
-              {['Pending', 'Completed', 'Cancelled'].map((status) => <option key={status} value={status}>{status}</option>)}
-            </select>
-          </div>
-        </div>
-        {receipts.length === 0 ? <EmptyState title="No receipts found" description="No digital receipts match your search." /> : <><div className="corvex-table-wrapper">
-            <table className="corvex-table">
-              <thead><tr><th>Receipt #</th><th>Customer</th><th>Branch</th><th>Amount</th><th>Payment Method</th><th>Payment Status</th><th>Generated By</th><th>Receipt Date</th><th>Actions</th></tr></thead>
-              <tbody>
-                {paginated_receipts.map(r => <tr key={r.receipts_id}>
-                    <td style={{ fontFamily: 'monospace' }}>{r.receipt_number}</td>
-                    <td>{r.customer_name || '—'}</td>
-                    <td>{r.branch_name || '—'}</td>
-                    <td>{r.collection_amount ? formatCurrency(Number(r.collection_amount)) : '—'}</td>
-                    <td>{r.payment_method || '—'}</td>
-                    <td><StatusBadge status={r.payment_status || '—'} /></td>
-                    <td>{r.generated_by_name || '—'}</td>
-                    <td>{formatDisplayDateTime(r.receipt_date)}</td>
-                    <td className="table-actions">
-                      {r.payment_status === 'Pending' && r.collection_id ? <>
-                        <button className="icon-action-button" type="button" title="Confirm" onClick={() => confirmReceipt(r.collection_id)}><NavIcon name="check" /></button>
-                        <button className="icon-action-button danger" type="button" title="Reject" onClick={() => openReviewModal(r.collection_id, 'reject', r)}><NavIcon name="close" /></button>
-                      </> : null}
-                      {r.payment_status === 'Completed' && r.collection_id ? <button className="button ghost" type="button" onClick={() => openReviewModal(r.collection_id, 'reverse', r)}>Reverse</button> : null}
-                      {r.payment_status !== 'Pending' && r.payment_status !== 'Completed' ? <span className="muted">—</span> : null}
-                    </td>
-                  </tr>)}
-              </tbody>
-            </table>
-          </div><Pagination {...pagination_receipts} /></>}
-      </section>
-
-      {reviewModal ? (
-        <div
-          className="modal-overlay"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="receipt-review-title"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) closeReviewModal();
-          }}
-        >
-          <div className="modal-content" style={{ maxWidth: 480 }} onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3 id="receipt-review-title">{reviewIsReverse ? 'Reverse collection' : 'Reject collection'}</h3>
-              <button
-                className="icon-action-button"
-                type="button"
-                title="Close"
-                disabled={reviewSubmitting}
-                onClick={closeReviewModal}
-              >
-                <NavIcon name="close" />
-              </button>
-            </div>
-            <p className="muted" style={{ margin: '0 0 14px', fontSize: '0.88rem' }}>
-              {reviewIsReverse
-                ? 'This restores the amount to the customer outstanding balance and cancels the completed collection.'
-                : 'This rejects the pending collection. Provide a clear reason for the record.'}
-            </p>
-            {(reviewModal.receiptNumber || reviewModal.customerName) ? (
-              <div className="panel" style={{ padding: '10px 12px', marginBottom: 14, boxShadow: 'none' }}>
-                {reviewModal.receiptNumber ? (
-                  <div style={{ fontFamily: 'monospace', fontWeight: 650 }}>{reviewModal.receiptNumber}</div>
-                ) : null}
-                <div className="muted" style={{ fontSize: '0.85rem', marginTop: 4 }}>
-                  {[reviewModal.customerName, reviewModal.amount != null ? formatCurrency(Number(reviewModal.amount)) : null]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </div>
-              </div>
-            ) : null}
-            <form onSubmit={submitReviewModal}>
-              <div className="form-group">
-                <label htmlFor="receipt-review-reason">
-                  {reviewIsReverse ? 'Reversal reason' : 'Rejection reason'} *
-                </label>
-                <textarea
-                  id="receipt-review-reason"
-                  value={reviewReason}
-                  onChange={(e) => setReviewReason(e.target.value)}
-                  rows={3}
-                  autoFocus
-                  required
-                  placeholder={reviewIsReverse ? 'Why is this collection being reversed?' : 'Why is this collection being rejected?'}
-                  disabled={reviewSubmitting}
-                />
-              </div>
-              <div className="modal-actions">
-                <button className="button secondary" type="button" disabled={reviewSubmitting} onClick={closeReviewModal}>
-                  Cancel
-                </button>
-                <button className="button" type="submit" disabled={reviewSubmitting || !reviewReason.trim()}>
-                  {reviewSubmitting
-                    ? (reviewIsReverse ? 'Reversing…' : 'Rejecting…')
-                    : (reviewIsReverse ? 'Confirm reverse' : 'Confirm reject')}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      ) : null}
-    </div>;
-}
-
-// ── Performance Summary ───────────────────────────────────────────────────────
-function PerformanceSummaryPage({
-  navigate,
-  showToast
-}) {
-  const [data, setData] = useState([]);
-  const [loading, setLoading] = useState(true);
-  useEffect(() => {
-    let cancelled = false;
-    async function load() {
-      setLoading(true);
-      try {
-        const result = await getPerformanceHistory();
-        if (!cancelled && result && result.success) setData(result.data.raw || []);
-      } catch (err) {
-        if (!cancelled) showToast('Failed to load performance data.', 'error');
-      }
-      if (!cancelled) setLoading(false);
-    }
-    load();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-  const pagination_data = usePagination(data);
-  const paginated_data = pagination_data.paginatedData;
-  if (loading) return <LoadingState message="Loading performance summary…" />;
-  return <div className="page">
-      <section className="panel content-panel">
-        <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4">
-          <h3>Performance Summary</h3>
-        </div>
-        {data.length === 0 ? <EmptyState title="No performance data" /> : <>
-            <div className="grid two-up" style={{
-          marginBottom: 24
-        }}>
-              <div className="panel content-panel">
-                <h4 style={{
-              marginBottom: 12
-            }}>Sales Trend</h4>
-                <ResponsiveContainer width="100%" height={230}>
-                  <AreaChart data={data}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                    <XAxis dataKey="period" tick={{
-                  fontSize: 11
-                }} />
-                    <YAxis tick={{
-                  fontSize: 11
-                }} tickFormatter={v => `${(v / 1000000).toFixed(1)}M`} />
-                    <Tooltip formatter={v => formatCurrency(v)} />
-                    <Area type="monotone" dataKey="total_sales" name="Sales" stroke="#153450" fill="#153450" fillOpacity={0.08} strokeWidth={2} />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </div>
-              <div className="panel content-panel">
-                <h4 style={{
-              marginBottom: 12
-            }}>Collections Trend</h4>
-                <ResponsiveContainer width="100%" height={230}>
-                  <AreaChart data={data}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                    <XAxis dataKey="period" tick={{
-                  fontSize: 11
-                }} />
-                    <YAxis tick={{
-                  fontSize: 11
-                }} tickFormatter={v => `${(v / 1000000).toFixed(1)}M`} />
-                    <Tooltip formatter={v => formatCurrency(v)} />
-                    <Area type="monotone" dataKey="total_collections" name="Collections" stroke="#153450" fill="#153450" fillOpacity={0.08} strokeWidth={2} />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-            <><div className="corvex-table-wrapper">
-              <table className="corvex-table">
-                <thead><tr><th>Date</th><th>Branch</th><th>Total Sales</th><th>Total Collections</th><th>Inventory Accuracy</th></tr></thead>
-                <tbody>
-                  {paginated_data.map((row, i) => <tr key={i}>
-                      <td>{formatDisplayDate(row.date || row.generated_at)}</td>
-                      <td>{row.branch_name || `Branch #${row.branch_id}`}</td>
-                      <td>{formatCurrency(Number(row.total_sales))}</td>
-                      <td>{formatCurrency(Number(row.total_collections))}</td>
-                      <td>{Number(row.inventory_accuracy).toFixed(1)}%</td>
-                    </tr>)}
-                </tbody>
-              </table>
-            </div><Pagination {...pagination_data} /></>
-          </>}
-      </section>
-    </div>;
-}
-
 function HiddenPageRedirect({ navigate, to }) {
   useEffect(() => {
     navigate(to, { replace: true });
@@ -3354,7 +1746,13 @@ export function OperatingManagerPageBody({
 }) {
   if (!page) return <EmptyState title="Page not found" description="Use the sidebar to open a supported screen." />;
   if (page.module === 'admin') return <AdminPageBody page={page} navigate={navigate} showToast={showToast} />;
-  if (page.module === 'operations') return <BranchManagerPageBody page={page} navigate={navigate} showToast={showToast} currentUser={getCurrentUser()} />;
+  if (page.module === 'operations') {
+    // OM Staff Performance is a read-only oversight page (no dispatch). Scorecards stay on the BM body.
+    if (['staffPerformance', 'staffCollectors', 'staffSales', 'staffScorecards'].includes(page.pageType)) {
+      return <OmStaffPerformancePage navigate={navigate} showToast={showToast} />;
+    }
+    return <BranchManagerPageBody page={page} navigate={navigate} showToast={showToast} currentUser={getCurrentUser()} />;
+  }
   const props = {
     branchId: page.params?.branchId,
     customerId: page.params?.customerId,
@@ -3367,10 +1765,6 @@ export function OperatingManagerPageBody({
     case 'inventoryCentralization':
     case 'inventoryCentralizationRedirect':
       return <HiddenPageRedirect navigate={navigate} to="/operating-manager/admin/inventory" />;
-    case 'branchPerformance':
-      return <LiveBranchComparisonPage {...props} />;
-    case 'branchComparison':
-      return <LiveBranchComparisonPage {...props} />;
     case 'branchDetail':
       return <BranchDetailPage {...props} />;
     case 'historicalTrends':
@@ -3384,14 +1778,19 @@ export function OperatingManagerPageBody({
     case 'leafletTerritory':
       return <OrgLeafletPage pageType="leafletTerritory" navigate={props.navigate} showToast={props.showToast} />;
     case 'reports':
-    case 'reportCollections':
-    case 'reportSales':
-    case 'reportInventory':
-    case 'reportDelinquency':
-    case 'reportExecutive':
-      return <LiveReportsPage {...props} />;
-    case 'alerts':
-      return <AlertsPage {...props} />;
+      // The one Reports & Analytics page (same component the Branch Manager uses), branch-aware for the OM.
+      return (
+        <BranchReportsPage
+          navigate={navigate}
+          showToast={showToast}
+          pageType="reports"
+          opsBase="/operating-manager/operations"
+          reportsBase="/operating-manager/reports"
+          currentUser={getCurrentUser()}
+        />
+      );
+    case 'legacyRedirect':
+      return <OmLegacyRedirect navigate={navigate} />;
     case 'notifications':
       return <NotificationsPage {...props} />;
     case 'profile':
@@ -3400,32 +1799,60 @@ export function OperatingManagerPageBody({
       return <CustomerRecordsPage {...props} />;
     case 'customerDetail':
       return <CustomerDetailPage {...props} />;
-    case 'salesHistory':
+    case 'ledger':
       return (
-        <SalesHistoryPage
+        <OmLedgerPage
           navigate={navigate}
-          showToast={showToast}
-          historyBasePath="/operating-manager/sales-history"
-          getInvoiceDetailPath={(invoiceNumber) => `/operating-manager/sales-history/${encodeURIComponent(invoiceNumber)}`}
+          panels={{
+            payments: () => (
+              <CreditHistoryListPage
+                navigate={navigate}
+                showToast={showToast}
+                basePath="/operating-manager/operations/payment-history"
+                customerBasePath="/operating-manager/operations/customers"
+                variant="operations"
+                embedded
+                syncPath={OM_LEDGER_PATH}
+                syncParams="tab=payments"
+              />
+            ),
+            receipts: () => (
+              <DigitalReceiptsPage
+                showToast={showToast}
+                embedded
+                navigate={navigate}
+                ledgerPath={OM_LEDGER_PATH}
+                customerBasePath="/operating-manager/operations/customers"
+                approvalCenterPath="/operating-manager/operations/approval-center?tab=collections"
+              />
+            ),
+            sales: () => (
+              <SalesHistoryPage
+                navigate={navigate}
+                showToast={showToast}
+                historyBasePath="/operating-manager/sales-history"
+                getInvoiceDetailPath={(invoiceNumber) => `/operating-manager/sales-history/${encodeURIComponent(invoiceNumber)}`}
+                embedded
+              />
+            ),
+          }}
         />
       );
+    case 'ledgerRedirect':
+      return <OmLedgerLegacyRedirect navigate={navigate} tab={page.params?.tab} />;
     case 'salesHistoryInvoice':
       return (
         <InvoiceDetailsPage
           invoiceId={page.params?.invoiceId}
           navigate={navigate}
           showToast={showToast}
-          historyBasePath="/operating-manager/sales-history"
+          historyBasePath={buildLedgerUrl('sales')}
         />
       );
     case 'territories':
       return <TerritoriesPage {...props} opsBase="/operating-manager/operations" />;
-    case 'digitalReceipts':
-      return <DigitalReceiptsPage {...props} />;
     case 'sawResults':
       return <SawResultsPage {...props} />;
-    case 'performanceSummary':
-      return <HiddenPageRedirect navigate={navigate} to="/operating-manager/dashboard" />;
     default:
       return <EmptyState title="Page not found" description="This screen is not configured yet." />;
   }

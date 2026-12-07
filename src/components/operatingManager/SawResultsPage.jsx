@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -22,9 +22,71 @@ import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../
 import { downloadCsv, downloadPdf } from '../../utils/dataExport.js';
 import { chartSeries } from '../../theme/palette.js';
 import { ChartDrilldownModal } from '../shared/ChartDrilldownModal.jsx';
+import { InfoTip } from '../shared/InfoTip.jsx';
 import { useChartDrilldown } from '../../hooks/useChartDrilldown.js';
 
 const BRANCH_COLORS = chartSeries;
+
+const SAW_FORMULA_TIP =
+  'Collector visit priority only (not sales). Score = 40% balance + 30% days overdue + 30% distance (closer is better). One company-wide cohort, so OM and BM see the same score for the same customer.';
+
+const SAW_SCORE_TIP =
+  'Preference score 0–1 after company-wide normalization. High ≥ 0.75 · Medium 0.45–0.749 · Lower < 0.45. Distance uses min ÷ actual. Customers without GPS are excluded before scoring.';
+
+function weightedPts(weight, norm) {
+  if (!Number.isFinite(Number(weight)) || !Number.isFinite(Number(norm))) return null;
+  return Math.round(Number(weight) * Number(norm) * 1000) / 1000;
+}
+
+function buildRankExplanation(row) {
+  if (!hasStoredFactors(row)) {
+    return 'Saved factor values are incomplete for this row. Recompute org SAW to refresh the breakdown.';
+  }
+  const parts = [
+    {
+      key: 'balance',
+      label: 'Balance',
+      why: 'Higher unpaid balance raises priority',
+      raw: formatSavedMoney(row.outstanding_balance),
+      norm: Number(row.balance_norm),
+      weight: Number(row.weight_balance),
+      pts: weightedPts(row.weight_balance, row.balance_norm),
+    },
+    {
+      key: 'days',
+      label: 'Days overdue',
+      why: 'More days past due raises priority',
+      raw: finite(row.days_overdue) == null ? '—' : `${Math.round(Number(row.days_overdue))} day${Math.round(Number(row.days_overdue)) === 1 ? '' : 's'}`,
+      norm: Number(row.days_norm),
+      weight: Number(row.weight_days),
+      pts: weightedPts(row.weight_days, row.days_norm),
+    },
+    {
+      key: 'distance',
+      label: 'Distance',
+      why: 'Closer to the branch raises priority',
+      raw: finite(row.distance_km) == null ? '—' : `${Number(row.distance_km).toFixed(2)} km`,
+      norm: Number(row.distance_norm),
+      weight: Number(row.weight_distance),
+      pts: weightedPts(row.weight_distance, row.distance_norm),
+    },
+  ];
+  const strongest = [...parts]
+    .filter((p) => p.pts != null)
+    .sort((a, b) => b.pts - a.pts)[0];
+  const score = finite(row.score);
+  const rank = row.ranking != null ? `#${row.ranking}` : '—';
+  const lead = strongest
+    ? `Rank ${rank} mainly from ${strongest.label.toLowerCase()} (${strongest.pts.toFixed(3)} of ${(score || 0).toFixed(3)}).`
+    : `Rank ${rank} from the 40/30/30 preference score.`;
+  return { lead, parts, score, matches: scoreMatchesStoredFactors(row) };
+}
+
+const SAW_BAND_LEGEND = [
+  { key: 'high', className: 'high', label: 'High priority ≥ 0.75' },
+  { key: 'mid', className: 'mid', label: 'Medium 0.45–0.749' },
+  { key: 'low', className: 'low', label: 'Lower < 0.45' },
+];
 
 function scoreTone(score) {
   const value = Number(score) || 0;
@@ -150,40 +212,57 @@ function exportSawCsv(rows) {
 
 function ScoreBreakdownModal({ row, open, onClose }) {
   if (!open || !row) return null;
+  const explanation = buildRankExplanation(row);
   const next = recomputedScore(row);
-  const matches = scoreMatchesStoredFactors(row);
   return (
     <ConfirmModal
       open={open}
-      title="Score breakdown"
+      title="Why this rank?"
       description={`${row.customer_name || `Customer #${row.customer_id}`} · Rank #${row.ranking ?? '—'}`}
       confirmLabel="Close"
-      cancelLabel="Back"
+      showCancel={false}
       onConfirm={onClose}
       onCancel={onClose}
-      details={[
-        { label: 'Stored score', value: finite(row.score) == null ? '—' : Number(row.score).toFixed(3) },
-        { label: 'Recomputed', value: next == null ? '—' : next.toFixed(3) },
-        { label: 'Match', value: matches == null ? 'Incomplete factors' : (matches ? 'Yes' : 'No') },
-        { label: 'Balance', value: formatSavedMoney(row.outstanding_balance), fullWidth: true },
-        { label: 'Days overdue', value: finite(row.days_overdue) == null ? '—' : Math.round(Number(row.days_overdue)) },
-        { label: 'Distance', value: finite(row.distance_km) == null ? '—' : `${Number(row.distance_km).toFixed(3)} km` },
-        {
-          label: 'Normalized',
-          value: hasStoredFactors(row)
-            ? `B ${Number(row.balance_norm).toFixed(2)} · D ${Number(row.days_norm).toFixed(2)} · Dist ${Number(row.distance_norm).toFixed(2)}`
-            : '—',
-          fullWidth: true,
-        },
-        {
-          label: 'Weights',
-          value: hasStoredFactors(row)
-            ? `${Math.round(Number(row.weight_balance) * 100)}% / ${Math.round(Number(row.weight_days) * 100)}% / ${Math.round(Number(row.weight_distance) * 100)}%`
-            : '—',
-          fullWidth: true,
-        },
-      ]}
-    />
+    >
+      <div className="saw-breakdown">
+        <p className="saw-breakdown-lead">{typeof explanation === 'string' ? explanation : explanation.lead}</p>
+        {typeof explanation !== 'string' ? (
+          <>
+            <ul className="saw-breakdown-list">
+              {explanation.parts.map((part) => {
+                const maxPts = Number(part.weight) || 0;
+                const pct = maxPts > 0 && part.pts != null
+                  ? Math.min(100, Math.round((part.pts / maxPts) * 100))
+                  : 0;
+                return (
+                  <li key={part.key}>
+                    <div className="saw-breakdown-row">
+                      <strong>{part.label}</strong>
+                      <span>{part.raw}</span>
+                    </div>
+                    <p className="saw-breakdown-why">{part.why}</p>
+                    <div className="saw-breakdown-meter" aria-hidden="true">
+                      <span style={{ width: `${pct}%` }} />
+                    </div>
+                    <p className="saw-breakdown-math">
+                      {part.pts == null
+                        ? 'Contribution unavailable'
+                        : `${Math.round(part.weight * 100)}% × ${part.norm.toFixed(2)} norm = ${part.pts.toFixed(3)} pts`}
+                    </p>
+                  </li>
+                );
+              })}
+            </ul>
+            <p className="saw-breakdown-total">
+              Preference score{' '}
+              <strong>{explanation.score == null ? '—' : explanation.score.toFixed(3)}</strong>
+              {next != null ? ` · checks out as ${next.toFixed(3)}` : ''}
+              {' · '}company-wide cohort
+            </p>
+          </>
+        ) : null}
+      </div>
+    </ConfirmModal>
   );
 }
 
@@ -202,6 +281,7 @@ export function SawResultsPage({
   const [summary, setSummary] = useState(null);
   const [byBranch, setByBranch] = useState([]);
   const [weights, setWeights] = useState({ balance: 0.4, daysOverdue: 0.3, distance: 0.3 });
+  const [normalizationNote, setNormalizationNote] = useState('');
   const [loading, setLoading] = useState(true);
   const [recomputing, setRecomputing] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
@@ -214,7 +294,6 @@ export function SawResultsPage({
   const [exportFormat, setExportFormat] = useState('csv');
   const [exportBusy, setExportBusy] = useState(false);
   const [breakdownRow, setBreakdownRow] = useState(null);
-  const forceRefreshRef = useRef(false);
 
   useEffect(() => {
     if (branchLocked) setBranchId(String(lockedBranchId));
@@ -222,18 +301,14 @@ export function SawResultsPage({
 
   useEffect(() => {
     let cancelled = false;
-    const forceNow = forceRefreshRef.current;
     async function load() {
       setLoading(true);
-      const shouldForce = forceRefreshRef.current;
-      forceRefreshRef.current = false;
       try {
         const params = {};
         if (search.trim()) params.search = search.trim();
         if (branchLocked) params.branch_id = lockedBranchId;
         else if (branchId !== 'all') params.branch_id = branchId;
         params.limit = 5000;
-        if (shouldForce) params.force_refresh = '1';
         const result = await fetchSawResults(params);
         if (cancelled) return;
         if (result.success) {
@@ -241,15 +316,7 @@ export function SawResultsPage({
           setSummary(result.summary || null);
           setByBranch(result.byBranch || []);
           if (result.weights) setWeights(result.weights);
-          if (shouldForce) {
-            const asOf = result.summary?.calculatedFor;
-            showToast?.(
-              result.meta?.refreshedOnOpen
-                ? `SAW refreshed${asOf ? ` for ${asOf}` : ''}.`
-                : (asOf ? `SAW scores loaded for ${asOf}.` : 'SAW results updated.'),
-              'success'
-            );
-          }
+          setNormalizationNote(result.meta?.normalizationNote || '');
         } else {
           setResults([]);
           showToast?.(result.message || 'Failed to load SAW results.', 'error');
@@ -262,7 +329,7 @@ export function SawResultsPage({
         setRecomputing(false);
       }
     }
-    const timer = setTimeout(load, forceNow ? 0 : 250);
+    const timer = setTimeout(load, 250);
     return () => {
       cancelled = true;
       clearTimeout(timer);
@@ -270,27 +337,28 @@ export function SawResultsPage({
   }, [search, branchId, showToast, reloadKey, branchLocked, lockedBranchId]);
 
   async function handleRecompute() {
+    if (!canOrgRecompute) {
+      showToast?.('Only Operating Managers can recompute org-wide SAW scores.', 'error');
+      return;
+    }
     setRecomputing(true);
     try {
-      if (canOrgRecompute) {
-        const result = await recomputeOrgSawResults();
-        if (result.success) {
-          showToast?.(result.message || 'SAW results refreshed.', 'success');
-          setReloadKey((key) => key + 1);
-        } else {
-          showToast?.(result.message || 'Failed to recompute SAW.', 'error');
-        }
-        setRecomputing(false);
-      } else {
-        // BM: same read role — force refresh via GET (no OM POST permission change).
-        forceRefreshRef.current = true;
+      const result = await recomputeOrgSawResults();
+      if (result.success) {
+        showToast?.(result.message || 'SAW results refreshed.', 'success');
         setReloadKey((key) => key + 1);
-        // recomputing cleared when the forced load finishes
+      } else {
+        showToast?.(result.message || 'Failed to recompute SAW.', 'error');
       }
     } catch {
       showToast?.('Failed to recompute SAW.', 'error');
+    } finally {
       setRecomputing(false);
     }
+  }
+
+  function handleReloadView() {
+    setReloadKey((key) => key + 1);
   }
 
   const collectorOptions = useMemo(() => {
@@ -410,11 +478,19 @@ export function SawResultsPage({
 
   return (
     <div className="page saw-results-page">
-      <section className="panel content-panel relative overflow-hidden saw-hero">
+      <section className="panel content-panel relative saw-hero">
         <div className="saw-hero-glow" aria-hidden="true" />
         <div className="saw-results-toolbar">
           <div>
-            <h3 style={{ margin: 0 }}>SAW Collection Priority</h3>
+            <h3 style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              SAW Collection Priority
+              <InfoTip placement="above" label="How SAW works" text={SAW_FORMULA_TIP} />
+            </h3>
+            <p className="text-ink/70" style={{ margin: '6px 0 0', fontSize: '0.88rem', maxWidth: 620 }}>
+              {branchLocked
+                ? 'Read-only branch view of company-wide collection priority scores.'
+                : 'Org-wide collector visit priority from the latest SAW refresh.'}
+            </p>
             <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.85rem' }}>
               Calculated for {calculatedLabel}
               {' · '}
@@ -428,14 +504,26 @@ export function SawResultsPage({
             </p>
           </div>
           <div className="saw-results-actions">
-            <button
-              className="button"
-              type="button"
-              onClick={handleRecompute}
-              disabled={recomputing || loading}
-            >
-              {recomputing ? 'Recomputing…' : 'Recompute'}
-            </button>
+            {canOrgRecompute ? (
+              <button
+                className="button"
+                type="button"
+                onClick={handleRecompute}
+                disabled={recomputing || loading}
+              >
+                {recomputing ? 'Recomputing…' : 'Recompute'}
+              </button>
+            ) : (
+              <button
+                className="button secondary"
+                type="button"
+                onClick={handleReloadView}
+                disabled={loading}
+                title="Reload the saved priority list. Org-wide recompute is reserved for Operating Managers."
+              >
+                Reload
+              </button>
+            )}
             <button
               className="button secondary"
               type="button"
@@ -457,33 +545,62 @@ export function SawResultsPage({
           </div>
         </div>
 
-        {!branchLocked ? (
-          <div className="saw-formula-strip">
-            <div className="saw-formula-label">Preference score</div>
-            <div className="saw-formula-eq">
-              <span className="saw-formula-term">
-                <em>{Math.round((weights.balance || 0) * 100)}%</em> Balance
-              </span>
-              <span className="saw-formula-op">+</span>
-              <span className="saw-formula-term">
-                <em>{Math.round((weights.daysOverdue || 0) * 100)}%</em> Days overdue
-              </span>
-              <span className="saw-formula-op">+</span>
-              <span className="saw-formula-term">
-                <em>{Math.round((weights.distance || 0) * 100)}%</em> Distance
-              </span>
-            </div>
+        <div className="saw-formula-strip">
+          <div className="saw-formula-label">
+            Preference score
+            <InfoTip placement="above" label="About SAW weights" text={SAW_FORMULA_TIP} />
           </div>
-        ) : null}
+          <div className="saw-formula-eq">
+            <span className="saw-formula-term">
+              <em>{Math.round((weights.balance || 0) * 100)}%</em> Balance
+            </span>
+            <span className="saw-formula-op">+</span>
+            <span className="saw-formula-term">
+              <em>{Math.round((weights.daysOverdue || 0) * 100)}%</em> Days overdue
+            </span>
+            <span className="saw-formula-op">+</span>
+            <span className="saw-formula-term">
+              <em>{Math.round((weights.distance || 0) * 100)}%</em> Distance
+              <span className="saw-formula-cost">closer better</span>
+            </span>
+          </div>
+          <p className="saw-formula-meta">
+            {normalizationNote
+              || 'Company-wide normalization — branch filters change the list, not the stored score.'}
+          </p>
+        </div>
       </section>
 
       <section className="panel content-panel relative overflow-hidden">
-        <h3 style={{ margin: 0 }}>
-            Priority Queue
-            <span className="text-ink/70" style={{ fontWeight: 400, fontSize: '0.88rem' }}>
-              {' '}({sorted.length})
-            </span>
-          </h3>
+        {!branchLocked && byBranch.length ? (
+          <div className="org-leaflet-branch-chips saw-branch-chips" role="group" aria-label="Branch filter">
+            <button
+              type="button"
+              className={`org-leaflet-chip${branchId === 'all' ? ' active' : ''}`}
+              onClick={() => setBranchId('all')}
+            >
+              All Branches
+              <em>{summary?.total ?? results.length}</em>
+            </button>
+            {byBranch.map((branch, index) => (
+              <button
+                key={branch.branchId}
+                type="button"
+                className={`org-leaflet-chip${String(branchId) === String(branch.branchId) ? ' active' : ''}`}
+                style={{ '--chip-accent': BRANCH_COLORS[index % BRANCH_COLORS.length] }}
+                onClick={() => setBranchId(String(branch.branchId))}
+              >
+                <span
+                  className="org-leaflet-chip-dot"
+                  style={{ background: BRANCH_COLORS[index % BRANCH_COLORS.length] }}
+                />
+                {String(branch.branchName || '').replace(' Branch', '')}
+                <em>{branch.rankedCount}</em>
+              </button>
+            ))}
+          </div>
+        ) : null}
+
         <div className="saw-results-filter-row" role="toolbar" aria-label="SAW filters">
           <div className="search-bar saw-search">
             <NavIcon name="search" />
@@ -519,11 +636,11 @@ export function SawResultsPage({
             className="filter-select"
             value={scoreBand}
             onChange={(e) => setScoreBand(e.target.value)}
-            aria-label="Score band"
+            aria-label="Priority band"
           >
-            <option value="all">All bands</option>
-            <option value="high">High (≥ 0.75) · {bandCounts.high}</option>
-            <option value="mid">Medium (0.45–0.75) · {bandCounts.mid}</option>
+            <option value="all">All priorities</option>
+            <option value="high">High priority (≥ 0.75) · {bandCounts.high}</option>
+            <option value="mid">Medium (0.45–0.749) · {bandCounts.mid}</option>
             <option value="low">Lower (&lt; 0.45) · {bandCounts.low}</option>
           </select>
           <select className="filter-select" value={sortKey} onChange={(e) => setSortKey(e.target.value)} aria-label="Sort">
@@ -531,44 +648,24 @@ export function SawResultsPage({
             <option value="score">Sort: Score</option>
             <option value="balance">Sort: Balance</option>
           </select>
-          <InfoTip label="Score band colors">
-            <span className="saw-map-legend" style={{ margin: 0, flexDirection: 'column', gap: 6 }}>
-              <span className="high">High ≥ 0.75</span>
-              <span className="mid">Medium 0.45–0.75</span>
-              <span className="low">Lower &lt; 0.45</span>
-            </span>
-          </InfoTip>
         </div>
 
-        {!branchLocked ? (
-          <div className="org-leaflet-branch-chips" style={{ marginBottom: 12 }}>
-            <button
-              type="button"
-              className={`org-leaflet-chip${branchId === 'all' ? ' active' : ''}`}
-              onClick={() => setBranchId('all')}
-            >
-              All Branches
-            </button>
-            {byBranch.map((branch, index) => (
-              <button
-                key={branch.branchId}
-                type="button"
-                className={`org-leaflet-chip${String(branchId) === String(branch.branchId) ? ' active' : ''}`}
-                style={{ '--chip-accent': BRANCH_COLORS[index % BRANCH_COLORS.length] }}
-                onClick={() => setBranchId(String(branch.branchId))}
-              >
-                <span
-                  className="org-leaflet-chip-dot"
-                  style={{ background: BRANCH_COLORS[index % BRANCH_COLORS.length] }}
-                />
-                {String(branch.branchName || '').replace(' Branch', '')}
-                <em>{branch.rankedCount}</em>
-              </button>
+        <div className="list-section-header" style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', justifyContent: 'space-between' }}>
+          <h3 style={{ margin: 0 }}>
+            Priority Queue
+            <span className="text-ink/70" style={{ fontWeight: 400, fontSize: '0.88rem' }}>
+              {' '}
+              (
+              {sorted.length}
+              )
+            </span>
+          </h3>
+          <div className="saw-map-legend" style={{ margin: 0 }} aria-label="Priority band legend">
+            {SAW_BAND_LEGEND.map((item) => (
+              <span key={item.key} className={item.className}>{item.label}</span>
             ))}
           </div>
-        ) : null}
-
-       
+        </div>
 
         {missingFactors > 0 ? (
           <p className="saw-audit-note">
@@ -585,7 +682,7 @@ export function SawResultsPage({
           <EmptyState
             title="No SAW results found"
             description={branchLocked
-              ? 'Results appear after the daily SAW refresh or when you tap Recompute.'
+              ? 'Results appear after the daily org SAW refresh. Ask an Operating Manager if scores look stale.'
               : 'Results appear after org SAW refresh.'}
           />
         ) : (
@@ -599,10 +696,30 @@ export function SawResultsPage({
                     {!branchLocked ? <th className="saw-col-branch">Branch</th> : null}
                     <th className="saw-col-territory">Territory</th>
                     <th className="saw-col-collector">Collector</th>
-                    <th className="saw-col-balance">Balance</th>
-                    <th className="saw-col-days">Overdue</th>
-                    <th className="saw-col-distance">Distance</th>
-                    <th className="saw-col-score">Score</th>
+                    <th className="saw-col-balance">
+                      <span className="org-network-th">
+                        Balance
+                        <InfoTip placement="end" label="About Balance" text="Benefit criterion (40%). Higher outstanding balance raises priority after company-wide normalization." />
+                      </span>
+                    </th>
+                    <th className="saw-col-days">
+                      <span className="org-network-th">
+                        Overdue
+                        <InfoTip placement="end" label="About Days Overdue" text="Benefit criterion (30%). More days past due raises priority. If every ranked customer is due today (0 days), this criterion is dropped and the other weights are renormalized." />
+                      </span>
+                    </th>
+                    <th className="saw-col-distance">
+                      <span className="org-network-th">
+                        Distance
+                        <InfoTip placement="end" label="About Distance" text="Cost criterion (30%). Closer branch→customer Haversine distance raises priority (min ÷ actual). Customers without GPS pins are excluded before scoring." />
+                      </span>
+                    </th>
+                    <th className="saw-col-score">
+                      <span className="org-network-th">
+                        Score
+                        <InfoTip placement="end" label="About SAW Score" text={SAW_SCORE_TIP} />
+                      </span>
+                    </th>
                     <th className="saw-col-actions" title="Actions" aria-label="Actions" />
                   </tr>
                 </thead>
@@ -752,10 +869,10 @@ export function SawResultsPage({
                   markers={mapMarkers}
                 />
               </div>
-              <div className="saw-map-legend">
-                <span className="high">High ≥ 0.75</span>
-                <span className="mid">Medium 0.45–0.75</span>
-                <span className="low">Lower &lt; 0.45</span>
+              <div className="saw-map-legend" aria-label="Priority band legend">
+                {SAW_BAND_LEGEND.map((item) => (
+                  <span key={item.key} className={item.className}>{item.label}</span>
+                ))}
               </div>
             </>
           ) : (

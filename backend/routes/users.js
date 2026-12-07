@@ -21,7 +21,9 @@ import {
   loadUserDependencies,
   resolveUserDependencies,
 } from '../lib/userDependencies.js';
+import { getSystemSettingMeta } from '../lib/systemSettingMeta.js';
 import {
+  USER_POLICY_KEY,
   describeMoved,
   disableUserAccount,
   displayName,
@@ -322,8 +324,10 @@ router.get('/', async (req, res) => {
 // ──────────────────────────────────────────────────────────────────────────────
 router.get('/policies', requireRole(ROLE_SETS.userAdmin), async (req, res) => {
   try {
-    const policies = await loadUserPolicies(req.app.locals.pool);
-    return res.status(200).json({ success: true, data: policies });
+    const pool = req.app.locals.pool;
+    const policies = await loadUserPolicies(pool);
+    const meta = await getSystemSettingMeta(pool, USER_POLICY_KEY);
+    return res.status(200).json({ success: true, data: policies, meta });
   } catch (err) {
     console.error('[Users] GET /policies error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to load user policies.' });
@@ -338,14 +342,15 @@ router.put('/policies', requireRole(ROLE_SETS.userAdmin), async (req, res) => {
     const before = await loadUserPolicies(pool);
     await saveUserPolicies(pool, policies);
     await writeAuditFromReq(pool, req, {
-      module: 'User Management',
+      module: 'Org Policies',
       activity: 'Update User Policies',
       action: 'Update User Policies',
       description: `Inactivity policy: ${summarizeChanges(before.inactivity, policies.inactivity) || 'no changes'}.`,
       status: AUDIT_STATUS.UPDATED,
       affectedRecord: 'system_settings:user_policies',
     });
-    return res.status(200).json({ success: true, message: 'User policies saved.', data: policies });
+    const meta = await getSystemSettingMeta(pool, USER_POLICY_KEY);
+    return res.status(200).json({ success: true, message: 'User policies saved.', data: policies, meta });
   } catch (err) {
     console.error('[Users] PUT /policies error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to save user policies.' });

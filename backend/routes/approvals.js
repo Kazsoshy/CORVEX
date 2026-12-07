@@ -42,7 +42,8 @@ import {
 } from '../lib/inventoryTransferNotifications.js';
 import { logWarehouseAudit } from '../lib/branchInventoryStock.js';
 
-import { loadCreditPolicies, saveCreditPolicies } from '../lib/creditPolicies.js';
+import { CREDIT_POLICY_KEY, loadCreditPolicies, saveCreditPolicies } from '../lib/creditPolicies.js';
+import { getSystemSettingMeta } from '../lib/systemSettingMeta.js';
 
 const router = express.Router();
 const APPROVAL_ROLES = [...new Set([...ROLE_SETS.branchOps, 'operating_manager', 'super_admin'])];
@@ -51,8 +52,10 @@ router.use(requireAuth, requireRole(APPROVAL_ROLES));
 
 router.get('/credit-policies', async (req, res) => {
   try {
-    const policies = await loadCreditPolicies(req.app.locals.pool);
-    return res.status(200).json({ success: true, data: policies });
+    const pool = req.app.locals.pool;
+    const policies = await loadCreditPolicies(pool);
+    const meta = await getSystemSettingMeta(pool, CREDIT_POLICY_KEY);
+    return res.status(200).json({ success: true, data: policies, meta });
   } catch (err) {
     console.error('[Approvals] GET /credit-policies error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to load credit policies.' });
@@ -68,19 +71,22 @@ router.put('/credit-policies', async (req, res) => {
         message: 'Only Operating Managers can edit credit suggestion policies. Branch Managers approve CI for their branch.',
       });
     }
-    const saved = await saveCreditPolicies(req.app.locals.pool, req.body || {});
-    await writeAuditFromReq(req.app.locals.pool, req, {
-      module: 'System Configuration',
+    const pool = req.app.locals.pool;
+    const saved = await saveCreditPolicies(pool, req.body || {});
+    await writeAuditFromReq(pool, req, {
+      module: 'Org Policies',
       activity: 'Update Credit Policies',
       action: 'Update Credit Policies',
-      description: 'Updated org-wide first-credit suggestion policy knobs.',
+      description: `Updated credit policies; BM ceiling ₱${Number(saved.max_first_limit).toLocaleString('en-PH')}.`,
       status: AUDIT_STATUS.UPDATED,
       affectedRecord: 'system_settings:credit_suggestion_policies',
     });
+    const meta = await getSystemSettingMeta(pool, CREDIT_POLICY_KEY);
     return res.status(200).json({
       success: true,
-      message: 'Credit suggestion policies saved. Branch Managers still approve CI for their own branch.',
+      message: 'Credit & escalation policies saved. Applications above the BM ceiling escalate to OM Approval Center.',
       data: saved,
+      meta,
     });
   } catch (err) {
     if (err.status === 400) {
@@ -856,6 +862,9 @@ router.patch('/collections/:id', async (req, res) => {
   const reviewNote = String(req.body.review_note || '').trim();
   if (!Number.isInteger(paymentId) || paymentId <= 0 || !action) {
     return res.status(400).json({ success: false, message: 'Confirm, reject, or reverse a valid collection.' });
+  }
+  if (action === 'reverse' && !ROLE_SETS.collectionReverse.includes(user.roleSlug)) {
+    return res.status(403).json({ success: false, message: 'Only a Super Admin can reverse a collection.' });
   }
   const client = await pool.connect();
   try {

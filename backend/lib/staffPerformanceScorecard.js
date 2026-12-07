@@ -380,14 +380,27 @@ export async function loadStaffPerformanceScorecard(pool, opts) {
     label: resolved.rangeLabel,
   };
   const today = manilaDateString();
-  const { branchScoped, bid } = opts;
   const staffId = Number(opts.staffId);
+  // The caller's own scope: false for the OM / Super Admin (no branch of their own).
+  const callerScoped = opts.branchScoped;
+  let { branchScoped, bid } = opts;
 
   const user = await loadStaffUser(pool, staffId, roleSlug, branchScoped, bid);
   if (!user) {
     const err = new Error('Staff member not found in this branch.');
     err.status = 404;
     throw err;
+  }
+  if (!branchScoped && user.branch_id != null) {
+    // OM / Super Admin: show this person exactly as their own Branch Manager sees them (their branch's customers and
+    // staff only) instead of scanning every branch. A branch the caller carried in the link must match the person's.
+    if (opts.expectBranchId != null && Number(opts.expectBranchId) !== Number(user.branch_id)) {
+      const err = new Error('Staff member not found in this branch.');
+      err.status = 404;
+      throw err;
+    }
+    branchScoped = true;
+    bid = Number(user.branch_id);
   }
 
   const list = await loadStaffPerformance(pool, {
@@ -398,7 +411,10 @@ export async function loadStaffPerformanceScorecard(pool, opts) {
     preset: 'custom',
     status: 'all',
   });
-  const targets = bid != null ? await loadStaffPerformanceTargets(pool, bid) : null;
+  // a read by the OM / Super Admin never writes back (the legacy goal clean-up stays a Branch Manager read)
+  const targets = bid != null
+    ? await loadStaffPerformanceTargets(pool, bid, { persistLegacyClear: Boolean(callerScoped) })
+    : null;
   const periodTargets = resolved.targetsApplicable && resolved.targetsBucket
     ? (targets?.[resolved.targetsBucket] || null)
     : null;

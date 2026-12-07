@@ -41,7 +41,11 @@ export const ROLE_SETS = {
   creditHistory: ['super_admin', 'operating_manager', 'branch_manager', 'collector'],
   inventory: ['super_admin', 'operating_manager', 'branch_manager', 'inventory_staff'],
   branchOps: ['super_admin', 'operating_manager', 'branch_manager'],
-  receipts: ['super_admin', 'operating_manager'],
+  /** Branch goals (cash / sales per week or month) are set by the Branch Manager only; the OM reads them. */
+  branchGoalWrite: ['branch_manager'],
+  receipts: ['super_admin', 'operating_manager', 'branch_manager'],
+  /** Reversing a confirmed collection is restricted; confirm/reject stay on branchOps. */
+  collectionReverse: ['super_admin'],
   audit: ['super_admin', 'operating_manager'],
   branches: ['super_admin', 'operating_manager', 'branch_manager'],
   dashboardOrg: ['super_admin'],

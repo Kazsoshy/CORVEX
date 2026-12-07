@@ -574,6 +574,37 @@ export async function ensureSchema(client) {
     console.error('[ensureSchema] credit_suggestion_policies seed:', err.message);
   }
 
+  try {
+    await client.query(`
+      INSERT INTO system_settings (setting_key, setting_value, updated_at)
+      VALUES (
+        'alert_aging_policies',
+        '{"amberHours":24,"redHours":48}',
+        CURRENT_TIMESTAMP
+      )
+      ON CONFLICT (setting_key) DO NOTHING
+    `);
+  } catch (err) {
+    console.error('[ensureSchema] alert_aging_policies seed:', err.message);
+  }
+
+  try {
+    await client.query(`ALTER TABLE products ADD COLUMN IF NOT EXISTS catalog_review_needed BOOLEAN NOT NULL DEFAULT FALSE`);
+    await client.query(`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS catalog_review_needed BOOLEAN NOT NULL DEFAULT FALSE`);
+    await client.query(`ALTER TABLE product_categories ADD COLUMN IF NOT EXISTS catalog_review_needed BOOLEAN NOT NULL DEFAULT FALSE`);
+    await client.query(`
+      INSERT INTO system_settings (setting_key, setting_value, updated_at)
+      VALUES (
+        'catalog_policies',
+        '{"inactivity":{"mode":"off","inactivityDays":null,"notifyOperatingManagers":true,"preserveHistory":true}}',
+        CURRENT_TIMESTAMP
+      )
+      ON CONFLICT (setting_key) DO NOTHING
+    `);
+  } catch (err) {
+    console.error('[ensureSchema] catalog_policies seed:', err.message);
+  }
+
   // Supplier.contact stores phone numbers; replace name-only seed values.
   await client.query(`
     UPDATE suppliers

@@ -2,6 +2,7 @@ import { Pagination } from '../shared/Pagination';
 import { Stats } from '../shared/StatsGrid';
 import { usePagination } from '../../hooks/usePagination';
 import { useEffect, useMemo, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters.js';
 import { ApprovalCenterPage } from './ApprovalCenterPage.jsx';
@@ -16,9 +17,15 @@ import {
   alertRemarksTeaser,
   alertLinksToDispatch,
   parseAlertTriageFields,
+  formatAlertDisplayText,
+  fetchAlertAgingPolicies,
   ALERT_DESK_CATEGORIES,
+  ALERT_AGE_AMBER_HOURS,
+  ALERT_AGE_RED_HOURS,
+  resolveAlertDeskView,
 } from '../../api/operationalAlertsService.js';
 import { RowActionMenu } from '../shared/RowActionMenu';
+import apiClient from '../../api/apiClient.js';
 import { fetchNotifications, markNotificationRead, markAllNotificationsRead, mapNotificationRow, resolveNotificationNavForRole } from '../../api/notificationService.js';
 import { useSelectedNotificationFlash } from '../../hooks/useNotificationHighlight.js';
 import { navigateWithHighlight } from '../../utils/notificationHighlight.js';
@@ -38,6 +45,11 @@ import {
   getBranchAuditLogs,
 } from '../../api/branchManagerService.js';
 import { CreditHistoryListPage, CreditHistoryDetailPage } from '../shared/CreditHistoryPages';
+import { SalesHistoryPage } from '../sales/SalesPageBody';
+import { InvoiceDetailsPage } from '../sales/InvoiceDetailsPage';
+import { OmLedgerPage, OmLedgerLegacyRedirect } from '../operatingManager/OmLedgerPage.jsx';
+import { DigitalReceiptsPage } from '../operatingManager/DigitalReceiptsPage.jsx';
+import { BM_LEDGER_PATH } from '../../utils/omLedgerRoutes.js';
 import { TerritoriesPage } from '../territories/TerritoriesPage';
 import { OmPoliciesPage } from '../operatingManager/OmPoliciesPage';
 import { SawResultsPage } from '../operatingManager/SawResultsPage';
@@ -352,18 +364,24 @@ function FieldOperationsHub({
 
 // Staff performance list/scorecard: StaffPerformanceListPage.jsx + StaffPerformanceScorecardPage.jsx
 
-// ── Alerts & Exceptions (BM exception desk) ───────────────────────────────────
+// ── Alerts & Exceptions (BM exception desk + OM org monitoring) ───────────────
 function AlertsPage({
   navigate,
   showToast,
-  currentUser,
+  currentUser: _currentUser,
   opsBase,
   branchName,
+  isOperatingManager = false,
 }) {
-  const [view, setView] = useState('open'); // open | escalated | resolved
+  const location = useLocation();
+  const [view, setView] = useState(() => resolveAlertDeskView(location.search, { isOperatingManager }));
   const [category, setCategory] = useState('All');
+  const [severityFilter, setSeverityFilter] = useState('All');
+  const [branchFilter, setBranchFilter] = useState('all');
+  const [branchOptions, setBranchOptions] = useState([]);
   const [search, setSearch] = useState('');
   const [alerts, setAlerts] = useState([]);
+  const [kpiCounts, setKpiCounts] = useState({ open: 0, critical: 0, escalated: 0, resolved7d: 0 });
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [detailAlert, setDetailAlert] = useState(null);
@@ -372,6 +390,70 @@ function AlertsPage({
   const [escalateTarget, setEscalateTarget] = useState(null);
   const [escalateReason, setEscalateReason] = useState('');
   const [saving, setSaving] = useState(false);
+  const [agingThresholds, setAgingThresholds] = useState({
+    amberHours: ALERT_AGE_AMBER_HOURS,
+    redHours: ALERT_AGE_RED_HOURS,
+  });
+
+  useEffect(() => {
+    setView(resolveAlertDeskView(location.search, { isOperatingManager }));
+  }, [location.search, isOperatingManager]);
+
+  useEffect(() => {
+    let active = true;
+    fetchAlertAgingPolicies().then((res) => {
+      if (!active || !res?.success || !res.data) return;
+      setAgingThresholds({
+        amberHours: Number(res.data.amberHours) || ALERT_AGE_AMBER_HOURS,
+        redHours: Number(res.data.redHours) || ALERT_AGE_RED_HOURS,
+      });
+    });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!isOperatingManager) return undefined;
+    let active = true;
+    (async () => {
+      const res = await apiClient.get('/branches').catch(() => null);
+      const rows = res?.data?.data || res?.data || [];
+      if (!active || !Array.isArray(rows)) return;
+      setBranchOptions(rows.map((b) => ({
+        id: b.id ?? b.branch_id,
+        name: b.branch_name || b.name,
+      })).filter((b) => b.id != null));
+    })();
+    return () => { active = false; };
+  }, [isOperatingManager]);
+
+  const selectView = (next) => {
+    const params = new URLSearchParams(location.search);
+    params.set('status', next);
+    navigate(`${opsBase}/alerts?${params.toString()}`, { replace: true });
+  };
+
+  const loadKpis = async () => {
+    if (!isOperatingManager) return;
+    const branchParams = branchFilter !== 'all' ? { branch_id: branchFilter } : {};
+    const [openRes, escRes, resolvedRes] = await Promise.all([
+      fetchOperationalAlerts({ status: 'Open', limit: 200, ...branchParams }),
+      fetchOperationalAlerts({ status: 'Escalated', limit: 200, ...branchParams }),
+      fetchOperationalAlerts({ status: 'Resolved', limit: 200, ...branchParams }),
+    ]);
+    const openRows = (openRes.success ? openRes.data || [] : []).map(mapOperationalAlertRow);
+    const escRows = (escRes.success ? escRes.data || [] : []).map(mapOperationalAlertRow);
+    const resolvedRows = (resolvedRes.success ? resolvedRes.data || [] : []).map(mapOperationalAlertRow);
+    const weekAgo = Date.now() - (7 * 24 * 3600000);
+    setKpiCounts({
+      open: openRows.length,
+      critical: [...openRows, ...escRows].filter((a) => alertSeverityLabel(a.severity) === 'Critical').length,
+      escalated: escRows.length,
+      resolved7d: resolvedRows.filter((a) => {
+        const ts = a.resolvedAt ? new Date(a.resolvedAt).getTime() : 0;
+        return Number.isFinite(ts) && ts >= weekAgo;
+      }).length,
+    });
+  };
 
   const load = async () => {
     setLoading(true);
@@ -381,6 +463,8 @@ function AlertsPage({
     else if (view === 'escalated') params.status = 'Escalated';
     else if (view === 'resolved') params.status = 'Resolved';
     if (category !== 'All') params.category = category;
+    if (severityFilter !== 'All') params.severity = severityFilter;
+    if (isOperatingManager && branchFilter !== 'all') params.branch_id = branchFilter;
     if (search.trim()) params.search = search.trim();
 
     const res = await fetchOperationalAlerts(params);
@@ -390,12 +474,13 @@ function AlertsPage({
       setAlerts([]);
       setLoadError(res.message || 'Failed to load alerts.');
     }
+    await loadKpis();
     setLoading(false);
   };
 
   useEffect(() => {
     load();
-  }, [view, category]);
+  }, [view, category, severityFilter, branchFilter]);
 
   const categoryOptions = useMemo(() => {
     const hasOther = alerts.some((a) => String(a.category || '') === 'Other');
@@ -415,7 +500,7 @@ function AlertsPage({
   }, [alerts, search]);
 
   const pagination = usePagination(filtered, {
-    resetKey: `${view}-${category}-${search}`,
+    resetKey: `${view}-${category}-${severityFilter}-${branchFilter}-${search}`,
   });
   const rows = pagination.paginatedData;
 
@@ -468,29 +553,73 @@ function AlertsPage({
     ? 'No resolved exceptions yet'
     : view === 'escalated'
       ? 'No escalated exceptions'
-      : 'No urgent items';
+      : 'No open alerts';
   const emptyDesc = loadError
     ? loadError
     : view === 'resolved'
       ? 'Resolved exceptions will appear here with their resolution notes.'
       : view === 'escalated'
-        ? 'Escalated items from this scope appear here for organization review.'
-        : category !== 'All' || search.trim()
+        ? (isOperatingManager
+          ? 'Branch-escalated exceptions appear here for organization review.'
+          : 'Escalated items from this branch appear here for organization review.')
+        : category !== 'All' || severityFilter !== 'All' || search.trim() || branchFilter !== 'all'
           ? 'No alerts match the selected filters.'
-          : 'No urgent items. Refused and follow-up cases are in Collector Dispatch.';
+          : (isOperatingManager
+            ? 'No open organization exceptions. Critical field, inventory, and escalated incidents appear here across branches.'
+            : 'No urgent items. Refused and dispute follow-ups are decided on Collector Dispatch.');
 
   return (
-    <div className="page">
+    <div className={`page${isOperatingManager ? ' om-alerts-page' : ''}`}>
       <section className="panel content-panel" style={{ marginBottom: 12 }}>
-        <div className="flex flex-col md:flex-row justify-between gap-3 items-start md:items-center">
-          <div>
+        <div className="list-section-header flex flex-col md:flex-row justify-between gap-3 items-start md:items-center">
+          <div style={{ minWidth: 0, flex: '1 1 240px' }}>
+            <h3 style={{ margin: 0 }}>Alerts & Exceptions</h3>
             <p className="muted" style={{ margin: '4px 0 0' }}>
-              Safety, location, stockouts, and ad-hoc incidents that need action here.
-              Refused and dispute follow-ups are decided on Collector Dispatch.
+              {isOperatingManager
+                ? (
+                  <>
+                    Organization-wide exception monitoring across branches — field incidents, inventory risks, and escalated cases.
+                    {' '}
+                    <button
+                      type="button"
+                      className="button ghost"
+                      style={{ padding: '0 4px', minHeight: 0, verticalAlign: 'baseline' }}
+                      onClick={() => navigate('/operating-manager/operations/settings?tab=governance')}
+                    >
+                      Alert aging in Org Policies →
+                    </button>
+                  </>
+                )
+                : 'Safety, location, stockouts, and ad-hoc incidents that need action here. Refused and dispute follow-ups are decided on Collector Dispatch.'}
             </p>
-            
+            <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
+              {isOperatingManager
+                ? (branchFilter === 'all' ? 'All Branches' : (branchOptions.find((b) => String(b.id) === String(branchFilter))?.name || 'Branch'))
+                : (branchName === 'All Branches' ? 'Organization-wide view' : (branchName || 'Branch'))}
+              {` · ${filtered.length} shown`}
+            </p>
           </div>
         </div>
+        {isOperatingManager ? (
+          <div className="om-alerts-kpi-strip" aria-label="Alert KPIs">
+            <div className="om-alerts-kpi">
+              <span>Open Alerts</span>
+              <strong>{kpiCounts.open}</strong>
+            </div>
+            <div className="om-alerts-kpi">
+              <span>Critical</span>
+              <strong>{kpiCounts.critical}</strong>
+            </div>
+            <div className="om-alerts-kpi">
+              <span>Escalated</span>
+              <strong>{kpiCounts.escalated}</strong>
+            </div>
+            <div className="om-alerts-kpi">
+              <span>Resolved (7d)</span>
+              <strong>{kpiCounts.resolved7d}</strong>
+            </div>
+          </div>
+        ) : null}
       </section>
 
       <section className="panel content-panel relative overflow-hidden">
@@ -505,7 +634,7 @@ function AlertsPage({
                 key={v.key}
                 className={view === v.key ? 'segment active' : 'segment'}
                 type="button"
-                onClick={() => setView(v.key)}
+                onClick={() => selectView(v.key)}
               >
                 {v.label}
               </button>
@@ -523,6 +652,29 @@ function AlertsPage({
               </button>
             ))}
           </div>
+          {isOperatingManager ? (
+            <select
+              className="filter-select"
+              value={branchFilter}
+              onChange={(e) => setBranchFilter(e.target.value)}
+              aria-label="Branch filter"
+            >
+              <option value="all">All Branches</option>
+              {branchOptions.map((branch) => (
+                <option key={branch.id} value={branch.id}>{branch.name}</option>
+              ))}
+            </select>
+          ) : null}
+          <select
+            className="filter-select"
+            value={severityFilter}
+            onChange={(e) => setSeverityFilter(e.target.value)}
+            aria-label="Severity filter"
+          >
+            {['All', 'Critical', 'High', 'Medium'].map((level) => (
+              <option key={level} value={level}>{level === 'All' ? 'All Severities' : level}</option>
+            ))}
+          </select>
           <input
             className="input"
             style={{ minWidth: 200, flex: '1 1 200px' }}
@@ -538,27 +690,28 @@ function AlertsPage({
           <EmptyState title="Alerts unavailable" description={loadError} />
         ) : filtered.length ? (
           <>
-          <div className="corvex-table-wrapper">
-            <table className="corvex-table">
-              <thead>
-                <tr>
-                  <th>Title</th>
-                  <th>Category</th>
-                  <th>Severity</th>
-                  <th>Created</th>
-                  <th>Age</th>
-                  <th>Status</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((a) => {
-                    const cue = alertAgeCue(a);
+            <div className="corvex-table-wrapper">
+              <table className="corvex-table">
+                <thead>
+                  <tr>
+                    <th>Title</th>
+                    {isOperatingManager ? <th>Branch</th> : null}
+                    <th>Category</th>
+                    <th>Severity</th>
+                    <th>Created</th>
+                    <th>Age</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((a) => {
+                    const cue = alertAgeCue(a, agingThresholds);
                     const teaser = alertRemarksTeaser(a);
                     const onDispatch = alertLinksToDispatch(a);
-                    const ageStyle = cue === 'red'
+                    const ageStyle = !a.resolved && cue === 'red'
                       ? { color: '#b91c1c', fontWeight: 700 }
-                      : cue === 'amber'
+                      : !a.resolved && cue === 'amber'
                         ? { color: '#b45309', fontWeight: 600 }
                         : undefined;
                   return (
@@ -581,45 +734,46 @@ function AlertsPage({
                             <div className="muted" style={{ fontSize: '0.78rem', marginTop: 2, maxWidth: 360 }}>
                               Escalated to OM
                               {a.escalationReason ? `: ${a.escalationReason}` : ''}
-                          </div>
-                        ) : null}
+                            </div>
+                          ) : null}
                       </td>
-                      <td>{a.category || a.type || '—'}</td>
-                        <td><Severity severity={alertSeverityLabel(a.severity)} /></td>
+                      {isOperatingManager ? <td>{a.branch || '—'}</td> : null}
+                      <td>{formatAlertDisplayText(a.category || a.type)}</td>
+                      <td><Severity severity={alertSeverityLabel(a.severity)} /></td>
                       <td>{formatDisplayDateTime(a.time || a.date)}</td>
-                        <td style={ageStyle}>{a.resolved ? '—' : a.ageLabel}</td>
+                      <td style={ageStyle}>{a.resolved ? '—' : a.ageLabel}</td>
                       <td>
                         <StatusBadge status={a.resolved ? 'Resolved' : (a.escalated ? 'Escalated' : (a.status || 'Open'))} />
                       </td>
                       <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                          <RowActionMenu
-                            label="Alert actions"
-                            items={[
-                              {
-                                key: 'view',
-                                label: 'View',
-                                onSelect: () => setDetailAlert(a),
-                              },
-                              !a.resolved ? {
-                                key: 'resolve',
-                                label: 'Resolve',
-                                onSelect: () => { setResolveTarget(a); setResolveNote(''); },
-                              } : null,
-                              !a.resolved && !a.escalated ? {
-                                key: 'escalate',
-                                label: 'Escalate',
-                                onSelect: () => { setEscalateTarget(a); setEscalateReason(''); },
-                              } : null,
-                            ]}
-                          />
+                        <RowActionMenu
+                          label="Alert actions"
+                          items={[
+                            {
+                              key: 'view',
+                              label: 'View',
+                              onSelect: () => setDetailAlert(a),
+                            },
+                            !a.resolved ? {
+                              key: 'resolve',
+                              label: 'Resolve',
+                              onSelect: () => { setResolveTarget(a); setResolveNote(''); },
+                            } : null,
+                            !a.resolved && !a.escalated ? {
+                              key: 'escalate',
+                              label: 'Escalate',
+                              onSelect: () => { setEscalateTarget(a); setEscalateReason(''); },
+                            } : null,
+                          ]}
+                        />
                       </td>
                     </tr>
                   );
-                })}
-              </tbody>
-            </table>
-          </div>
-          <Pagination {...pagination} />
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <Pagination {...pagination} />
           </>
         ) : (
           <EmptyState title={emptyTitle} description={emptyDesc} />
@@ -633,63 +787,95 @@ function AlertsPage({
           triage.customerCode ? `Code ${triage.customerCode}` : null,
           triage.customerId ? `ID ${triage.customerId}` : null,
         ].filter(Boolean).join(' · ') || null;
-  return (
-        <div
-          className="modal-overlay"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Alert details"
-          onClick={() => setDetailAlert(null)}
-        >
-          <div className="modal-content" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
-            <h3 style={{ marginTop: 0 }}>{alertListTitle(detailAlert)}</h3>
-            {onDispatch ? (
-              <p className="muted" style={{ marginTop: 0, fontSize: '0.85rem' }}>
-                Also linked on Collector Dispatch (Needs decision).
-              </p>
-            ) : null}
-            <DetailRowsTable rows={[
-              { label: 'Category', value: detailAlert.category || detailAlert.type || '—' },
-              { label: 'Severity', value: <Severity severity={alertSeverityLabel(detailAlert.severity)} /> },
-              { label: 'Status', value: detailAlert.resolved ? 'Resolved' : (detailAlert.escalated ? 'Escalated' : detailAlert.status) },
-              detailAlert.escalated ? {
-                label: 'Escalation',
-                value: detailAlert.escalationReason
-                  ? `Escalated to OM — ${detailAlert.escalationReason}`
-                  : 'Escalated to OM',
-              } : null,
-              triage.collector ? { label: 'Reporter', value: triage.collector } : null,
-              customerValue ? { label: 'Customer', value: customerValue } : null,
-              triage.workDate ? { label: 'Work date', value: formatDisplayDate(triage.workDate) } : null,
-              triage.photo ? { label: 'Photo', value: triage.photo } : null,
-              triage.location ? { label: 'Location', value: triage.location } : null,
-              triage.reportId ? { label: 'Report #', value: triage.reportId } : null,
-              { label: 'Created', value: formatDisplayDateTime(detailAlert.time || detailAlert.date) },
-              {
-                label: 'Remarks',
-                value: triage.remarks || (detailAlert.message && !triage.collector ? detailAlert.message : '—'),
-              },
-              detailAlert.resolutionNote ? { label: 'Resolution', value: detailAlert.resolutionNote } : null,
-            ].filter(Boolean)}
-            />
-            <div className="flex flex-wrap gap-2 justify-end" style={{ marginTop: 12 }}>
-              {alertDeepLink(detailAlert, opsBase) ? (
-                <button
-                  className="button secondary"
-                  type="button"
-                  onClick={() => {
-                    const deep = alertDeepLink(detailAlert, opsBase);
-                    setDetailAlert(null);
-                    navigate(deep);
-                  }}
-                >
-                  {onDispatch ? 'Open Collector Dispatch' : 'Open decision page'}
-                </button>
-        ) : null}
-              <button className="button ghost" type="button" onClick={() => setDetailAlert(null)}>Close</button>
-        </div>
+        return (
+          <div
+            className="modal-overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Alert details"
+            onClick={() => setDetailAlert(null)}
+          >
+            <div className="modal-content" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
+              <h3 style={{ marginTop: 0 }}>{alertListTitle(detailAlert)}</h3>
+              {onDispatch ? (
+                <p className="muted" style={{ marginTop: 0, fontSize: '0.85rem' }}>
+                  Also linked on Collector Dispatch (Needs decision).
+                </p>
+              ) : null}
+              <DetailRowsTable rows={[
+                { label: 'Category', value: formatAlertDisplayText(detailAlert.category || detailAlert.type) },
+                { label: 'Severity', value: <Severity severity={alertSeverityLabel(detailAlert.severity)} /> },
+                { label: 'Status', value: detailAlert.resolved ? 'Resolved' : (detailAlert.escalated ? 'Escalated' : detailAlert.status) },
+                isOperatingManager ? { label: 'Branch', value: detailAlert.branch || '—' } : null,
+                detailAlert.escalated ? {
+                  label: 'Escalation',
+                  value: detailAlert.escalationReason
+                    ? `Escalated to OM — ${detailAlert.escalationReason}`
+                    : 'Escalated to OM',
+                } : null,
+                triage.collector ? { label: 'Reporter', value: triage.collector } : null,
+                customerValue ? { label: 'Customer', value: customerValue } : null,
+                triage.workDate ? { label: 'Work date', value: formatDisplayDate(triage.workDate) } : null,
+                triage.photo ? { label: 'Photo', value: triage.photo } : null,
+                triage.location ? { label: 'Location', value: triage.location } : null,
+                triage.reportId ? { label: 'Report #', value: triage.reportId } : null,
+                { label: 'Created', value: formatDisplayDateTime(detailAlert.time || detailAlert.date) },
+                { label: 'Age', value: detailAlert.ageLabel },
+                {
+                  label: 'Remarks',
+                  value: triage.remarks || (detailAlert.message && !triage.collector ? detailAlert.message : '—'),
+                },
+                detailAlert.resolutionNote ? { label: 'Resolution', value: detailAlert.resolutionNote } : null,
+              ].filter(Boolean)}
+              />
+              <div className="flex flex-wrap gap-2 justify-end" style={{ marginTop: 12 }}>
+                {isOperatingManager && detailAlert.branchId ? (
+                  <button
+                    className="button secondary"
+                    type="button"
+                    onClick={() => {
+                      setDetailAlert(null);
+                      navigate(`/operating-manager/branch-performance/branch/${detailAlert.branchId}`);
+                    }}
+                  >
+                    View branch
+                  </button>
+                ) : null}
+                {alertDeepLink(detailAlert, opsBase) ? (
+                  <button
+                    className="button secondary"
+                    type="button"
+                    onClick={() => {
+                      const deep = alertDeepLink(detailAlert, opsBase);
+                      setDetailAlert(null);
+                      navigate(deep);
+                    }}
+                  >
+                    {onDispatch ? 'Open Collector Dispatch' : 'Open decision page'}
+                  </button>
+                ) : null}
+                {!detailAlert.resolved && !detailAlert.escalated && !isOperatingManager ? (
+                  <button
+                    className="button secondary"
+                    type="button"
+                    onClick={() => { setEscalateTarget(detailAlert); setEscalateReason(''); }}
+                  >
+                    Escalate
+                  </button>
+                ) : null}
+                {!detailAlert.resolved ? (
+                  <button
+                    className="button"
+                    type="button"
+                    onClick={() => { setResolveTarget(detailAlert); setResolveNote(''); }}
+                  >
+                    Resolve
+                  </button>
+                ) : null}
+                <button className="button ghost" type="button" onClick={() => setDetailAlert(null)}>Close</button>
+              </div>
+            </div>
           </div>
-        </div>
         );
       })() : null}
 
@@ -740,7 +926,7 @@ function AlertsPage({
           </div>
         </div>
       ) : null}
-          </div>
+    </div>
   );
 }
 function NotificationsPage({
@@ -1285,9 +1471,9 @@ function SettingsPage({
 }) {
   const isOmPoliciesOwner = currentUser?.role?.slug === 'operating_manager'
     || currentUser?.role?.slug === 'super_admin';
-  // OM System Configuration is the Policies hub — not personal device prefs.
+  // OM Org Policies hub — not personal device prefs / Super Admin technical settings.
   if (!embedded && isOmPoliciesOwner) {
-    return <OmPoliciesPage showToast={showToast} />;
+    return <OmPoliciesPage showToast={showToast} navigate={navigate} />;
   }
   const canConfigureBranchPayment = currentUser?.role?.slug === 'branch_manager'
     || Boolean(currentUser?.branch);
@@ -1421,7 +1607,7 @@ export function BranchManagerPageBody({
     case 'salesAgentDetail':
       return <SalesAgentDispatchDetailPage {...p} />;
     case 'ciQueue':
-      return <CreditInvestigationQueuePage {...p} />;
+      return <CreditInvestigationQueuePage {...p} isOperatingManager={isOperatingManager} />;
     case 'ciDetail':
       return <CreditInvestigationDetailPage {...p} />;
     case 'leafletMap':
@@ -1444,7 +1630,59 @@ export function BranchManagerPageBody({
     case 'staffScorecards':
       return <StaffPerformanceListPage {...p} />;
     case 'alerts':
-      return <AlertsPage {...p} />;
+      return <AlertsPage {...p} isOperatingManager={isOperatingManager} />;
+    case 'ledger':
+      return (
+        <OmLedgerPage
+          navigate={navigate}
+          ledgerPath={BM_LEDGER_PATH}
+          panels={{
+            payments: () => (
+              <CreditHistoryListPage
+                navigate={navigate}
+                showToast={showToast}
+                basePath={`${opsBase}/payment-history`}
+                customerBasePath={`${opsBase}/customers`}
+                variant="operations"
+                embedded
+                syncPath={BM_LEDGER_PATH}
+                syncParams="tab=payments"
+              />
+            ),
+            receipts: () => (
+              <DigitalReceiptsPage
+                showToast={showToast}
+                embedded
+                lockedBranchId={currentUser?.branch?.id}
+                navigate={navigate}
+                ledgerPath={BM_LEDGER_PATH}
+                customerBasePath={`${opsBase}/customers`}
+                approvalCenterPath={isOperatingManager ? `${opsBase}/approval-center` : `${opsBase}/approval-center?tab=collections`}
+              />
+            ),
+            sales: () => (
+              <SalesHistoryPage
+                navigate={navigate}
+                showToast={showToast}
+                historyBasePath={`${BM_LEDGER_PATH}?tab=sales`}
+                getInvoiceDetailPath={(invoiceNumber) => `${opsBase}/sales-history/${encodeURIComponent(invoiceNumber)}`}
+                embedded
+              />
+            ),
+          }}
+        />
+      );
+    case 'ledgerRedirect':
+      return <OmLedgerLegacyRedirect navigate={navigate} tab="payments" ledgerPath={BM_LEDGER_PATH} />;
+    case 'salesInvoice':
+      return (
+        <InvoiceDetailsPage
+          invoiceId={page.params?.invoiceId}
+          navigate={navigate}
+          showToast={showToast}
+          historyBasePath={`${BM_LEDGER_PATH}?tab=sales`}
+        />
+      );
     case 'creditHistory':
       return (
         <CreditHistoryListPage
