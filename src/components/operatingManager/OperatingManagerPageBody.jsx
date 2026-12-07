@@ -1,5 +1,6 @@
 import { Pagination } from '../shared/Pagination';
 import { StatsGrid, Stats } from '../shared/StatsGrid';
+import { stopsClosedDisplay, STOPS_CLOSED_TOOLTIP } from '../../utils/stopsClosed.js';
 import { usePagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePagination';
 import { StatusBadge } from '../../components/StatusBadge';
 import { useEffect, useMemo, useState } from 'react';
@@ -1022,7 +1023,7 @@ function BranchDetailPage({
   const collections = Number(row.totalCollections ?? summary.totalCollections) || 0;
   const sales = Number(row.totalSales ?? summary.totalSales) || 0;
   const outstanding = Number(row.totalOutstanding ?? summary.totalOutstandingBalance) || 0;
-  const routeCompliance = Number(row.routeCompliance ?? summary.routeCompliance) || 0;
+  const stops = stopsClosedDisplay(row.stopsAssigned != null ? row : summary);
   const inventoryHealth = Number(row.inventoryHealth ?? summary.inventoryHealth) || 0;
   const salesVisitCompletion = Number(summary.salesVisitCompletion) || 0;
   const performanceScore = Number(summary.performanceScore);
@@ -1033,7 +1034,7 @@ function BranchDetailPage({
       : 0
   )));
   const kpiData = [
-    { metric: 'Compliance', value: routeCompliance },
+    { metric: 'Stops closed', value: stops.pct ?? 0 },
     { metric: 'Sales Visits', value: salesVisitCompletion },
     { metric: 'Inventory', value: inventoryHealth },
     { metric: 'Collections', value: collectionShare },
@@ -1062,7 +1063,7 @@ function BranchDetailPage({
         Number.isFinite(performanceScore)
           ? { label: 'Performance Score', value: `${performanceScore}/100` }
           : null,
-        { label: 'Route Compliance', value: `${routeCompliance}%` },
+        { label: 'Stops closed', value: stops.value, sub: stops.sub, title: STOPS_CLOSED_TOOLTIP },
         { label: 'Sales Visit Completion', value: `${salesVisitCompletion}%` },
         { label: 'Inventory Health', value: `${inventoryHealth}%` },
         { label: 'Collections (period)', value: formatCurrency(collections) },
@@ -1653,18 +1654,23 @@ function describeBranchSummary(branches, complianceThreshold = 70, inventoryThre
     return 'No branch data recorded for the selected period.';
   }
   const count = list.length;
-  const avgCompliance = list.reduce((sum, b) => sum + Number(b.routeCompliance || 0), 0) / count;
+  const withStops = list.filter(b => b.stopsClosedPct != null);
+  const stopsCount = withStops.length;
+  const avgCompliance = stopsCount ? withStops.reduce((sum, b) => sum + Number(b.stopsClosedPct), 0) / stopsCount : 0;
   const avgInventory = list.reduce((sum, b) => sum + Number(b.inventoryHealth || 0), 0) / count;
-  const lowCompliance = list.filter(b => Number(b.routeCompliance || 0) < complianceThreshold).length;
+  const lowCompliance = withStops.filter(b => Number(b.stopsClosedPct) < complianceThreshold).length;
   const lowInventory = list.filter(b => Number(b.inventoryHealth || 0) < inventoryThreshold).length;
   const allInventoryAt100 = list.every(b => Number(b.inventoryHealth || 0) === 100);
   const parts = [];
-  if (lowCompliance === 0) {
-    parts.push(`None of the ${count} branch${count === 1 ? '' : 'es'} recorded route compliance below ${complianceThreshold}%, with an average compliance rate of ${avgCompliance.toFixed(1)}%.`);
-  } else if (lowCompliance === count) {
-    parts.push(`All ${count} branch${count === 1 ? '' : 'es'} recorded route compliance below ${complianceThreshold}%, with an average compliance rate of ${avgCompliance.toFixed(1)}%.`);
+  const stopsBranches = `${stopsCount} branch${stopsCount === 1 ? '' : 'es'} with assigned stops`;
+  if (stopsCount === 0) {
+    parts.push('No branch had assigned collection stops in the selected period.');
+  } else if (lowCompliance === 0) {
+    parts.push(`None of the ${stopsBranches} closed fewer than ${complianceThreshold}% of them, with an average stops closed rate of ${avgCompliance.toFixed(1)}%.`);
+  } else if (lowCompliance === stopsCount) {
+    parts.push(`All ${stopsBranches} closed fewer than ${complianceThreshold}% of them, with an average stops closed rate of ${avgCompliance.toFixed(1)}%.`);
   } else {
-    parts.push(`${lowCompliance} of the ${count} branch${count === 1 ? '' : 'es'} recorded route compliance below ${complianceThreshold}%, with an average compliance rate of ${avgCompliance.toFixed(1)}%.`);
+    parts.push(`${lowCompliance} of the ${stopsBranches} closed fewer than ${complianceThreshold}% of them, with an average stops closed rate of ${avgCompliance.toFixed(1)}%.`);
   }
   if (allInventoryAt100) {
     parts.push(`All ${count} branch${count === 1 ? '' : 'es'} recorded 100% inventory health based on the displayed metric.`);
@@ -1675,7 +1681,7 @@ function describeBranchSummary(branches, complianceThreshold = 70, inventoryThre
   } else {
     parts.push(`${lowInventory} of the ${count} branch${count === 1 ? '' : 'es'} recorded inventory health below ${inventoryThreshold}%, with an average inventory health of ${avgInventory.toFixed(1)}%.`);
   }
-  parts.push('The summary presents branch-level differences in compliance and inventory health during the selected period.');
+  parts.push('The summary presents branch-level differences in stops closed and inventory health during the selected period.');
   return parts.join(' ');
 }
 
@@ -1819,11 +1825,11 @@ function LiveOperationsDashboardPage({
           icon: 'clock',
           title: 'Customers with an invoice past its due date.'
         }, {
-          label: 'Route Compliance',
-          value: `${data.summary.routeCompliance}%`,
+          label: 'Stops closed',
+          value: stopsClosedDisplay(data.summary).value,
+          sub: stopsClosedDisplay(data.summary).sub,
           icon: 'route',
-          title: 'Route compliance = Completed visits ÷ Scheduled visits × 100.'
-          // Kindly check whether this is still applicable, it needs to be updated to reflect the new definition of route compliance.
+          title: STOPS_CLOSED_TOOLTIP
         }]} />
       </section>
 
@@ -2255,7 +2261,7 @@ function LiveOperationsDashboardPage({
                   <th>Branch</th>
                   <th>Collections</th>
                   <th>Sales</th>
-                  <th>Compliance</th>
+                  <th>Stops closed</th>
                   <th>Inventory</th>
                 </tr>
               </thead>
@@ -2264,7 +2270,7 @@ function LiveOperationsDashboardPage({
                     <td><strong>{branch.branchName}</strong></td>
                     <td>{formatCurrency(branch.totalCollections)}</td>
                     <td>{formatCurrency(branch.totalSales)}</td>
-                    <td>{branch.routeCompliance}%</td>
+                    <td title={branch.stopsAssigned > 0 ? stopsClosedDisplay(branch).sub : undefined}>{stopsClosedDisplay(branch).value}</td>
                     <td>{branch.inventoryHealth}%</td>
                   </tr>)}
               </tbody>
@@ -2548,7 +2554,7 @@ function LiveBranchComparisonPage({
         <div className="panel-section-header"><h3>Branch Scorecard</h3></div>
         <div className="table-shell">
           <table className="corvex-table">
-            <thead><tr><th>Branch</th><th>Collections</th><th>Sales</th><th>Balance</th><th>Compliance</th><th>Inventory</th></tr></thead>
+            <thead><tr><th>Branch</th><th>Collections</th><th>Sales</th><th>Balance</th><th>Stops closed</th><th>Inventory</th></tr></thead>
             <tbody>
               {(data.branchSummary || []).map(branch => <tr
                 key={branch.branchId}
@@ -2560,7 +2566,7 @@ function LiveBranchComparisonPage({
                   <td>{formatCurrency(branch.totalCollections)}</td>
                   <td>{formatCurrency(branch.totalSales)}</td>
                   <td>{formatCurrency(branch.totalOutstanding)}</td>
-                  <td>{branch.routeCompliance}%</td>
+                  <td title={branch.stopsAssigned > 0 ? stopsClosedDisplay(branch).sub : undefined}>{stopsClosedDisplay(branch).value}</td>
                   <td>{branch.inventoryHealth}%</td>
                 </tr>)}
             </tbody>

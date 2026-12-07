@@ -49,6 +49,8 @@ export async function recordReportExport(pool, req) {
     return { ok: false, status: 400, message: 'rows must be a whole number.' };
   }
   const detail = body.detail == null ? '' : String(body.detail).replace(/[^\p{L}\p{N} \-–·/()]/gu, '').slice(0, 60);
+  // Active on-screen filters of a drill-down export (status, agent, day, search text): plain text only, never row data.
+  const filters = body.filters == null ? '' : String(body.filters).replace(/[^\p{L}\p{N} \-–·/();:]/gu, '').slice(0, 120);
 
   const user = req.currentUser;
   const scope = await resolveReportBranchScope(pool, user, body.branch_id);
@@ -64,7 +66,8 @@ export async function recordReportExport(pool, req) {
     action: `Exported ${label}`,
     status: AUDIT_STATUS.EXPORTED,
     description: `Exported ${label} as ${format === 'pdf' ? 'PDF' : 'Excel'}. `
-      + `Branches: ${branches.text}. Date range: ${resolved.start} to ${resolved.end}. Rows: ${rowCount}.`,
+      + `Branches: ${branches.text}. Date range: ${resolved.start} to ${resolved.end}.`
+      + `${filters ? ` Filters: ${filters}.` : ''} Rows: ${rowCount}.`,
     affectedRecord: `report:${body.tab}`,
     branchId: branches.branchId,
   });

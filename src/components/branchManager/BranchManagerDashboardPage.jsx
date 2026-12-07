@@ -4,6 +4,7 @@ import {
 } from 'recharts';
 import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters.js';
 import { getPresetDateRange } from '../../utils/analyticsDateRange.js';
+import { stopsClosedDisplay, STOPS_CLOSED_TOOLTIP } from '../../utils/stopsClosed.js';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { DateRangePopover, REPORTS_RANGE_PRESETS } from '../shared/DateRangePopover.jsx';
@@ -365,11 +366,7 @@ export function BranchManagerDashboardPage({
   const buttonLabel = period?.displayRange
     || (from && to ? `${formatDisplayDate(from)} – ${formatDisplayDate(to)}` : 'Date range');
 
-  const stopsValue = health
-    ? ((Number(health.stopsAssigned) || 0) === 0
-      ? 'No stops in this period'
-      : `${health.stopsClosed} of ${health.stopsAssigned} stops closed`)
-    : '—';
+  const stops = stopsClosedDisplay(health);
 
   return (
     <div className="page bm-dashboard">
@@ -501,24 +498,25 @@ export function BranchManagerDashboardPage({
 
             {health ? (
               <KpiScorecard
-                label="Field execution"
-                value={stopsValue}
-                meta={(Number(health.stopsAssigned) || 0) > 0
-                  ? (
-                    <span>
-                      <span className={`bm-status-dot bm-status-dot--${(health.stopsPastDueOpen || 0) > 0 ? 'amber' : 'green'}`} />
-                      {health.stopsPastDueOpen} past-due open
-                    </span>
-                  )
-                  : health.stopsFootnote}
+                label="Stops closed"
+                value={stops.value}
+                meta={stops.sub}
                 footer={(
                   <span className="muted" style={{ fontSize: '0.72rem' }}>
+                    {(Number(health.stopsAssigned) || 0) > 0 ? (
+                      <>
+                        <span className={`bm-status-dot bm-status-dot--${(health.stopsPastDueOpen || 0) > 0 ? 'amber' : 'green'}`} />
+                        {' '}
+                        {health.stopsPastDueOpen} past-due open
+                        {' · '}
+                      </>
+                    ) : null}
                     {health.stopsFootnote}
                   </span>
                 )}
                 band={(health.stopsPastDueOpen || 0) > 0 ? 'amber' : 'green'}
                 onClick={() => go('staff-performance')}
-                title="Completed visits vs assigned (leave excluded)"
+                title={STOPS_CLOSED_TOOLTIP}
               />
             ) : null}
 

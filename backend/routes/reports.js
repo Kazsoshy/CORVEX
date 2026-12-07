@@ -23,6 +23,11 @@ import {
   loadInventoryByBranch,
   loadInventoryMovementPage,
   loadSalesByBranch,
+  loadStopsClosedByBranch,
+  DELINQUENCY_SORT_KEYS,
+  sortDelinquencyAccounts,
+  stopsClosedFields,
+  sumStopsClosed,
 } from '../lib/reportByBranch.js';
 import { readCreditExposure } from '../lib/creditExposure.js';
 import {
@@ -656,11 +661,21 @@ router.get('/delinquency', requireAuth, async (req, res) => {
       }
       page = Number(req.query.page);
     }
+    // Optional sort of the overdue accounts list (applies before paging and to the full list alike).
+    const sort = req.query.sort === undefined ? null : String(req.query.sort);
+    if (sort != null && !Object.hasOwn(DELINQUENCY_SORT_KEYS, sort)) {
+      return res.status(400).json({ success: false, message: 'Unknown sort column.' });
+    }
+    const dir = req.query.dir === undefined ? 'desc' : String(req.query.dir);
+    if (dir !== 'asc' && dir !== 'desc') {
+      return res.status(400).json({ success: false, message: 'dir must be asc or desc.' });
+    }
     const data = await loadDelinquencyReport(pool, {
       resolved,
       branchScoped: scope.branchScoped,
       bid: scope.bid,
     });
+    if (sort != null) data.accounts = sortDelinquencyAccounts(data.accounts, sort, dir);
     const byBranch = scope.mode === 'all'
       ? await loadDelinquencyByBranch(pool, { resolved, org: data.summary })
       : undefined;
@@ -1665,6 +1680,10 @@ router.get('/operating-manager', requireAuth, async (req, res) => {
     const activeSalesAgents = Number(staffResult.rows[0]?.active_sales_agents || 0);
     const routeCompliance = Number(visitResult.rows[0]?.total_visits || 0) > 0 ? Math.round((Number(visitResult.rows[0]?.completed_visits || 0) / Number(visitResult.rows[0]?.total_visits || 1)) * 100) : 0;
     const salesVisitCompletion = Number(visitResult.rows[0]?.sales_visits || 0) > 0 ? Math.round((Number(visitResult.rows[0]?.completed_sales_visits || 0) / Number(visitResult.rows[0]?.sales_visits || 1)) * 100) : 0;
+    // "Stops closed" is the one field-execution measure shown to OMs (same definition as Staff Performance and
+    // the Reports page). routeCompliance above is kept only because the derived performance score uses it.
+    const stopsByBranch = await loadStopsClosedByBranch(pool, { start: startDate, end: endDate });
+    const stopsSummary = sumStopsClosed(stopsByBranch, Number.isFinite(branchId) ? branchId : null);
 
     const targets = await tryReadPerformanceTargets(pool);
     const credit = await readCreditExposure(pool, Number.isFinite(branchId) ? branchId : null);
@@ -1704,6 +1723,7 @@ router.get('/operating-manager', requireAuth, async (req, res) => {
         customerCount: Number(row.customer_count || 0),
         activeCustomers: Number(row.active_customers || 0),
         routeCompliance: compliance,
+        ...stopsClosedFields(stopsByBranch.get(Number(row.id))),
         inventoryHealth,
         stockAlerts: Number(row.stock_alerts || 0),
         stockouts: Number(row.stockouts || 0),
@@ -1739,6 +1759,7 @@ router.get('/operating-manager', requireAuth, async (req, res) => {
           activeCollectors,
           activeSalesAgents,
           routeCompliance,
+          ...stopsSummary,
           salesVisitCompletion,
           inventoryHealth,
           stockAlerts,

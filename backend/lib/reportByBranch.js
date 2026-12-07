@@ -176,6 +176,48 @@ export async function loadStopsClosedByBranch(pool, { start, end }) {
   return map;
 }
 
+/** Columns the overdue accounts list can be sorted by (server side, so every page follows the same order). */
+export const DELINQUENCY_SORT_KEYS = {
+  name: (a) => a.customerName,
+  branch: (a) => a.branchName,
+  collector: (a) => a.collectorName,
+  territory: (a) => a.territory,
+  outstanding: (a) => a.outstanding,
+  days: (a) => a.daysOverdue,
+  last_payment: (a) => a.lastPaymentDate || '',
+};
+
+/** Returns a sorted copy of the overdue accounts; ties fall back to customer name so pages never overlap. */
+export function sortDelinquencyAccounts(accounts, sort, dir) {
+  const get = DELINQUENCY_SORT_KEYS[sort];
+  if (!get) return accounts;
+  const sign = dir === 'asc' ? 1 : -1;
+  return [...accounts].sort((a, b) => {
+    const x = get(a);
+    const y = get(b);
+    const cmp = typeof x === 'number' && typeof y === 'number'
+      ? x - y
+      : String(x ?? '').localeCompare(String(y ?? ''), undefined, { sensitivity: 'base' });
+    return (cmp * sign) || String(a.customerName).localeCompare(String(b.customerName)) || String(a.customerId).localeCompare(String(b.customerId));
+  });
+}
+
+/** Stops closed numbers for one branch entry of loadStopsClosedByBranch (null percent when nothing was assigned). */
+export function stopsClosedFields(entry) {
+  const assigned = Number(entry?.assigned) || 0;
+  const closed = Number(entry?.closed) || 0;
+  return { stopsClosed: closed, stopsAssigned: assigned, stopsClosedPct: pctOrNull(closed, assigned) };
+}
+
+/** Organization total of loadStopsClosedByBranch, optionally limited to one branch. */
+export function sumStopsClosed(map, branchId = null) {
+  const entries = branchId == null ? [...map.values()] : [map.get(Number(branchId))];
+  return stopsClosedFields({
+    assigned: entries.reduce((s, e) => s + (Number(e?.assigned) || 0), 0),
+    closed: entries.reduce((s, e) => s + (Number(e?.closed) || 0), 0),
+  });
+}
+
 /**
  * @param {import('pg').Pool} pool
  * @param {{ resolved: object, orgExpected: number }} opts  resolved = resolveReportsRange(); orgExpected = unfiltered branchExpected

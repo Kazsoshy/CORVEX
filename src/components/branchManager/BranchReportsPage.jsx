@@ -215,6 +215,9 @@ export function BranchReportsPage({
   const [delinquencyData, setDelinquencyData] = useState(null);
   const [delinqPage, setDelinqPage] = useState(1); // OM / Super Admin only: server-paged overdue accounts
   const [delinqPageLoading, setDelinqPageLoading] = useState(false);
+  // OM / Super Admin: the overdue accounts list is sorted on the server (all pages, and the export, share one order)
+  const [delinqSort, setDelinqSort] = useState({ key: 'days', dir: 'desc' });
+  const delinqSortRef = useRef({ key: 'days', dir: 'desc' });
   // OM / Super Admin product movement: server-paged, loaded only while the Inventory tab is open
   const [movementBranch, setMovementBranch] = useState(''); // the table's own Branch filter (All branches view)
   const [movementPageState, setMovementPageState] = useState({ key: '', page: 1 });
@@ -350,7 +353,9 @@ export function BranchReportsPage({
     sales: { fetch: getReportSales, apply: setSalesData },
     inventory: { fetch: getReportInventory, apply: setInventoryData },
     delinquency: {
-      fetch: (range) => getReportDelinquency(canPickBranch ? { ...range, page: 1 } : range),
+      fetch: (range) => getReportDelinquency(canPickBranch
+        ? { ...range, page: 1, sort: delinqSortRef.current.key, dir: delinqSortRef.current.dir }
+        : range),
       apply: (data) => {
         delinqLoadedPage.current = 1;
         setDelinqPage(1);
@@ -489,7 +494,9 @@ export function BranchReportsPage({
     if (!canPickBranch || nextPage === delinqLoadedPage.current) return;
     setDelinqPage(nextPage);
     setDelinqPageLoading(true);
-    const res = await getReportDelinquency({ ...rangeParams, page: nextPage });
+    const res = await getReportDelinquency({
+      ...rangeParams, page: nextPage, sort: delinqSortRef.current.key, dir: delinqSortRef.current.dir,
+    });
     if (res.success) {
       delinqLoadedPage.current = res.data?.accountsPagination?.page || nextPage;
       setDelinqPage(delinqLoadedPage.current);
@@ -497,6 +504,30 @@ export function BranchReportsPage({
     } else {
       setDelinqPage(delinqLoadedPage.current);
       showToast(res.message || 'Failed to load that page.', 'error');
+    }
+    setDelinqPageLoading(false);
+  };
+
+  // Click a column heading: same column flips direction, a new column starts ascending (amounts / days: descending).
+  const sortDelinqAccounts = async (key) => {
+    if (!canPickBranch) return;
+    const dir = delinqSortRef.current.key === key
+      ? (delinqSortRef.current.dir === 'asc' ? 'desc' : 'asc')
+      : (key === 'outstanding' || key === 'days' || key === 'last_payment' ? 'desc' : 'asc');
+    const next = { key, dir };
+    const previous = delinqSortRef.current;
+    delinqSortRef.current = next;
+    setDelinqSort(next);
+    setDelinqPageLoading(true);
+    const res = await getReportDelinquency({ ...rangeParams, page: 1, sort: key, dir });
+    if (res.success) {
+      delinqLoadedPage.current = 1;
+      setDelinqPage(1);
+      setDelinquencyData(res.data);
+    } else {
+      delinqSortRef.current = previous;
+      setDelinqSort(previous);
+      showToast(res.message || 'Failed to sort the overdue accounts.', 'error');
     }
     setDelinqPageLoading(false);
   };
@@ -548,6 +579,20 @@ export function BranchReportsPage({
   const collectors = collectionData?.collectors || [];
   const agents = salesData?.agents || [];
   const overdueAccounts = delinquencyData?.accounts || [];
+  // OM / Super Admin: the overdue accounts list at the bottom of the Delinquency tab (one branch or all branches)
+  const orgAccountsCard = canPickBranch ? (
+    <OrgDelinquencyAccounts
+      accounts={overdueAccounts}
+      pagination={delinquencyData?.accountsPagination}
+      branchName={selectedBranch?.name || delinquencyData?.scope?.branchName}
+      loading={delinqPageLoading}
+      sort={delinqSort}
+      onSort={sortDelinqAccounts}
+      onPage={goToDelinqPage}
+      onViewCustomer={(customerId) => navigate(`${opsBase}/customers/${customerId}`)}
+      onOpenDispatch={(collectorId) => navigate(`${opsBase}/field-operations/collectors/${collectorId}`)}
+    />
+  ) : null;
   const inventoryItems = inventoryData?.items || inventoryData?.lowStockItems || [];
 
   const sortedCollectors = useMemo(
@@ -699,7 +744,7 @@ export function BranchReportsPage({
         let exportAccounts = sortedOverdue;
         if (canPickBranch) {
           // the screen only holds one server page; export the whole list
-          const full = await getReportDelinquency(rangeParams);
+          const full = await getReportDelinquency({ ...rangeParams, sort: delinqSortRef.current.key, dir: delinqSortRef.current.dir });
           if (!full.success) {
             showToast('Could not load the full overdue list for export.', 'error');
             return;
@@ -726,13 +771,14 @@ export function BranchReportsPage({
         return;
       }
       let fileOptions = { format, filename, title };
+      // Every export (Branch Manager, OM, Super Admin) is written to the audit log BEFORE the file is produced,
+      // so no export goes unrecorded. The server decides the branch from the caller's role.
+      if (!rows.length) {
+        showToast('Nothing to export.', 'error');
+        return;
+      }
       if (canPickBranch) {
-        // OM / Super Admin: the file header names the branches, the tab and the date range, and every export is
-        // written to the audit log BEFORE the file is produced, so no export goes unrecorded.
-        if (!rows.length) {
-          showToast('Nothing to export.', 'error');
-          return;
-        }
+        // OM / Super Admin: the file header names the branches, the tab and the date range.
         const tabLabel = tabs.find((t) => t.key === tab)?.label || tab;
         const branchesText = orgAll
           ? orgExportBranchesText(tab === 'collection' ? collectionData : tab === 'sales' ? salesData : tab === 'inventory' ? inventoryData : delinquencyData)
@@ -741,20 +787,20 @@ export function BranchReportsPage({
           ...fileOptions,
           ...orgExportHeader({ tabLabel, branchesText, rangeText: headerRange }),
         };
-        const audit = await logReportExport({
-          tab,
-          format,
-          from,
-          to,
-          preset,
-          ...(branchId ? { branch_id: branchId } : {}),
-          rows: rows.length,
-          ...(auditDetail ? { detail: auditDetail } : {}),
-        });
-        if (!audit?.success) {
-          showToast(audit?.message || 'Could not record the export. Nothing was downloaded.', 'error');
-          return;
-        }
+      }
+      const audit = await logReportExport({
+        tab,
+        format,
+        from,
+        to,
+        preset,
+        ...(canPickBranch && branchId ? { branch_id: branchId } : {}),
+        rows: rows.length,
+        ...(auditDetail ? { detail: auditDetail } : {}),
+      });
+      if (!audit?.success) {
+        showToast(audit?.message || 'Could not record the export. Nothing was downloaded.', 'error');
+        return;
       }
       const ok = exportRows(rows, fileOptions);
       if (ok) showToast(format === 'pdf' ? 'Report exported as PDF.' : 'Excel file downloaded.', 'success');
@@ -807,25 +853,33 @@ export function BranchReportsPage({
         filename: 'branch-invoices-report',
         title: `Sales Invoices (${formatDisplayDate(drawerRange.from)} – ${formatDisplayDate(drawerRange.to)}) — ${scopeLabel || 'Branch'}`,
       };
+      // Same rules as the page export: audit-logged (with the drawer's active filters) before the file exists.
+      if (!rows.length) {
+        showToast('Nothing to export.', 'error');
+        return;
+      }
+      const drawerFilters = [
+        drawerStatus !== 'All' ? `Status ${drawerStatus}` : '',
+        invoiceDrawer.salesAgentId ? 'Sales agent filter' : '',
+        invoiceDrawer.day ? `Day ${invoiceDrawer.day}` : '',
+        drawerSearch.trim() ? `Search ${drawerSearch.trim()}` : '',
+      ].filter(Boolean).join('; ');
+      const audit = await logReportExport({
+        tab: 'sales',
+        format,
+        from: drawerRange.from,
+        to: drawerRange.to,
+        ...(canPickBranch && branchId ? { branch_id: branchId } : {}),
+        rows: rows.length,
+        detail: 'Sales invoices',
+        ...(drawerFilters ? { filters: drawerFilters } : {}),
+      });
+      if (!audit?.success) {
+        showToast(audit?.message || 'Could not record the export. Nothing was downloaded.', 'error');
+        return;
+      }
       if (canPickBranch) {
-        // Same rules as the page export: header names branches, tab and dates; audit-logged before the file exists.
-        if (!rows.length) {
-          showToast('Nothing to export.', 'error');
-          return;
-        }
-        const audit = await logReportExport({
-          tab: 'sales',
-          format,
-          from: drawerRange.from,
-          to: drawerRange.to,
-          ...(branchId ? { branch_id: branchId } : {}),
-          rows: rows.length,
-          detail: 'Sales invoices',
-        });
-        if (!audit?.success) {
-          showToast(audit?.message || 'Could not record the export. Nothing was downloaded.', 'error');
-          return;
-        }
+        // OM / Super Admin: header names branches, tab and dates.
         invoiceOptions = {
           ...invoiceOptions,
           ...orgExportHeader({
@@ -1182,7 +1236,10 @@ export function BranchReportsPage({
         status.delinquency !== 'ready' ? (
           <ReportTabPlaceholder state={status.delinquency === 'error' ? 'error' : 'loading'} layout={REPORT_TAB_LAYOUTS.delinquency} what="delinquency report" onRetry={() => loadReport('delinquency')} />
         ) : canPickBranch && !branchId && delinquencyData?.byBranch ? (
-          <OrgDelinquencyView data={delinquencyData} onViewBranch={applyBranch} />
+          <>
+            <OrgDelinquencyView data={delinquencyData} onViewBranch={applyBranch} />
+            {orgAccountsCard}
+          </>
         ) : (
           <>
             <ReportCard>
@@ -1221,17 +1278,7 @@ export function BranchReportsPage({
                 )}
               </ReportCard>
             </div>
-            {canPickBranch ? (
-              <OrgDelinquencyAccounts
-                accounts={overdueAccounts}
-                pagination={delinquencyData?.accountsPagination}
-                branchName={selectedBranch?.name || delinquencyData?.scope?.branchName}
-                loading={delinqPageLoading}
-                onPage={goToDelinqPage}
-                onViewCustomer={(customerId) => navigate(`${opsBase}/customers/${customerId}`)}
-                onOpenDispatch={(collectorId) => navigate(`${opsBase}/field-operations/collectors/${collectorId}`)}
-              />
-            ) : (
+            {canPickBranch ? orgAccountsCard : (
             <ReportCard title="Overdue accounts">
               <p className="muted" style={{ margin: '0 0 8px', fontSize: '0.85rem' }}>
                 Collector, territory and status are current values.

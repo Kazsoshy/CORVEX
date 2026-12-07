@@ -189,14 +189,17 @@ export function OrgDelinquencyView({ data, onViewBranch }) {
 }
 
 /**
- * Overdue accounts of ONE branch for the OM: server-paged (fixed page size), Branch column,
- * one three-dot menu per row.
+ * Overdue accounts (customers) for the OM: server-paged (fixed page size) and server-sorted so every page
+ * follows the same order, Branch column, one three-dot menu per row. Works for one branch or all branches;
+ * the page-level Export downloads this same list in the same order.
  */
 export function OrgDelinquencyAccounts({
   accounts,
   pagination,
   branchName,
   loading,
+  sort = { key: 'days', dir: 'desc' },
+  onSort,
   onPage,
   onViewCustomer,
   onOpenDispatch,
@@ -207,24 +210,35 @@ export function OrgDelinquencyAccounts({
   return (
     <ReportCard title="Overdue accounts">
       <p className="muted" style={{ margin: '0 0 8px', fontSize: '0.85rem' }}>
-        Collector, territory and status are current values. Sorted by days overdue.
+        Collector, territory and status are current values. Click a column heading to sort the whole list.
       </p>
       {!accounts?.length ? (
         <EmptyState title="No overdue accounts" description="No installment accounts are overdue as of the range end." />
       ) : (
         <>
-          <div className="corvex-table-wrapper" style={loading ? { opacity: 0.6 } : undefined} aria-busy={loading ? 'true' : undefined}>
+          <div
+            className="corvex-table-wrapper"
+            role="region"
+            aria-label="Overdue accounts table"
+            tabIndex={0}
+            style={loading ? { opacity: 0.6 } : undefined}
+            aria-busy={loading ? 'true' : undefined}
+          >
             <table className="corvex-table">
               <thead>
                 <tr>
-                  <th>Customer</th>
-                  <th>Branch</th>
-                  <th>Collector</th>
-                  <th>Territory</th>
-                  <th style={{ textAlign: 'right' }}>Outstanding</th>
-                  <th style={{ textAlign: 'right' }}>Days overdue</th>
+                  {[
+                    ['name', 'Customer'],
+                    ['branch', 'Branch'],
+                    ['collector', 'Collector'],
+                    ['territory', 'Territory'],
+                    ['outstanding', 'Outstanding', 'right'],
+                    ['days', 'Days overdue', 'right'],
+                  ].map(([key, label, align]) => (
+                    <SortTh key={key} label={label} align={align} active={sort.key === key} dir={sort.dir} onClick={() => onSort?.(key)} />
+                  ))}
                   <th>Bucket</th>
-                  <th>Last payment</th>
+                  <SortTh label="Last payment" active={sort.key === 'last_payment'} dir={sort.dir} onClick={() => onSort?.('last_payment')} />
                   <th style={{ textAlign: 'right' }}>Actions</th>
                 </tr>
               </thead>
@@ -232,7 +246,7 @@ export function OrgDelinquencyAccounts({
                 {accounts.map((r) => (
                   <tr key={r.customerId}>
                     <td><strong>{r.customerName}</strong></td>
-                    <td>{branchName || '—'}</td>
+                    <td>{r.branchName || branchName || '—'}</td>
                     <td>{r.collectorName}</td>
                     <td>{r.territory}</td>
                     <td style={{ textAlign: 'right' }}>{formatCurrency(r.outstanding)}</td>

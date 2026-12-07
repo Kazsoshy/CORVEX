@@ -82,7 +82,7 @@ const acctHtml = strip(renderToString(createElement(OrgDelinquencyAccounts, {
 })));
 
 test('accounts table: Branch column, one three-dot menu per row, footnote, server pagination', () => {
-  assert.match(acctHtml, /<th>Branch<\/th>/);
+  assert.match(acctHtml, /<button[^>]*>Branch<\/button><\/th>/);
   assert.equal((acctHtml.match(/aria-label="Actions for Customer \d+"/g) || []).length, 20);
   assert.match(acctHtml, /<td>Alpha<\/td>/);
   assert.match(acctHtml, /Collector, territory and status are current values/);
@@ -92,7 +92,7 @@ test('accounts table: Branch column, one three-dot menu per row, footnote, serve
 
 test('the Branch Manager page keeps its own table; OM components are gated by canPickBranch', () => {
   const src = readFileSync(new URL('../../src/components/branchManager/BranchReportsPage.jsx', import.meta.url), 'utf8');
-  assert.match(src, /canPickBranch \? \{ \.\.\.range, page: 1 \} : range/); // BM never sends ?page
+  assert.match(src, /canPickBranch\s+\? \{ \.\.\.range, page: 1, sort: delinqSortRef\.current\.key, dir: delinqSortRef\.current\.dir \}\s+: range/); // BM never sends ?page
   assert.match(src, /canPickBranch && !branchId && delinquencyData\?\.byBranch/);
   assert.match(src, /<Pagination \{\.\.\.pageOverdue\} \/>/);
   assert.match(src, /View customer →/);

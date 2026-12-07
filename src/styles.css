@@ -3037,6 +3037,16 @@ select {
   hyphens: none;
 }
 
+.stat-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text-secondary);
+}
+
 .stat-card-icon .nav-svg {
   width: 14px;
   height: 14px;

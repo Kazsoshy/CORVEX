@@ -468,6 +468,8 @@ export async function loadDelinquencyReport(pool, { resolved, branchScoped, bid 
          t.territory_name,
          TRIM(am.first_name || ' ' || am.last_name) AS collector_name,
          am.id AS collector_id,
+         c.branch_id,
+         b.name AS branch_name,
          (
            SELECT MAX(ch.transaction_date)::text
            FROM credit_history ch
@@ -478,6 +480,7 @@ export async function loadDelinquencyReport(pool, { resolved, branchScoped, bid 
        JOIN customers c ON c.customer_id = oi.customer_id
        LEFT JOIN territories t ON t.territory_id = c.territory_id
        LEFT JOIN users am ON am.id = c.account_manager_id
+       LEFT JOIN branches b ON b.id = c.branch_id
        WHERE oi.remainder > 0`,
       params,
     ),
@@ -535,6 +538,8 @@ export async function loadDelinquencyReport(pool, { resolved, branchScoped, bid 
         customerName: row.customer_name,
         collectorName: row.collector_name || '—',
         collectorId: row.collector_id != null ? String(row.collector_id) : null,
+        branchId: row.branch_id != null ? String(row.branch_id) : null,
+        branchName: row.branch_name || 'Unassigned',
         territory: row.territory_name || '—',
         outstanding: 0,
         earliestDue: due,
