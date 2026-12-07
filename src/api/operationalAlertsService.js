@@ -192,6 +192,16 @@ export function resolveAlertDeskView(search = '', { isOperatingManager = false }
 
 /** Build a deep-link path under the role ops base. */
 export function alertDeepLink(alert, opsBase = '/branch-manager') {
+  const omOps = String(opsBase || '').startsWith('/operating-manager');
+  const omAlerts = '/operating-manager/operations/alerts?status=Escalated';
+  const remapOmFieldPath = (path) => {
+    if (!path) return path;
+    if (/\/field-operations(\/|$)/.test(path) || /\/field-activity-reports(\/|$)/.test(path)) {
+      return omOps || path.startsWith('/operating-manager') ? omAlerts : path;
+    }
+    return path;
+  };
+
   const raw = String(alert?.linkPath || '').trim();
   if (raw) {
     if (
@@ -200,12 +210,13 @@ export function alertDeepLink(alert, opsBase = '/branch-manager') {
       || raw.startsWith('/sales')
       || raw.startsWith('/collector')
     ) {
-      return raw;
+      return remapOmFieldPath(raw);
     }
     const path = raw.replace(/^\//, '');
-    return `${opsBase}/${path}`;
+    return remapOmFieldPath(`${opsBase}/${path}`);
   }
   if (alert?.entityType === 'field_report' && alert.entityId) {
+    if (omOps) return omAlerts;
     const tip = `${alert.title || ''} ${alert.type || ''}`.toLowerCase();
     if (tip.includes('refused') || tip.includes('dispute')) {
       return `${opsBase}/field-operations/collectors?desk=needs_decision`;
@@ -223,6 +234,7 @@ export function alertDeepLink(alert, opsBase = '/branch-manager') {
   }
   const cat = String(alert?.category || alert?.type || '').toLowerCase();
   if (cat.includes('field')) {
+    if (omOps) return omAlerts;
     return `${opsBase}/field-operations/collectors?desk=needs_decision`;
   }
   if (cat.includes('inventor') || cat.includes('stock')) {

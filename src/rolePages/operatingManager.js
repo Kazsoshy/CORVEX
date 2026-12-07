@@ -39,7 +39,6 @@
       title: 'Performance & Analytics',
       items: [
         { label: 'Staff Performance', to: '/operating-manager/operations/staff-performance?preset=this_week&tab=teams' },
-        { label: 'Field Operations', to: '/operating-manager/operations/field-operations' },
         { label: 'SAW Results', to: '/operating-manager/saw-results' },
         { label: 'Map', to: '/operating-manager/leaflet' },
         { label: 'Reports & Analytics', to: '/operating-manager/reports' },
@@ -74,7 +73,6 @@
     { label: 'Approval Center', to: '/operating-manager/operations/approval-center' },
     { label: 'Alerts & Exceptions', to: '/operating-manager/operations/alerts' },
     { label: 'Staff Performance', to: '/operating-manager/operations/staff-performance?preset=this_week&tab=teams' },
-    { label: 'Field Operations', to: '/operating-manager/operations/field-operations' },
     { label: 'SAW Results', to: '/operating-manager/saw-results' },
     { label: 'Leaflet | OpenStreetMap', to: '/operating-manager/leaflet' },
     { label: 'Reports & Analytics', to: '/operating-manager/reports' },

@@ -81,7 +81,20 @@ function stripTrailingSlash(pathname) {
 
 /** `{ to, title }` for a retired OM path, or null. */
 export function getOmLegacyRedirectEntry(pathname) {
-  return OM_LEGACY_REDIRECTS[stripTrailingSlash(pathname)] ?? null;
+  const clean = stripTrailingSlash(pathname);
+  if (OM_LEGACY_REDIRECTS[clean]) return OM_LEGACY_REDIRECTS[clean];
+  // OM Field Operations / Field Activity Reports removed from OM surface → Alerts Escalated.
+  if (
+    clean.startsWith('/operating-manager/operations/field-operations')
+    || clean.startsWith('/operating-manager/operations/field-activity-reports')
+  ) {
+    return {
+      to: '/operating-manager/operations/alerts',
+      title: 'Alerts & Exceptions',
+      defaultStatus: 'Escalated',
+    };
+  }
+  return null;
 }
 
 /** Redirect target for a retired OM path with its query string kept, or null. */

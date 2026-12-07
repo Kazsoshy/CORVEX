@@ -346,7 +346,7 @@ export function resolveNotificationNavigation(row, {
       if (isCollector) path = '/collector/route';
       else if (isSales) path = '/sales/schedule';
       else if (isBm) path = `${opsBase}/field-operations`;
-      else if (isOm) path = '/operating-manager/operations/field-operations';
+      else if (isOm) path = '/operating-manager/operations/alerts?status=Escalated';
       break;
 
     case 'field_report':
@@ -363,9 +363,7 @@ export function resolveNotificationNavigation(row, {
           ? withQuery(`${opsBase}/field-activity-reports/${id}`, { highlight: id })
           : `${opsBase}/field-activity-reports`;
       } else if (isOm) {
-        path = id && isNumericId(id)
-          ? withQuery(`/operating-manager/operations/field-activity-reports/${id}`, { highlight: id })
-          : '/operating-manager/operations/field-activity-reports';
+        path = '/operating-manager/operations/alerts?status=Escalated';
       }
       break;
 
@@ -403,7 +401,7 @@ export function resolveNotificationNavigation(row, {
     } else if (cat.includes('field report') || cat.includes('field activity')) {
       if (isSales) path = '/sales/field-reports';
       else if (isCollector) path = '/collector/field-reports';
-      else if (isOm) path = '/operating-manager/operations/field-activity-reports';
+      else if (isOm) path = '/operating-manager/operations/alerts?status=Escalated';
       else if (isBm) path = `${opsBase}/field-activity-reports`;
     } else if (cat.includes('security') && isAdmin) {
       path = '/super-admin/security';

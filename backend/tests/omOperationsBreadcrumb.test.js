@@ -10,7 +10,6 @@ const { resolveBranchManagerPage } = await import('../../src/utils/branchManager
 const OM_OPERATIONS_PATHS = [
   '/operating-manager/operations/staff-performance',
   '/operating-manager/operations/alerts',
-  '/operating-manager/operations/field-activity-reports',
   '/operating-manager/operations/customers',
 ];
 

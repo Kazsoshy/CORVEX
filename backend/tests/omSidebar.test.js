@@ -31,17 +31,17 @@ const EXPECTED_GROUPS = {
   'Customers & Credit': ['Customer Records', 'Payments & Ledger', 'Credit Investigations'],
   Organization: ['Branch Management', 'Territories', 'User Management'],
   Oversight: ['Approval Center', 'Alerts & Exceptions'],
-  'Performance & Analytics': ['Staff Performance', 'Field Operations', 'SAW Results', 'Map', 'Reports & Analytics'],
+  'Performance & Analytics': ['Staff Performance', 'SAW Results', 'Map', 'Reports & Analytics'],
   Inventory: ['Inventory Management', 'Suppliers', 'Product Categories'],
   Administration: ['Audit Logs', 'System Configuration'],
 };
 
-test('OM sidebar has the confirmed groups and 19 links', () => {
+test('OM sidebar has the confirmed groups and 18 links', () => {
   assert.deepEqual(
     Object.fromEntries(sections.map((s) => [s.title, s.items.map((i) => i.label)])),
     EXPECTED_GROUPS,
   );
-  assert.equal(links.length, 19);
+  assert.equal(links.length, 18);
 });
 
 test('branch detail breadcrumb uses no mock branch name', () => {
@@ -68,28 +68,25 @@ test('every OM sidebar link resolves to a route with a title and breadcrumbs', (
 
 test('three ledger links are replaced by one; removed links are gone from the sidebar only', () => {
   const labels = links.map((l) => l.label);
-  for (const gone of ['Sales History', 'Digital Receipts', 'Payment History', 'Field Activity Reports']) {
+  for (const gone of ['Sales History', 'Digital Receipts', 'Payment History', 'Field Activity Reports', 'Field Operations']) {
     assert.ok(!labels.includes(gone), `${gone} should not be in the sidebar`);
   }
   assert.equal(labels.filter((l) => l === 'Payments & Ledger').length, 1);
   assert.equal(links.find((l) => l.label === 'Payments & Ledger').to, '/operating-manager/ledger');
-  assert.equal(links.find((l) => l.label === 'Field Operations').to, '/operating-manager/operations/field-operations');
-  assert.equal(
-    isOperatingManagerNavActive('/operating-manager/operations/field-operations/collectors/4', '/operating-manager/operations/field-operations'),
-    true,
-  );
-  assert.equal(
-    isOperatingManagerNavActive('/operating-manager/operations/field-activity-reports', '/operating-manager/operations/field-operations'),
-    false,
-  );
 });
 
-test('routes that left the sidebar are still reachable for the OM (hide only, never block)', () => {
+test('retired OM Field Ops / FAR routes redirect to Alerts; other ops paths still resolve', () => {
   for (const path of [
     '/operating-manager/operations/field-operations',
     '/operating-manager/operations/field-operations/collectors',
     '/operating-manager/operations/field-activity-reports',
     '/operating-manager/operations/field-activity-reports/12',
+  ]) {
+    const page = resolveOperatingManagerPage(path);
+    assert.equal(page?.pageType, 'legacyRedirect', path);
+    assert.equal(page?.title, 'Alerts & Exceptions', path);
+  }
+  for (const path of [
     '/operating-manager/operations/staff-performance',
     '/operating-manager/operations/staff-performance/collector/5',
     '/operating-manager/operations/payment-history/7',
