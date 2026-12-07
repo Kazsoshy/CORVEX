@@ -245,6 +245,9 @@ export function isOperatingManagerNavActive(fullPath, navTo) {
   if (navTo === '/operating-manager/profile') return pathname === '/operating-manager/profile';
   if (navTo === '/operating-manager/customers') return pathname.startsWith('/operating-manager/customers');
   if (navTo === OM_LEDGER_PATH) return isLedgerPath(pathname);
+  if (navTo.split('?')[0] === '/operating-manager/operations/staff-performance') {
+    return pathname.startsWith('/operating-manager/operations/staff-performance');
+  }
   if (navTo === '/operating-manager/sales-history') {
     return pathname.startsWith('/operating-manager/sales-history');
   }

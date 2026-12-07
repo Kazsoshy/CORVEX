@@ -39,6 +39,7 @@
       title: 'Performance & Analytics',
       items: [
         { label: 'Branch Performance', to: '/operating-manager/branch-performance' },
+        { label: 'Staff Performance', to: '/operating-manager/operations/staff-performance?period=week&tab=collectors' },
         { label: 'SAW Results', to: '/operating-manager/saw-results' },
         { label: 'Map', to: '/operating-manager/leaflet' },
         { label: 'Reports & Analytics', to: '/operating-manager/reports' },
@@ -76,6 +77,7 @@
     { label: 'Approval Center', to: '/operating-manager/operations/approval-center' },
     { label: 'Alerts & Exceptions', to: '/operating-manager/operations/alerts' },
     { label: 'Branch Performance', to: '/operating-manager/branch-performance' },
+    { label: 'Staff Performance', to: '/operating-manager/operations/staff-performance?period=week&tab=collectors' },
     { label: 'SAW Results', to: '/operating-manager/saw-results' },
     { label: 'Leaflet | OpenStreetMap', to: '/operating-manager/leaflet' },
     { label: 'Reports & Analytics', to: '/operating-manager/reports' },
