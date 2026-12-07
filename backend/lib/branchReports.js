@@ -398,7 +398,7 @@ export async function loadDelinquencyReport(pool, { resolved, branchScoped, bid 
       SELECT
         si.sales_invoices_id,
         si.customer_id,
-        si.due_date::date AS due_date,
+        si.due_date::date::text AS due_date,
         GREATEST(
           COALESCE(si.final_obligation, si.total_amount) - COALESCE(paid.paid, 0),
           0

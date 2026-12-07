@@ -151,6 +151,7 @@ describe('Reports branch scope over real routes (rolled-back fixtures)', { skip:
       collected: (await get(OM, 'collection')).body.data.summary.totalCollected,
       sales: (await get(OM, 'sales')).body.data.summary.totalActual,
       portfolio: (await get(OM, 'delinquency')).body.data.summary.portfolio,
+    overdue: (await get(OM, 'delinquency')).body.data.summary.overdueAmount,
     };
 
     const tag = `rt${Date.now()}`;
@@ -217,10 +218,12 @@ describe('Reports branch scope over real routes (rolled-back fixtures)', { skip:
       assert.equal((await get(user, 'collection', ids.b)).body.data.summary.totalCollected, 250);
       assert.equal((await get(user, 'sales', ids.a)).body.data.summary.totalActual, 7000);
       assert.equal((await get(user, 'sales', ids.b)).body.data.summary.totalActual, 600);
-      // Portfolio (open installment balance) is what proves the branch filter on Delinquency.
-      // Overdue is not asserted here: see the pre-existing due_date Date-vs-string issue in the report.
-      assert.equal((await get(user, 'delinquency', ids.a)).body.data.summary.portfolio, 3000);
-      assert.equal((await get(user, 'delinquency', ids.b)).body.data.summary.portfolio, 0);
+      const delA = (await get(user, 'delinquency', ids.a)).body.data.summary;
+      assert.equal(delA.portfolio, 3000);
+      assert.equal(delA.overdueAmount, 3000);
+      const delB = (await get(user, 'delinquency', ids.b)).body.data.summary;
+      assert.equal(delB.portfolio, 0);
+      assert.equal(delB.overdueAmount, 0);
 
       const inv = await get(user, 'inventory', ids.a);
       assert.equal(inv.status, 200);
@@ -243,6 +246,7 @@ describe('Reports branch scope over real routes (rolled-back fixtures)', { skip:
 
     assert.equal((await get(OM, 'sales')).body.data.summary.totalActual, Math.round((baseline.sales + 7000 + 600) * 100) / 100);
     assert.equal((await get(OM, 'delinquency')).body.data.summary.portfolio, Math.round((baseline.portfolio + 3000) * 100) / 100);
+    assert.equal((await get(OM, 'delinquency')).body.data.summary.overdueAmount, Math.round((baseline.overdue + 3000) * 100) / 100);
     for (const report of ['inventory']) {
       const r = await get(OM, report);
       assert.equal(r.status, 200);
