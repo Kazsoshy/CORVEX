@@ -251,6 +251,9 @@ export function isOperatingManagerNavActive(fullPath, navTo) {
   if (navTo.split('?')[0] === '/operating-manager/operations/staff-performance') {
     return pathname.startsWith('/operating-manager/operations/staff-performance');
   }
+  if (navTo === '/operating-manager/operations/field-operations') {
+    return pathname === navTo || pathname.startsWith(`${navTo}/`);
+  }
   if (navTo === '/operating-manager/sales-history') {
     return pathname.startsWith('/operating-manager/sales-history');
   }
