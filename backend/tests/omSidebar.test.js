@@ -106,6 +106,14 @@ test('each sidebar link highlights itself, and the ledger link highlights on eve
   }
 });
 
+test('Operations Reports stays highlighted on its sub-reports; Map does not match the retired /leaflet-map', () => {
+  const opsReports = '/operating-manager/operations/reports';
+  assert.equal(isOperatingManagerNavActive('/operating-manager/operations/reports/collection?period=week', opsReports), true);
+  assert.equal(isOperatingManagerNavActive('/operating-manager/reports/sales', opsReports), false);
+  assert.equal(isOperatingManagerNavActive('/operating-manager/leaflet/territory', '/operating-manager/leaflet'), true);
+  assert.equal(isOperatingManagerNavActive('/operating-manager/leaflet-map', '/operating-manager/leaflet'), false);
+});
+
 test('quick links (navPages) mirror the sidebar, plus Notifications and Profile', () => {
   const quick = operatingManagerRole.navPages.map((l) => pathOf(l.to));
   for (const link of links) {

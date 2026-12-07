@@ -233,7 +233,10 @@ export function isOperatingManagerNavActive(fullPath, navTo) {
     return pathname.startsWith('/operating-manager/branch-performance');
   }
   if (navTo === '/operating-manager/leaflet') {
-    return pathname.startsWith('/operating-manager/leaflet');
+    return pathname === '/operating-manager/leaflet' || pathname.startsWith('/operating-manager/leaflet/');
+  }
+  if (navTo === '/operating-manager/operations/reports') {
+    return pathname === navTo || pathname.startsWith(`${navTo}/`);
   }
   if (navTo === '/operating-manager/reports') {
     return pathname.startsWith('/operating-manager/reports');
