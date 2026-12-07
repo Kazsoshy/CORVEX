@@ -39,6 +39,7 @@ import { requireIsoDate, optionalBranchClause } from '../lib/sqlSafety.js';
 import { AUDIT_STATUS, writeAuditFromReq } from '../lib/auditLog.js';
 import { recordReportExport } from '../lib/reportExportAudit.js';
 import { computeOmPerformanceScore } from '../lib/omPerformanceScore.js';
+import { loadOmStaffOversight } from '../lib/omStaffOversight.js';
 
 /** Branch roles are always scoped; only OM / super_admin may see all branches. */
 function branchScope(user, queryBranchId) {
@@ -55,7 +56,14 @@ function branchScope(user, queryBranchId) {
 }
 
 const router = express.Router();
-const ORG_REPORT_PATHS = new Set(['/executive', '/operating-manager', '/performance-history', '/targets', '/branch-comparison']);
+const ORG_REPORT_PATHS = new Set([
+  '/executive',
+  '/operating-manager',
+  '/performance-history',
+  '/targets',
+  '/branch-comparison',
+  '/staff-oversight',
+]);
 const CHART_DETAILS_PATHS = new Set(['/chart-details']);
 
 function isCreditHistoryPath(path) {
@@ -497,6 +505,41 @@ router.patch('/targets', requireAuth, async (req, res) => {
   } catch (err) {
     console.error('[Reports] PATCH /targets error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to save targets.' });
+  }
+});
+
+// GET /api/reports/staff-oversight — OM / Super Admin only. Read-only staff oversight aggregates.
+router.get('/staff-oversight', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const scope = await resolveReportBranchScope(pool, user, req.query.branch_id);
+    if (!scope.ok) return res.status(scope.status).json({ success: false, message: scope.message });
+    if (!isUnscoped(user)) {
+      return res.status(403).json({ success: false, message: 'Staff oversight is available for organization roles only.' });
+    }
+    const data = await loadOmStaffOversight(pool, {
+      from: req.query.from,
+      to: req.query.to,
+      preset: req.query.preset,
+      period: req.query.period,
+      branch_id: scope.mode === 'branch' ? scope.bid : undefined,
+      directoryRole: req.query.directory_role,
+      directoryPage: req.query.directory_page,
+      directoryPageSize: req.query.directory_page_size,
+      sort: req.query.sort,
+    });
+    return res.status(200).json({
+      success: true,
+      data: { ...data, scope: describeReportScope(scope) },
+    });
+  } catch (err) {
+    const status = err.status || 500;
+    if (status >= 500) console.error('[Reports] GET /staff-oversight error:', err.message);
+    return res.status(status).json({
+      success: false,
+      message: status === 400 ? err.message : 'Failed to fetch staff oversight.',
+    });
   }
 });
 

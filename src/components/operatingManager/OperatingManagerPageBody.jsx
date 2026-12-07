@@ -10,6 +10,7 @@ import { AdminPageBody } from '../admin/AdminPageBody';
 import { BranchManagerPageBody } from '../branchManager/BranchManagerPageBody';
 import { BranchReportsPage } from '../branchManager/BranchReportsPage.jsx';
 import { OrgLeafletPage } from './OrgLeafletPage';
+import { OmStaffPerformancePage } from './OmStaffPerformancePage.jsx';
 import { SawResultsPage } from './SawResultsPage';
 import { fetchNotifications, markNotificationRead, markAllNotificationsRead, mapNotificationRow, countUnreadNotifications, resolveNotificationNavForRole } from '../../api/notificationService.js';
 import { useSelectedNotificationFlash } from '../../hooks/useNotificationHighlight.js';
@@ -2443,7 +2444,13 @@ export function OperatingManagerPageBody({
 }) {
   if (!page) return <EmptyState title="Page not found" description="Use the sidebar to open a supported screen." />;
   if (page.module === 'admin') return <AdminPageBody page={page} navigate={navigate} showToast={showToast} />;
-  if (page.module === 'operations') return <BranchManagerPageBody page={page} navigate={navigate} showToast={showToast} currentUser={getCurrentUser()} />;
+  if (page.module === 'operations') {
+    // OM Staff Performance is a read-only oversight page (no dispatch). Scorecards stay on the BM body.
+    if (['staffPerformance', 'staffCollectors', 'staffSales', 'staffScorecards'].includes(page.pageType)) {
+      return <OmStaffPerformancePage navigate={navigate} showToast={showToast} />;
+    }
+    return <BranchManagerPageBody page={page} navigate={navigate} showToast={showToast} currentUser={getCurrentUser()} />;
+  }
   const props = {
     branchId: page.params?.branchId,
     customerId: page.params?.customerId,

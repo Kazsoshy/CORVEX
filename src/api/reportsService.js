@@ -145,6 +145,21 @@ export async function savePerformanceTargets(collectionDaily, salesDaily) {
   }
 }
 
+/** OM / Super Admin staff oversight (teams, exceptions, directory). */
+export async function getReportStaffOversight(params = {}) {
+  try {
+    const response = await apiClient.get('/reports/staff-oversight', { params: normalizeReportParams(params) });
+    return response.data;
+  } catch (error) {
+    console.error('Failed to fetch staff oversight:', error);
+    return {
+      success: false,
+      data: null,
+      message: error.response?.data?.message || 'Failed to load staff oversight.',
+    };
+  }
+}
+
 /** OM / Super Admin Branch Comparison (shared loaders only). */
 export async function getReportBranchComparison(params = {}) {
   try {
