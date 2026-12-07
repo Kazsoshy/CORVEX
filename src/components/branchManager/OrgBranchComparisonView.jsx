@@ -1,10 +1,22 @@
 import { useMemo, useState } from 'react';
 import { formatCurrency } from '../../utils/formatters.js';
-import { stopsClosedDisplay } from '../../utils/stopsClosed.js';
+import { stopsClosedDisplay, STOPS_CLOSED_TOOLTIP } from '../../utils/stopsClosed.js';
 import { EmptyState } from '../shared/EmptyState';
+import { InfoTip } from '../shared/InfoTip.jsx';
 import { ReportCard, SortTh, sortRows } from './ReportsShared.jsx';
 
 const NO_DATA = 'No data';
+
+const TIP = {
+  comparison: 'One row per branch using the same loaders as Collections, Sales, and Delinquency. No score or rank. “No data” means that branch has no portfolio and no activity in the range.',
+  collected: 'Completed collection payments vs installment expected for the range (same as the Collections report). Can exceed 100% when overdue cash is collected too.',
+  overdue: 'Installment overdue amount and account count as of the range end (same as the Delinquency report).',
+  par: 'Portfolio at risk: overdue amount ÷ total installment portfolio as of the range end. Shown as “No data” when the branch has no portfolio.',
+  accounts: 'Active installment accounts on the branch as of the range end.',
+  team: 'Active collectors / active sales agents currently assigned to the branch.',
+  stops: STOPS_CLOSED_TOOLTIP,
+  sales: 'Confirmed invoice revenue only (same as the Sales report). Pending Review and Draft are not counted.',
+};
 
 const GETTERS = {
   name: (r) => r.branchName,
@@ -74,7 +86,14 @@ export function OrgBranchComparisonView({ data, onViewBranch, loading, error, on
           </ul>
         </ReportCard>
       ) : null}
-      <ReportCard title="Branch Comparison">
+      <ReportCard
+        title={(
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            Branch Comparison
+            <InfoTip label="About Branch Comparison" text={TIP.comparison} />
+          </span>
+        )}
+      >
         {!sortedRows.length ? (
           <EmptyState title="No branches" description="No branch rows are available for this range." />
         ) : (
@@ -83,13 +102,62 @@ export function OrgBranchComparisonView({ data, onViewBranch, loading, error, on
               <thead>
                 <tr>
                   <SortTh label="Branch" active={sortKey === 'name'} dir={sortDir} onClick={() => toggleSort('name')} />
-                  <SortTh label="Collected vs expected" align="right" active={sortKey === 'received'} dir={sortDir} onClick={() => toggleSort('received')} />
-                  <SortTh label="Overdue" align="right" active={sortKey === 'overdue'} dir={sortDir} onClick={() => toggleSort('overdue')} />
-                  <SortTh label="PAR %" align="right" active={sortKey === 'par'} dir={sortDir} onClick={() => toggleSort('par')} />
-                  <SortTh label="Active accounts" align="right" active={sortKey === 'accounts'} dir={sortDir} onClick={() => toggleSort('accounts')} />
-                  <SortTh label="Team" align="right" active={sortKey === 'team'} dir={sortDir} onClick={() => toggleSort('team')} />
-                  <SortTh label="Stops closed" align="right" active={sortKey === 'stops'} dir={sortDir} onClick={() => toggleSort('stops')} />
-                  <SortTh label="Confirmed sales" align="right" active={sortKey === 'sales'} dir={sortDir} onClick={() => toggleSort('sales')} />
+                  <SortTh
+                    label="Collected vs expected"
+                    align="right"
+                    active={sortKey === 'received'}
+                    dir={sortDir}
+                    onClick={() => toggleSort('received')}
+                    info={<InfoTip label="About collected vs expected" text={TIP.collected} />}
+                  />
+                  <SortTh
+                    label="Overdue"
+                    align="right"
+                    active={sortKey === 'overdue'}
+                    dir={sortDir}
+                    onClick={() => toggleSort('overdue')}
+                    info={<InfoTip label="About overdue" text={TIP.overdue} />}
+                  />
+                  <SortTh
+                    label="PAR %"
+                    align="right"
+                    active={sortKey === 'par'}
+                    dir={sortDir}
+                    onClick={() => toggleSort('par')}
+                    info={<InfoTip label="About PAR %" text={TIP.par} />}
+                  />
+                  <SortTh
+                    label="Active accounts"
+                    align="right"
+                    active={sortKey === 'accounts'}
+                    dir={sortDir}
+                    onClick={() => toggleSort('accounts')}
+                    info={<InfoTip label="About active accounts" text={TIP.accounts} />}
+                  />
+                  <SortTh
+                    label="Team"
+                    align="right"
+                    active={sortKey === 'team'}
+                    dir={sortDir}
+                    onClick={() => toggleSort('team')}
+                    info={<InfoTip label="About team" text={TIP.team} />}
+                  />
+                  <SortTh
+                    label="Stops closed"
+                    align="right"
+                    active={sortKey === 'stops'}
+                    dir={sortDir}
+                    onClick={() => toggleSort('stops')}
+                    info={<InfoTip label="About stops closed" text={TIP.stops} />}
+                  />
+                  <SortTh
+                    label="Confirmed sales"
+                    align="right"
+                    active={sortKey === 'sales'}
+                    dir={sortDir}
+                    onClick={() => toggleSort('sales')}
+                    info={<InfoTip label="About confirmed sales" text={TIP.sales} />}
+                  />
                   <th>Actions</th>
                 </tr>
               </thead>

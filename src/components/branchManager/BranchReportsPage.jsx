@@ -313,9 +313,14 @@ export function BranchReportsPage({
     apiClient.get('/branches')
       .then((res) => {
         if (cancelled) return;
+        // /branches returns branch_name (and id / branch_id); never rely on a bare `name` field.
         const active = (res.data?.data || [])
           .filter((b) => String(b.status) === 'Active')
-          .map((b) => ({ id: String(b.id), name: b.name }))
+          .map((b) => ({
+            id: String(b.branch_id ?? b.id),
+            name: b.branch_name || b.name || `Branch ${b.branch_id ?? b.id}`,
+          }))
+          .filter((b) => b.id && b.id !== 'undefined' && b.id !== 'null')
           .sort((a, b) => String(a.name).localeCompare(String(b.name)));
         setBranchOptions(active);
         // Runs once on mount, so `branchId` here is the one that came from the URL.

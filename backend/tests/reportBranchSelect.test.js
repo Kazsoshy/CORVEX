@@ -51,3 +51,12 @@ test('the reports page only sends or writes a branch for OM / Super Admin', () =
   assert.equal((src.match(/canPickBranch && branchId\) (params|paramsBase)\.branch_id = branchId/g) || []).length, 2);
   assert.match(src, /const urlBranch = canPickBranch \? q\.branch : ''/);
 });
+
+test('branch options use branch_name from /branches (not a bare name field)', () => {
+  const reports = readFileSync(new URL('../../src/components/branchManager/BranchReportsPage.jsx', import.meta.url), 'utf8');
+  const staff = readFileSync(new URL('../../src/components/operatingManager/OmStaffPerformancePage.jsx', import.meta.url), 'utf8');
+  for (const src of [reports, staff]) {
+    assert.match(src, /branch_name \|\| b\.name/);
+    assert.match(src, /branch_id \?\? b\.id/);
+  }
+});

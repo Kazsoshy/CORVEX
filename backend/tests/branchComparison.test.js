@@ -87,6 +87,7 @@ test('Branch Comparison table shows No data and has no score or rank labels', ()
   assert.match(html, /No data/);
   assert.match(html, /View branch/);
   assert.match(html, /Branches with no data/);
+  assert.match(html, /About Branch Comparison|About collected vs expected|About PAR %/);
   assert.doesNotMatch(html, /Performance Score|Top Performing|Needs Attention|Rank/);
 });
 

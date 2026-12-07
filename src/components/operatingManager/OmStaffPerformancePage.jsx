@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { getCurrentUser } from '../../api/authService.js';
 import { getReportStaffOversight } from '../../api/reportsService.js';
 import apiClient from '../../api/apiClient.js';
 import { getPresetDateRange } from '../../utils/analyticsDateRange.js';
@@ -6,9 +7,11 @@ import { formatCurrency } from '../../utils/formatters.js';
 import { stopsClosedDisplay } from '../../utils/stopsClosed.js';
 import { DateRangePopover, REPORTS_RANGE_PRESETS } from '../shared/DateRangePopover.jsx';
 import { EmptyState } from '../shared/EmptyState';
+import { InfoTip } from '../shared/InfoTip.jsx';
 import { LoadingState } from '../shared/LoadingState';
 import { Pagination } from '../shared/Pagination';
 import { RowActionMenu } from '../shared/RowActionMenu';
+import { ReportBranchSelect } from '../branchManager/ReportBranchSelect.jsx';
 import { ReportCard, SortTh, sortRows } from '../branchManager/ReportsShared.jsx';
 
 const TABS = [
@@ -85,7 +88,11 @@ export function OmStaffPerformancePage({ navigate, showToast, opsBase = '/operat
         if (cancelled) return;
         const active = (res.data?.data || [])
           .filter((b) => String(b.status) === 'Active')
-          .map((b) => ({ id: String(b.id), name: b.name }))
+          .map((b) => ({
+            id: String(b.branch_id ?? b.id),
+            name: b.branch_name || b.name || `Branch ${b.branch_id ?? b.id}`,
+          }))
+          .filter((b) => b.id && b.id !== 'undefined' && b.id !== 'null')
           .sort((a, b) => String(a.name).localeCompare(String(b.name)));
         setBranchOptions(active);
       })
@@ -148,27 +155,26 @@ export function OmStaffPerformancePage({ navigate, showToast, opsBase = '/operat
       <ReportCard className="bm-reports-card--header">
         <div className="flex flex-col md:flex-row justify-between gap-3 items-start md:items-center">
           <div>
-            <h3 className="bm-reports-card__title" style={{ fontSize: '1.05rem' }}>Staff Performance</h3>
+            <h3 className="bm-reports-card__title" style={{ fontSize: '1.05rem', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              Staff Performance
+              <InfoTip
+                label="About Staff Performance"
+                text="Read-only oversight of branch teams, factual exceptions, and a staff directory. There are no dispatch or assignment actions here."
+              />
+            </h3>
             <p className="bm-reports-card__subtitle">Read-only oversight · {rangeLabel}</p>
           </div>
           <div className="flex flex-wrap gap-2" style={{ alignItems: 'center' }}>
-            <label className="report-branch-select">
-              <span className="report-branch-select__label">Branch:</span>
-              <select
-                className="report-branch-select__trigger"
-                value={branchId}
-                onChange={(e) => {
-                  const next = e.target.value;
-                  setBranchId(next);
-                  setDirectoryPage(1);
-                  syncUrl({ tab, directoryRole, preset, from, to, branch: next });
-                }}
-                aria-label="Branch"
-              >
-                <option value="">All branches</option>
-                {branchOptions.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-              </select>
-            </label>
+            <ReportBranchSelect
+              currentUser={getCurrentUser()}
+              value={branchId}
+              options={branchOptions}
+              onChange={(next) => {
+                setBranchId(next);
+                setDirectoryPage(1);
+                syncUrl({ tab, directoryRole, preset, from, to, branch: next });
+              }}
+            />
             <DateRangePopover
               buttonLabel={rangeLabel}
               preset={preset}

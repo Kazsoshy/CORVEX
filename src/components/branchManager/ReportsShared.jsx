@@ -234,18 +234,21 @@ export function sortRows(rows, key, dir, getters) {
   });
 }
 
-export function SortTh({ label, active, dir, onClick, align = 'left' }) {
+export function SortTh({ label, active, dir, onClick, align = 'left', info = null }) {
   return (
     <th style={{ textAlign: align }} aria-sort={active ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
-      <button
-        type="button"
-        className="button ghost"
-        onClick={onClick}
-        style={{ padding: 0, height: 'auto', fontWeight: 600 }}
-      >
-        {label}
-        {active ? (dir === 'asc' ? ' ↑' : ' ↓') : ''}
-      </button>
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, justifyContent: align === 'right' ? 'flex-end' : 'flex-start', width: '100%' }}>
+        <button
+          type="button"
+          className="button ghost"
+          onClick={onClick}
+          style={{ padding: 0, height: 'auto', fontWeight: 600 }}
+        >
+          {label}
+          {active ? (dir === 'asc' ? ' ↑' : ' ↓') : ''}
+        </button>
+        {info}
+      </span>
     </th>
   );
 }
