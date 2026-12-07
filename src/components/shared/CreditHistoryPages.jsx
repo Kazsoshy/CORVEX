@@ -198,6 +198,11 @@ export function CreditHistoryListPage({
   customerBasePath = null,
   showToast,
   variant = 'operations',
+  // Embedded in a host page (OM Payments & Ledger tab): hide only this page's own title
+  // block and keep the URL synced on `syncPath` (+ `syncParams`, e.g. tab=payments).
+  embedded = false,
+  syncPath = null,
+  syncParams = null,
 }) {
   const location = useLocation();
   const isSales = variant === 'sales';
@@ -278,6 +283,13 @@ export function CreditHistoryListPage({
 
   const syncUrl = (next) => {
     const qs = buildListQuery(next);
+    if (embedded && syncPath) {
+      const merged = new URLSearchParams(syncParams || '');
+      new URLSearchParams(qs).forEach((value, key) => merged.append(key, value));
+      const mergedQs = merged.toString();
+      navigate(`${syncPath}${mergedQs ? `?${mergedQs}` : ''}`, { replace: true });
+      return;
+    }
     navigate(`${basePath}${qs}`, { replace: true });
   };
 
@@ -419,20 +431,25 @@ export function CreditHistoryListPage({
   return (
     <div className="page">
       <section className="panel content-panel relative overflow-hidden">
+        {!embedded || customerFilterId ? (
         <div className="list-section-header">
           <div>
-            <h3>
-              {pageTitle}
-              <span className="text-ink/70">
-                {' '}
-                (
-                {totalRecords}
-                )
-              </span>
-            </h3>
-            <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>{pageSubtitle}</p>
+            {!embedded ? (
+              <>
+                <h3>
+                  {pageTitle}
+                  <span className="text-ink/70">
+                    {' '}
+                    (
+                    {totalRecords}
+                    )
+                  </span>
+                </h3>
+                <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>{pageSubtitle}</p>
+              </>
+            ) : null}
             {customerFilterId ? (
-              <p className="muted" style={{ marginTop: 8 }}>
+              <p className="muted" style={{ marginTop: embedded ? 0 : 8 }}>
                 Filtered to {customerFilterName || `customer #${customerFilterId}`}
                 {' · '}
                 <button className="button ghost" type="button" style={{ padding: 0, minHeight: 0 }} onClick={clearCustomerFilter}>
@@ -442,6 +459,7 @@ export function CreditHistoryListPage({
             ) : null}
           </div>
         </div>
+        ) : null}
 
         <div className="list-section-toolbar">
           <div className="list-section-controls payment-history-filters">

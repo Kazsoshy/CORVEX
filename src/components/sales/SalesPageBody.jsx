@@ -985,6 +985,8 @@ export function SalesHistoryPage({
   showToast,
   historyBasePath = '/sales/history',
   getInvoiceDetailPath = (invoiceNumber) => `/sales/invoices/${encodeURIComponent(invoiceNumber)}`,
+  // Embedded in a host page (OM Payments & Ledger tab): hide only this page's own title.
+  embedded = false,
 }) {
   const location = useLocation();
   const initialDates = useMemo(() => {
@@ -1068,9 +1070,11 @@ export function SalesHistoryPage({
   return <div className="page">
       <DeviceQueue rows={deviceSales} />
       <section className="panel content-panel relative overflow-hidden">
-        <div className="list-section-header">
-          <h3>Sales Transactions</h3>
-        </div>
+        {!embedded ? (
+          <div className="list-section-header">
+            <h3>Sales Transactions</h3>
+          </div>
+        ) : null}
         <div className="list-section-toolbar suppliers-toolbar audit-logs-toolbar">
           <div className="list-section-controls audit-logs-filters">
             <input
