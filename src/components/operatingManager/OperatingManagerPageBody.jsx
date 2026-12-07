@@ -1924,7 +1924,7 @@ function LiveOperationsDashboardPage({
             deltaLabel: performanceClassification,
             deltaType: 'label',
             cardClass: performanceClass,
-            description: 'Composite performance score calculated from the defined weights and measures for route compliance, inventory health, collection efficiency, and operational execution.',
+            description: 'Composite performance score calculated from the defined weights and measures for stops closed, sales visit completion, inventory health, overdue accounts, and stock alerts.',
           }].map(card => <div key={card.key} className={`pop-card ${card.cardClass}`} title={card.methodology || undefined}>
                 <div className="pop-card-header">
                   <div className="pop-card-label">
@@ -2248,7 +2248,7 @@ function LiveOperationsDashboardPage({
                 margin: '2px 0 0',
                 fontSize: '0.82rem'
               }}>
-                  Summarizes collections, sales, route compliance, and inventory health metrics for each branch during the selected period.
+                  Summarizes collections, sales, stops closed, and inventory health metrics for each branch during the selected period.
                 </p>
               </div>
             </div>

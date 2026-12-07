@@ -579,6 +579,8 @@ export function BranchReportsPage({
   const collectors = collectionData?.collectors || [];
   const agents = salesData?.agents || [];
   const overdueAccounts = delinquencyData?.accounts || [];
+  // KPI strip: current overdue exposure (as of today); falls back to the range-end summary if not provided
+  const exposure = delinquencyData?.pointInTime || { ...(delinquencyData?.summary || {}), asOf: delinquencyData?.asOf };
   // OM / Super Admin: the overdue accounts list at the bottom of the Delinquency tab (one branch or all branches)
   const orgAccountsCard = canPickBranch ? (
     <OrgDelinquencyAccounts
@@ -1244,19 +1246,20 @@ export function BranchReportsPage({
           <>
             <ReportCard>
               <KpiStrip items={[
-                { label: 'Overdue amount', value: formatCurrency(delinquencyData?.summary?.overdueAmount || 0) },
-                { label: 'Overdue accounts', value: String(delinquencyData?.summary?.overdueAccounts || 0) },
+                { label: 'Overdue exposure', value: formatCurrency(exposure.overdueAmount || 0), sub: <span className="muted" style={{ fontSize: '0.8rem' }}>as of today</span> },
+                { label: 'Overdue accounts', value: String(exposure.overdueAccounts || 0) },
                 {
                   label: 'PAR %',
                   value: canPickBranch
-                    ? parText(delinquencyData?.summary?.parPct, delinquencyData?.summary?.portfolio)
-                    : `${delinquencyData?.summary?.parPct ?? 0}%`,
+                    ? parText(exposure.parPct, exposure.portfolio)
+                    : `${exposure.parPct ?? 0}%`,
                 },
-                { label: 'Trend', value: <TrendText trend={delinquencyData?.summary?.trend} /> },
+                { label: 'Trend', value: <TrendText trend={delinquencyData?.summary?.trend} />, sub: <span className="muted" style={{ fontSize: '0.8rem' }}>vs previous period</span> },
               ]}
               />
               <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.85rem' }}>
-                As of {formatDisplayDate(delinquencyData?.asOf)} · installment invoices only
+                Exposure, accounts and PAR are as of today ({formatDisplayDate(exposure.asOf || delinquencyData?.asOf)}).
+                Trend, aging and the list below are as of {formatDisplayDate(delinquencyData?.asOf)} · installment invoices only
               </p>
             </ReportCard>
             <div className="bm-reports-chart-row bm-reports-chart-row--single">

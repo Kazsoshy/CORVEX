@@ -8,7 +8,7 @@ import {
   STOCK_STATUS_CASE_SQL,
   STOCK_STATUS_CASE_SQL_BI,
 } from './inventoryHealth.js';
-import { resolveReportsRange, buildDailySeries, manilaToday, addManilaDays } from './reportsDateRange.js';
+import { resolveReportsRange, buildDailySeries, manilaToday, delinquencyAsOfToday } from './reportsDateRange.js';
 import {
   loadCollectionReport,
   loadSalesReport,
@@ -433,19 +433,6 @@ async function loadLowStockWithoutStockoutAlert(pool, branchId) {
     stockStatus: row.stock_status,
     availableStock: Number(row.available_stock) || 0,
   }));
-}
-
-function delinquencyAsOfToday(resolved) {
-  const today = manilaToday();
-  const previousEnd = addManilaDays(today, -1);
-  return {
-    ...resolved,
-    start: today,
-    end: today,
-    previousStart: previousEnd,
-    previousEnd,
-    dayCount: 1,
-  };
 }
 
 /**

@@ -55,10 +55,10 @@ test('PAR sits next to the portfolio it is measured against; growth is each bran
 });
 
 test('KPI strip, aging and by-branch charts, table, total row', () => {
-  for (const label of ['Overdue amount', 'Overdue accounts', 'PAR %', 'Trend', 'Overdue aging', 'Overdue by branch']) {
+  for (const label of ['Overdue exposure', 'Overdue amount', 'Overdue accounts', 'PAR %', 'Trend', 'Overdue aging', 'Overdue by branch']) {
     assert.match(html, new RegExp(label));
   }
-  assert.match(html, /As of .*installment invoices only/);
+  assert.match(html, /as of today.*as of .*installment invoices only/i);
   assert.match(html, />Portfolio</);
   assert.match(html, /<tfoot>.*Total.*₱3,900\.00.*26.*₱6,000\.00.*65%/);
 });

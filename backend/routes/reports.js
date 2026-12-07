@@ -8,7 +8,7 @@ import {
   STOCK_STATUS_CASE_SQL_BI,
 } from '../lib/inventoryHealth.js';
 import { parseTargetAmount, readPerformanceTargets, savePerformanceTargets, tryReadPerformanceTargets } from '../lib/performanceTargets.js';
-import { resolveReportsRange } from '../lib/reportsDateRange.js';
+import { resolveReportsRange, delinquencyAsOfToday } from '../lib/reportsDateRange.js';
 import {
   loadCollectionReport,
   loadSalesReport,
@@ -37,6 +37,7 @@ import {
 import { requireIsoDate, optionalBranchClause } from '../lib/sqlSafety.js';
 import { AUDIT_STATUS, writeAuditFromReq } from '../lib/auditLog.js';
 import { recordReportExport } from '../lib/reportExportAudit.js';
+import { computeOmPerformanceScore } from '../lib/omPerformanceScore.js';
 
 /** Branch roles are always scoped; only OM / super_admin may see all branches. */
 function branchScope(user, queryBranchId) {
@@ -676,6 +677,20 @@ router.get('/delinquency', requireAuth, async (req, res) => {
       bid: scope.bid,
     });
     if (sort != null) data.accounts = sortDelinquencyAccounts(data.accounts, sort, dir);
+    // KPI strip: overdue exposure as of TODAY, same loader and scope as the BM dashboard's "Overdue exposure"
+    // card. Aging, trend, by-branch rows and the accounts list stay as of the range end.
+    const todayReport = await loadDelinquencyReport(pool, {
+      resolved: delinquencyAsOfToday(resolved),
+      branchScoped: scope.branchScoped,
+      bid: scope.bid,
+    });
+    const pointInTime = {
+      asOf: todayReport.asOf,
+      overdueAmount: todayReport.summary?.overdueAmount ?? 0,
+      overdueAccounts: todayReport.summary?.overdueAccounts ?? 0,
+      parPct: todayReport.summary?.parPct ?? 0,
+      portfolio: todayReport.summary?.portfolio ?? 0,
+    };
     const byBranch = scope.mode === 'all'
       ? await loadDelinquencyByBranch(pool, { resolved, org: data.summary })
       : undefined;
@@ -694,6 +709,7 @@ router.get('/delinquency', requireAuth, async (req, res) => {
       data: {
         ...data,
         ...accountsPage,
+        pointInTime,
         scope: describeReportScope(scope),
         ...(byBranch ? { byBranch } : {}),
       },
@@ -1681,7 +1697,8 @@ router.get('/operating-manager', requireAuth, async (req, res) => {
     const routeCompliance = Number(visitResult.rows[0]?.total_visits || 0) > 0 ? Math.round((Number(visitResult.rows[0]?.completed_visits || 0) / Number(visitResult.rows[0]?.total_visits || 1)) * 100) : 0;
     const salesVisitCompletion = Number(visitResult.rows[0]?.sales_visits || 0) > 0 ? Math.round((Number(visitResult.rows[0]?.completed_sales_visits || 0) / Number(visitResult.rows[0]?.sales_visits || 1)) * 100) : 0;
     // "Stops closed" is the one field-execution measure shown to OMs (same definition as Staff Performance and
-    // the Reports page). routeCompliance above is kept only because the derived performance score uses it.
+    // the Reports page); it also drives the performance score. routeCompliance above is kept in the response only
+    // for older consumers and no longer feeds the score.
     const stopsByBranch = await loadStopsClosedByBranch(pool, { start: startDate, end: endDate });
     const stopsSummary = sumStopsClosed(stopsByBranch, Number.isFinite(branchId) ? branchId : null);
 
@@ -1738,7 +1755,13 @@ router.get('/operating-manager', requireAuth, async (req, res) => {
     const stockAlerts = inventorySummaryResult.rows.reduce((sum, row) => sum + Number(row.low_stock || 0) + Number(row.out_of_stock || 0), 0);
     const collectionsGrowthRate = dateWindow.comparisonEnabled && collectionPrevious > 0 ? Math.round((((collectionCurrent - collectionPrevious) / collectionPrevious) * 100) * 10) / 10 : null;
     const salesGrowthRate = dateWindow.comparisonEnabled && salesPrevious > 0 ? Math.round((((salesCurrent - salesPrevious) / salesPrevious) * 100) * 10) / 10 : null;
-    const performanceScore = Math.max(0, Math.min(100, Math.round((routeCompliance * 0.25) + (salesVisitCompletion * 0.15) + (inventoryHealth * 0.2) + (Math.max(0, 100 - Math.min(100, overdueCount * 5)) * 0.2) + (Math.max(0, 100 - Math.min(100, stockAlerts * 2)) * 0.2))));
+    const performanceScore = computeOmPerformanceScore({
+      stopsClosedPct: stopsSummary.stopsClosedPct,
+      salesVisitCompletion,
+      inventoryHealth,
+      overdueCount,
+      stockAlerts,
+    });
 
     return res.status(200).json({
       success: true,

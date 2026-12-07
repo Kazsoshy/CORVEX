@@ -41,6 +41,8 @@ export function OrgDelinquencyView({ data, onViewBranch }) {
   const rows = data?.byBranch?.rows || [];
   const totals = data?.byBranch?.totals || {};
   const summary = data?.summary || {};
+  // KPI strip: current overdue exposure (as of today); falls back to the org totals of the range end
+  const exposure = data?.pointInTime || { ...totals, asOf: data?.asOf };
   const aging = data?.aging || [];
   const agingAllZero = aging.every((a) => !a.amount);
 
@@ -63,18 +65,19 @@ export function OrgDelinquencyView({ data, onViewBranch }) {
     <>
       <ReportCard>
         <KpiStrip items={[
-          { label: 'Overdue amount', value: formatCurrency(totals.overdueAmount || 0) },
-          { label: 'Overdue accounts', value: String(totals.overdueAccounts || 0) },
+          { label: 'Overdue exposure', value: formatCurrency(exposure.overdueAmount || 0), sub: <span className="muted" style={{ fontSize: '0.8rem' }}>as of today</span> },
+          { label: 'Overdue accounts', value: String(exposure.overdueAccounts || 0) },
           {
             label: 'PAR %',
-            value: parText(totals.parPct, totals.portfolio),
-            sub: <span className="muted" style={{ fontSize: '0.8rem' }}>overdue ÷ portfolio of {formatCurrency(totals.portfolio || 0)}</span>,
+            value: parText(exposure.parPct, exposure.portfolio),
+            sub: <span className="muted" style={{ fontSize: '0.8rem' }}>overdue ÷ portfolio of {formatCurrency(exposure.portfolio || 0)}</span>,
           },
-          { label: 'Trend', value: <TrendText trend={summary.trend} invert /> },
+          { label: 'Trend', value: <TrendText trend={summary.trend} invert />, sub: <span className="muted" style={{ fontSize: '0.8rem' }}>vs previous period</span> },
         ]}
         />
         <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.85rem' }}>
-          As of {formatDisplayDate(data?.asOf)} · installment invoices only · Spot Cash and cancelled excluded
+          Exposure, accounts and PAR are as of today ({formatDisplayDate(exposure.asOf || data?.asOf)}).
+          Trend, aging and the by-branch table are as of {formatDisplayDate(data?.asOf)} · installment invoices only · Spot Cash and cancelled excluded
         </p>
       </ReportCard>
 
