@@ -4,6 +4,7 @@ import { AUDIT_STATUS, writeAuditFromReq } from '../lib/auditLog.js';
 import { OVERDUE_CUSTOMER_SQL as OVERDUE_CUSTOMER } from '../lib/customerStanding.js';
 import { geocodeBarangay, reverseGeocodeLatLng } from '../lib/barangayGeocode.js';
 import { loadCreditPolicies } from '../lib/creditPolicies.js';
+import { getSystemSettingMeta } from '../lib/systemSettingMeta.js';
 
 const router = express.Router();
 router.use(allow(ROLE_SETS.territoryRead, ROLE_SETS.territoryWrite));
@@ -92,6 +93,13 @@ async function loadTerritoryPolicy(pool) {
   } catch {
     return { ...DEFAULT_TERRITORY_POLICY };
   }
+}
+
+async function countActiveTerritories(pool) {
+  const result = await pool.query(
+    `SELECT COUNT(*)::int AS total FROM territories WHERE status = 'Active'`
+  );
+  return Number(result.rows[0]?.total) || 0;
 }
 
 async function dependencyCounts(pool, territoryId) {
@@ -264,8 +272,18 @@ router.get('/policies', async (req, res) => {
       && !isUnscoped(req.currentUser)) {
       return res.status(403).json({ success: false, message: 'Access denied.' });
     }
-    const policy = await loadTerritoryPolicy(req.app.locals.pool);
-    return res.status(200).json({ success: true, data: policy });
+    const pool = req.app.locals.pool;
+    const policy = await loadTerritoryPolicy(pool);
+    const [meta, activeCount] = await Promise.all([
+      getSystemSettingMeta(pool, TERRITORY_POLICY_KEY),
+      countActiveTerritories(pool),
+    ]);
+    return res.status(200).json({
+      success: true,
+      data: policy,
+      meta,
+      preview: { activeTerritories: activeCount },
+    });
   } catch (err) {
     console.error('[Territories] GET /policies error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to load territory policies.' });
@@ -288,8 +306,15 @@ router.put('/policies', async (req, res) => {
     if (!Number.isInteger(inactivityDays) || inactivityDays < 1 || inactivityDays > 3650) {
       return res.status(400).json({ success: false, message: 'inactivityDays must be an integer between 1 and 3650.' });
     }
-    const mode = String(body.mode || current.mode || 'off');
-    if (!['off', 'flag_for_review', 'auto_deactivate'].includes(mode)) {
+    let mode = String(body.mode || current.mode || 'off');
+    // Auto-deactivate has no scheduled runner in this release — refuse selecting it.
+    if (mode === 'auto_deactivate') {
+      return res.status(400).json({
+        success: false,
+        message: 'Auto-deactivate is reserved for a future release and cannot be enabled yet.',
+      });
+    }
+    if (!['off', 'flag_for_review'].includes(mode)) {
       return res.status(400).json({ success: false, message: 'Invalid policy mode.' });
     }
     const next = {
@@ -321,7 +346,7 @@ router.put('/policies', async (req, res) => {
     );
 
     await writeAuditFromReq(pool, req, {
-      module: 'Territories',
+      module: 'Org Policies',
       activity: 'Update Territory Policy',
       action: 'Update Territory Policy',
       description: `Territory policy mode set to ${next.mode}; inactivityDays=${next.inactivityDays}.`,
@@ -329,7 +354,15 @@ router.put('/policies', async (req, res) => {
       affectedRecord: 'system_settings:territory_policies',
     });
 
-    return res.status(200).json({ success: true, data: next, message: 'Territory policy saved.' });
+    const meta = await getSystemSettingMeta(pool, TERRITORY_POLICY_KEY);
+    const activeCount = await countActiveTerritories(pool);
+    return res.status(200).json({
+      success: true,
+      data: next,
+      meta,
+      preview: { activeTerritories: activeCount },
+      message: 'Territory policy saved.',
+    });
   } catch (err) {
     console.error('[Territories] PUT /policies error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to save territory policies.' });

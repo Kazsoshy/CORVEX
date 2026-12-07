@@ -9,11 +9,21 @@ import {
   YAxis,
 } from 'recharts';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
+import { buildDelinquencyNarrative } from '../../utils/descriptiveReportStats.js';
 import { KpiStrip } from '../shared/KpiStrip.jsx';
 import { RowActionMenu } from '../shared/RowActionMenu.jsx';
 import { Pagination } from '../shared/Pagination.jsx';
 import { EmptyState } from '../shared/EmptyState';
-import { ChartEmpty, GrowthCell, ReportCard, SortTh, TrendText, formatAxisShort, sortRows } from './ReportsShared.jsx';
+import {
+  ChartEmpty,
+  DescriptiveCallout,
+  GrowthCell,
+  ReportCard,
+  SortTh,
+  TrendText,
+  formatAxisShort,
+  sortRows,
+} from './ReportsShared.jsx';
 
 const NO_DATA = 'No data';
 
@@ -60,6 +70,13 @@ export function OrgDelinquencyView({ data, onViewBranch }) {
     () => rows.filter((r) => r.overdueAmount > 0).map((r) => ({ name: r.branchName, overdue: r.overdueAmount })),
     [rows],
   );
+  const narrative = buildDelinquencyNarrative({
+    summary,
+    pointInTime: exposure,
+    byBranchRows: rows,
+    aging,
+    isOrg: true,
+  });
 
   return (
     <>
@@ -72,13 +89,20 @@ export function OrgDelinquencyView({ data, onViewBranch }) {
             value: parText(exposure.parPct, exposure.portfolio),
             sub: <span className="muted" style={{ fontSize: '0.8rem' }}>overdue ÷ portfolio of {formatCurrency(exposure.portfolio || 0)}</span>,
           },
-          { label: 'Trend', value: <TrendText trend={summary.trend} invert />, sub: <span className="muted" style={{ fontSize: '0.8rem' }}>vs previous period</span> },
+          {
+            label: 'Avg / max DPD',
+            value: summary.avgDpd != null
+              ? `${summary.avgDpd} / ${summary.maxDpd ?? '—'} days`
+              : NO_DATA,
+            sub: <TrendText trend={summary.trend} invert />,
+          },
         ]}
         />
         <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.85rem' }}>
           Exposure, accounts and PAR are as of today ({formatDisplayDate(exposure.asOf || data?.asOf)}).
           Trend, aging and the by-branch table are as of {formatDisplayDate(data?.asOf)} · installment invoices only · Spot Cash and cancelled excluded
         </p>
+        <DescriptiveCallout text={narrative} />
       </ReportCard>
 
       <div className="bm-reports-chart-row">
@@ -92,7 +116,16 @@ export function OrgDelinquencyView({ data, onViewBranch }) {
                   <CartesianGrid strokeDasharray="3 3" vertical={false} />
                   <XAxis dataKey="bucket" tick={{ fontSize: 12 }} />
                   <YAxis tick={{ fontSize: 11 }} tickFormatter={formatAxisShort} domain={[0, 'auto']} allowDecimals={false} width={56} />
-                  <Tooltip formatter={(v) => formatCurrency(v)} />
+                  <Tooltip
+                    formatter={(v, _n, props) => {
+                      const share = props?.payload?.sharePct;
+                      const count = props?.payload?.accountCount;
+                      return [
+                        `${formatCurrency(v)}${share != null ? ` (${share}%)` : ''}${count != null ? ` · ${count} acct` : ''}`,
+                        'Overdue',
+                      ];
+                    }}
+                  />
                   <Bar dataKey="amount" name="Overdue amount" fill="#ef4444" maxBarSize={56} radius={[4, 4, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>

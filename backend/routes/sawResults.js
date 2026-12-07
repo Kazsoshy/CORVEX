@@ -9,7 +9,10 @@ import {
 
 const router = express.Router();
 
+/** Read roles for persisted SAW Results (collection priority). */
 const SAW_READ_ROLES = [...ROLE_SETS.receipts, 'branch_manager'];
+/** Org recompute / force refresh — never branch_manager. */
+const SAW_RECOMPUTE_ROLES = ROLE_SETS.org;
 
 const SAW_FROM = `
   FROM saw_results sr
@@ -35,13 +38,22 @@ router.get('/', requireRole(SAW_READ_ROLES), async (req, res) => {
       limit = 100,
       force_refresh: forceRefreshRaw,
     } = req.query;
-    const forceRefresh = ['1', 'true', 'yes'].includes(String(forceRefreshRaw || '').toLowerCase());
+    const forceRefreshRequested = ['1', 'true', 'yes'].includes(String(forceRefreshRaw || '').toLowerCase());
+    const canForceRefresh = SAW_RECOMPUTE_ROLES.includes(String(actor?.roleSlug || ''));
 
-    // Catch-up: stale persisted rows from an earlier Manila date refresh before read.
-    // force_refresh=1 (Recompute button) re-runs without elevating BM to OM POST.
+    // BM (and other readers) may not force an org-wide recompute via GET.
+    if (forceRefreshRequested && !canForceRefresh) {
+      return res.status(403).json({
+        success: false,
+        message: 'Only Operating Managers can force an org-wide SAW recompute.',
+      });
+    }
+
+    // Catch-up: stale Manila-date rows refresh on read for everyone.
+    // force_refresh=1 is OM/super_admin only (same gate as POST /recompute).
     let refreshMeta = { refreshed: false, asOf: manilaDateString() };
     try {
-      if (forceRefresh || await isSawResultsStale(pool)) {
+      if ((forceRefreshRequested && canForceRefresh) || await isSawResultsStale(pool)) {
         refreshMeta = await ensureSawResultsFreshForManilaDate(pool, { force: true });
       } else {
         const state = await getSawRefreshState(pool);
@@ -202,7 +214,10 @@ router.get('/', requireRole(SAW_READ_ROLES), async (req, res) => {
       weights: SAW_WEIGHTS,
       meta: {
         branchLocked: isBm,
-        allowRecompute: !isBm,
+        allowRecompute: canForceRefresh,
+        normalizationScope: 'org',
+        normalizationNote:
+          'Company-wide normalization — branch filters change the list, not the stored score.',
         refreshedOnOpen: Boolean(refreshMeta.refreshed),
       },
     });
@@ -215,7 +230,7 @@ router.get('/', requireRole(SAW_READ_ROLES), async (req, res) => {
 // ──────────────────────────────────────────────────────────────────────────────
 // POST /api/saw-results/recompute — Org-wide SAW refresh (OM / super_admin only)
 // ──────────────────────────────────────────────────────────────────────────────
-router.post('/recompute', requireRole(ROLE_SETS.receipts), async (req, res) => {
+router.post('/recompute', requireRole(SAW_RECOMPUTE_ROLES), async (req, res) => {
   try {
     const pool = req.app.locals.pool;
     const result = await ensureSawResultsFreshForManilaDate(pool, { force: true });

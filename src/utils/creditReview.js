@@ -230,6 +230,8 @@ export function mapCreditReviewRow(row) {
     customerId: row.customer_id ?? row.customerId,
     customerName: row.customer_name || row.customerName || snapObj?.customer?.name || '—',
     customerCode: row.customer_code || row.customerCode || snapObj?.customer?.customer_code || null,
+    branchId: row.branch_id != null ? Number(row.branch_id) : (row.branchId != null ? Number(row.branchId) : null),
+    branchName: row.branch_name || row.branchName || null,
     submittedBy: row.submitted_by_name || row.submittedBy || null,
     approvedBy: row.approved_by_name || row.approvedBy || null,
     submissionDate: row.created_at || row.submissionDate,

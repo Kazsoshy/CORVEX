@@ -266,8 +266,10 @@ export function resolveNotificationNavigation(row, {
           `${isOm ? '/operating-manager/operations' : opsBase}/ci-approvals/${id}`,
           { highlight: id }
         );
-      } else if (isBm || isOm) {
-        path = `${isOm ? '/operating-manager/operations' : opsBase}/ci-approvals`;
+      } else if (isOm) {
+        path = withQuery('/operating-manager/operations/approval-center', { tab: 'ci' });
+      } else if (isBm) {
+        path = `${opsBase}/ci-approvals`;
       } else if (isCollector) path = '/collector/accounts';
       break;
 

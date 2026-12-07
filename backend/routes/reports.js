@@ -8,7 +8,7 @@ import {
   STOCK_STATUS_CASE_SQL_BI,
 } from '../lib/inventoryHealth.js';
 import { parseTargetAmount, readPerformanceTargets, savePerformanceTargets, tryReadPerformanceTargets } from '../lib/performanceTargets.js';
-import { resolveReportsRange, delinquencyAsOfToday } from '../lib/reportsDateRange.js';
+import { resolveReportsRange, delinquencyAsOfToday, manilaToday } from '../lib/reportsDateRange.js';
 import {
   loadCollectionReport,
   loadSalesReport,
@@ -38,7 +38,7 @@ import {
 import { requireIsoDate, optionalBranchClause } from '../lib/sqlSafety.js';
 import { AUDIT_STATUS, writeAuditFromReq } from '../lib/auditLog.js';
 import { recordReportExport } from '../lib/reportExportAudit.js';
-import { computeOmPerformanceScore } from '../lib/omPerformanceScore.js';
+import { computeOmPerformanceScore, OM_SCORE_WEIGHTS } from '../lib/omPerformanceScore.js';
 import { loadOmStaffOversight } from '../lib/omStaffOversight.js';
 
 /** Branch roles are always scoped; only OM / super_admin may see all branches. */
@@ -321,14 +321,25 @@ function addYears(value, years) {
 
 function resolveAnalyticsWindow(query = {}) {
   const now = toManilaDateString();
-  const preset = (query.preset || query.range || 'this_month').toLowerCase();
-  const requestedStart = parseDateString(query.start_date || query.startDate);
-  const requestedEnd = parseDateString(query.end_date || query.endDate) || requestedStart;
+  let preset = (query.preset || query.range || 'this_month').toLowerCase();
+  const requestedStart = parseDateString(
+    query.start_date || query.startDate || query.from,
+  );
+  const requestedEnd = parseDateString(
+    query.end_date || query.endDate || query.to,
+  ) || requestedStart;
 
   let startDate = requestedStart;
   let endDate = requestedEnd;
   let label = 'Custom Range';
-  const usesPresetWindow = !requestedStart && !requestedEnd;
+  const namedPreset = preset && preset !== 'custom';
+  // Named presets keep calendar comparison even when the client also sends from/to.
+  const usesPresetComparison = namedPreset && [
+    'this_week', 'thisweek',
+    'this_month', 'thismonth',
+    'this_quarter', 'thisquarter',
+    'this_year', 'thisyear',
+  ].includes(preset);
 
   if (!startDate || !endDate) {
     switch (preset) {
@@ -347,6 +358,7 @@ function resolveAnalyticsWindow(query = {}) {
         startDate = startOfWeek(now);
         endDate = now;
         label = 'This Week';
+        preset = 'this_week';
         break;
       case 'last_week':
       case 'lastweek': {
@@ -354,6 +366,7 @@ function resolveAnalyticsWindow(query = {}) {
         startDate = addDays(thisWeekStart, -7);
         endDate = addDays(thisWeekStart, -1);
         label = 'Last Week';
+        preset = 'last_week';
         break;
       }
       case 'this_month':
@@ -361,6 +374,7 @@ function resolveAnalyticsWindow(query = {}) {
         startDate = startOfMonth(now);
         endDate = now;
         label = 'This Month';
+        preset = 'this_month';
         break;
       case 'last_month':
       case 'lastmonth': {
@@ -368,6 +382,7 @@ function resolveAnalyticsWindow(query = {}) {
         startDate = startOfMonth(addDays(thisMonthStart, -1));
         endDate = addDays(thisMonthStart, -1);
         label = 'Last Month';
+        preset = 'last_month';
         break;
       }
       case 'this_quarter':
@@ -375,6 +390,7 @@ function resolveAnalyticsWindow(query = {}) {
         startDate = startOfQuarter(now);
         endDate = now;
         label = 'This Quarter';
+        preset = 'this_quarter';
         break;
       case 'last_quarter':
       case 'lastquarter': {
@@ -382,6 +398,7 @@ function resolveAnalyticsWindow(query = {}) {
         endDate = addDays(thisQuarterStart, -1);
         startDate = startOfQuarter(endDate);
         label = 'Last Quarter';
+        preset = 'last_quarter';
         break;
       }
       case 'this_year':
@@ -389,6 +406,7 @@ function resolveAnalyticsWindow(query = {}) {
         startDate = startOfYear(now);
         endDate = now;
         label = 'This Year';
+        preset = 'this_year';
         break;
       case 'last_year':
       case 'lastyear': {
@@ -396,8 +414,17 @@ function resolveAnalyticsWindow(query = {}) {
         endDate = addDays(thisYearStart, -1);
         startDate = startOfYear(endDate);
         label = 'Last Year';
+        preset = 'last_year';
         break;
       }
+      case 'last_7_days':
+      case 'last7days':
+      case 'last_7':
+        startDate = addDays(now, -6);
+        endDate = now;
+        label = 'Last 7 Days';
+        preset = 'last_7_days';
+        break;
       case 'last_month_to_date':
         startDate = startOfMonth(addDays(now, -30));
         endDate = now;
@@ -407,8 +434,43 @@ function resolveAnalyticsWindow(query = {}) {
       default:
         startDate = startDate || startOfMonth(now);
         endDate = endDate || now;
+        preset = preset === 'custom' ? 'custom' : (preset || 'custom');
         break;
     }
+  } else if (namedPreset) {
+    // Client sent dates with a named preset — keep the preset label (never "Custom Range").
+    const presetLabels = {
+      today: 'Today',
+      yesterday: 'Yesterday',
+      this_week: 'This Week',
+      thisweek: 'This Week',
+      last_week: 'Last Week',
+      lastweek: 'Last Week',
+      this_month: 'This Month',
+      thismonth: 'This Month',
+      last_month: 'Last Month',
+      lastmonth: 'Last Month',
+      this_quarter: 'This Quarter',
+      thisquarter: 'This Quarter',
+      last_quarter: 'Last Quarter',
+      lastquarter: 'Last Quarter',
+      this_year: 'This Year',
+      thisyear: 'This Year',
+      last_year: 'Last Year',
+      lastyear: 'Last Year',
+      last_7_days: 'Last 7 Days',
+      last7days: 'Last 7 Days',
+      last_7: 'Last 7 Days',
+      last_month_to_date: 'Last Month to Date',
+    };
+    label = presetLabels[preset] || label;
+    if (preset === 'thisweek') preset = 'this_week';
+    if (preset === 'thismonth') preset = 'this_month';
+    if (preset === 'thisquarter') preset = 'this_quarter';
+    if (preset === 'thisyear') preset = 'this_year';
+    if (preset === 'lastweek') preset = 'last_week';
+    if (preset === 'lastmonth') preset = 'last_month';
+    if (preset === 'last7days' || preset === 'last_7') preset = 'last_7_days';
   }
 
   if (!startDate) startDate = startOfMonth(now);
@@ -420,12 +482,32 @@ function resolveAnalyticsWindow(query = {}) {
     endDate = swap;
   }
 
+  const isToDate = endDate === now;
+  if (isToDate) {
+    if (preset === 'this_week') label = 'This Week (to date)';
+    else if (preset === 'this_month') label = 'This Month (to date)';
+    else if (preset === 'this_quarter') label = 'This Quarter (to date)';
+    else if (preset === 'this_year') label = 'This Year (to date)';
+  }
+
+  const displayRange = `${new Intl.DateTimeFormat('en-PH', {
+    timeZone: MANILA_TIME_ZONE,
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(dateStringToDate(startDate))} – ${new Intl.DateTimeFormat('en-PH', {
+    timeZone: MANILA_TIME_ZONE,
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(dateStringToDate(endDate))}${isToDate ? ' (to date)' : ''}`;
+
   const comparisonEnabled = String(query.compare_to_previous ?? query.compareToPrevious ?? 'true') !== 'false';
   const duration = diffDaysInclusive(startDate, endDate);
   let compareStartDate;
   let compareEndDate;
 
-  if (usesPresetWindow) {
+  if (usesPresetComparison) {
     if (preset === 'this_week' || preset === 'thisweek') {
       compareStartDate = addDays(startDate, -7);
       compareEndDate = addDays(endDate, -7);
@@ -449,6 +531,8 @@ function resolveAnalyticsWindow(query = {}) {
   return {
     preset,
     label,
+    displayRange,
+    isToDate,
     startDate,
     endDate,
     comparisonEnabled,
@@ -1648,12 +1732,13 @@ router.get('/operating-manager', requireAuth, async (req, res) => {
         `SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS count FROM collection_payment WHERE status = 'Completed' AND payment_date >= $1::date AND payment_date <= $2::date${paymentPrevious.sql}`,
         [...previousRange, ...paymentPrevious.params],
       ),
+      // Confirmed-only — same definition as BM Sales KPI / loadSalesReport
       pool.query(
-        `SELECT COALESCE(SUM(total_amount), 0) AS total, COUNT(*) AS count FROM sales_invoices WHERE invoices_date >= $1::date AND invoices_date <= $2::date AND ${COUNTED_INVOICE_STATUS}${invoiceCurrent.sql}`,
+        `SELECT COALESCE(SUM(total_amount), 0) AS total, COUNT(*)::int AS count FROM sales_invoices WHERE invoices_date >= $1::date AND invoices_date <= $2::date AND status = 'Confirmed'${invoiceCurrent.sql}`,
         [...currentRange, ...invoiceCurrent.params],
       ),
       pool.query(
-        `SELECT COALESCE(SUM(total_amount), 0) AS total, COUNT(*) AS count FROM sales_invoices WHERE invoices_date >= $1::date AND invoices_date <= $2::date AND ${COUNTED_INVOICE_STATUS}${invoicePrevious.sql}`,
+        `SELECT COALESCE(SUM(total_amount), 0) AS total, COUNT(*)::int AS count FROM sales_invoices WHERE invoices_date >= $1::date AND invoices_date <= $2::date AND status = 'Confirmed'${invoicePrevious.sql}`,
         [...previousRange, ...invoicePrevious.params],
       ),
       pool.query(
@@ -1759,12 +1844,70 @@ router.get('/operating-manager', requireAuth, async (req, res) => {
     const collectionPrevious = Number(collectionPreviousResult.rows[0]?.total || 0);
     const salesCurrent = Number(salesCurrentResult.rows[0]?.total || 0);
     const salesPrevious = Number(salesPreviousResult.rows[0]?.total || 0);
+    const invoiceCount = Number(salesCurrentResult.rows[0]?.count || 0);
     const outstandingTotal = Number(outstandingResult.rows[0]?.total || 0);
     const overdueCount = Number(outstandingResult.rows[0]?.overdue_count || 0);
     const totalCustomers = Number(customerResult.rows[0]?.total_customers || 0);
     const activeCustomers = Number(customerResult.rows[0]?.active_customers || 0);
     const activeCollectors = Number(staffResult.rows[0]?.active_collectors || 0);
     const activeSalesAgents = Number(staffResult.rows[0]?.active_sales_agents || 0);
+
+    const todayIso = manilaToday();
+    const delinquencyResolved = delinquencyAsOfToday({
+      start: todayIso,
+      end: todayIso,
+      previousStart: todayIso,
+      previousEnd: todayIso,
+      dayCount: 1,
+    });
+    const delinquencyToday = await loadDelinquencyReport(pool, {
+      resolved: delinquencyResolved,
+      branchScoped: Number.isFinite(branchId),
+      bid: Number.isFinite(branchId) ? branchId : null,
+    });
+    // loadDelinquencyByBranch returns { rows, totals } — never treat the object as an array.
+    let delinquencyByBranchRows;
+    if (Number.isFinite(branchId)) {
+      delinquencyByBranchRows = [{
+        branchId,
+        overdueAmount: Number(delinquencyToday.summary?.overdueAmount || 0),
+        overdueAccounts: Number(delinquencyToday.summary?.overdueAccounts || 0),
+        parPct: delinquencyToday.summary?.parPct ?? null,
+        portfolio: Number(delinquencyToday.summary?.portfolio || 0),
+      }];
+    } else {
+      const delinquencyByBranch = await loadDelinquencyByBranch(pool, {
+        resolved: delinquencyResolved,
+        org: delinquencyToday.summary || {},
+      });
+      delinquencyByBranchRows = Array.isArray(delinquencyByBranch?.rows)
+        ? delinquencyByBranch.rows
+        : [];
+    }
+    const managersResult = await pool.query(
+      `SELECT b.id AS branch_id,
+              TRIM(CONCAT(COALESCE(u.first_name, ''), ' ', COALESCE(u.last_name, ''))) AS manager_name
+       FROM branches b
+       LEFT JOIN LATERAL (
+         SELECT u2.first_name, u2.last_name
+         FROM users u2
+         JOIN roles r ON r.role_id = u2.role_id
+         WHERE u2.branch_id = b.id
+           AND u2.status = 'Active'
+           AND r.slug = 'branch_manager'
+         ORDER BY u2.id
+         LIMIT 1
+       ) u ON TRUE
+       WHERE b.status = 'Active'`
+    );
+    const managerByBranch = new Map(
+      managersResult.rows.map((row) => [Number(row.branch_id), String(row.manager_name || '').trim() || null])
+    );
+    const delinquencyMap = new Map(
+      delinquencyByBranchRows
+        .filter((row) => row.branchId != null)
+        .map((row) => [Number(row.branchId), row])
+    );
     const routeCompliance = Number(visitResult.rows[0]?.total_visits || 0) > 0 ? Math.round((Number(visitResult.rows[0]?.completed_visits || 0) / Number(visitResult.rows[0]?.total_visits || 1)) * 100) : 0;
     const salesVisitCompletion = Number(visitResult.rows[0]?.sales_visits || 0) > 0 ? Math.round((Number(visitResult.rows[0]?.completed_sales_visits || 0) / Number(visitResult.rows[0]?.sales_visits || 1)) * 100) : 0;
     // "Stops closed" is the one field-execution measure shown to OMs (same definition as Staff Performance and
@@ -1802,21 +1945,35 @@ router.get('/operating-manager', requireAuth, async (req, res) => {
         ? inventoryHealthPercent(inventoryRow.sufficient, inventoryRow.product_count)
         : 0;
 
+      const stops = stopsClosedFields(stopsByBranch.get(Number(row.id)));
+      const delinquency = delinquencyMap.get(Number(row.id));
+      const performanceScore = computeOmPerformanceScore({
+        stopsClosedPct: stops.stopsClosedPct,
+        salesVisitCompletion: compliance,
+        inventoryHealth,
+        overdueCount: Number(delinquency?.overdueAccounts || 0),
+        stockAlerts: Number(row.stock_alerts || 0),
+      });
       return {
         branchId: Number(row.id),
         branchName: row.branch_name,
+        branchManagerName: managerByBranch.get(Number(row.id)) || null,
         totalCollections: collections,
         totalSales: sales,
         totalOutstanding: outstanding,
+        overdueAmount: Number(delinquency?.overdueAmount || 0),
+        overdueAccounts: Number(delinquency?.overdueAccounts || 0),
+        parPct: delinquency?.parPct ?? null,
         customerCount: Number(row.customer_count || 0),
         activeCustomers: Number(row.active_customers || 0),
         routeCompliance: compliance,
-        ...stopsClosedFields(stopsByBranch.get(Number(row.id))),
+        ...stops,
         inventoryHealth,
         stockAlerts: Number(row.stock_alerts || 0),
         stockouts: Number(row.stockouts || 0),
         totalVisits: visits,
         completedVisits,
+        performanceScore,
       };
     });
 
@@ -1846,18 +2003,37 @@ router.get('/operating-manager', requireAuth, async (req, res) => {
           totalSales: salesCurrent,
           totalSalesPrevious: salesPrevious,
           salesGrowthRate,
-          totalOutstandingBalance: outstandingTotal,
+          invoiceCount,
+          // Portfolio (installment outstanding) aligns overdue ÷ outstanding PAR with BM.
+          totalOutstandingBalance: Number(
+            delinquencyToday.summary?.portfolio ?? outstandingTotal,
+          ),
+          portfolio: Number(delinquencyToday.summary?.portfolio || 0),
           overdueCount,
+          overdueAmount: Number(delinquencyToday.summary?.overdueAmount || 0),
+          overdueAccounts: Number(delinquencyToday.summary?.overdueAccounts || overdueCount || 0),
+          parPct: delinquencyToday.summary?.parPct ?? null,
           totalCustomers,
           activeCustomers,
           activeCollectors,
           activeSalesAgents,
+          activeBranches: branchSummary.length,
           routeCompliance,
           ...stopsSummary,
           salesVisitCompletion,
           inventoryHealth,
           stockAlerts,
           performanceScore,
+          performanceScoreTooltip: [
+            `Stops closed ${Math.round(OM_SCORE_WEIGHTS.stopsClosed * 100)}%`,
+            `Sales visit completion ${Math.round(OM_SCORE_WEIGHTS.salesVisitCompletion * 100)}%`,
+            `Inventory health ${Math.round(OM_SCORE_WEIGHTS.inventoryHealth * 100)}%`,
+            `Overdue control ${Math.round(OM_SCORE_WEIGHTS.overdueControl * 100)}%`,
+            `Stock control ${Math.round(OM_SCORE_WEIGHTS.stockControl * 100)}%`,
+            'Healthy ≥ 80',
+            'Watch 50–79',
+            'Needs Attention < 50',
+          ].join(' · '),
           totalCreditLimit: credit.totalCreditLimit,
           creditUsed: credit.creditUsed,
           creditRemaining: credit.creditRemaining,

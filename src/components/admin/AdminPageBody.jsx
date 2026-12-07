@@ -12,11 +12,12 @@ import { NotificationsInbox } from '../shared/NotificationsInbox';
 import { AccountProfilePanel } from '../shared/AccountProfilePanel';
 import { StatusBadge } from '../StatusBadge';
 import { CentralInventoryPanel } from '../inventory/CentralInventoryPanel';
-import { ProductImagePicker } from '../shared/ProductImagePicker';
-import { deleteProductImage, uploadProductImage } from '../../api/inventoryService';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
+import { RowActionMenu } from '../shared/RowActionMenu';
+import { formatCategoryCode, formatSupplierCode } from '../../utils/catalogCodes.js';
 import { UserFormPage, UserListPage } from './UserManagement';
 import { BranchListPage, BranchDetailPage } from './BranchManagement';
+import { ProductsAdminPage } from './ProductsAdminPage';
 
 function btn(v) {
   if (v === 'secondary') return 'button secondary';
@@ -63,369 +64,9 @@ function getAdminBase(page) {
   return '/admin';
 }
 
-// ── Inventory Management ──────────────────────────────────────────────────────
-function InventoryPage({
-  navigate,
-  showToast
-}) {
-  const [tab, setTab] = useState('overview');
-  const tabs = [{
-    key: 'overview',
-    label: 'Overview'
-  }, {
-    key: 'products',
-    label: 'Products'
-  }, {
-    key: 'transfers',
-    label: 'Transfer Requests'
-  }, {
-    key: 'restock',
-    label: 'Restock Records'
-  }];
-  const [products, setProducts] = useState([]);
-  const [transfers, setTransfers] = useState([]);
-  const [restocks, setRestocks] = useState([]);
-  const [loadingTab, setLoadingTab] = useState(false);
-  const [showProductForm, setShowProductForm] = useState(false);
-  const [editingProductId, setEditingProductId] = useState(null);
-  const [productStatusFilter, setProductStatusFilter] = useState('All');
-  const [confirmProductAction, setConfirmProductAction] = useState(null);
-  const [productForm, setProductForm] = useState({
-    name: '',
-    sku: '',
-    category_id: '',
-    unit_price: '',
-    status: 'Active'
-  });
-  const [imageUrl, setImageUrl] = useState('');
-  const [imageFile, setImageFile] = useState(null);
-  const [imageRemoved, setImageRemoved] = useState(false);
-  const loadProducts = useCallback(async () => {
-    setLoadingTab(true);
-    try {
-      const res = await apiClient.get('/products', {
-        params: { limit: 200, product_status: productStatusFilter },
-      });
-      if (res.data.success) setProducts(res.data.data || []);
-    } catch (err) {
-      showToast('Failed to load products.', 'error');
-    }
-    setLoadingTab(false);
-  }, [showToast, productStatusFilter]);
-  const loadTransfers = useCallback(async () => {
-    setLoadingTab(true);
-    try {
-      const res = await apiClient.get('/inventory/transfers');
-      if (res.data.success) setTransfers(res.data.data || []);
-    } catch (err) {
-      showToast('Failed to load transfers.', 'error');
-    }
-    setLoadingTab(false);
-  }, [showToast]);
-  const loadRestocks = useCallback(async () => {
-    setLoadingTab(true);
-    try {
-      const res = await apiClient.get('/inventory/restocks');
-      if (res.data.success) setRestocks(res.data.data || []);
-    } catch (err) {
-      showToast('Failed to load restocks.', 'error');
-    }
-    setLoadingTab(false);
-  }, [showToast]);
-  useEffect(() => {
-    if (tab === 'products') loadProducts();
-    if (tab === 'transfers') loadTransfers();
-    if (tab === 'restock') loadRestocks();
-  }, [tab, loadProducts, loadTransfers, loadRestocks]);
-  const openCreateProduct = () => {
-    setEditingProductId(null);
-    setProductForm({ name: '', sku: '', category_id: '', unit_price: '', status: 'Active' });
-    setImageUrl('');
-    setImageFile(null);
-    setImageRemoved(false);
-    setShowProductForm(true);
-  };
-  const openEditProduct = (p) => {
-    setEditingProductId(p.product_id);
-    setProductForm({
-      name: p.product_name || p.name || '',
-      sku: p.sku || '',
-      category_id: p.category_id ? String(p.category_id) : '',
-      unit_price: p.unit_price != null ? String(p.unit_price) : '',
-      status: p.status || 'Active',
-    });
-    setImageUrl(p.image_url || '');
-    setImageFile(null);
-    setImageRemoved(false);
-    setShowProductForm(true);
-  };
-  const saveProductImage = async (productId) => {
-    if (imageFile) {
-      const uploaded = await uploadProductImage(productId, imageFile);
-      if (!uploaded.success) {
-        showToast(uploaded.message || 'Product saved, but the image could not be updated.', 'error');
-        return false;
-      }
-    } else if (imageRemoved) {
-      const removed = await deleteProductImage(productId);
-      if (!removed.success) {
-        showToast(removed.message || 'Product saved, but the image could not be removed.', 'error');
-        return false;
-      }
-    }
-    return true;
-  };
-  const handleProductSubmit = async e => {
-    e.preventDefault();
-    if (!productForm.name.trim() || !productForm.sku.trim()) return showToast('Name and SKU are required.', 'error');
-    try {
-      const payload = {
-        name: productForm.name.trim(),
-        sku: productForm.sku.trim(),
-        category_id: productForm.category_id ? Number(productForm.category_id) : null,
-        unit_price: productForm.unit_price ? Number(productForm.unit_price) : 0,
-        status: productForm.status,
-      };
-      if (editingProductId) {
-        await apiClient.put(`/products/${editingProductId}`, payload);
-        const imageSaved = await saveProductImage(editingProductId);
-        if (!imageSaved) return;
-        showToast('Product updated.', 'success');
-      } else {
-        const created = await apiClient.post('/products', payload);
-        const createdId = created.data?.data?.product_id;
-        if (imageFile && createdId) {
-          const imageSaved = await saveProductImage(createdId);
-          if (!imageSaved) {
-            setEditingProductId(createdId);
-            setImageUrl('');
-            loadProducts();
-            return;
-          }
-        }
-        showToast('Product created.', 'success');
-      }
-      setShowProductForm(false);
-      loadProducts();
-    } catch (err) {
-      showToast(err.response?.data?.message || 'Failed to save product.', 'error');
-    }
-  };
-  const updateTransferStatus = async (transferId, status) => {
-    try {
-      await apiClient.patch(`/inventory/transfers/${transferId}`, { status });
-      showToast(`Transfer ${status.toLowerCase()}.`, 'success');
-      loadTransfers();
-    } catch (err) {
-      showToast(err.response?.data?.message || 'Failed to update transfer.', 'error');
-    }
-  };
-  const handleArchiveProduct = async (product) => {
-    try {
-      await apiClient.delete(`/products/${product.product_id}`, { params: { mode: 'archive' } });
-      showToast('Product archived.', 'success');
-      setConfirmProductAction(null);
-      loadProducts();
-    } catch (err) {
-      showToast(err.response?.data?.message || 'Failed to archive product.', 'error');
-    }
-  };
-  const handleRestoreProduct = async (product) => {
-    try {
-      await apiClient.put(`/products/${product.product_id}`, { status: 'Active' });
-      showToast('Product restored.', 'success');
-      loadProducts();
-    } catch (err) {
-      showToast(err.response?.data?.message || 'Failed to restore product.', 'error');
-    }
-  };
-  const pagination_products = usePagination(products);
-  const paginated_products = pagination_products.paginatedData;
-  const pagination_TRANSFER_REQUESTS = usePagination(transfers);
-  const paginated_TRANSFER_REQUESTS = pagination_TRANSFER_REQUESTS.paginatedData;
-  const pagination_RESTOCK_REQUESTS = usePagination(restocks);
-  const paginated_RESTOCK_REQUESTS = pagination_RESTOCK_REQUESTS.paginatedData;
-  const pendingTransfer = (t) => ['Pending Approval', 'Submitted'].includes(t.status);
-  return <div className="page">
-      <div className="segmented-control">
-        {tabs.map(t => <button key={t.key} className={tab === t.key ? 'segment active' : 'segment'} type="button" onClick={() => setTab(t.key)}>{t.label}</button>)}
-      </div>
-
-      {tab === 'overview' && <CentralInventoryPanel title="Inventory Management" onToast={showToast} />}
-
-      {tab === 'products' && <>
-          <section className="panel content-panel relative overflow-hidden">
-            <div className="list-section-header inventory-products-header">
-              <h3>All Products</h3>
-              <div className="list-section-actions inventory-products-actions">
-                <select
-                  className="filter-select"
-                  value={productStatusFilter}
-                  onChange={(e) => setProductStatusFilter(e.target.value)}
-                  aria-label="Product status"
-                >
-                  <option value="All">All Statuses</option>
-                  <option value="Active">Active</option>
-                  <option value="Inactive">Archived</option>
-                </select>
-                <button className="button" type="button" onClick={openCreateProduct}>+ Add Product</button>
-              </div>
-            </div>
-            {loadingTab ? <LoadingState message="Loading products…" /> : <><div className="corvex-table-wrapper">
-              <table className="corvex-table">
-                <thead><tr><th>Product</th><th>SKU</th><th>Category</th><th>Unit Price</th><th>Stock</th><th>Status</th><th>Actions</th></tr></thead>
-                <tbody>
-                  {!paginated_products.length ? <tr><td colSpan={7}><EmptyState title="No products" /></td></tr> : paginated_products.map(p => <tr key={p.product_id}>
-                      <td>
-                        <div className="product-name-with-image">
-                          {p.image_url ? <img src={p.image_url} alt="" width={40} height={40} /> : null}
-                          <strong>{p.product_name}</strong>
-                        </div>
-                      </td><td>{p.sku}</td><td>{p.category_name || '—'}</td>
-                      <td>{p.unit_price != null ? Number(p.unit_price).toFixed(2) : '—'}</td>
-                      <td>{p.total_quantity ?? p.quantity ?? '—'}</td>
-                      <td><StatusPill status={p.status || p.stock_status} /></td>
-                      <td className="table-actions">
-                        <button className="icon-action-button" type="button" title="Edit" onClick={() => openEditProduct(p)}><NavIcon name="edit" /></button>
-                        {String(p.status) === 'Inactive' ? (
-                          <button className="icon-action-button" type="button" title="Restore" onClick={() => handleRestoreProduct(p)}><NavIcon name="reset" /></button>
-                        ) : (
-                          <button
-                            className="icon-action-button danger"
-                            type="button"
-                            title="Archive"
-                            onClick={() => setConfirmProductAction({ type: 'archive', product: p })}
-                          >
-                            <NavIcon name="archive" />
-                          </button>
-                        )}
-                      </td>
-                    </tr>)}
-                </tbody>
-              </table>
-            </div><Pagination {...pagination_products} /></>}
-          </section>
-
-          {confirmProductAction ? <div className="modal-overlay" onClick={() => setConfirmProductAction(null)}>
-            <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 440 }}>
-              <h3>Archive Product</h3>
-              <p className="text-ink/70">
-                Archive “{confirmProductAction.product.product_name}”? It will be hidden from active catalogs but the record is preserved and can be restored later.
-              </p>
-              <div className="modal-actions">
-                <button type="button" className="button secondary" onClick={() => setConfirmProductAction(null)}>Cancel</button>
-                <button
-                  type="button"
-                  className="button"
-                  onClick={() => handleArchiveProduct(confirmProductAction.product)}
-                >
-                  Confirm Archive
-                </button>
-              </div>
-            </div>
-          </div> : null}
-
-          {showProductForm && <div className="modal-overlay" onClick={() => setShowProductForm(false)}>
-              <div className="modal-content" onClick={e => e.stopPropagation()} style={{
-          maxWidth: 500
-        }}>
-                <h3>{editingProductId ? 'Edit Product' : 'Add Product'}</h3>
-                <form onSubmit={handleProductSubmit}>
-                  <ProductImagePicker
-                    currentUrl={imageUrl}
-                    file={imageFile}
-                    removed={imageRemoved}
-                    showToast={showToast}
-                    onFile={(next) => {
-                      setImageFile(next);
-                      setImageRemoved(false);
-                    }}
-                    onRemove={() => {
-                      setImageFile(null);
-                      setImageRemoved(true);
-                    }}
-                  />
-                  <div className="form-group">
-                    <label>Product Name <span className="required">*</span></label>
-                    <input type="text" value={productForm.name} onChange={e => setProductForm(p => ({
-                ...p,
-                name: e.target.value
-              }))} placeholder="e.g. Sofa" />
-                  </div>
-                  <div className="form-group">
-                    <label>SKU <span className="required">*</span></label>
-                    <input type="text" value={productForm.sku} onChange={e => setProductForm(p => ({
-                ...p,
-                sku: e.target.value
-              }))} placeholder="SOFA-123" disabled={Boolean(editingProductId)} />
-                  </div>
-                  <div className="form-group">
-                    <label>Category ID</label>
-                    <input type="text" value={productForm.category_id} onChange={e => setProductForm(p => ({
-                ...p,
-                category_id: e.target.value
-              }))} placeholder="e.g. 1" />
-                  </div>
-                  <div className="form-group">
-                    <label>Unit Price</label>
-                    <input type="number" min="0" step="0.01" value={productForm.unit_price} onChange={e => setProductForm(p => ({
-                ...p,
-                unit_price: e.target.value
-              }))} />
-                  </div>
-                  {editingProductId ? <div className="form-group">
-                    <label>Status</label>
-                    <select className="filter-select" value={productForm.status} onChange={e => setProductForm(p => ({ ...p, status: e.target.value }))}>
-                      <option value="Active">Active</option>
-                      <option value="Inactive">Inactive</option>
-                    </select>
-                  </div> : null}
-                  <div className="modal-actions">
-                    <button type="button" className="button secondary" onClick={() => setShowProductForm(false)}>Cancel</button>
-                    <button type="submit" className="button">{editingProductId ? 'Save Changes' : 'Create Product'}</button>
-                  </div>
-                </form>
-              </div>
-            </div>}
-        </>}
-
-      {tab === 'transfers' && <section className="panel content-panel relative overflow-hidden">
-          <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4"><h3>Transfer Requests</h3></div>
-          {loadingTab ? <LoadingState message="Loading transfers…" /> : <><div className="corvex-table-wrapper">
-            <table className="corvex-table">
-              <thead><tr><th>Ref</th><th>Product</th><th>From</th><th>To</th><th>Qty</th><th>Submitted By</th><th>Date</th><th>Status</th><th>Actions</th></tr></thead>
-              <tbody>
-                {paginated_TRANSFER_REQUESTS.map(t => <tr key={t.transfer_id}>
-                    <td>{t.transfer_ref}</td><td>{t.product_name}</td><td>{t.source_branch}</td><td>{t.destination_branch}</td><td>{t.quantity}</td>
-                    <td>{t.submitted_by_name || '—'}</td><td>{formatDisplayDate(t.submitted_date)}</td>
-                    <td><StatusPill status={t.status} /></td>
-                    <td className="table-actions">
-                      {pendingTransfer(t) && <>
-                        <button className="icon-action-button" type="button" title="Approve" onClick={() => updateTransferStatus(t.transfer_id, 'Approved')}><NavIcon name="check" /></button>
-                        <button className="icon-action-button danger" type="button" title="Reject" onClick={() => updateTransferStatus(t.transfer_id, 'Rejected')}><NavIcon name="close" /></button>
-                      </>}
-                    </td>
-                  </tr>)}
-              </tbody>
-            </table>
-          </div><Pagination {...pagination_TRANSFER_REQUESTS} /></>}
-        </section>}
-
-      {tab === 'restock' && <section className="panel content-panel relative overflow-hidden">
-          <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4"><h3>Restock Records</h3></div>
-          {loadingTab ? <LoadingState message="Loading restocks…" /> : <><div className="corvex-table-wrapper">
-            <table className="corvex-table">
-              <thead><tr><th>Delivery Ref</th><th>Product</th><th>Branch</th><th>Qty</th><th>Supplier</th><th>Received</th></tr></thead>
-              <tbody>
-                {paginated_RESTOCK_REQUESTS.map(r => <tr key={r.restock_id}>
-                    <td>{r.delivery_ref}</td><td>{r.product_name}</td><td>{r.branch_name}</td><td>{r.quantity}</td>
-                    <td>{r.supplier_name || '—'}</td><td>{formatDisplayDate(r.received_date)}</td>
-                  </tr>)}
-              </tbody>
-            </table>
-          </div><Pagination {...pagination_RESTOCK_REQUESTS} /></>}
-        </section>}
-    </div>;
+// ── Inventory Overview (stock matrix; Products live on their own route) ───────
+function InventoryPage({ showToast }) {
+  return <CentralInventoryPanel title="Inventory Overview" onToast={showToast} />;
 }
 
 function auditStatusLabel(log) {
@@ -691,7 +332,7 @@ function ProfilePage({
 
 // ── Product Categories (Admin) ────────────────────────────────────────────────
 function ProductCategoriesPage({
-  navigate,
+  navigate: _navigate,
   showToast
 }) {
   const [categories, setCategories] = useState([]);
@@ -701,6 +342,7 @@ function ProductCategoriesPage({
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState(null);
   const [formName, setFormName] = useState('');
+  const [archiveBlocked, setArchiveBlocked] = useState(null);
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
@@ -730,17 +372,18 @@ function ProductCategoriesPage({
     setShowForm(true);
   };
   const handleArchive = async c => {
-    const count = Number(c.product_count) || 0;
-    const warn = count > 0
-      ? `\n\n${count} product(s) are filed under this category. Archiving hides it from Active pickers but keeps those product assignments.`
-      : '';
-    if (!window.confirm(`Archive category "${c.category_name}"?${warn}`)) return;
+    if (!window.confirm(`Archive category "${c.category_name}"?`)) return;
     try {
       const res = await apiClient.delete(`/product-categories/${c.category_id}`);
       showToast(res.data?.message || 'Category archived.', 'success');
       loadData();
     } catch (err) {
-      showToast(err.response?.data?.message || 'Failed to archive.', 'error');
+      const message = err.response?.data?.message || 'Failed to archive.';
+      if (err.response?.status === 409) {
+        setArchiveBlocked({ name: c.category_name, message });
+        return;
+      }
+      showToast(message, 'error');
     }
   };
   const handleSubmit = async e => {
@@ -803,41 +446,57 @@ function ProductCategoriesPage({
         </div>
         {loading ? <LoadingState message="Loading categories..." /> : categories.length === 0 ? <EmptyState title="No categories found" /> : <><div className="corvex-table-wrapper">
             <table className="corvex-table">
-              <thead><tr><th>Category Name</th><th>Status</th><th># Products</th><th>Updated At</th><th>Actions</th></tr></thead>
+              <thead><tr><th>Code</th><th>Category Name</th><th>Status</th><th># Products</th><th>Updated At</th><th>Actions</th></tr></thead>
               <tbody>
                 {paginated_categories.map(c => <tr key={c.category_id}>
-                    <td>{c.category_name}</td>
+                    <td>{formatCategoryCode(c.category_id)}</td>
+                    <td>
+                      {c.category_name}
+                      {c.catalog_review_needed ? (
+                        <div className="muted" style={{ fontSize: '0.75rem' }}>Review Needed</div>
+                      ) : null}
+                    </td>
                     <td><StatusPill status={c.status} /></td>
                     <td>{Number(c.product_count) || 0}</td>
                     <td>{formatDisplayDateTime(c.updated_at || c.created_at)}</td>
                     <td className="table-actions">
-                      <button className="icon-action-button" type="button" title="Edit" onClick={() => handleEdit(c)}><NavIcon name="edit" /></button>
-                      {String(c.status || '').toLowerCase() === 'inactive' ? (
-                        <button
-                          className="icon-action-button"
-                          type="button"
-                          title="Restore"
-                          onClick={async () => {
-                            try {
-                              await apiClient.put(`/product-categories/${c.category_id}`, { status: 'Active' });
-                              showToast('Category restored.', 'success');
-                              loadData();
-                            } catch (err) {
-                              showToast(err.response?.data?.message || 'Failed to restore.', 'error');
+                      <RowActionMenu
+                        items={[
+                          { key: 'edit', label: 'Edit', onSelect: () => handleEdit(c) },
+                          String(c.status || '').toLowerCase() === 'inactive'
+                            ? {
+                              key: 'restore',
+                              label: 'Restore',
+                              onSelect: async () => {
+                                try {
+                                  await apiClient.put(`/product-categories/${c.category_id}`, { status: 'Active' });
+                                  showToast('Category restored.', 'success');
+                                  loadData();
+                                } catch (err) {
+                                  showToast(err.response?.data?.message || 'Failed to restore.', 'error');
+                                }
+                              },
                             }
-                          }}
-                        >
-                          <NavIcon name="reset" />
-                        </button>
-                      ) : (
-                        <button className="icon-action-button danger" type="button" title="Archive" onClick={() => handleArchive(c)}><NavIcon name="archive" /></button>
-                      )}
+                            : { key: 'archive', label: 'Archive', danger: true, onSelect: () => handleArchive(c) },
+                        ]}
+                      />
                     </td>
                   </tr>)}
               </tbody>
             </table>
           </div><Pagination {...pagination_categories} /></>}
       </section>
+      {archiveBlocked ? (
+        <div className="modal-overlay" onClick={() => setArchiveBlocked(null)}>
+          <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 460 }}>
+            <h3>Cannot archive category</h3>
+            <p className="text-ink/70">{archiveBlocked.message}</p>
+            <div className="modal-actions">
+              <button type="button" className="button" onClick={() => setArchiveBlocked(null)}>Understood</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {showForm && <div className="modal-overlay" onClick={() => setShowForm(false)}>
           <div className="modal-content" onClick={e => e.stopPropagation()} style={{
         maxWidth: 500
@@ -860,7 +519,7 @@ function ProductCategoriesPage({
 
 // ── Suppliers (Admin) ─────────────────────────────────────────────────────────
 function SuppliersAdminPage({
-  navigate,
+  navigate: _navigate,
   showToast
 }) {
   const [suppliers, setSuppliers] = useState([]);
@@ -870,6 +529,7 @@ function SuppliersAdminPage({
   const [showForm, setShowForm] = useState(false);
   const [editingSupplierId, setEditingSupplierId] = useState(null);
   const [confirmArchive, setConfirmArchive] = useState(null);
+  const [archiveBlocked, setArchiveBlocked] = useState(null);
   const [errors, setErrors] = useState({});
   const [submitting, setSubmitting] = useState(false);
   const [form, setForm] = useState({
@@ -1023,39 +683,42 @@ function SuppliersAdminPage({
         </div>
         {loading ? <LoadingState message="Loading suppliers..." /> : suppliers.length === 0 ? <EmptyState title="No suppliers found" /> : <><div className="corvex-table-wrapper">
             <table className="corvex-table">
-              <thead><tr><th>ID</th><th>Supplier Name</th><th>Contact Number</th><th>Email</th><th>Address</th><th>Status</th><th>Actions</th></tr></thead>
+              <thead><tr><th>Code</th><th>Supplier Name</th><th>Products</th><th>Contact Number</th><th>Email</th><th>Address</th><th>Status</th><th>Actions</th></tr></thead>
               <tbody>
                 {paginated_suppliers.map(s => <tr key={s.suppliers_id ?? s.supplier_id}>
-                    <td>{s.suppliers_id ?? s.supplier_id ?? '—'}</td>
-                    <td>{s.supplier_name}</td>
+                    <td>{formatSupplierCode(s.suppliers_id ?? s.supplier_id)}</td>
+                    <td>
+                      {s.supplier_name}
+                      {s.catalog_review_needed ? (
+                        <div className="muted" style={{ fontSize: '0.75rem' }}>Review Needed</div>
+                      ) : null}
+                    </td>
+                    <td>{Number(s.product_count) || 0}</td>
                     <td>{formatPhone(s.contact_number || s.contact)}</td>
                     <td>{s.email || '—'}</td>
                     <td>{s.address?.trim() ? s.address : '—'}</td>
                     <td><StatusPill status={s.status || 'Active'} /></td>
                     <td className="table-actions">
-                      <button className="icon-action-button" type="button" title="Edit" onClick={() => openForm(s)}><NavIcon name="edit" /></button>
-                      {String(s.status || 'Active').toLowerCase() === 'inactive' ? (
-                        <button
-                          className="icon-action-button"
-                          type="button"
-                          title="Restore"
-                          onClick={async () => {
-                            try {
-                              await apiClient.put(`/suppliers/${s.suppliers_id ?? s.supplier_id}`, { status: 'Active' });
-                              showToast('Supplier restored.', 'success');
-                              loadData();
-                            } catch (err) {
-                              showToast(err.response?.data?.message || 'Failed to restore supplier.', 'error');
+                      <RowActionMenu
+                        items={[
+                          { key: 'edit', label: 'Edit', onSelect: () => openForm(s) },
+                          String(s.status || 'Active').toLowerCase() === 'inactive'
+                            ? {
+                              key: 'restore',
+                              label: 'Restore',
+                              onSelect: async () => {
+                                try {
+                                  await apiClient.put(`/suppliers/${s.suppliers_id ?? s.supplier_id}`, { status: 'Active' });
+                                  showToast('Supplier restored.', 'success');
+                                  loadData();
+                                } catch (err) {
+                                  showToast(err.response?.data?.message || 'Failed to restore supplier.', 'error');
+                                }
+                              },
                             }
-                          }}
-                        >
-                          <NavIcon name="reset" />
-                        </button>
-                      ) : (
-                        <button className="icon-action-button danger" type="button" title="Archive" onClick={() => setConfirmArchive(s)}>
-                          <NavIcon name="archive" />
-                        </button>
-                      )}
+                            : { key: 'archive', label: 'Archive', danger: true, onSelect: () => setConfirmArchive(s) },
+                        ]}
+                      />
                     </td>
                   </tr>)}
               </tbody>
@@ -1101,25 +764,53 @@ function SuppliersAdminPage({
             </form>
           </div>
         </div>}
-      {confirmArchive && <section className="panel content-panel" style={{ borderColor: '#fca5a5', background: 'rgba(220,38,38,0.04)' }}>
-          <h3 style={{ margin: '0 0 8px' }}>Archive supplier</h3>
-          <p style={{ margin: 0 }}>
-            Archive supplier <strong>{confirmArchive.supplier_name}</strong>? The record is preserved and can be restored later.
-          </p>
-          <div className="flex gap-2 mt-4">
-            <button className="button danger" type="button" onClick={async () => {
-              try {
-                await apiClient.delete(`/suppliers/${confirmArchive.suppliers_id ?? confirmArchive.supplier_id}`);
-                showToast('Supplier archived.', 'success');
-                setConfirmArchive(null);
-                loadData();
-              } catch (err) {
-                showToast(err.response?.data?.message || 'Failed to archive supplier.', 'error');
-              }
-            }}>Confirm Archive</button>
-            <button className="button secondary" type="button" onClick={() => setConfirmArchive(null)}>Cancel</button>
+      {confirmArchive ? (
+        <div className="modal-overlay" onClick={() => setConfirmArchive(null)}>
+          <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 460 }}>
+            <h3>Archive supplier</h3>
+            <p className="text-ink/70">
+              Archive <strong>{confirmArchive.supplier_name}</strong>? The record is preserved and can be restored later.
+              Archive is blocked while active products or open restocks remain linked.
+            </p>
+            <div className="modal-actions">
+              <button className="button secondary" type="button" onClick={() => setConfirmArchive(null)}>Cancel</button>
+              <button
+                className="button"
+                type="button"
+                onClick={async () => {
+                  try {
+                    await apiClient.delete(`/suppliers/${confirmArchive.suppliers_id ?? confirmArchive.supplier_id}`);
+                    showToast('Supplier archived.', 'success');
+                    setConfirmArchive(null);
+                    loadData();
+                  } catch (err) {
+                    const message = err.response?.data?.message || 'Failed to archive supplier.';
+                    if (err.response?.status === 409) {
+                      setConfirmArchive(null);
+                      setArchiveBlocked({ name: confirmArchive.supplier_name, message });
+                      return;
+                    }
+                    showToast(message, 'error');
+                  }
+                }}
+              >
+                Confirm Archive
+              </button>
+            </div>
           </div>
-        </section>}
+        </div>
+      ) : null}
+      {archiveBlocked ? (
+        <div className="modal-overlay" onClick={() => setArchiveBlocked(null)}>
+          <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 460 }}>
+            <h3>Cannot archive supplier</h3>
+            <p className="text-ink/70">{archiveBlocked.message}</p>
+            <div className="modal-actions">
+              <button type="button" className="button" onClick={() => setArchiveBlocked(null)}>Understood</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>;
 }
 
@@ -1149,6 +840,8 @@ export function AdminPageBody({
       return <BranchDetailPage {...p} />;
     case 'inventory':
       return <InventoryPage {...p} />;
+    case 'products':
+      return <ProductsAdminPage {...p} />;
     case 'auditLogs':
       return <AuditLogsPage {...p} />;
     case 'notifications':

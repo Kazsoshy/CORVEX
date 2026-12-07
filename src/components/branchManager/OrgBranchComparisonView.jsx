@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react';
 import { formatCurrency } from '../../utils/formatters.js';
+import { buildBranchComparisonNarrative } from '../../utils/descriptiveReportStats.js';
 import { stopsClosedDisplay, STOPS_CLOSED_TOOLTIP } from '../../utils/stopsClosed.js';
 import { EmptyState } from '../shared/EmptyState';
 import { InfoTip } from '../shared/InfoTip.jsx';
-import { ReportCard, SortTh, sortRows } from './ReportsShared.jsx';
+import { DescriptiveCallout, ReportCard, SortTh, sortRows } from './ReportsShared.jsx';
 
 const NO_DATA = 'No data';
 
@@ -75,6 +76,8 @@ export function OrgBranchComparisonView({ data, onViewBranch, loading, error, on
     return ready ? readyValue : NO_DATA;
   };
 
+  const narrative = buildBranchComparisonNarrative({ rows, totals });
+
   return (
     <>
       {issues.length ? (
@@ -86,6 +89,9 @@ export function OrgBranchComparisonView({ data, onViewBranch, loading, error, on
           </ul>
         </ReportCard>
       ) : null}
+      <ReportCard>
+        <DescriptiveCallout text={narrative} />
+      </ReportCard>
       <ReportCard
         title={(
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>

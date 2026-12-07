@@ -17,7 +17,6 @@
       items: [
         { label: 'Customer Records', to: '/operating-manager/customers' },
         { label: 'Payments & Ledger', to: '/operating-manager/ledger' },
-        { label: 'Credit Investigations', to: '/operating-manager/operations/ci-approvals' },
       ],
     },
     {
@@ -25,6 +24,7 @@
       items: [
         { label: 'Branch Management', to: '/operating-manager/admin/branches' },
         { label: 'Territories', to: '/operating-manager/territories' },
+        { label: 'Network Map', to: '/operating-manager/leaflet' },
         { label: 'User Management', to: '/operating-manager/admin/users' },
       ],
     },
@@ -40,14 +40,14 @@
       items: [
         { label: 'Staff Performance', to: '/operating-manager/operations/staff-performance?preset=this_week&tab=teams' },
         { label: 'SAW Results', to: '/operating-manager/saw-results' },
-        { label: 'Map', to: '/operating-manager/leaflet' },
         { label: 'Reports & Analytics', to: '/operating-manager/reports' },
       ],
     },
     {
       title: 'Inventory',
       items: [
-        { label: 'Inventory Management', to: '/operating-manager/admin/inventory' },
+        { label: 'Inventory Overview', to: '/operating-manager/admin/inventory' },
+        { label: 'Products', to: '/operating-manager/admin/products' },
         { label: 'Suppliers', to: '/operating-manager/admin/suppliers' },
         { label: 'Product Categories', to: '/operating-manager/admin/product-categories' },
       ],
@@ -57,7 +57,7 @@
       items: [
         { label: 'Audit Logs', to: '/operating-manager/admin/audit-logs' },
         // Not labeled "Settings" — App.jsx hides utility links named Settings from the sidebar.
-        { label: 'System Configuration', to: '/operating-manager/operations/settings' },
+        { label: 'Org Policies', to: '/operating-manager/operations/settings' },
       ],
     },
   ],
@@ -66,21 +66,21 @@
     { label: 'Dashboard', to: '/operating-manager/dashboard' },
     { label: 'Customer Records', to: '/operating-manager/customers' },
     { label: 'Payments & Ledger', to: '/operating-manager/ledger' },
-    { label: 'Credit Investigations', to: '/operating-manager/operations/ci-approvals' },
     { label: 'Branch Management', to: '/operating-manager/admin/branches' },
     { label: 'Territories', to: '/operating-manager/territories' },
+    { label: 'Network Map', to: '/operating-manager/leaflet' },
     { label: 'User Management', to: '/operating-manager/admin/users' },
     { label: 'Approval Center', to: '/operating-manager/operations/approval-center' },
     { label: 'Alerts & Exceptions', to: '/operating-manager/operations/alerts' },
     { label: 'Staff Performance', to: '/operating-manager/operations/staff-performance?preset=this_week&tab=teams' },
     { label: 'SAW Results', to: '/operating-manager/saw-results' },
-    { label: 'Leaflet | OpenStreetMap', to: '/operating-manager/leaflet' },
     { label: 'Reports & Analytics', to: '/operating-manager/reports' },
-    { label: 'Inventory Management', to: '/operating-manager/admin/inventory' },
+    { label: 'Inventory Overview', to: '/operating-manager/admin/inventory' },
+    { label: 'Products', to: '/operating-manager/admin/products' },
     { label: 'Suppliers', to: '/operating-manager/admin/suppliers' },
     { label: 'Product Categories', to: '/operating-manager/admin/product-categories' },
     { label: 'Audit Logs', to: '/operating-manager/admin/audit-logs' },
-    { label: 'System Configuration', to: '/operating-manager/operations/settings' },
+    { label: 'Org Policies', to: '/operating-manager/operations/settings' },
     { label: 'Notifications', to: '/operating-manager/notifications' },
     { label: 'Profile', to: '/operating-manager/profile' },
   ],

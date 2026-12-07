@@ -4,6 +4,11 @@ import {
 } from 'recharts';
 import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters.js';
 import { getPresetDateRange } from '../../utils/analyticsDateRange.js';
+import {
+  DASHBOARD_KPI_TIPS,
+  formatCompactGoalMoney,
+  goalProgressPct,
+} from '../../utils/dashboardKpiTips.js';
 import { stopsClosedDisplay, STOPS_CLOSED_TOOLTIP } from '../../utils/stopsClosed.js';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
@@ -109,84 +114,83 @@ function stopCardNav(e) {
   e.stopPropagation();
 }
 
-function BranchGoalProgressLine({ actual, goal, label }) {
-  if (goal == null || !(Number(goal) > 0)) return null;
-  const pct = Math.round(((Number(actual) || 0) / Number(goal)) * 1000) / 10;
+function KpiInfoTip({ text }) {
   return (
-    <span className="bm-kpi-card__goal-line">
-      {money(actual)} of {money(goal)} {label || 'goal'} · {pct}%
+    <span
+      className="bm-info-tip"
+      title={text}
+      tabIndex={0}
+      role="img"
+      aria-label={text}
+    >
+      ⓘ
     </span>
   );
 }
 
-function CollectionsExpectedFooter({ collections, onSetGoal }) {
-  if (!collections) return null;
-  const y = Number(collections.branchExpected) || 0;
-  const tip = [
-    `Current due: ${formatCurrency(collections.branchCurrentDue || 0)}`,
-    `Overdue carried in: ${formatCurrency(collections.branchOverdueCarriedIn || 0)}`,
-    collections.excludedNoScheduleAccounts
-      ? `Expected unavailable for ${collections.excludedNoScheduleAccounts} accounts`
-      : null,
-    collections.expectedFootnote,
-  ].filter(Boolean).join('\n');
-  const goal = collections.branchGoal;
-  const hasGoal = goal != null && Number(goal) > 0;
-  const targetsApplicable = collections.targetsApplicable !== false;
-
+function KpiLabel({ children, tip }) {
   return (
-    <div className="bm-kpi-card__footer-stack" title={tip || undefined}>
-      {hasGoal ? (
-        <BranchGoalProgressLine
-          actual={collections.totalCollected}
-          goal={goal}
-          label={collections.branchGoalLabel || 'goal'}
-        />
-      ) : targetsApplicable ? (
-        <span className="bm-kpi-card__goal-line">
-          No branch cash goal
-          {' · '}
-          <button
-            type="button"
-            className="bm-kpi-card__goal-link"
-            onClick={(e) => { stopCardNav(e); onSetGoal?.(); }}
-          >
-            Set branch goal →
-          </button>
-        </span>
-      ) : null}
-      <span className="bm-kpi-card__goal-line muted">
-        {y > 0 ? 'cash received · Z% may exceed 100%' : 'cash received'}
-      </span>
-    </div>
+    <span className="bm-kpi-card__label-row">
+      {children}
+      <KpiInfoTip text={tip} />
+    </span>
   );
 }
 
-function SalesGoalFooter({ sales, onSetGoal }) {
-  if (!sales?.targetsApplicable) {
-    return <span className="bm-kpi-card__goal-line">Branch goals apply to week and month views</span>;
-  }
-  if (sales.branchGoal == null || !(Number(sales.branchGoal) > 0)) {
+function CompactGoalLine({ actual, goal, onSetGoal, targetsApplicable = true }) {
+  const pct = goalProgressPct(actual, goal);
+  if (pct == null) {
+    if (!targetsApplicable) {
+      return <span className="bm-kpi-card__goal-line">Target: Not set</span>;
+    }
     return (
       <span className="bm-kpi-card__goal-line">
-        No branch sales goal
-        {' · '}
-        <button
-          type="button"
-          className="bm-kpi-card__goal-link"
-          onClick={(e) => { stopCardNav(e); onSetGoal?.(); }}
-        >
-          Set branch goal →
-        </button>
+        Target: Not set
+        {onSetGoal ? (
+          <>
+            {' · '}
+            <button
+              type="button"
+              className="bm-kpi-card__goal-link"
+              onClick={(e) => { stopCardNav(e); onSetGoal(); }}
+            >
+              Set goal →
+            </button>
+          </>
+        ) : null}
       </span>
     );
   }
+  const fill = Math.min(100, Math.max(0, pct));
   return (
-    <BranchGoalProgressLine
-      actual={sales.totalActual}
-      goal={sales.branchGoal}
-      label={sales.branchGoalLabel || 'goal'}
-    />
+    <span className="bm-kpi-card__goal-line bm-kpi-card__goal-line--with-bar">
+      Goal: {formatCompactGoalMoney(goal)} ({pct}%)
+      <span className="bm-kpi-goal-bar" aria-hidden="true">
+        <span className="bm-kpi-goal-bar__fill" style={{ width: `${fill}%` }} />
+      </span>
+    </span>
+  );
+}
+
+function SalesMetaLine({ sales }) {
+  const count = Number(sales?.invoiceCount) || 0;
+  const pct = goalProgressPct(sales?.totalActual, sales?.branchGoal);
+  return (
+    <span className="bm-kpi-card__goal-line bm-kpi-card__goal-line--with-bar">
+      {count} invoice{count === 1 ? '' : 's'}
+      {' · '}
+      {pct != null
+        ? `Goal: ${formatCompactGoalMoney(sales.branchGoal)} (${pct}%)`
+        : 'Target: Not set'}
+      {pct != null ? (
+        <span className="bm-kpi-goal-bar" aria-hidden="true">
+          <span
+            className="bm-kpi-goal-bar__fill"
+            style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
+          />
+        </span>
+      ) : null}
+    </span>
   );
 }
 
@@ -446,13 +450,19 @@ export function BranchManagerDashboardPage({
               <div className="bm-kpi-card"><SectionError message={sections.collections.error} onRetry={retry} /></div>
             ) : collections ? (
               <KpiScorecard
-                label="Collections"
+                label={<KpiLabel tip={DASHBOARD_KPI_TIPS.collections}>Collections</KpiLabel>}
                 value={money(collections.totalCollected)}
                 delta={<TrendText trend={collections.trend} />}
-                meta={`${collections.activeCollectors} active collector${collections.activeCollectors === 1 ? '' : 's'}`}
-                footer={<CollectionsExpectedFooter collections={collections} onSetGoal={() => setGoalsOpen(true)} />}
+                meta={(
+                  <CompactGoalLine
+                    actual={collections.totalCollected}
+                    goal={collections.branchGoal}
+                    targetsApplicable={collections.targetsApplicable !== false}
+                    onSetGoal={() => setGoalsOpen(true)}
+                  />
+                )}
                 onClick={() => go('reports/collection')}
-                title="Confirmed collections vs installment expected for the selected range"
+                title={DASHBOARD_KPI_TIPS.collections}
               />
             ) : (
               <div className="bm-kpi-card"><SectionSkeleton /></div>
@@ -462,13 +472,12 @@ export function BranchManagerDashboardPage({
               <div className="bm-kpi-card"><SectionError message={sections.sales.error} onRetry={retry} /></div>
             ) : sales ? (
               <KpiScorecard
-                label="Sales & pipeline"
+                label={<KpiLabel tip={DASHBOARD_KPI_TIPS.sales}>Sales</KpiLabel>}
                 value={money(sales.totalActual)}
                 delta={<TrendText trend={sales.trend} />}
-                meta={`${sales.invoiceCount} invoice${sales.invoiceCount === 1 ? '' : 's'} · ${sales.openCreditReviews} open credit review${sales.openCreditReviews === 1 ? '' : 's'}`}
-                footer={<SalesGoalFooter sales={sales} onSetGoal={() => setGoalsOpen(true)} />}
+                meta={<SalesMetaLine sales={sales} />}
                 onClick={() => go('reports/sales')}
-                title="Confirmed sales for the selected range"
+                title={DASHBOARD_KPI_TIPS.sales}
               />
             ) : (
               <div className="bm-kpi-card"><SectionSkeleton /></div>
@@ -478,19 +487,21 @@ export function BranchManagerDashboardPage({
               <div className="bm-kpi-card"><SectionError message={sections.health.error} onRetry={retry} /></div>
             ) : health ? (
               <KpiScorecard
-                label="Overdue exposure"
+                label={<KpiLabel tip={DASHBOARD_KPI_TIPS.overdue}>Overdue exposure</KpiLabel>}
                 value={money(health.overdueAmount)}
-                meta={`${health.overdueAccounts} overdue account${health.overdueAccounts === 1 ? '' : 's'} · PAR ${health.parPct ?? 0}%`}
-                footer={(
-                  <span className="muted" style={{ fontSize: '0.78rem' }}>
+                delta={(
+                  <span className="bm-kpi-card__goal-line">
+                    {health.overdueAccounts} account{health.overdueAccounts === 1 ? '' : 's'} · PAR {health.parPct ?? 0}%
+                  </span>
+                )}
+                meta={(
+                  <span className="bm-kpi-card__goal-line">
                     Outstanding {money(health.outstanding)}
-                    {' · '}
-                    as of today
                   </span>
                 )}
                 band={Number(health.overdueAccounts) > 0 ? 'amber' : 'green'}
                 onClick={() => go('reports/delinquency')}
-                title="Point-in-time overdue installment exposure"
+                title={DASHBOARD_KPI_TIPS.overdue}
               />
             ) : (
               <div className="bm-kpi-card"><SectionSkeleton /></div>
@@ -498,20 +509,12 @@ export function BranchManagerDashboardPage({
 
             {health ? (
               <KpiScorecard
-                label="Stops closed"
+                label={<KpiLabel tip={DASHBOARD_KPI_TIPS.stopsClosed}>Stops closed</KpiLabel>}
                 value={stops.value}
-                meta={stops.sub}
-                footer={(
-                  <span className="muted" style={{ fontSize: '0.72rem' }}>
-                    {(Number(health.stopsAssigned) || 0) > 0 ? (
-                      <>
-                        <span className={`bm-status-dot bm-status-dot--${(health.stopsPastDueOpen || 0) > 0 ? 'amber' : 'green'}`} />
-                        {' '}
-                        {health.stopsPastDueOpen} past-due open
-                        {' · '}
-                      </>
-                    ) : null}
-                    {health.stopsFootnote}
+                delta={<span className="bm-kpi-card__goal-line">{stops.sub}</span>}
+                meta={(
+                  <span className="bm-kpi-card__goal-line">
+                    {health.stopsPastDueOpen || 0} past-due open
                   </span>
                 )}
                 band={(health.stopsPastDueOpen || 0) > 0 ? 'amber' : 'green'}
@@ -523,26 +526,20 @@ export function BranchManagerDashboardPage({
             {branchHealth ? (
               <KpiScorecard
                 label={(
-                  <span className="bm-kpi-card__label-row">
+                  <KpiLabel tip={branchHealth.tooltip || DASHBOARD_KPI_TIPS.branchHealth}>
                     Branch health
-                    <span
-                      className="bm-info-tip"
-                      title={branchHealth.tooltip}
-                      aria-label={branchHealth.tooltip}
-                    >
-                      ?
-                    </span>
-                  </span>
+                  </KpiLabel>
                 )}
                 value={branchHealth.score}
-                meta={<StatusPill label={branchHealth.status} tone={branchHealth.band === 'green' ? 'green' : branchHealth.band === 'amber' ? 'amber' : 'red'} />}
-                footer={(
-                  <span className="muted" style={{ fontSize: '0.72rem' }}>
-                    0–100 composite · hover ? for weights
-                  </span>
+                delta={(
+                  <StatusPill
+                    label={branchHealth.status}
+                    tone={branchHealth.band === 'green' ? 'green' : branchHealth.band === 'amber' ? 'amber' : 'red'}
+                  />
                 )}
+                meta={<span className="bm-kpi-card__goal-line">Composite score (0–100)</span>}
                 band={branchHealth.band}
-                title={branchHealth.tooltip}
+                title={branchHealth.tooltip || DASHBOARD_KPI_TIPS.branchHealth}
               />
             ) : (
               <div className="bm-kpi-card"><SectionSkeleton /></div>

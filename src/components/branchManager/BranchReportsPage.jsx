@@ -26,6 +26,12 @@ import { getPresetDateRange } from '../../utils/analyticsDateRange.js';
 import { exportRows } from '../../utils/dataExport.js';
 import { orgBranchExportRows, orgExportBranchesText, orgExportHeader } from './orgReportExport.js';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
+import {
+  buildCollectionsNarrative,
+  buildDelinquencyNarrative,
+  buildInventoryNarrative,
+  buildSalesNarrative,
+} from '../../utils/descriptiveReportStats.js';
 import { DateRangePopover, REPORTS_RANGE_PRESETS } from '../shared/DateRangePopover.jsx';
 import { KpiStrip } from '../shared/KpiStrip.jsx';
 import { EmptyState } from '../shared/EmptyState';
@@ -38,7 +44,17 @@ import { StatusBadge } from '../StatusBadge';
 import { InvoiceDetailsPage } from '../sales/InvoiceDetailsPage';
 import { SetBranchGoalModal } from './SetBranchGoalModal.jsx';
 import { ReportBranchSelect, canPickReportBranch } from './ReportBranchSelect.jsx';
-import { ChartEmpty, CollectionsExpectedSub, DonutWithLegend, ReportCard, ReportTabPlaceholder, SortTh, TrendText, sortRows } from './ReportsShared.jsx';
+import {
+  ChartEmpty,
+  CollectionsExpectedSub,
+  DescriptiveCallout,
+  DonutWithLegend,
+  ReportCard,
+  ReportTabPlaceholder,
+  SortTh,
+  TrendText,
+  sortRows,
+} from './ReportsShared.jsx';
 import { OrgCollectionsView } from './OrgCollectionsView.jsx';
 import { OrgDelinquencyAccounts, OrgDelinquencyView, parText } from './OrgDelinquencyView.jsx';
 import { OrgSalesView } from './OrgSalesView.jsx';
@@ -973,6 +989,15 @@ export function BranchReportsPage({
               onOpenChange={setRangeOpen}
               onApply={applyReportsRange}
             />
+            {tab === 'inventory' ? (
+              <button
+                type="button"
+                className="button secondary"
+                onClick={() => navigate(canPickBranch ? '/operating-manager/admin/inventory' : `${opsBase}/branch-inventory`)}
+              >
+                Open Inventory Overview →
+              </button>
+            ) : null}
             <RowActionMenu
               label="Export report"
               triggerClassName="button secondary"
@@ -1058,9 +1083,31 @@ export function BranchReportsPage({
                     </span>
                   ),
                 },
-                { label: 'Avg daily', value: formatCurrency(collectionData?.summary?.avgDaily || 0) },
-                { label: 'Trend', value: <TrendText trend={collectionData?.summary?.trend} /> },
+                {
+                  label: 'Avg payment',
+                  value: formatCurrency(collectionData?.summary?.avgPayment || 0),
+                  sub: <span className="muted" style={{ fontSize: '0.8rem' }}>{collectionData?.summary?.paymentCount || 0} receipts</span>,
+                },
+                {
+                  label: 'Avg daily',
+                  value: formatCurrency(collectionData?.summary?.avgDaily || 0),
+                  sub: <TrendText trend={collectionData?.summary?.trend} />,
+                },
+                {
+                  label: 'Peak vs low day',
+                  value: collectionData?.summary?.peakDayAmount != null
+                    ? `${formatCurrency(collectionData.summary.peakDayAmount)} / ${formatCurrency(collectionData.summary.lowestDayAmount || 0)}`
+                    : '—',
+                },
               ]}
+              />
+              <DescriptiveCallout
+                text={buildCollectionsNarrative({
+                  summary: collectionData?.summary,
+                  series: collectionSeries,
+                  collectors,
+                  isOrg: false,
+                })}
               />
             </ReportCard>
             <div className="bm-reports-chart-row">
@@ -1172,13 +1219,27 @@ export function BranchReportsPage({
                   value: formatCurrency(salesData?.summary?.totalActual || 0),
                   sub: <BranchGoalSub data={salesData} metric="sales" readOnly={canPickBranch} onSetGoal={() => setGoalsOpen(true)} />,
                 },
-                { label: 'Invoices', value: String(salesData?.summary?.totalInvoices || 0) },
-                { label: 'Avg invoice', value: formatCurrency(salesData?.summary?.avgInvoice || 0) },
                 {
-                  label: 'Cash vs Credit',
-                  value: `${formatCurrency(salesData?.summary?.cashAmount || 0)} / ${formatCurrency(salesData?.summary?.creditAmount || 0)}`,
+                  label: 'Invoices',
+                  value: String(salesData?.summary?.totalInvoices || 0),
+                  sub: <TrendText trend={salesData?.summary?.trend} />,
+                },
+                { label: 'Avg invoice (AOV)', value: formatCurrency(salesData?.summary?.avgInvoice || 0) },
+                {
+                  label: 'Invoice range',
+                  value: salesData?.summary?.largestInvoice != null
+                    ? `${formatCurrency(salesData.summary.smallestInvoice || 0)} – ${formatCurrency(salesData.summary.largestInvoice)}`
+                    : '—',
                 },
               ]}
+              />
+              <DescriptiveCallout
+                text={buildSalesNarrative({
+                  summary: salesData?.summary,
+                  series: salesSeries,
+                  agents: salesData?.agents || [],
+                  isOrg: false,
+                })}
               />
             </ReportCard>
             <div className="bm-reports-chart-row">
@@ -1300,13 +1361,28 @@ export function BranchReportsPage({
                     ? parText(exposure.parPct, exposure.portfolio)
                     : `${exposure.parPct ?? 0}%`,
                 },
-                { label: 'Trend', value: <TrendText trend={delinquencyData?.summary?.trend} />, sub: <span className="muted" style={{ fontSize: '0.8rem' }}>vs previous period</span> },
+                {
+                  label: 'Avg / max DPD',
+                  value: delinquencyData?.summary?.avgDpd != null
+                    ? `${delinquencyData.summary.avgDpd} / ${delinquencyData.summary.maxDpd ?? '—'} days`
+                    : '—',
+                  sub: <TrendText trend={delinquencyData?.summary?.trend} invert />,
+                },
               ]}
               />
               <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.85rem' }}>
                 Exposure, accounts and PAR are as of today ({formatDisplayDate(exposure.asOf || delinquencyData?.asOf)}).
                 Trend, aging and the list below are as of {formatDisplayDate(delinquencyData?.asOf)} · installment invoices only
               </p>
+              <DescriptiveCallout
+                text={buildDelinquencyNarrative({
+                  summary: delinquencyData?.summary,
+                  pointInTime: exposure,
+                  accounts: overdueAccounts,
+                  aging,
+                  isOrg: false,
+                })}
+              />
             </ReportCard>
             <div className="bm-reports-chart-row bm-reports-chart-row--single">
               <ReportCard title="Overdue aging">
@@ -1395,37 +1471,17 @@ export function BranchReportsPage({
             onRetry={() => loadReport('inventory')}
           />
         ) : canPickBranch && !branchId && inventoryData?.byBranch ? (
-          <>
-            <OrgInventoryView data={inventoryData} onViewBranch={applyBranch} />
-            <p className="muted" style={{ margin: 0, fontSize: '0.9rem' }}>
-              <button
-                type="button"
-                className="button ghost"
-                style={{ padding: 0, height: 'auto', textDecoration: 'underline' }}
-                onClick={() => navigate('/operating-manager/admin/inventory')}
-              >
-                Product movement is in Branch Inventory
-              </button>
-            </p>
-          </>
+          <OrgInventoryView data={inventoryData} onViewBranch={applyBranch} />
         ) : (
           <>
-            <ReportCard
-              title="Inventory movement and valuation"
-              headerRight={(
-                <button
-                  type="button"
-                  className="button ghost"
-                  style={{ textDecoration: 'underline' }}
-                  onClick={() => navigate(canPickBranch ? '/operating-manager/admin/inventory' : `${opsBase}/branch-inventory`)}
-                >
-                  {canPickBranch ? 'Product movement is in Branch Inventory' : 'Manage live stock in Branch Inventory'}
-                </button>
-              )}
-            >
+            <ReportCard title="Inventory movement and valuation">
               <KpiStrip items={[
                 { label: 'Total stock value', value: formatCurrency(inventoryData?.stockValue || 0) },
                 { label: 'Units sold', value: String(inventoryData?.unitsSold || 0) },
+                {
+                  label: 'Avg stock / SKU',
+                  value: formatCurrency(inventoryData?.avgStockValuePerSku || 0),
+                },
                 {
                   label: 'Sell-through rate',
                   info: <InfoTip label="Sell-through formula" text="units sold ÷ (units sold + units on hand)" />,
@@ -1439,6 +1495,17 @@ export function BranchReportsPage({
                   {inventoryData.rangeNote}
                 </p>
               ) : null}
+              <DescriptiveCallout
+                text={buildInventoryNarrative({
+                  stockValue: inventoryData?.stockValue,
+                  unitsSold: inventoryData?.unitsSold,
+                  sellThroughPct: inventorySellThrough,
+                  outOfStock: inventoryData?.outOfStock ?? inventoryData?.summary?.outOfStock,
+                  avgStockValuePerSku: inventoryData?.avgStockValuePerSku,
+                  byCategory: inventoryData?.stockValueByCategory,
+                  isOrg: false,
+                })}
+              />
             </ReportCard>
             <div className="bm-reports-chart-row">
               <ReportCard title="Stock value by category">

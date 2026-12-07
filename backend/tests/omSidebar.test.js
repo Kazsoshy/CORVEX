@@ -28,12 +28,12 @@ const pathOf = (to) => to.split('?')[0];
 
 const EXPECTED_GROUPS = {
   Dashboard: ['Dashboard'],
-  'Customers & Credit': ['Customer Records', 'Payments & Ledger', 'Credit Investigations'],
-  Organization: ['Branch Management', 'Territories', 'User Management'],
+  'Customers & Credit': ['Customer Records', 'Payments & Ledger'],
+  Organization: ['Branch Management', 'Territories', 'Network Map', 'User Management'],
   Oversight: ['Approval Center', 'Alerts & Exceptions'],
-  'Performance & Analytics': ['Staff Performance', 'SAW Results', 'Map', 'Reports & Analytics'],
-  Inventory: ['Inventory Management', 'Suppliers', 'Product Categories'],
-  Administration: ['Audit Logs', 'System Configuration'],
+  'Performance & Analytics': ['Staff Performance', 'SAW Results', 'Reports & Analytics'],
+  Inventory: ['Inventory Overview', 'Products', 'Suppliers', 'Product Categories'],
+  Administration: ['Audit Logs', 'Org Policies'],
 };
 
 test('OM sidebar has the confirmed groups and 18 links', () => {
@@ -119,7 +119,7 @@ test('each sidebar link highlights itself, and the ledger link highlights on eve
   }
 });
 
-test('Map does not match the retired /leaflet-map', () => {
+test('Network Map does not match the retired /leaflet-map', () => {
   assert.equal(isOperatingManagerNavActive('/operating-manager/leaflet/territory', '/operating-manager/leaflet'), true);
   assert.equal(isOperatingManagerNavActive('/operating-manager/leaflet-map', '/operating-manager/leaflet'), false);
 });
@@ -127,8 +127,7 @@ test('Map does not match the retired /leaflet-map', () => {
 test('quick links (navPages) mirror the sidebar, plus Notifications and Profile', () => {
   const quick = operatingManagerRole.navPages.map((l) => pathOf(l.to));
   for (const link of links) {
-    const expected = link.label === 'Map' ? '/operating-manager/leaflet' : pathOf(link.to);
-    assert.ok(quick.includes(expected), `${link.label} missing from navPages`);
+    assert.ok(quick.includes(pathOf(link.to)), `${link.label} missing from navPages`);
   }
   assert.equal(quick.length, links.length + 2);
   assert.ok(quick.includes('/operating-manager/notifications'));

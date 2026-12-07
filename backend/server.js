@@ -36,6 +36,7 @@ import { startOperationalNotificationSweep } from './lib/operationalNotification
 import { startSecurityMonitor } from './lib/security/monitor.js';
 import { startUserInactivitySweep } from './lib/userAccounts.js';
 import { startBranchStatusSweep } from './lib/branchPolicies.js';
+import { startCatalogInactivitySweep } from './lib/catalogPolicies.js';
 import { startSalesAssignmentAutoClose } from './lib/jobs/salesAssignmentAutoClose.js';
 import { startSpotCashMissedPickupJob } from './lib/jobs/spotCashMissedPickupJob.js';
 import { startSawDailyRefreshJob } from './lib/jobs/sawDailyRefreshJob.js';
@@ -259,6 +260,7 @@ async function startServer() {
   startOperationalNotificationSweep(pool);
   startUserInactivitySweep(pool);
   startBranchStatusSweep(pool);
+  startCatalogInactivitySweep(pool);
   startSalesAssignmentAutoClose(pool);
   startSpotCashMissedPickupJob(pool);
   startSawDailyRefreshJob(pool);

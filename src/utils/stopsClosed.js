@@ -14,4 +14,4 @@ export function stopsClosedDisplay(source) {
 }
 
 export const STOPS_CLOSED_TOOLTIP =
-  'Stops closed = (productive + worked, no cash) ÷ assigned collection stops of active collectors, leave excluded.';
+  'Stops closed = (productive + worked-no-cash stops) ÷ assigned collection stops in range, leave excluded. Past-due open stops reflect current open status.';

@@ -127,7 +127,13 @@ async function loadUsualByBranch(resolved, branchIds, loadPeriod, toRow) {
  * Stops closed per branch, using the Staff Performance definition for ACTIVE collectors:
  * visits of a collector on customers of the collector's own branch.
  */
-export async function loadStopsClosedByBranch(pool, { start, end }) {
+export async function loadStopsClosedByBranch(pool, { start, end, asOf = null }) {
+  const today = asOf || new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Manila',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
   const res = await pool.query(
     `SELECT u.branch_id,
             COUNT(*) FILTER (
@@ -152,7 +158,12 @@ export async function loadStopsClosedByBranch(pool, { start, end }) {
                       AND COALESCE(far.is_superseded, false) = false
                   )
                 )
-            )::int AS worked_no_cash
+            )::int AS worked_no_cash,
+            COUNT(*) FILTER (
+              WHERE fv.status = 'Pending'
+                AND fv.scheduled_date < $5::date
+                AND NOT (${CONFIRMED_LEAVE_SQL})
+            )::int AS past_due_open
      FROM field_visits fv
      JOIN users u ON u.id = fv.user_id
      JOIN roles r ON r.role_id = u.role_id
@@ -164,13 +175,14 @@ export async function loadStopsClosedByBranch(pool, { start, end }) {
        AND fv.scheduled_date <= $2::date
        AND c.branch_id = u.branch_id
      GROUP BY u.branch_id`,
-    [start, end, [...PRODUCTIVE_OUTCOMES], [...WORKED_NO_CASH_OUTCOMES]],
+    [start, end, [...PRODUCTIVE_OUTCOMES], [...WORKED_NO_CASH_OUTCOMES], today],
   );
   const map = new Map();
   for (const r of res.rows) {
     map.set(Number(r.branch_id), {
       assigned: Number(r.valid_assigned) || 0,
       closed: (Number(r.productive) || 0) + (Number(r.worked_no_cash) || 0),
+      pastDueOpen: Number(r.past_due_open) || 0,
     });
   }
   return map;
@@ -206,7 +218,12 @@ export function sortDelinquencyAccounts(accounts, sort, dir) {
 export function stopsClosedFields(entry) {
   const assigned = Number(entry?.assigned) || 0;
   const closed = Number(entry?.closed) || 0;
-  return { stopsClosed: closed, stopsAssigned: assigned, stopsClosedPct: pctOrNull(closed, assigned) };
+  return {
+    stopsClosed: closed,
+    stopsAssigned: assigned,
+    stopsClosedPct: pctOrNull(closed, assigned),
+    stopsPastDueOpen: Number(entry?.pastDueOpen) || 0,
+  };
 }
 
 /** Organization total of loadStopsClosedByBranch, optionally limited to one branch. */
@@ -215,6 +232,7 @@ export function sumStopsClosed(map, branchId = null) {
   return stopsClosedFields({
     assigned: entries.reduce((s, e) => s + (Number(e?.assigned) || 0), 0),
     closed: entries.reduce((s, e) => s + (Number(e?.closed) || 0), 0),
+    pastDueOpen: entries.reduce((s, e) => s + (Number(e?.pastDueOpen) || 0), 0),
   });
 }
 
@@ -578,16 +596,19 @@ export async function loadInventoryByBranch(pool, { resolved }) {
   const sum = (key) => rows.reduce((s, r) => s + (Number(r[key]) || 0), 0);
   const unitsSold = sum('unitsSold');
   const unitsOnHand = sum('unitsOnHand');
+  const products = sum('products');
+  const stockValue = money(sum('stockValue'));
   return {
     rows,
     totals: {
-      stockValue: money(sum('stockValue')),
+      stockValue,
       unitsOnHand,
-      products: sum('products'),
+      products,
       lowStock: sum('lowStock'),
       outOfStock: sum('outOfStock'),
       unitsSold,
       sellThroughPct: sellThroughRate(unitsSold, unitsOnHand),
+      avgStockValuePerSku: products > 0 ? money(stockValue / products) : 0,
     },
   };
 }

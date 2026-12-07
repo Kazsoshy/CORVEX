@@ -28,18 +28,19 @@ const data = {
 };
 const html = strip(renderToString(createElement(OrgInventoryView, { data, onViewBranch: () => {} })));
 
-test('KPI strip has four items with the formula and the "as of today" note', () => {
-  for (const label of ['Total stock value', 'Units sold', 'Sell-through rate', 'Out of stock']) {
+test('KPI strip has stock, sold, avg/SKU, sell-through, out of stock with the formula note', () => {
+  for (const label of ['Total stock value', 'Units sold', 'Avg stock / SKU', 'Sell-through rate', 'Out of stock']) {
     assert.match(html, new RegExp(`>${label}<`));
   }
   assert.match(html, /As of today|as of today/);
   assert.match(html, /₱1,500\.00/);
   assert.match(html, /Sell-through formula/);
   assert.match(html, /Units sold and revenue follow the date range/);
+  assert.match(html, /Stock value by category/);
 });
 
-test('by-branch table: No data (never 0%), total row, one link per active branch, Unassigned last', () => {
-  assert.match(html, /Beta<\/strong><\/td><td colSpan="6"[^>]*>No data/);
+test('by-branch table: active empty branches show zeros, total row, one link per active branch, Unassigned last', () => {
+  assert.match(html, /Beta<\/strong><\/td><td[^>]*>₱0\.00/);
   assert.match(html, /<tfoot>.*Total.*₱1,500\.00.*7.*25\.9%/);
   assert.equal((html.match(/aria-label="View branch (Alpha|Beta)"/g) || []).length, 2);
   assert.match(html, /aria-label="View branch Gamma"[^>]*disabled/);
@@ -97,7 +98,7 @@ test('empty and error states', () => {
 test('the page uses the org view only for OM / Super Admin on All branches and hides Product movement', () => {
   const src = readFileSync(new URL('../../src/components/branchManager/BranchReportsPage.jsx', import.meta.url), 'utf8');
   assert.match(src, /canPickBranch && !branchId && inventoryData\?\.byBranch/);
-  assert.match(src, /Product movement is in Branch Inventory/);
+  assert.match(src, /Open Inventory Overview/);
   assert.doesNotMatch(src, /getReportInventoryMovement/);
   assert.doesNotMatch(src, /OrgInventoryMovement/);
   // BM Inventory still shows the in-page Product movement table

@@ -2284,6 +2284,16 @@ input[type="search"]::-webkit-search-results-decoration {
   height: 18px;
 }
 
+.leaflet-map-control-btn.leaflet-map-reset-btn {
+  width: auto;
+  min-width: auto;
+  padding: 0 10px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
 .leaflet-map-shell.is-fullscreen .leaflet-map-controls {
   top: max(12px, env(safe-area-inset-top, 0px));
   right: max(12px, env(safe-area-inset-right, 0px));

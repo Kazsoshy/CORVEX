@@ -135,6 +135,20 @@ export function ChartEmpty() {
   return <p className="muted" style={{ margin: '24px 0', textAlign: 'center' }}>No data recorded for the selected period.</p>;
 }
 
+/** Shaded “what happened?” narrative under KPI strips / charts. */
+export function DescriptiveCallout({ text, empty = false }) {
+  if (!text) return null;
+  return (
+    <div
+      className={`analysis-box ${empty ? 'analysis-box-amber' : 'analysis-box-blue'}`}
+      style={{ marginTop: 12 }}
+      role="note"
+    >
+      <p style={{ margin: 0 }}>{text}</p>
+    </div>
+  );
+}
+
 export function ReportCard({ children, className = '', title, headerRight, style }) {
   return (
     <section className={`bm-reports-card ${className}`.trim()} style={style}>

@@ -3,7 +3,7 @@ import { useId, useState } from 'react';
 /**
  * Accessible info icon with tooltip for jargon / helper copy.
  * Resets table-header uppercase so tip copy stays sentence case.
- * @param {'start'|'end'} [placement='start'] — `end` opens the bubble toward the left (right-aligned columns).
+ * @param {'start'|'end'|'above'} [placement='start'] — `end` left-aligns; `above` opens upward.
  */
 export function InfoTip({
   label = 'More information',
@@ -17,7 +17,7 @@ export function InfoTip({
 
   return (
     <span
-      className={`info-tip info-tip--${placement}`}
+      className={`info-tip info-tip--${placement}${open ? ' is-open' : ''}`}
       onMouseEnter={() => setOpen(true)}
       onMouseLeave={() => setOpen(false)}
       onFocus={() => setOpen(true)}

@@ -1,8 +1,15 @@
 import { useEffect, useState } from 'react';
 import { fetchCreditSuggestionPolicies, saveCreditSuggestionPolicies } from '../../api/creditPoliciesService.js';
+import { formatCurrency } from '../../utils/formatters.js';
+import {
+  OrgPolicyCheckRow,
+  OrgPolicyField,
+  OrgPolicyLayout,
+} from './OrgPolicyLayout.jsx';
 
-export function CreditPoliciesPanel({ showToast }) {
+export function CreditPoliciesPanel({ showToast, navigate }) {
   const [policy, setPolicy] = useState(null);
+  const [meta, setMeta] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -10,8 +17,12 @@ export function CreditPoliciesPanel({ showToast }) {
     let cancelled = false;
     fetchCreditSuggestionPolicies()
       .then((res) => {
-        if (!cancelled && res.success) setPolicy(res.data);
-        else if (!cancelled) showToast?.(res.message || 'Failed to load credit policies.', 'error');
+        if (!cancelled && res.success) {
+          setPolicy(res.data);
+          setMeta(res.meta || null);
+        } else if (!cancelled) {
+          showToast?.(res.message || 'Failed to load credit policies.', 'error');
+        }
       })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
@@ -26,26 +37,91 @@ export function CreditPoliciesPanel({ showToast }) {
     setSaving(false);
     if (res.success) {
       setPolicy(res.data);
+      setMeta(res.meta || meta);
       showToast?.(res.message || 'Credit policies saved.', 'success');
     } else {
       showToast?.(res.message || 'Failed to save.', 'error');
     }
   };
 
-  if (loading) return <p className="muted">Loading credit policies…</p>;
-  if (!policy) return <p className="muted">Credit policies unavailable.</p>;
+  if (loading) return <p className="muted" style={{ padding: 20 }}>Loading credit policies…</p>;
+  if (!policy) return <p className="muted" style={{ padding: 20 }}>Credit policies unavailable.</p>;
+
+  const ceiling = Number(policy.max_first_limit) || 0;
 
   return (
-    <div>
-      <h3>Credit Suggestion Policy</h3>
-      <p className="muted">
-        Org-wide knobs for first-credit suggestions. Branch Managers approve Credit Investigations for their own branch;
-        Operating Managers configure the suggestion formula but do not replace BM as the day-to-day approver.
-      </p>
-      <div className="account-detail-grid two-up" style={{ marginTop: 12 }}>
-        <div className="form-group">
-          <label>Revenue fraction (0–1)</label>
+    <OrgPolicyLayout
+      title="Credit & Escalations"
+      description="First-credit suggestion formula plus the Branch Manager approval ceiling that drives OM escalations."
+      meta={meta}
+      impactTitle="Escalation ceiling"
+      impact={(
+        <>
+          <p className="org-policy-metric">{formatCurrency(ceiling)}</p>
+          <p className="org-policy-metric-note">
+            Any credit investigation requesting more than this amount escalates to OM Approval Center (Escalated Credit).
+            Routine applications at or below the ceiling stay with Branch Managers.
+          </p>
+        </>
+      )}
+      links={[
+        {
+          key: 'approval',
+          label: 'Open Approval Center →',
+          onClick: () => navigate?.('/operating-manager/operations/approval-center?tab=ci'),
+        },
+        {
+          key: 'customers',
+          label: 'Customer Records →',
+          onClick: () => navigate?.('/operating-manager/customers'),
+        },
+      ]}
+      footer={(
+        <div className="org-policy-actions">
+          <button className="button" type="button" disabled={saving} onClick={save}>
+            {saving ? 'Saving…' : 'Save credit policies'}
+          </button>
+        </div>
+      )}
+    >
+      <OrgPolicyField
+        id="cp-ceiling"
+        label="Branch Manager Credit Approval Ceiling"
+        prefix="₱"
+        hint="Applications above this ceiling automatically escalate to the Operating Manager Approval Center."
+      >
+        <input
+          id="cp-ceiling"
+          type="number"
+          min={1}
+          className="filter-input"
+          value={policy.max_first_limit}
+          onChange={(e) => set({ max_first_limit: Number(e.target.value) })}
+        />
+      </OrgPolicyField>
+
+      <div className="account-detail-grid two-up">
+        <OrgPolicyField
+          id="cp-min"
+          label="Min first limit"
+          prefix="₱"
+        >
           <input
+            id="cp-min"
+            type="number"
+            min={0}
+            className="filter-input"
+            value={policy.min_first_limit}
+            onChange={(e) => set({ min_first_limit: Number(e.target.value) })}
+          />
+        </OrgPolicyField>
+        <OrgPolicyField
+          id="cp-rev"
+          label="Revenue fraction"
+          hint="Business Owner first-credit: fraction × monthly revenue − obligations."
+        >
+          <input
+            id="cp-rev"
             type="number"
             step="0.01"
             min="0.01"
@@ -54,11 +130,14 @@ export function CreditPoliciesPanel({ showToast }) {
             value={policy.revenue_fraction}
             onChange={(e) => set({ revenue_fraction: Number(e.target.value) })}
           />
-          <p className="muted">Business Owner first-credit: fraction × monthly revenue − obligations.</p>
-        </div>
-        <div className="form-group">
-          <label>Income fraction (0–1)</label>
+        </OrgPolicyField>
+        <OrgPolicyField
+          id="cp-inc"
+          label="Income fraction"
+          hint="Employed Individual first-credit: fraction × monthly income − obligations."
+        >
           <input
+            id="cp-inc"
             type="number"
             step="0.01"
             min="0.01"
@@ -67,64 +146,47 @@ export function CreditPoliciesPanel({ showToast }) {
             value={policy.income_fraction ?? policy.revenue_fraction}
             onChange={(e) => set({ income_fraction: Number(e.target.value) })}
           />
-          <p className="muted">Employed Individual first-credit: fraction × monthly income − obligations.</p>
-        </div>
-        <div className="form-group">
-          <label>Max first limit (₱)</label>
+        </OrgPolicyField>
+        <OrgPolicyField
+          id="cp-buffer"
+          label="Territory buffer"
+          suffix="m"
+        >
           <input
+            id="cp-buffer"
             type="number"
-            min="1"
-            className="filter-input"
-            value={policy.max_first_limit}
-            onChange={(e) => set({ max_first_limit: Number(e.target.value) })}
-          />
-        </div>
-        <div className="form-group">
-          <label>Min first limit (₱)</label>
-          <input
-            type="number"
-            min="0"
-            className="filter-input"
-            value={policy.min_first_limit}
-            onChange={(e) => set({ min_first_limit: Number(e.target.value) })}
-          />
-        </div>
-        <div className="form-group">
-          <label>Territory buffer (meters)</label>
-          <input
-            type="number"
-            min="0"
-            max="5000"
+            min={0}
+            max={5000}
             className="filter-input"
             value={policy.territory_buffer_meters}
             onChange={(e) => set({ territory_buffer_meters: Number(e.target.value) })}
           />
-        </div>
-        <div className="form-group">
-          <label>Offline credit cache max age (hours)</label>
+        </OrgPolicyField>
+        <OrgPolicyField
+          id="cp-offline"
+          label="Offline credit cache max age"
+          suffix="hours"
+        >
           <input
+            id="cp-offline"
             type="number"
-            min="1"
-            max="168"
+            min={1}
+            max={168}
             className="filter-input"
             value={policy.offline_credit_max_age_hours}
             onChange={(e) => set({ offline_credit_max_age_hours: Number(e.target.value) })}
           />
-        </div>
-        <label className="flex gap-2 items-center">
-          <input
-            type="checkbox"
-            checked={Boolean(policy.require_evidence_for_suggestion)}
-            onChange={(e) => set({ require_evidence_for_suggestion: e.target.checked })}
-          />
-          Require supporting evidence before numeric suggestion
-        </label>
+        </OrgPolicyField>
       </div>
-      <div className="flex justify-end mt-4">
-        <button className="button" type="button" disabled={saving} onClick={save}>
-          {saving ? 'Saving…' : 'Save credit policies'}
-        </button>
+
+      <div className="org-policy-check-stack">
+        <OrgPolicyCheckRow
+          id="cp-evidence"
+          label="Require supporting evidence before numeric suggestion"
+          checked={Boolean(policy.require_evidence_for_suggestion)}
+          onChange={(e) => set({ require_evidence_for_suggestion: e.target.checked })}
+        />
       </div>
-    </div>
+    </OrgPolicyLayout>
   );
 }

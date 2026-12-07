@@ -9,9 +9,11 @@ import {
   YAxis,
 } from 'recharts';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
+import { buildSalesNarrative } from '../../utils/descriptiveReportStats.js';
 import { KpiStrip } from '../shared/KpiStrip.jsx';
 import {
   ChartEmpty,
+  DescriptiveCallout,
   DonutWithLegend,
   GrowthCell,
   OrgGoalLine,
@@ -58,6 +60,18 @@ export function OrgSalesView({ data, onViewBranch, onViewInvoices }) {
     return [...sortRows(named, sortKey, sortDir, GETTERS), ...rows.filter((r) => r.isUnassigned)];
   }, [rows, sortKey, sortDir]);
 
+  const narrative = buildSalesNarrative({
+    summary: {
+      ...summary,
+      totalActual: totals.revenue || summary.totalActual || 0,
+      totalInvoices: totals.invoices || summary.totalInvoices || 0,
+      avgInvoice: totals.avgInvoice ?? summary.avgInvoice,
+    },
+    series,
+    byBranchRows: rows.map((r) => ({ ...r, confirmedSales: r.revenue })),
+    isOrg: true,
+  });
+
   return (
     <>
       <ReportCard>
@@ -67,12 +81,18 @@ export function OrgSalesView({ data, onViewBranch, onViewInvoices }) {
             value: formatCurrency(totals.revenue || 0),
             sub: <span className="muted" style={{ fontSize: '0.8rem' }}>Confirmed invoices only</span>,
           },
-          { label: 'Invoices', value: String(totals.invoices || 0) },
-          { label: 'Avg invoice', value: totals.avgInvoice != null ? formatCurrency(totals.avgInvoice) : NO_DATA },
-          { label: 'Trend', value: <TrendText trend={summary.trend} /> },
+          { label: 'Invoices', value: String(totals.invoices || 0), sub: <TrendText trend={summary.trend} /> },
+          { label: 'Avg invoice (AOV)', value: totals.avgInvoice != null ? formatCurrency(totals.avgInvoice) : NO_DATA },
+          {
+            label: 'Invoice range',
+            value: summary.largestInvoice != null
+              ? `${formatCurrency(summary.smallestInvoice || 0)} – ${formatCurrency(summary.largestInvoice)}`
+              : NO_DATA,
+          },
         ]}
         />
         <OrgGoalLine goal={data?.byBranch?.goal} noun="sales" />
+        <DescriptiveCallout text={narrative} />
       </ReportCard>
 
       <div className="bm-reports-chart-row">

@@ -117,7 +117,7 @@ function resolveInitialStatusFilter(searchParams, mainTab) {
   return 'Needs Decision';
 }
 
-export function CreditInvestigationQueuePage({ navigate, opsBase, showToast }) {
+export function CreditInvestigationQueuePage({ navigate, opsBase, showToast, isOperatingManager = false }) {
   const location = useLocation();
   const searchParams = useMemo(() => new URLSearchParams(location.search || ''), [location.search]);
 
@@ -193,20 +193,42 @@ export function CreditInvestigationQueuePage({ navigate, opsBase, showToast }) {
     return () => { active = false; };
   }, [mainTab, statusFilter, search, riskFilter, sort, pagination.currentPage, customerIdFilter, showToast]);
 
+  const isOmQueue = isOperatingManager || String(opsBase || '').includes('/operating-manager');
+  // OM routine Applications desk is retired — escalations live in Approval Center.
+  // Keep customer-scoped Investigation History reachable from Customer Records.
+  useEffect(() => {
+    if (!isOmQueue) return;
+    if (urlCustomerId) {
+      if (mainTab !== 'history') setMainTab('history');
+      if (statusFilter === 'Needs Decision' || statusFilter === 'Pending' || statusFilter === 'Revision Requested') {
+        setStatusFilter('Completed');
+      }
+      return;
+    }
+    navigate(`${opsBase}/approval-center?tab=ci`, { replace: true });
+  }, [isOmQueue, urlCustomerId, mainTab, statusFilter, navigate, opsBase]);
+
   const statusOptions = mainTab === 'history' ? BM_CI_HISTORY_FILTERS : BM_CI_APPLICATION_FILTERS;
   const isHistory = mainTab === 'history';
+
+  if (isOmQueue && !urlCustomerId) {
+    return <LoadingState message="Opening Approval Center…" />;
+  }
 
   return (
     <div className="page">
       <section className="panel content-panel mb-4">
         <div className="list-section-header">
           <div>
-            <h3>Credit Investigations</h3>
+            <h3>{isOmQueue ? 'Credit Investigation History' : 'Credit Investigations'}</h3>
             <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
-              Review credit applications and prior Branch Manager decisions for this branch.
+              {isOmQueue
+                ? 'Read-only investigation history for this customer. High-limit escalations are decided in Approval Center.'
+                : 'Review credit applications and prior Branch Manager decisions for this branch.'}
             </p>
           </div>
         </div>
+        {isOmQueue ? null : (
         <div className="segmented-control" style={{ marginTop: 12 }}>
           <button
             type="button"
@@ -223,6 +245,7 @@ export function CreditInvestigationQueuePage({ navigate, opsBase, showToast }) {
             Investigation History
           </button>
         </div>
+        )}
       </section>
 
           <section className="panel content-panel">
@@ -260,7 +283,12 @@ export function CreditInvestigationQueuePage({ navigate, opsBase, showToast }) {
               type="button"
               onClick={() => {
                 setCustomerIdFilter('');
-                navigate(`${opsBase}/ci-approvals`, { replace: true });
+                navigate(
+                  isOmQueue
+                    ? `${opsBase}/approval-center?tab=ci`
+                    : `${opsBase}/ci-approvals`,
+                  { replace: true }
+                );
               }}
             >
               Clear customer filter

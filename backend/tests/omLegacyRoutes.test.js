@@ -56,14 +56,15 @@ test('/operating-manager/alerts redirects to the full desk, keeps the query, and
   assert.equal(getOmLegacyRedirectEntry('/operating-manager/dashboard'), null);
 });
 
-test('alert desk reads ?status=; the OM defaults to escalated and the BM stays on open', () => {
-  assert.equal(resolveAlertDeskView('', { isOperatingManager: true }), 'escalated');
-  assert.equal(resolveAlertDeskView('?status=open', { isOperatingManager: true }), 'open');
+test('alert desk reads ?status=; OM and BM default to open', () => {
+  assert.equal(resolveAlertDeskView('', { isOperatingManager: true }), 'open');
+  assert.equal(resolveAlertDeskView('?status=escalated', { isOperatingManager: true }), 'escalated');
   assert.equal(resolveAlertDeskView('?status=Resolved', { isOperatingManager: false }), 'resolved');
   assert.equal(resolveAlertDeskView('?status=nope'), 'open');
   const desk = readFileSync(new URL('../../src/components/branchManager/BranchManagerPageBody.jsx', import.meta.url), 'utf8');
   assert.match(desk, /isOperatingManager \? <th>Branch<\/th>/);
-  assert.match(desk, /label: 'View branch'/);
+  assert.match(desk, /View branch/);
+  assert.match(desk, /Inspect →/);
   assert.match(desk, /isOperatingManager=\{isOperatingManager\}/);
 });
 

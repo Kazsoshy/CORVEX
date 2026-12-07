@@ -1,6 +1,7 @@
 import express from 'express';
 import { allow, ROLE_SETS } from '../middleware/auth.js';
 import { AUDIT_STATUS, writeAuditFromReq } from '../lib/auditLog.js';
+import { notifyCatalogStakeholders } from '../lib/catalogNotifications.js';
 
 const router = express.Router();
 router.use(allow(ROLE_SETS.categoriesRead, ROLE_SETS.categoriesWrite));
@@ -36,6 +37,7 @@ router.get('/', async (req, res) => {
          pc.status,
          pc.created_at,
          pc.updated_at,
+         COALESCE(pc.catalog_review_needed, FALSE) AS catalog_review_needed,
          COALESCE(pcnt.product_count, 0)::int AS product_count
        FROM product_categories pc
        LEFT JOIN LATERAL (
@@ -171,6 +173,12 @@ router.put('/:id', async (req, res) => {
       status: AUDIT_STATUS.UPDATED,
       affectedRecord: `category:${catId}`,
     });
+    await notifyCatalogStakeholders(pool, {
+      title: 'Product category updated',
+      message: `Category ${result.rows[0].category_name || `#${catId}`} was edited by Operating Manager.`,
+      relatedEntity: 'category',
+      relatedId: catId,
+    });
 
     return res.status(200).json({ success: true, message: 'Product category updated.', data: result.rows[0] });
   } catch (err) {
@@ -200,12 +208,27 @@ router.delete('/:id', async (req, res) => {
     }
 
     const linked = await pool.query(
-      `SELECT COUNT(*)::int AS c FROM products WHERE category_id = $1`,
+      `SELECT COUNT(*)::int AS c
+       FROM products
+       WHERE category_id = $1
+         AND COALESCE(status, 'Active') = 'Active'`,
       [catId]
     );
     const productCount = Number(linked.rows[0]?.c) || 0;
+    if (productCount > 0) {
+      return res.status(409).json({
+        success: false,
+        message: `Cannot archive this category because ${productCount} active product(s) are still linked. Reassign or archive those products first.`,
+        data: { product_count: productCount },
+      });
+    }
 
-    // Archive instead of hard delete. Products keep their category assignment.
+    const nameRes = await pool.query(
+      `SELECT category_name FROM product_categories WHERE category_id = $1`,
+      [catId]
+    );
+    const categoryName = nameRes.rows[0]?.category_name || `#${catId}`;
+
     await pool.query(
       `UPDATE product_categories SET status = 'Inactive', updated_at = CURRENT_TIMESTAMP WHERE category_id = $1`,
       [catId]
@@ -215,17 +238,21 @@ router.delete('/:id', async (req, res) => {
       module: 'Product Categories',
       activity: 'Archive Category',
       action: 'Archive Category',
-      description: `Archived product category #${catId}.`,
+      description: `Archived product category ${categoryName}.`,
       status: AUDIT_STATUS.ARCHIVED,
       affectedRecord: `category:${catId}`,
+    });
+    await notifyCatalogStakeholders(pool, {
+      title: 'Product category archived',
+      message: `Category ${categoryName} was archived and removed from active pickers.`,
+      relatedEntity: 'category',
+      relatedId: catId,
     });
 
     return res.status(200).json({
       success: true,
-      message: productCount > 0
-        ? `Category archived. ${productCount} product(s) remain filed under it; it will no longer appear in Active category pickers.`
-        : 'Product category archived successfully.',
-      data: { product_count: productCount },
+      message: 'Product category archived successfully.',
+      data: { product_count: 0 },
     });
   } catch (err) {
     console.error('[ProductCategories] DELETE /:id error:', err.message);

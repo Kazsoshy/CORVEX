@@ -186,6 +186,16 @@ export async function loadCollectionReport(pool, { resolved, branchScoped, bid, 
     };
   });
 
+  const paymentCount = collectors.reduce((s, c) => s + (Number(c.paymentCount) || 0), 0);
+  const avgPayment = paymentCount > 0 ? money(totalCollected / paymentCount) : 0;
+  const activeDays = daily.filter((d) => (Number(d.amount) || 0) > 0);
+  let peakDay = null;
+  let lowestDay = null;
+  for (const d of activeDays) {
+    if (!peakDay || d.amount > peakDay.amount) peakDay = d;
+    if (!lowestDay || d.amount < lowestDay.amount) lowestDay = d;
+  }
+
   return {
     dateFrom: resolved.start,
     dateTo: resolved.end,
@@ -218,13 +228,19 @@ export async function loadCollectionReport(pool, { resolved, branchScoped, bid, 
     summary: {
       totalCollected,
       avgDaily,
+      avgPayment,
+      paymentCount,
+      peakDayAmount: peakDay ? money(peakDay.amount) : null,
+      peakDay: peakDay?.day || null,
+      lowestDayAmount: lowestDay ? money(lowestDay.amount) : null,
+      lowestDay: lowestDay?.day || null,
       collectionRate: receivedPct,
       totalTarget: branchGoal,
       targetSet: branchGoal != null && !goalResolved.fallback,
       branchExpected,
       cashReceivedPct: receivedPct,
       trend,
-      daysWithCollections: daily.filter((d) => d.amount > 0).length,
+      daysWithCollections: activeDays.length,
       branchGoalPeriod: goalResolved.period,
       branchGoalFallback: Boolean(goalResolved.fallback),
       branchGoalLabel: goalResolved.label,
@@ -241,7 +257,7 @@ export async function loadSalesReport(pool, { resolved, branchScoped, bid, inclu
     branchSql = 'AND c.branch_id = $3';
   }
 
-  const [seriesRes, splitRes, agentsRes, prevSales] = await Promise.all([
+  const [seriesRes, splitRes, agentsRes, prevSales, extremaRes] = await Promise.all([
     pool.query(
       `SELECT TO_CHAR(si.invoices_date, 'YYYY-MM-DD') AS day,
               COALESCE(SUM(si.total_amount), 0)::float AS amount,
@@ -299,6 +315,16 @@ export async function loadSalesReport(pool, { resolved, branchScoped, bid, inclu
       params,
     ) : Promise.resolve({ rows: [] }),
     sumConfirmedSales(pool, resolved.previousStart, resolved.previousEnd, branchScoped, bid),
+    pool.query(
+      `SELECT COALESCE(MIN(si.total_amount), 0)::float AS min_amount,
+              COALESCE(MAX(si.total_amount), 0)::float AS max_amount
+       FROM sales_invoices si
+       JOIN customers c ON c.customer_id = si.customer_id
+       WHERE si.status = 'Confirmed'
+         AND si.invoices_date >= $1::date AND si.invoices_date <= $2::date
+         ${branchSql}`,
+      params,
+    ),
   ]);
 
   const staffTargets = Number.isFinite(bid) ? await loadStaffPerformanceTargets(pool, bid) : null;
@@ -330,6 +356,16 @@ export async function loadSalesReport(pool, { resolved, branchScoped, bid, inclu
   const totalActual = money(weekly.reduce((s, d) => s + d.actual, 0));
   const totalInvoices = weekly.reduce((s, d) => s + d.invoices, 0);
   const avgInvoice = totalInvoices > 0 ? money(totalActual / totalInvoices) : 0;
+  const avgDailySales = resolved.dayCount > 0 ? money(totalActual / resolved.dayCount) : 0;
+  const largestInvoice = totalInvoices > 0 ? money(extremaRes.rows[0]?.max_amount) : null;
+  const smallestInvoice = totalInvoices > 0 ? money(extremaRes.rows[0]?.min_amount) : null;
+  const activeSalesDays = daily.filter((d) => (Number(d.amount) || 0) > 0);
+  let peakSalesDay = null;
+  let lowestSalesDay = null;
+  for (const d of activeSalesDays) {
+    if (!peakSalesDay || d.amount > peakSalesDay.amount) peakSalesDay = d;
+    if (!lowestSalesDay || d.amount < lowestSalesDay.amount) lowestSalesDay = d;
+  }
   const salesEfficiency = targetSet
     ? Math.round((totalActual / periodTarget) * 1000) / 10
     : null;
@@ -378,8 +414,21 @@ export async function loadSalesReport(pool, { resolved, branchScoped, bid, inclu
       salesEfficiency,
       totalInvoices,
       avgInvoice,
+      avgDaily: avgDailySales,
+      largestInvoice,
+      smallestInvoice,
+      peakDayAmount: peakSalesDay ? money(peakSalesDay.amount) : null,
+      peakDay: peakSalesDay?.day || null,
+      lowestDayAmount: lowestSalesDay ? money(lowestSalesDay.amount) : null,
+      lowestDay: lowestSalesDay?.day || null,
       cashAmount,
       creditAmount,
+      cashSharePct: (cashAmount + creditAmount) > 0
+        ? Math.round((cashAmount / (cashAmount + creditAmount)) * 1000) / 10
+        : null,
+      creditSharePct: (cashAmount + creditAmount) > 0
+        ? Math.round((creditAmount / (cashAmount + creditAmount)) * 1000) / 10
+        : null,
       targetSet: targetSet && !goalResolved.fallback,
       branchGoalPeriod: goalResolved.period,
       branchGoalFallback: Boolean(goalResolved.fallback),
@@ -556,10 +605,12 @@ export async function loadDelinquencyReport(pool, { resolved, branchScoped, bid 
   }
 
   const agingTotals = { '1-30': 0, '31-60': 0, '61-90': 0, '90+': 0 };
+  const agingCounts = { '1-30': 0, '31-60': 0, '61-90': 0, '90+': 0 };
   const accounts = [...byCustomer.values()].map((e) => {
     const days = daysOverdueFromDueDate(asOf, e.earliestDue);
     const bucket = agingBucket(days) || '1-30';
     agingTotals[bucket] = money(agingTotals[bucket] + e.outstanding);
+    agingCounts[bucket] += 1;
     return {
       ...e,
       daysOverdue: days,
@@ -572,13 +623,25 @@ export async function loadDelinquencyReport(pool, { resolved, branchScoped, bid 
     ? Math.round((overdueAmount / portfolio) * 1000) / 10
     : 0;
   const trend = trendVsPrevious(overdueAmount, prevRes);
+  const dpdSum = accounts.reduce((s, a) => s + (Number(a.daysOverdue) || 0), 0);
+  const avgDpd = overdueAccounts > 0 ? Math.round((dpdSum / overdueAccounts) * 10) / 10 : null;
+  const maxDpd = overdueAccounts > 0
+    ? Math.max(...accounts.map((a) => Number(a.daysOverdue) || 0))
+    : null;
+  const avgOverdueBalance = overdueAccounts > 0 ? money(overdueAmount / overdueAccounts) : 0;
 
   const aging = [
-    { bucket: '1-30', amount: agingTotals['1-30'] },
-    { bucket: '31-60', amount: agingTotals['31-60'] },
-    { bucket: '61-90', amount: agingTotals['61-90'] },
-    { bucket: '90+', amount: agingTotals['90+'] },
+    { bucket: '1-30', amount: agingTotals['1-30'], accountCount: agingCounts['1-30'] },
+    { bucket: '31-60', amount: agingTotals['31-60'], accountCount: agingCounts['31-60'] },
+    { bucket: '61-90', amount: agingTotals['61-90'], accountCount: agingCounts['61-90'] },
+    { bucket: '90+', amount: agingTotals['90+'], accountCount: agingCounts['90+'] },
   ];
+  const agingAmountTotal = aging.reduce((s, a) => s + (Number(a.amount) || 0), 0);
+  for (const row of aging) {
+    row.sharePct = agingAmountTotal > 0
+      ? Math.round(((Number(row.amount) || 0) / agingAmountTotal) * 1000) / 10
+      : null;
+  }
 
   return {
     dateFrom: resolved.start,
@@ -599,11 +662,19 @@ export async function loadDelinquencyReport(pool, { resolved, branchScoped, bid 
       parPct,
       trend,
       avgRate: parPct,
+      avgDpd,
+      maxDpd,
+      avgOverdueBalance,
       currentOverdue: overdueAccounts,
       totalOverdue: overdueAccounts,
     },
     // keep shape for older UI while Step 3 replaces it
-    delinquency: aging.map((a) => ({ week: a.bucket, accounts: 0, rate: 0, amount: a.amount })),
+    delinquency: aging.map((a) => ({
+      week: a.bucket,
+      accounts: a.accountCount,
+      rate: a.sharePct || 0,
+      amount: a.amount,
+    })),
   };
 }
 
@@ -828,6 +899,7 @@ export async function loadInventoryReport(pool, { resolved, branchScoped, bid })
     unitsSold: unitsSoldTotal,
     unitsOnHand,
     sellThroughPct: sellThroughRate(unitsSoldTotal, unitsOnHand),
+    avgStockValuePerSku: totalProducts > 0 ? money(stockValue / totalProducts) : 0,
     lineRevenueTotal,
     headerRevenue,
     revenueDifference: money(headerRevenue - lineRevenueTotal),

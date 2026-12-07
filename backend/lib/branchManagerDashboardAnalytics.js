@@ -165,7 +165,7 @@ export function computeBranchHealthScore({
       overdueControl: overdueScore,
       stockHealth: stockScore,
     },
-    tooltip: 'Equal weights — Collections momentum 25%, Stops closed 25%, Overdue control (100−PAR) 25%, Stock health 25%',
+    tooltip: 'Equal weights — Collections momentum 25%, Stops closed 25%, Overdue control (100−PAR) 25%, Stock health 25%. Healthy >= 80, Watch 50-79, Needs Attention < 50.',
   };
 }
 

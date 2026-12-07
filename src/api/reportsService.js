@@ -181,7 +181,11 @@ export async function getOperatingManagerAnalytics(params = {}) {
     return response.data;
   } catch (error) {
     console.error('Failed to fetch operating manager analytics:', error);
-    return { success: false, data: null };
+    return {
+      success: false,
+      data: null,
+      message: error.response?.data?.message || 'Failed to load operating manager analytics.',
+    };
   }
 }
 

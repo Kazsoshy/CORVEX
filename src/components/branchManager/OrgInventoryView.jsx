@@ -3,18 +3,31 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  LabelList,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
 import { formatCurrency } from '../../utils/formatters.js';
+import {
+  buildInventoryNarrative,
+  sharePercents,
+} from '../../utils/descriptiveReportStats.js';
 import { EmptyState } from '../shared/EmptyState';
 import { InfoTip } from '../shared/InfoTip.jsx';
 import { KpiStrip } from '../shared/KpiStrip.jsx';
 import { Pagination } from '../shared/Pagination';
 import { StatusBadge } from '../StatusBadge';
-import { ChartEmpty, ReportCard, SortTh, formatAxisShort, sortRows } from './ReportsShared.jsx';
+import {
+  ChartEmpty,
+  DescriptiveCallout,
+  DonutWithLegend,
+  ReportCard,
+  SortTh,
+  formatAxisShort,
+  sortRows,
+} from './ReportsShared.jsx';
 
 const NO_DATA = 'No data';
 
@@ -30,6 +43,10 @@ const GETTERS = {
 
 const pctText = (v) => (v == null ? NO_DATA : `${v}%`);
 
+function showBranchMetrics(row) {
+  return Boolean(row?.hasData) || row?.status === 'Active' || row?.isUnassigned;
+}
+
 /**
  * Operating Manager, "All branches" Inventory: stock value, units sold, sell-through, out of stock, one row per branch.
  * Stock figures are as of today (selling price); units sold follow the date range, Confirmed only.
@@ -39,6 +56,7 @@ export function OrgInventoryView({ data, onViewBranch }) {
   const [sortDir, setSortDir] = useState('desc');
   const rows = data?.byBranch?.rows || [];
   const totals = data?.byBranch?.totals || {};
+  const categories = data?.stockValueByCategory || [];
 
   const toggleSort = (key) => {
     if (sortKey === key) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
@@ -50,15 +68,28 @@ export function OrgInventoryView({ data, onViewBranch }) {
     return [...sortRows(named, sortKey, sortDir, GETTERS), ...rows.filter((r) => r.isUnassigned)];
   }, [rows, sortKey, sortDir]);
 
-  const valueChart = useMemo(
-    () => rows.filter((r) => r.stockValue > 0).map((r) => ({ name: r.branchName, value: r.stockValue })),
-    [rows],
-  );
-  const outChart = useMemo(
-    () => rows.filter((r) => r.outOfStock > 0).map((r) => ({ name: r.branchName, out: r.outOfStock })),
-    [rows],
-  );
-  const hasAnyStock = rows.some((r) => r.products > 0);
+  const valueChart = useMemo(() => {
+    const chartRows = rows.filter((r) => !r.isUnassigned);
+    const shares = sharePercents(chartRows.map((r) => r.stockValue));
+    return chartRows.map((r, i) => ({
+      name: r.branchName,
+      value: Number(r.stockValue) || 0,
+      share: shares[i],
+    }));
+  }, [rows]);
+
+  const narrative = buildInventoryNarrative({
+    stockValue: totals.stockValue || data?.stockValue || 0,
+    unitsSold: totals.unitsSold || data?.unitsSold || 0,
+    sellThroughPct: totals.sellThroughPct ?? data?.sellThroughPct,
+    outOfStock: totals.outOfStock ?? data?.outOfStock,
+    avgStockValuePerSku: totals.avgStockValuePerSku ?? data?.avgStockValuePerSku,
+    byBranchRows: rows,
+    byCategory: categories,
+    isOrg: true,
+  });
+
+  const avgSku = totals.avgStockValuePerSku ?? data?.avgStockValuePerSku ?? 0;
 
   return (
     <>
@@ -70,6 +101,10 @@ export function OrgInventoryView({ data, onViewBranch }) {
             sub: <span className="muted" style={{ fontSize: '0.8rem' }}>At selling price, as of today</span>,
           },
           { label: 'Units sold', value: String(totals.unitsSold || 0) },
+          {
+            label: 'Avg stock / SKU',
+            value: formatCurrency(avgSku),
+          },
           {
             label: 'Sell-through rate',
             info: <InfoTip label="Sell-through formula" text="units sold ÷ (units sold + units on hand)" />,
@@ -85,6 +120,7 @@ export function OrgInventoryView({ data, onViewBranch }) {
         {data?.rangeNote ? (
           <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.85rem' }}>{data.rangeNote}</p>
         ) : null}
+        <DescriptiveCallout text={narrative} />
       </ReportCard>
 
       <div className="bm-reports-chart-row">
@@ -94,35 +130,40 @@ export function OrgInventoryView({ data, onViewBranch }) {
           ) : (
             <div style={{ width: '100%', height: Math.max(200, valueChart.length * 48 + 40) }}>
               <ResponsiveContainer>
-                <BarChart data={valueChart} layout="vertical" margin={{ left: 8, right: 16 }}>
+                <BarChart data={valueChart} layout="vertical" margin={{ left: 8, right: 48 }}>
                   <CartesianGrid strokeDasharray="3 3" horizontal={false} />
                   <XAxis type="number" tick={{ fontSize: 11 }} tickFormatter={formatAxisShort} domain={[0, 'auto']} />
                   <YAxis type="category" dataKey="name" tick={{ fontSize: 11 }} width={120} />
-                  <Tooltip formatter={(v) => formatCurrency(v)} />
-                  <Bar dataKey="value" name="Stock value" fill="#153450" maxBarSize={28} radius={[0, 4, 4, 0]} />
+                  <Tooltip
+                    formatter={(v, _n, props) => {
+                      const share = props?.payload?.share;
+                      return [
+                        `${formatCurrency(v)}${share != null ? ` (${share}%)` : ''}`,
+                        'Stock value',
+                      ];
+                    }}
+                  />
+                  <Bar dataKey="value" name="Stock value" fill="#153450" maxBarSize={28} radius={[0, 4, 4, 0]}>
+                    <LabelList
+                      dataKey="share"
+                      position="right"
+                      formatter={(v) => (v == null ? '' : `${v}%`)}
+                      style={{ fontSize: 11, fill: '#5F7385' }}
+                    />
+                  </Bar>
                 </BarChart>
               </ResponsiveContainer>
             </div>
           )}
         </ReportCard>
-        <ReportCard title="Out of stock by branch">
-          {!hasAnyStock ? (
-            <ChartEmpty />
-          ) : !outChart.length ? (
-            <p className="muted" style={{ margin: '24px 0', textAlign: 'center' }}>No items are out of stock.</p>
-          ) : (
-            <div style={{ width: '100%', height: Math.max(200, outChart.length * 48 + 40) }}>
-              <ResponsiveContainer>
-                <BarChart data={outChart} layout="vertical" margin={{ left: 8, right: 16 }}>
-                  <CartesianGrid strokeDasharray="3 3" horizontal={false} />
-                  <XAxis type="number" tick={{ fontSize: 11 }} allowDecimals={false} domain={[0, 'auto']} />
-                  <YAxis type="category" dataKey="name" tick={{ fontSize: 11 }} width={120} />
-                  <Tooltip />
-                  <Bar dataKey="out" name="Out of stock items" fill="#ef4444" maxBarSize={28} radius={[0, 4, 4, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          )}
+        <ReportCard title="Stock value by category">
+          <DonutWithLegend
+            data={categories}
+            valueKey="amount"
+            nameKey="name"
+            valueFormatter={formatCurrency}
+            centerLabel="Stock"
+          />
         </ReportCard>
       </div>
 
@@ -133,6 +174,7 @@ export function OrgInventoryView({ data, onViewBranch }) {
               <tr>
                 <SortTh label="Branch" active={sortKey === 'name'} dir={sortDir} onClick={() => toggleSort('name')} />
                 <SortTh label="Stock value" align="right" active={sortKey === 'value'} dir={sortDir} onClick={() => toggleSort('value')} />
+                <th style={{ textAlign: 'right' }}>% share</th>
                 <SortTh label="Units sold" align="right" active={sortKey === 'sold'} dir={sortDir} onClick={() => toggleSort('sold')} />
                 <SortTh label="Sell-through" align="right" active={sortKey === 'sellThrough'} dir={sortDir} onClick={() => toggleSort('sellThrough')} />
                 <SortTh label="Products" align="right" active={sortKey === 'products'} dir={sortDir} onClick={() => toggleSort('products')} />
@@ -142,46 +184,55 @@ export function OrgInventoryView({ data, onViewBranch }) {
               </tr>
             </thead>
             <tbody>
-              {sortedRows.map((r) => (
-                <tr key={r.isUnassigned ? 'unassigned' : r.branchId}>
-                  <td>
-                    <strong>{r.branchName}</strong>
-                    {r.status && r.status !== 'Active' ? <span className="muted"> (deactivated)</span> : null}
-                  </td>
-                  {r.hasData ? (
-                    <>
-                      <td style={{ textAlign: 'right' }}>{formatCurrency(r.stockValue)}</td>
-                      <td style={{ textAlign: 'right' }}>{r.unitsSold}</td>
-                      <td style={{ textAlign: 'right' }}>{r.sellThroughPct != null ? `${r.sellThroughPct}%` : <span className="muted">{NO_DATA}</span>}</td>
-                      <td style={{ textAlign: 'right' }}>{r.products}</td>
-                      <td style={{ textAlign: 'right' }}>{r.lowStock}</td>
-                      <td style={{ textAlign: 'right' }}>{r.outOfStock}</td>
-                    </>
-                  ) : (
-                    <td colSpan={6} className="muted" style={{ textAlign: 'right' }}>{NO_DATA}</td>
-                  )}
-                  <td className="table-actions" style={{ textAlign: 'right' }}>
-                    {r.isUnassigned ? null : (
-                      <button
-                        type="button"
-                        className="button ghost"
-                        style={{ padding: 0, height: 'auto', fontSize: '0.85rem', textDecoration: 'underline' }}
-                        aria-label={`View branch ${r.branchName}`}
-                        onClick={() => onViewBranch?.(String(r.branchId))}
-                        disabled={r.status !== 'Active'}
-                        title={r.status !== 'Active' ? 'Deactivated branches cannot be selected' : undefined}
-                      >
-                        View branch →
-                      </button>
+              {sortedRows.map((r) => {
+                const share = (Number(totals.stockValue) || 0) > 0
+                  ? Math.round(((Number(r.stockValue) || 0) / Number(totals.stockValue)) * 1000) / 10
+                  : null;
+                return (
+                  <tr key={r.isUnassigned ? 'unassigned' : r.branchId}>
+                    <td>
+                      <strong>{r.branchName}</strong>
+                      {r.status && r.status !== 'Active' ? <span className="muted"> (deactivated)</span> : null}
+                    </td>
+                    {showBranchMetrics(r) ? (
+                      <>
+                        <td style={{ textAlign: 'right' }}>{formatCurrency(r.stockValue || 0)}</td>
+                        <td style={{ textAlign: 'right' }}>{share != null ? `${share}%` : '—'}</td>
+                        <td style={{ textAlign: 'right' }}>{r.unitsSold || 0}</td>
+                        <td style={{ textAlign: 'right' }}>
+                          {r.sellThroughPct != null ? `${r.sellThroughPct}%` : <span className="muted">{NO_DATA}</span>}
+                        </td>
+                        <td style={{ textAlign: 'right' }}>{r.products || 0}</td>
+                        <td style={{ textAlign: 'right' }}>{r.lowStock || 0}</td>
+                        <td style={{ textAlign: 'right' }}>{r.outOfStock || 0}</td>
+                      </>
+                    ) : (
+                      <td colSpan={7} className="muted" style={{ textAlign: 'right' }}>{NO_DATA}</td>
                     )}
-                  </td>
-                </tr>
-              ))}
+                    <td className="table-actions" style={{ textAlign: 'right' }}>
+                      {r.isUnassigned ? null : (
+                        <button
+                          type="button"
+                          className="button ghost"
+                          style={{ padding: 0, height: 'auto', fontSize: '0.85rem', textDecoration: 'underline' }}
+                          aria-label={`View branch ${r.branchName}`}
+                          onClick={() => onViewBranch?.(String(r.branchId))}
+                          disabled={r.status !== 'Active'}
+                          title={r.status !== 'Active' ? 'Deactivated branches cannot be selected' : undefined}
+                        >
+                          View branch →
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
             <tfoot>
               <tr>
                 <td><strong>Total</strong></td>
                 <td style={{ textAlign: 'right' }}><strong>{formatCurrency(totals.stockValue || 0)}</strong></td>
+                <td style={{ textAlign: 'right' }}><strong>100%</strong></td>
                 <td style={{ textAlign: 'right' }}><strong>{totals.unitsSold || 0}</strong></td>
                 <td style={{ textAlign: 'right' }}><strong>{pctText(totals.sellThroughPct)}</strong></td>
                 <td style={{ textAlign: 'right' }}><strong>{totals.products || 0}</strong></td>
@@ -193,7 +244,7 @@ export function OrgInventoryView({ data, onViewBranch }) {
           </table>
         </div>
         <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.8rem' }}>
-          Branch rows add up to the total. Low stock includes Critical.
+          Active branches with no stock show ₱0.00 / 0. Low stock includes Critical.
         </p>
       </ReportCard>
     </>

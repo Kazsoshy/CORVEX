@@ -42,26 +42,24 @@ export function matchOperatingManagerRoute(pathname) {
 export function buildOperatingManagerBreadcrumbs(pageType, params = {}) {
   const crumbs = [{ label: 'Operating Dashboard', to: '/operating-manager/dashboard' }];
   const branchCompare = [{ label: 'Branch Comparison', to: '/operating-manager/reports?tab=comparison' }];
-  const gis = [{ label: 'Leaflet | OpenStreetMap', to: '/operating-manager/leaflet' }];
+  const organization = [{ label: 'Organization', to: '/operating-manager/admin/branches' }];
+  const networkMap = [...organization, { label: 'Network Map', to: '/operating-manager/leaflet' }];
   const reports = [{ label: 'Reports & Analytics', to: '/operating-manager/reports' }];
 
   switch (pageType) {
     case 'dashboard':
       return [{ label: 'Operating Dashboard', to: '/operating-manager/dashboard' }];
     case 'inventoryCentralizationRedirect':
-      return [...crumbs, { label: 'Inventory Management', to: '/operating-manager/admin/inventory' }];
+      return [...crumbs, { label: 'Inventory Overview', to: '/operating-manager/admin/inventory' }];
     case 'branchDetail':
       return [...crumbs, ...branchCompare, { label: 'Branch Detail', to: `/operating-manager/branch-performance/branch/${params.branchId}` }];
     case 'historicalTrends':
       return [...crumbs, ...branchCompare, { label: 'Historical Trends', to: '/operating-manager/branch-performance/trends' }];
     case 'leafletMap':
-      return [...crumbs, ...gis];
     case 'leafletDelinquency':
-      return [...crumbs, ...gis, { label: 'Delinquency Heatmap', to: '/operating-manager/leaflet/delinquency' }];
     case 'leafletProfitability':
-      return [...crumbs, ...gis, { label: 'Profitability Analysis', to: '/operating-manager/leaflet/profitability' }];
     case 'leafletTerritory':
-      return [...crumbs, ...gis, { label: 'Territory Analysis', to: '/operating-manager/leaflet/territory' }];
+      return [...crumbs, ...networkMap];
     case 'reports':
       return [...crumbs, ...reports];
     case 'notifications':
@@ -82,7 +80,7 @@ export function buildOperatingManagerBreadcrumbs(pageType, params = {}) {
         { label: 'Invoice Details', to: `/operating-manager/sales-history/${params.invoiceId}` },
       ];
     case 'territories':
-      return [...crumbs, { label: 'Territories', to: '/operating-manager/territories' }];
+      return [...crumbs, ...organization, { label: 'Territories', to: '/operating-manager/territories' }];
     case 'sawResults':
       return [...crumbs, { label: 'SAW Results', to: '/operating-manager/saw-results' }];
     default:
@@ -151,7 +149,7 @@ export function resolveOperatingManagerPage(pathname) {
     const breadcrumbs = rewriteBreadcrumbs(resolved.breadcrumbs, '/branch-manager', '/operating-manager/operations')
       .map((crumb) => {
         if (resolved.pageType === 'settings' && crumb.label === 'Settings') {
-          return { ...crumb, label: 'System Configuration' };
+          return { ...crumb, label: 'Org Policies' };
         }
         // The BM dashboard needs an assigned branch (403 for the OM); the OM's home is the Operating Dashboard.
         if (crumb.to === '/operating-manager/operations/dashboard') {
@@ -185,10 +183,10 @@ export function resolveOperatingManagerPage(pathname) {
     inventoryCentralizationRedirect: 'Inventory Management',
     branchDetail: 'Branch Detail',
     historicalTrends: 'Historical Trends',
-    leafletMap: 'Leaflet | OpenStreetMap',
-    leafletDelinquency: 'Delinquency Heatmap',
-    leafletProfitability: 'Profitability Analysis',
-    leafletTerritory: 'Territory Analysis',
+    leafletMap: 'Network Map',
+    leafletDelinquency: 'Network Map',
+    leafletProfitability: 'Network Map',
+    leafletTerritory: 'Network Map',
     reports: 'Reports & Analytics',
     notifications: 'Notifications',
     profile: 'Profile',
@@ -217,6 +215,9 @@ export function isOperatingManagerNavActive(fullPath, navTo) {
   if (navTo === '/operating-manager/admin/inventory') {
     return pathname === '/operating-manager/admin/inventory'
       || pathname === '/operating-manager/inventory-centralization';
+  }
+  if (navTo === '/operating-manager/admin/products') {
+    return pathname === '/operating-manager/admin/products';
   }
   if (navTo === '/operating-manager/leaflet') {
     return pathname === '/operating-manager/leaflet' || pathname.startsWith('/operating-manager/leaflet/');
@@ -257,7 +258,8 @@ const ADMIN_TITLES = {
   userForm: 'Add / Edit User',
   branchList: 'Branch Management',
   branchDetail: 'Branch Details',
-  inventory: 'Inventory Management',
+  inventory: 'Inventory Overview',
+  products: 'Products',
   productCategories: 'Product Categories',
   suppliers: 'Suppliers',
   reports: 'System Reports',
@@ -268,7 +270,7 @@ const ADMIN_TITLES = {
 
 const OPERATION_TITLES = {
   dashboard: 'Operations Dashboard',
-  settings: 'System Configuration',
+  settings: 'Org Policies',
   approvalCenter: 'Approval Center',
   auditLog: 'Audit Log',
   customers: 'Customers',
@@ -288,10 +290,10 @@ const OPERATION_TITLES = {
   salesAgentDetail: 'Sales Agent Daily Dispatch',
   ciQueue: 'CI Approval Queue',
   ciDetail: 'CI Detail',
-  leafletMap: 'Leaflet | OpenStreetMap',
-  leafletTerritory: 'Territory Map',
-  leafletDelinquency: 'Delinquency Heatmap',
-  leafletProfitability: 'Profitability Zones',
+  leafletMap: 'Network Map',
+  leafletTerritory: 'Network Map',
+  leafletDelinquency: 'Network Map',
+  leafletProfitability: 'Network Map',
   accountLocationDetail: 'Account Location Detail',
   reports: 'Reports & Analytics',
   reportCollection: 'Collection Reports',

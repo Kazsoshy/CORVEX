@@ -9,10 +9,13 @@ import {
   YAxis,
 } from 'recharts';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
+import { buildCollectionsNarrative } from '../../utils/descriptiveReportStats.js';
 import { InfoTip } from '../shared/InfoTip.jsx';
 import { KpiStrip } from '../shared/KpiStrip.jsx';
 import {
   ChartEmpty,
+  DescriptiveCallout,
+  DonutWithLegend,
   GrowthCell,
   OrgGoalLine,
   ReportCard,
@@ -87,18 +90,36 @@ export function OrgCollectionsView({ data, onViewBranch }) {
   const stopsText = totals.stopsClosedPct == null
     ? NO_DATA
     : `${totals.stopsClosed} of ${totals.stopsAssigned} (${totals.stopsClosedPct}%)`;
+  const avgPayment = summary.avgPayment != null
+    ? summary.avgPayment
+    : ((Number(summary.paymentCount) || Number(totals.paymentCount) || 0) > 0
+      ? collected / (Number(summary.paymentCount) || Number(totals.paymentCount))
+      : 0);
+  const narrative = buildCollectionsNarrative({
+    summary: { ...summary, totalCollected: collected, avgPayment },
+    series,
+    byBranchRows: rows,
+    isOrg: true,
+  });
 
   return (
     <>
       <ReportCard>
         <KpiStrip items={[
           { label: 'Collected vs expected', value: formatCurrency(collected), sub: kpiSub },
-          { label: 'Avg daily', value: formatCurrency(summary.avgDaily || 0) },
-          { label: 'Trend', value: <TrendText trend={summary.trend} /> },
+          { label: 'Avg payment', value: formatCurrency(avgPayment || 0) },
+          { label: 'Avg daily', value: formatCurrency(summary.avgDaily || 0), sub: <TrendText trend={summary.trend} /> },
+          {
+            label: 'Peak vs low day',
+            value: summary.peakDayAmount != null
+              ? `${formatCurrency(summary.peakDayAmount)} / ${formatCurrency(summary.lowestDayAmount || 0)}`
+              : NO_DATA,
+          },
           { label: 'Stops closed', value: stopsText },
         ]}
         />
         <OrgGoalLine goal={byBranch?.goal} noun="cash" />
+        <DescriptiveCallout text={narrative} />
       </ReportCard>
 
       <div className="bm-reports-chart-row">
@@ -119,6 +140,11 @@ export function OrgCollectionsView({ data, onViewBranch }) {
             </div>
           )}
         </ReportCard>
+        <ReportCard title="By payment method">
+          <DonutWithLegend data={data?.byMethod || []} valueKey="amount" nameKey="method" valueFormatter={formatCurrency} />
+        </ReportCard>
+      </div>
+      <div className="bm-reports-chart-row">
         <ReportCard title="Collected by branch">
           {!branchChart.length ? (
             <ChartEmpty />
@@ -135,6 +161,14 @@ export function OrgCollectionsView({ data, onViewBranch }) {
               </ResponsiveContainer>
             </div>
           )}
+        </ReportCard>
+        <ReportCard title="Branch share of collections">
+          <DonutWithLegend
+            data={branchChart.map((r) => ({ name: r.name, amount: r.collected }))}
+            valueKey="amount"
+            nameKey="name"
+            valueFormatter={formatCurrency}
+          />
         </ReportCard>
       </div>
 
