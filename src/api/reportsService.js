@@ -49,6 +49,38 @@ export async function getReportInventory(branchId) {
   }
 }
 
+/** Server-paged product movement (OM / Super Admin tables). params: from, to, preset, branch_id, movement_branch_id, page. */
+/**
+ * Records one export in the audit log. The server resolves the branches itself.
+ * @param {{ tab: string, format: 'pdf'|'excel', from: string, to: string, preset?: string, branch_id?: string, rows: number, detail?: string }} payload
+ */
+export async function logReportExport(payload) {
+  try {
+    const response = await apiClient.post('/reports/export-audit', payload);
+    return response.data;
+  } catch (error) {
+    console.error('Failed to record report export:', error);
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Could not record the export.',
+    };
+  }
+}
+
+export async function getReportInventoryMovement(params) {
+  try {
+    const response = await apiClient.get('/reports/inventory/movement', { params: normalizeReportParams(params) });
+    return response.data;
+  } catch (error) {
+    console.error('Failed to fetch product movement:', error);
+    return {
+      success: false,
+      data: null,
+      message: error.response?.data?.message || 'Failed to load product movement.',
+    };
+  }
+}
+
 export async function getReportDelinquency(branchId) {
   try {
     const params = normalizeReportParams(branchId);
@@ -113,13 +145,47 @@ export async function savePerformanceTargets(collectionDaily, salesDaily) {
   }
 }
 
+/** OM / Super Admin staff oversight (teams, exceptions, directory). */
+export async function getReportStaffOversight(params = {}) {
+  try {
+    const response = await apiClient.get('/reports/staff-oversight', { params: normalizeReportParams(params) });
+    return response.data;
+  } catch (error) {
+    console.error('Failed to fetch staff oversight:', error);
+    return {
+      success: false,
+      data: null,
+      message: error.response?.data?.message || 'Failed to load staff oversight.',
+    };
+  }
+}
+
+/** OM / Super Admin Branch Comparison (shared loaders only). */
+export async function getReportBranchComparison(params = {}) {
+  try {
+    const response = await apiClient.get('/reports/branch-comparison', { params: normalizeReportParams(params) });
+    return response.data;
+  } catch (error) {
+    console.error('Failed to fetch branch comparison:', error);
+    return {
+      success: false,
+      data: null,
+      message: error.response?.data?.message || 'Failed to load branch comparison.',
+    };
+  }
+}
+
 export async function getOperatingManagerAnalytics(params = {}) {
   try {
     const response = await apiClient.get('/reports/operating-manager', { params: normalizeReportParams(params) });
     return response.data;
   } catch (error) {
     console.error('Failed to fetch operating manager analytics:', error);
-    return { success: false, data: null };
+    return {
+      success: false,
+      data: null,
+      message: error.response?.data?.message || 'Failed to load operating manager analytics.',
+    };
   }
 }
 

@@ -266,8 +266,10 @@ export function resolveNotificationNavigation(row, {
           `${isOm ? '/operating-manager/operations' : opsBase}/ci-approvals/${id}`,
           { highlight: id }
         );
-      } else if (isBm || isOm) {
-        path = `${isOm ? '/operating-manager/operations' : opsBase}/ci-approvals`;
+      } else if (isOm) {
+        path = withQuery('/operating-manager/operations/approval-center', { tab: 'ci' });
+      } else if (isBm) {
+        path = `${opsBase}/ci-approvals`;
       } else if (isCollector) path = '/collector/accounts';
       break;
 
@@ -346,7 +348,7 @@ export function resolveNotificationNavigation(row, {
       if (isCollector) path = '/collector/route';
       else if (isSales) path = '/sales/schedule';
       else if (isBm) path = `${opsBase}/field-operations`;
-      else if (isOm) path = '/operating-manager/operations/field-operations';
+      else if (isOm) path = '/operating-manager/operations/alerts?status=Escalated';
       break;
 
     case 'field_report':
@@ -363,9 +365,7 @@ export function resolveNotificationNavigation(row, {
           ? withQuery(`${opsBase}/field-activity-reports/${id}`, { highlight: id })
           : `${opsBase}/field-activity-reports`;
       } else if (isOm) {
-        path = id && isNumericId(id)
-          ? withQuery(`/operating-manager/operations/field-activity-reports/${id}`, { highlight: id })
-          : '/operating-manager/operations/field-activity-reports';
+        path = '/operating-manager/operations/alerts?status=Escalated';
       }
       break;
 
@@ -394,7 +394,7 @@ export function resolveNotificationNavigation(row, {
     } else if (cat.includes('approval') && approvalBase) {
       path = approvalBase;
     } else if (cat.includes('alert')) {
-      if (isOm) path = `${orgBase}/alerts`;
+      if (isOm) path = '/operating-manager/operations/alerts';
       else if (isBm) path = `${opsBase}/alerts`;
     } else if (cat.includes('schedule') || cat.includes('route') || cat.includes('assignment')) {
       if (isCollector) path = '/collector/route';
@@ -403,7 +403,7 @@ export function resolveNotificationNavigation(row, {
     } else if (cat.includes('field report') || cat.includes('field activity')) {
       if (isSales) path = '/sales/field-reports';
       else if (isCollector) path = '/collector/field-reports';
-      else if (isOm) path = '/operating-manager/operations/field-activity-reports';
+      else if (isOm) path = '/operating-manager/operations/alerts?status=Escalated';
       else if (isBm) path = `${opsBase}/field-activity-reports`;
     } else if (cat.includes('security') && isAdmin) {
       path = '/super-admin/security';

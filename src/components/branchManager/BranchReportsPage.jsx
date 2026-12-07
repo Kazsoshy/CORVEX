@@ -1,29 +1,37 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import {
   Bar,
   BarChart,
   CartesianGrid,
-  Cell,
-  Pie,
-  PieChart,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
+import apiClient from '../../api/apiClient.js';
 import {
+  getReportBranchComparison,
   getReportCollection,
   getReportDelinquency,
   getReportInventory,
   getReportInvoices,
   getReportSales,
+  logReportExport,
 } from '../../api/reportsService.js';
 import { usePagination } from '../../hooks/usePagination.js';
 import { NavIcon } from '../../navIcons';
 import { getPresetDateRange } from '../../utils/analyticsDateRange.js';
 import { exportRows } from '../../utils/dataExport.js';
+import { orgBranchExportRows, orgExportBranchesText, orgExportHeader } from './orgReportExport.js';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
+import {
+  buildCollectionsNarrative,
+  buildDelinquencyNarrative,
+  buildInventoryNarrative,
+  buildSalesNarrative,
+} from '../../utils/descriptiveReportStats.js';
 import { DateRangePopover, REPORTS_RANGE_PRESETS } from '../shared/DateRangePopover.jsx';
 import { KpiStrip } from '../shared/KpiStrip.jsx';
 import { EmptyState } from '../shared/EmptyState';
@@ -31,13 +39,29 @@ import { InfoTip } from '../shared/InfoTip.jsx';
 import { LoadingState } from '../shared/LoadingState';
 import { Pagination } from '../shared/Pagination';
 import { RowActionMenu } from '../shared/RowActionMenu';
+import { useDialogA11y } from '../../hooks/useDialogA11y';
 import { StatusBadge } from '../StatusBadge';
 import { InvoiceDetailsPage } from '../sales/InvoiceDetailsPage';
 import { SetBranchGoalModal } from './SetBranchGoalModal.jsx';
+import { ReportBranchSelect, canPickReportBranch } from './ReportBranchSelect.jsx';
+import {
+  ChartEmpty,
+  CollectionsExpectedSub,
+  DescriptiveCallout,
+  DonutWithLegend,
+  ReportCard,
+  ReportTabPlaceholder,
+  SortTh,
+  TrendText,
+  sortRows,
+} from './ReportsShared.jsx';
+import { OrgCollectionsView } from './OrgCollectionsView.jsx';
+import { OrgDelinquencyAccounts, OrgDelinquencyView, parText } from './OrgDelinquencyView.jsx';
+import { OrgSalesView } from './OrgSalesView.jsx';
+import { OrgInventoryView } from './OrgInventoryView.jsx';
+import { OrgBranchComparisonView } from './OrgBranchComparisonView.jsx';
 
-const CHART_COLORS = ['#153450', '#0B2133', '#5F7385', '#f59e0b', '#94A3B8'];
-
-function parseReportsQuery(pageType) {
+function parseReportsQuery(pageType, { preferComparison = false } = {}) {
   // Legacy /reports/invoices bookmarks land on Sales (drawer covers the list).
   const tabFromPage = pageType === 'reportSales' || pageType === 'reportInvoices' ? 'sales'
     : pageType === 'reportInventory' ? 'inventory'
@@ -46,12 +70,20 @@ function parseReportsQuery(pageType) {
   try {
     const q = new URLSearchParams(window.location.search);
     const tabRaw = String(q.get('tab') || '').toLowerCase();
-    const tab = ['collection', 'sales', 'inventory', 'delinquency'].includes(tabRaw)
+    const branchRawEarly = String(q.get('branch') || '').trim();
+    const branchEarly = /^[1-9]\d{0,9}$/.test(branchRawEarly) ? branchRawEarly : '';
+    const orgDefault = preferComparison && !branchEarly ? 'comparison' : tabFromPage;
+    let tab = ['collection', 'sales', 'inventory', 'delinquency', 'comparison'].includes(tabRaw)
       ? tabRaw
-      : (tabRaw === 'invoices' ? 'sales' : tabFromPage);
+      : (tabRaw === 'invoices' ? 'sales'
+        : (tabRaw === 'branch-comparison' || tabRaw === 'branch_comparison' ? 'comparison' : orgDefault));
+    // Branch Managers never see Branch Comparison (and must not keep it from a shared URL).
+    if (!preferComparison && tab === 'comparison') tab = 'collection';
     let preset = String(q.get('preset') || '').toLowerCase();
     let from = String(q.get('from') || '').slice(0, 10);
     let to = String(q.get('to') || '').slice(0, 10);
+    const branchRaw = branchRawEarly;
+    const branch = branchEarly;
     if (!preset && !from && !to) preset = 'this_month';
     if (preset && preset !== 'custom' && (!from || !to)) {
       const r = getPresetDateRange(preset);
@@ -65,84 +97,69 @@ function parseReportsQuery(pageType) {
       to = r.endDate;
       if (preset === 'custom') preset = 'this_month';
     }
-    return { tab, preset, from, to };
+    return { tab, preset, from, to, branch };
   } catch {
     const r = getPresetDateRange('this_month');
-    return { tab: tabFromPage, preset: 'this_month', from: r.startDate, to: r.endDate };
+    return { tab: tabFromPage, preset: 'this_month', from: r.startDate, to: r.endDate, branch: '' };
   }
 }
 
-function reportsPathForTab(opsBase, tab) {
+/**
+ * Branch Manager: one path per tab under `opsBase`. Operating Manager / Super Admin pass `reportsBase`
+ * (the single Reports & Analytics page); the tab then lives only in `?tab=`.
+ */
+export function reportsPathForTab(opsBase, tab, reportsBase) {
+  if (reportsBase) return reportsBase;
   if (tab === 'sales') return `${opsBase}/reports/sales`;
   if (tab === 'inventory') return `${opsBase}/reports/inventory`;
   if (tab === 'delinquency') return `${opsBase}/reports/delinquency`;
   return `${opsBase}/reports/collection`;
 }
 
-function legendPercents(values) {
-  const nums = (values || []).map((v) => Math.max(0, Number(v) || 0));
-  const total = nums.reduce((s, n) => s + n, 0);
-  if (total <= 0) return nums.map(() => 0);
-  const raw = nums.map((n) => (n / total) * 100);
-  const floored = raw.map((n) => Math.floor(n));
-  let remain = 100 - floored.reduce((s, n) => s + n, 0);
-  const order = raw
-    .map((n, i) => ({ i, frac: n - floored[i] }))
-    .sort((a, b) => b.frac - a.frac);
-  const out = [...floored];
-  for (let k = 0; k < order.length && remain > 0; k += 1) {
-    out[order[k].i] += 1;
-    remain -= 1;
-  }
-  return out;
-}
+/** Card layout of each tab, used for the per-card loading skeleton / inline error before the data arrives. */
+const REPORT_TAB_LAYOUTS = {
+  collection: [
+    { title: 'Collections summary', shape: 'kpi' },
+    [{ title: 'Collections trend', shape: 'chart' }, { title: 'By payment method', shape: 'chart' }],
+    { title: 'Collectors', shape: 'table' },
+  ],
+  sales: [
+    { title: 'Sales summary', shape: 'kpi' },
+    [{ title: 'Confirmed sales trend', shape: 'chart' }, { title: 'Cash vs Credit', shape: 'chart' }],
+    { title: 'Sales agents', shape: 'table' },
+  ],
+  delinquency: [
+    { title: 'Delinquency summary', shape: 'kpi' },
+    { title: 'Overdue aging', shape: 'chart' },
+    { title: 'Overdue accounts', shape: 'table' },
+  ],
+  inventory: [
+    { title: 'Inventory summary', shape: 'kpi' },
+    [{ title: 'Stock value by category', shape: 'chart' }, { title: 'Stock status', shape: 'chart' }],
+    { title: 'Product movement', shape: 'table' },
+  ],
+  comparison: [
+    { title: 'Branch Comparison', shape: 'table' },
+  ],
+};
 
 function formatAxisCurrency(v) {
   if (!v) return '';
   return formatCurrency(v);
 }
 
-function TrendText({ trend }) {
-  if (!trend?.label) return null;
-  if (trend.direction == null || trend.label === 'No prior data') {
-    return <span className="muted" style={{ fontSize: '0.85rem' }}>No prior data</span>;
-  }
-  const color = trend.direction === 'up'
-    ? '#047857'
-    : trend.direction === 'down'
-      ? '#b91c1c'
-      : 'var(--text-secondary)';
-  return <span style={{ fontSize: '0.85rem', color, fontWeight: 600 }}>{trend.label}</span>;
-}
-
-function CollectionsExpectedSub({ data }) {
-  const expected = data?.expectedCollection || {};
-  const y = Number(expected.branchExpected) || 0;
-  const tip = [
-    `Current due: ${formatCurrency(expected.branchCurrentDue || 0)}`,
-    `Overdue carried in: ${formatCurrency(expected.branchOverdueCarriedIn || 0)}`,
-    expected.excludedNoScheduleAccounts
-      ? `Expected unavailable for ${expected.excludedNoScheduleAccounts} accounts`
-      : null,
-    expected.footnote,
-  ].filter(Boolean).join('\n');
-  if (y <= 0) {
-    return <span className="muted" style={{ fontSize: '0.8rem' }} title={tip || undefined}>cash received</span>;
-  }
-  return (
-    <span className="muted" style={{ fontSize: '0.8rem' }} title={tip}>
-      cash received · Z% may exceed 100%
-    </span>
-  );
-}
-
 function formatCollectionsKpiValue(data) {
   return formatCurrency(Number(data?.summary?.totalCollected) || 0);
 }
 
-function BranchGoalSub({ data, metric, onSetGoal }) {
+/** `readOnly` (Operating Manager / Super Admin): the goal is shown but there is no way to set it; only the Branch Manager sets goals. */
+function BranchGoalSub({ data, metric, onSetGoal, readOnly = false }) {
   if (!data?.targetsApplicable) {
-    return <span className="muted" style={{ fontSize: '0.8rem' }}>Branch goals apply to week and month views</span>;
+    return (
+      <span className="muted" style={{ fontSize: '0.8rem' }}>
+        {readOnly ? 'Targets apply to week and month views' : 'Branch goals apply to week and month views'}
+      </span>
+    );
   }
   const goal = data.periodTarget ?? data.branchGoal ?? data.summary?.totalTarget;
   const label = data.branchGoalLabel
@@ -153,15 +170,19 @@ function BranchGoalSub({ data, metric, onSetGoal }) {
     return (
       <span className="muted" style={{ fontSize: '0.8rem' }}>
         {emptyLabel}
-        {' · '}
-        <button
-          type="button"
-          className="button ghost"
-          style={{ padding: 0, height: 'auto', fontSize: '0.8rem', textDecoration: 'underline' }}
-          onClick={onSetGoal}
-        >
-          Set branch goal
-        </button>
+        {readOnly ? ' · set by the Branch Manager' : (
+          <>
+            {' · '}
+            <button
+              type="button"
+              className="button ghost"
+              style={{ padding: 0, height: 'auto', fontSize: '0.8rem', textDecoration: 'underline' }}
+              onClick={onSetGoal}
+            >
+              Set branch goal
+            </button>
+          </>
+        )}
       </span>
     );
   }
@@ -173,88 +194,6 @@ function BranchGoalSub({ data, metric, onSetGoal }) {
     <span className="muted" style={{ fontSize: '0.8rem' }}>
       {formatCurrency(actual)} of {formatCurrency(goal)} {label} · {pct}%
     </span>
-  );
-}
-
-function ChartEmpty() {
-  return <p className="muted" style={{ margin: '24px 0', textAlign: 'center' }}>No data recorded for the selected period.</p>;
-}
-
-function DonutWithLegend({
-  data,
-  valueKey = 'amount',
-  nameKey = 'name',
-  valueFormatter = formatCurrency,
-  centerLabel = 'Total',
-}) {
-  const rows = (data || [])
-    .map((r) => ({ name: r[nameKey], value: Number(r[valueKey]) || 0 }))
-    .filter((r) => r.value > 0);
-  if (!rows.length) return <ChartEmpty />;
-  const total = rows.reduce((s, r) => s + r.value, 0);
-  const percents = legendPercents(rows.map((r) => r.value));
-  return (
-    <div className="flex flex-wrap gap-4" style={{ alignItems: 'center' }}>
-      <div style={{ position: 'relative', width: 160, height: 160, flex: '0 0 160px' }}>
-        <ResponsiveContainer>
-          <PieChart>
-            <Pie data={rows} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={50} outerRadius={72} paddingAngle={rows.length > 1 ? 2 : 0}>
-              {rows.map((r, i) => <Cell key={r.name} fill={CHART_COLORS[i % CHART_COLORS.length]} />)}
-            </Pie>
-            <Tooltip formatter={(v) => valueFormatter(v)} />
-          </PieChart>
-        </ResponsiveContainer>
-        <div
-          style={{
-            position: 'absolute',
-            inset: 0,
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            pointerEvents: 'none',
-            textAlign: 'center',
-          }}
-        >
-          <span className="muted" style={{ fontSize: '0.7rem' }}>{centerLabel}</span>
-          <strong style={{ fontSize: '0.8rem', maxWidth: 88, lineHeight: 1.2 }}>{valueFormatter(total)}</strong>
-        </div>
-      </div>
-      <table style={{ flex: '1 1 200px', minWidth: 0, borderCollapse: 'collapse', fontSize: '0.85rem' }}>
-        <thead>
-          <tr className="muted" style={{ textAlign: 'left' }}>
-            <th style={{ padding: '4px 8px', fontWeight: 600 }}>Label</th>
-            <th style={{ padding: '4px 8px', fontWeight: 600, textAlign: 'right' }}>Value</th>
-            <th style={{ padding: '4px 8px', fontWeight: 600, textAlign: 'right' }}>%</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r, i) => (
-            <tr key={r.name} style={{ borderTop: '1px solid rgba(21, 52, 80, 0.08)' }}>
-              <td style={{ padding: '6px 8px' }}>
-                <span
-                  aria-hidden="true"
-                  style={{
-                    display: 'inline-block',
-                    width: 10,
-                    height: 10,
-                    borderRadius: 2,
-                    marginRight: 8,
-                    background: CHART_COLORS[i % CHART_COLORS.length],
-                  }}
-                />
-                {r.name}
-              </td>
-              <td style={{ padding: '6px 8px', textAlign: 'right' }}>{valueFormatter(r.value)}</td>
-              <td style={{ padding: '6px 8px', textAlign: 'right' }}>
-                {percents[i]}
-                %
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
   );
 }
 
@@ -272,70 +211,54 @@ function ScorecardLink({ onClick, name }) {
   );
 }
 
-function ReportCard({ children, className = '', title, headerRight, style }) {
-  return (
-    <section className={`bm-reports-card ${className}`.trim()} style={style}>
-      {(title || headerRight) ? (
-        <div className="flex justify-between gap-2 items-start" style={{ marginBottom: title ? 12 : 0 }}>
-          {title ? <h4 className="bm-reports-card__title" style={{ fontSize: '0.95rem' }}>{title}</h4> : <span />}
-          {headerRight || null}
-        </div>
-      ) : null}
-      {children}
-    </section>
-  );
-}
-
-function sortRows(rows, key, dir, getters) {
-  const mult = dir === 'asc' ? 1 : -1;
-  return [...rows].sort((a, b) => {
-    const av = getters[key](a);
-    const bv = getters[key](b);
-    if (av == null && bv == null) return 0;
-    if (av == null) return 1;
-    if (bv == null) return -1;
-    if (typeof av === 'string') return av.localeCompare(bv) * mult;
-    return (av - bv) * mult || String(getters.name?.(a) || '').localeCompare(String(getters.name?.(b) || ''));
-  });
-}
-
-function SortTh({ label, active, dir, onClick, align = 'left' }) {
-  return (
-    <th style={{ textAlign: align }}>
-      <button
-        type="button"
-        className="button ghost"
-        onClick={onClick}
-        style={{ padding: 0, height: 'auto', fontWeight: 600 }}
-      >
-        {label}
-        {active ? (dir === 'asc' ? ' ↑' : ' ↓') : ''}
-      </button>
-    </th>
-  );
-}
-
 export function BranchReportsPage({
   navigate,
   showToast,
   pageType,
   opsBase,
+  reportsBase,
   branchName,
+  currentUser,
 }) {
-  const initialQuery = parseReportsQuery(pageType);
+  // With a `reportsBase` (OM / Super Admin) every tab shares one path, so a Back / Forward step only changes the query.
+  const urlSearch = useLocation().search;
+  const searchKey = reportsBase ? urlSearch : '';
+  // Only OM / Super Admin choose a branch. A branch manager is always pinned to their own branch
+  // (the server enforces this too), so for them the selector and the `branch` URL parameter do not exist.
+  const canPickBranch = canPickReportBranch(currentUser);
+  const initialQuery = parseReportsQuery(pageType, { preferComparison: canPickBranch });
+  const [branchId, setBranchId] = useState(canPickBranch ? initialQuery.branch : '');
+  const [branchOptions, setBranchOptions] = useState([]);
+  const [branchesReady, setBranchesReady] = useState(!canPickBranch);
   const [tab, setTab] = useState(initialQuery.tab);
   const [preset, setPreset] = useState(initialQuery.preset);
   const [from, setFrom] = useState(initialQuery.from);
   const [to, setTo] = useState(initialQuery.to);
   const [rangeOpen, setRangeOpen] = useState(false);
-  const [exportOpen, setExportOpen] = useState(false);
   const [collectionData, setCollectionData] = useState(null);
   const [salesData, setSalesData] = useState(null);
   const [inventoryData, setInventoryData] = useState(null);
   const [delinquencyData, setDelinquencyData] = useState(null);
-  const [loadErrors, setLoadErrors] = useState({});
+  const [comparisonData, setComparisonData] = useState(null);
+  const [delinqPage, setDelinqPage] = useState(1); // OM / Super Admin only: server-paged overdue accounts
+  const [delinqPageLoading, setDelinqPageLoading] = useState(false);
+  // OM / Super Admin: the overdue accounts list is sorted on the server (all pages, and the export, share one order)
+  const [delinqSort, setDelinqSort] = useState({ key: 'days', dir: 'desc' });
+  const delinqSortRef = useRef({ key: 'days', dir: 'desc' });
+  const delinqLoadedPage = useRef(1);
+  // Each report loads on its own: 'loading' | 'ready' | 'error'. A slow or failed report never blocks the others.
+  const [status, setStatus] = useState({
+    collection: 'loading', sales: 'loading', inventory: 'loading', delinquency: 'loading', comparison: 'loading',
+  });
+  const loadRequest = useRef({ collection: 0, sales: 0, inventory: 0, delinquency: 0, comparison: 0 });
+  const loadErrors = {
+    collection: status.collection === 'error',
+    sales: status.sales === 'error',
+    inventory: status.inventory === 'error',
+    delinquency: status.delinquency === 'error',
+    comparison: status.comparison === 'error',
+  };
   const [viewingInvoiceId, setViewingInvoiceId] = useState(null);
-  const [loading, setLoading] = useState(true);
   const [exportBusy, setExportBusy] = useState(false);
   const [exportingInvoices, setExportingInvoices] = useState(false);
   const [sortKey, setSortKey] = useState(initialQuery.tab === 'inventory' ? 'unitsSold' : 'primary');
@@ -352,27 +275,38 @@ export function BranchReportsPage({
   const [drawerError, setDrawerError] = useState('');
   const [goalsOpen, setGoalsOpen] = useState(false);
 
-  const syncReportsUrl = ({ nextTab = tab, nextPreset = preset, nextFrom = from, nextTo = to, replace = false } = {}) => {
+  const syncReportsUrl = ({
+    nextTab = tab,
+    nextPreset = preset,
+    nextFrom = from,
+    nextTo = to,
+    nextBranch = branchId,
+    replace = false,
+  } = {}) => {
     const params = new URLSearchParams();
     params.set('tab', nextTab);
     params.set('preset', nextPreset);
     if (nextFrom) params.set('from', nextFrom);
     if (nextTo) params.set('to', nextTo);
-    navigate(`${reportsPathForTab(opsBase, nextTab)}?${params.toString()}`, { replace });
+    if (canPickBranch && nextBranch) params.set('branch', nextBranch);
+    navigate(`${reportsPathForTab(opsBase, nextTab, reportsBase)}?${params.toString()}`, { replace });
   };
 
   useEffect(() => {
-    const q = parseReportsQuery(pageType);
+    const q = parseReportsQuery(pageType, { preferComparison: canPickBranch });
     setTab(q.tab);
     setPreset(q.preset);
     setFrom(q.from);
     setTo(q.to);
+    const urlBranch = canPickBranch ? q.branch : '';
+    setBranchId(urlBranch);
     if (pageType === 'reports') {
       syncReportsUrl({
-        nextTab: 'collection',
+        nextTab: reportsBase ? q.tab : 'collection',
         nextPreset: q.preset,
         nextFrom: q.from,
         nextTo: q.to,
+        nextBranch: urlBranch,
         replace: true,
       });
     } else if (pageType === 'reportInvoices') {
@@ -381,10 +315,40 @@ export function BranchReportsPage({
         nextPreset: q.preset,
         nextFrom: q.from,
         nextTo: q.to,
+        nextBranch: urlBranch,
         replace: true,
       });
     }
-  }, [pageType, opsBase]);
+  }, [pageType, opsBase, searchKey]);
+
+  // Active branches for the selector. A `branch` in the URL that is not an active branch falls back
+  // to All branches instead of showing an error.
+  useEffect(() => {
+    if (!canPickBranch) return undefined;
+    let cancelled = false;
+    apiClient.get('/branches')
+      .then((res) => {
+        if (cancelled) return;
+        // /branches returns branch_name (and id / branch_id); never rely on a bare `name` field.
+        const active = (res.data?.data || [])
+          .filter((b) => String(b.status) === 'Active')
+          .map((b) => ({
+            id: String(b.branch_id ?? b.id),
+            name: b.branch_name || b.name || `Branch ${b.branch_id ?? b.id}`,
+          }))
+          .filter((b) => b.id && b.id !== 'undefined' && b.id !== 'null')
+          .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+        setBranchOptions(active);
+        // Runs once on mount, so `branchId` here is the one that came from the URL.
+        if (branchId && !active.some((b) => b.id === branchId)) {
+          setBranchId('');
+          syncReportsUrl({ nextBranch: '', replace: true });
+        }
+      })
+      .catch(() => { if (!cancelled) setBranchOptions([]); })
+      .finally(() => { if (!cancelled) setBranchesReady(true); });
+    return () => { cancelled = true; };
+  }, [canPickBranch]);
 
   useEffect(() => {
     setSortKey(tab === 'inventory' ? 'unitsSold' : 'primary');
@@ -397,35 +361,65 @@ export function BranchReportsPage({
   };
 
   const tabs = [
+    ...(canPickBranch ? [{ key: 'comparison', label: 'Branch Comparison' }] : []),
     { key: 'collection', label: 'Collections' },
     { key: 'sales', label: 'Sales' },
     { key: 'delinquency', label: 'Delinquency' },
     { key: 'inventory', label: 'Inventory' },
   ];
 
-  const rangeParams = useMemo(() => ({ from, to, preset }), [from, to, preset]);
+  const rangeParams = useMemo(
+    () => ({ from, to, preset, ...(canPickBranch && branchId ? { branch_id: branchId } : {}) }),
+    [from, to, preset, branchId, canPickBranch],
+  );
+  // Branch Comparison is always org-wide (shared loaders); branch_id is not sent.
+  const comparisonParams = useMemo(
+    () => ({ from, to, preset }),
+    [from, to, preset],
+  );
+  const selectedBranch = canPickBranch ? branchOptions.find((b) => b.id === branchId) : null;
+  const scopeLabel = canPickBranch ? (selectedBranch?.name || 'All branches') : branchName;
 
-  const reloadCore = async (range = rangeParams) => {
-    setLoading(true);
-    setLoadErrors({});
-    const [collectionResult, salesResult, inventoryResult, delinquencyResult] = await Promise.all([
-      getReportCollection(range),
-      getReportSales(range),
-      getReportInventory(range),
-      getReportDelinquency(range),
-    ]);
-    const nextErrors = {};
-    if (collectionResult.success) setCollectionData(collectionResult.data);
-    else { setCollectionData(null); nextErrors.collection = true; }
-    if (salesResult.success) setSalesData(salesResult.data);
-    else { setSalesData(null); nextErrors.sales = true; }
-    if (inventoryResult.success) setInventoryData(inventoryResult.data);
-    else { setInventoryData(null); nextErrors.inventory = true; }
-    if (delinquencyResult.success) setDelinquencyData(delinquencyResult.data);
-    else { setDelinquencyData(null); nextErrors.delinquency = true; }
-    setLoadErrors(nextErrors);
-    setLoading(false);
+  // One loader per report. A newer request for the same report replaces an older one (its answer is dropped).
+  const loaders = {
+    collection: { fetch: getReportCollection, apply: setCollectionData },
+    sales: { fetch: getReportSales, apply: setSalesData },
+    inventory: { fetch: getReportInventory, apply: setInventoryData },
+    delinquency: {
+      fetch: (range) => getReportDelinquency(canPickBranch
+        ? { ...range, page: 1, sort: delinqSortRef.current.key, dir: delinqSortRef.current.dir }
+        : range),
+      apply: (data) => {
+        delinqLoadedPage.current = 1;
+        setDelinqPage(1);
+        setDelinquencyData(data);
+      },
+    },
+    ...(canPickBranch ? {
+      comparison: {
+        fetch: (range) => getReportBranchComparison({ from: range.from, to: range.to, preset: range.preset }),
+        apply: setComparisonData,
+      },
+    } : {}),
   };
+
+  const loadReport = async (key, range = rangeParams) => {
+    loadRequest.current[key] += 1;
+    const requestId = loadRequest.current[key];
+    setStatus((s) => ({ ...s, [key]: 'loading' }));
+    const result = await loaders[key].fetch(range);
+    if (requestId !== loadRequest.current[key]) return;
+    if (result.success) {
+      loaders[key].apply(result.data);
+      setStatus((s) => ({ ...s, [key]: 'ready' }));
+    } else {
+      loaders[key].apply(null);
+      setStatus((s) => ({ ...s, [key]: 'error' }));
+    }
+  };
+
+  /** Reload every report (range / branch change, the Refresh button, a saved goal). */
+  const reloadCore = (range = rangeParams) => Promise.all(Object.keys(loaders).map((key) => loadReport(key, range)));
 
   const drawerRange = useMemo(() => {
     if (!invoiceDrawer) return { from, to };
@@ -453,6 +447,7 @@ export function BranchReportsPage({
       from: rangeFrom,
       to: rangeTo,
     };
+    if (canPickBranch && branchId) params.branch_id = branchId;
     if (filter.day) params.day = filter.day;
     if (filter.salesAgentId) params.sales_agent_id = filter.salesAgentId;
     if (status && status !== 'All') params.status = status;
@@ -493,12 +488,64 @@ export function BranchReportsPage({
     setDrawerError('');
   };
 
+  // Keyboard: Esc closes, Tab stays inside, focus returns to the opener. The invoice modal sits on top of the drawer, so the drawer yields while the modal is open.
+  const drawerPanelRef = useRef(null);
+  const invoiceModalRef = useRef(null);
+  useDialogA11y({ active: Boolean(invoiceDrawer), containerRef: drawerPanelRef, onClose: () => { if (!viewingInvoiceId) closeInvoiceDrawer(); } });
+  useDialogA11y({ active: Boolean(viewingInvoiceId), containerRef: invoiceModalRef, onClose: () => setViewingInvoiceId(null) });
+
   const applyDrawerSearch = () => {
     setDrawerPage(1);
     setDrawerSearch(drawerSearchInput.trim());
   };
 
-  useEffect(() => { reloadCore(rangeParams); }, [from, to, preset]);
+  useEffect(() => {
+    if (!branchesReady) return;
+    reloadCore(rangeParams);
+  }, [from, to, preset, branchId, branchesReady]);
+
+  // OM / Super Admin: move through the overdue accounts without reloading the other reports.
+  const goToDelinqPage = async (nextPage) => {
+    if (!canPickBranch || nextPage === delinqLoadedPage.current) return;
+    setDelinqPage(nextPage);
+    setDelinqPageLoading(true);
+    const res = await getReportDelinquency({
+      ...rangeParams, page: nextPage, sort: delinqSortRef.current.key, dir: delinqSortRef.current.dir,
+    });
+    if (res.success) {
+      delinqLoadedPage.current = res.data?.accountsPagination?.page || nextPage;
+      setDelinqPage(delinqLoadedPage.current);
+      setDelinquencyData(res.data);
+    } else {
+      setDelinqPage(delinqLoadedPage.current);
+      showToast(res.message || 'Failed to load that page.', 'error');
+    }
+    setDelinqPageLoading(false);
+  };
+
+  // Click a column heading: same column flips direction, a new column starts ascending (amounts / days: descending).
+  const sortDelinqAccounts = async (key) => {
+    if (!canPickBranch) return;
+    const dir = delinqSortRef.current.key === key
+      ? (delinqSortRef.current.dir === 'asc' ? 'desc' : 'asc')
+      : (key === 'outstanding' || key === 'days' || key === 'last_payment' ? 'desc' : 'asc');
+    const next = { key, dir };
+    const previous = delinqSortRef.current;
+    delinqSortRef.current = next;
+    setDelinqSort(next);
+    setDelinqPageLoading(true);
+    const res = await getReportDelinquency({ ...rangeParams, page: 1, sort: key, dir });
+    if (res.success) {
+      delinqLoadedPage.current = 1;
+      setDelinqPage(1);
+      setDelinquencyData(res.data);
+    } else {
+      delinqSortRef.current = previous;
+      setDelinqSort(previous);
+      showToast(res.message || 'Failed to sort the overdue accounts.', 'error');
+    }
+    setDelinqPageLoading(false);
+  };
 
   useEffect(() => {
     if (!invoiceDrawer) return undefined;
@@ -517,6 +564,21 @@ export function BranchReportsPage({
     syncReportsUrl({ nextTab });
   };
 
+  // Tabs: Left/Right (and Home/End) move between sections, as in a standard tab list.
+  const onTabKeyDown = (event) => {
+    const keys = tabs.map((t) => t.key);
+    const at = keys.indexOf(tab);
+    let next = -1;
+    if (event.key === 'ArrowRight') next = (at + 1) % keys.length;
+    else if (event.key === 'ArrowLeft') next = (at - 1 + keys.length) % keys.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = keys.length - 1;
+    if (next < 0) return;
+    event.preventDefault();
+    selectTab(keys[next]);
+    document.getElementById(`reports-tab-${keys[next]}`)?.focus();
+  };
+
   const applyReportsRange = ({ preset: nextPreset, from: nextFrom, to: nextTo }) => {
     setPreset(nextPreset);
     setFrom(nextFrom);
@@ -524,9 +586,35 @@ export function BranchReportsPage({
     syncReportsUrl({ nextPreset, nextFrom, nextTo });
   };
 
+  const applyBranch = (nextBranch, { nextTab } = {}) => {
+    setBranchId(nextBranch);
+    if (nextTab) setTab(nextTab);
+    syncReportsUrl({ nextBranch, ...(nextTab ? { nextTab } : {}) });
+  };
+
+  const viewBranchFromComparison = (nextBranch) => {
+    applyBranch(nextBranch, { nextTab: 'collection' });
+  };
+
   const collectors = collectionData?.collectors || [];
   const agents = salesData?.agents || [];
   const overdueAccounts = delinquencyData?.accounts || [];
+  // KPI strip: current overdue exposure (as of today); falls back to the range-end summary if not provided
+  const exposure = delinquencyData?.pointInTime || { ...(delinquencyData?.summary || {}), asOf: delinquencyData?.asOf };
+  // OM / Super Admin: the overdue accounts list at the bottom of the Delinquency tab (one branch or all branches)
+  const orgAccountsCard = canPickBranch ? (
+    <OrgDelinquencyAccounts
+      accounts={overdueAccounts}
+      pagination={delinquencyData?.accountsPagination}
+      branchName={selectedBranch?.name || delinquencyData?.scope?.branchName}
+      loading={delinqPageLoading}
+      sort={delinqSort}
+      onSort={sortDelinqAccounts}
+      onPage={goToDelinqPage}
+      onViewCustomer={(customerId) => navigate(`${opsBase}/customers/${customerId}`)}
+      onOpenDispatch={(collectorId) => navigate(`${opsBase}/field-operations/collectors/${collectorId}`)}
+    />
+  ) : null;
   const inventoryItems = inventoryData?.items || inventoryData?.lowStockItems || [];
 
   const sortedCollectors = useMemo(
@@ -604,54 +692,117 @@ export function BranchReportsPage({
   const exportBranchReport = async (format) => {
     setExportBusy(true);
     try {
+      if (status[tab] === 'loading') {
+        showToast('This report is still loading. Try again in a moment.', 'error');
+        return;
+      }
       let rows = [];
       let title = `Branch ${tab} Report`;
       let filename = `branch-${tab}-report`;
-      if (tab === 'collection') {
+      // OM / Super Admin "All branches": the file is the by-branch table as it is on screen.
+      const orgAll = canPickBranch && !branchId;
+      let auditDetail;
+      let headerRange = rangeHint || periodHint;
+      if (orgAll) filename = `all-branches-${tab}-report`;
+      if (tab === 'comparison') {
+        if (!canPickBranch || loadErrors.comparison || !comparisonData) {
+          showToast('Branch comparison is unavailable. Retry before exporting.', 'error');
+          return;
+        }
+        filename = 'branch-comparison-report';
+        auditDetail = 'Branch Comparison';
+        rows = (comparisonData.rows || []).map((r) => ({
+          branch: r.branchName,
+          collected: r.collected,
+          expected: r.expected,
+          collected_vs_expected_pct: r.cashReceivedPct,
+          overdue_amount: r.overdueAmount,
+          overdue_accounts: r.overdueAccounts,
+          par_pct: r.parPct,
+          portfolio: r.portfolio,
+          active_accounts: r.activeAccounts,
+          collectors: r.collectors,
+          sales_agents: r.salesAgents,
+          stops_closed: r.stopsClosed,
+          stops_assigned: r.stopsAssigned,
+          confirmed_sales: r.confirmedSales,
+        }));
+        title = `Branch Comparison (${rangeHint || periodHint}) — All branches`;
+      } else if (tab === 'collection') {
         if (loadErrors.collection || !collectionData) {
           showToast('Collections report is unavailable. Retry before exporting.', 'error');
           return;
         }
-        rows = sortedCollectors.map((r) => ({
-          collector: r.name,
-          collected: r.collected,
-          payments: r.paymentCount,
-          last_payment: r.lastPaymentDate || '',
-        }));
-        title = `Collections (${rangeHint || periodHint}) — ${branchName || 'Branch'}`;
+        if (orgAll) {
+          rows = orgBranchExportRows('collection', collectionData);
+          auditDetail = 'By branch';
+        } else {
+          rows = sortedCollectors.map((r) => ({
+            collector: r.name,
+            collected: r.collected,
+            payments: r.paymentCount,
+            last_payment: r.lastPaymentDate || '',
+          }));
+        }
+        title = `Collections (${rangeHint || periodHint}) — ${scopeLabel || 'Branch'}`;
       } else if (tab === 'sales') {
         if (loadErrors.sales || !salesData) {
           showToast('Sales report is unavailable. Retry before exporting.', 'error');
           return;
         }
-        rows = sortedAgents.map((r) => ({
-          sales_agent: r.name,
-          revenue: r.revenue,
-          invoices: r.invoiceCount,
-          last_invoice: r.lastInvoiceDate || '',
-        }));
-        title = `Sales (${rangeHint || periodHint}) — ${branchName || 'Branch'}`;
+        if (orgAll) {
+          rows = orgBranchExportRows('sales', salesData);
+          auditDetail = 'By branch';
+        } else {
+          rows = sortedAgents.map((r) => ({
+            sales_agent: r.name,
+            revenue: r.revenue,
+            invoices: r.invoiceCount,
+            last_invoice: r.lastInvoiceDate || '',
+          }));
+        }
+        title = `Sales (${rangeHint || periodHint}) — ${scopeLabel || 'Branch'}`;
       } else if (tab === 'inventory') {
         if (loadErrors.inventory || !inventoryData) {
           showToast('Inventory report is unavailable. Retry before exporting.', 'error');
           return;
         }
-        rows = sortedInventory.map((r) => ({
-          product: r.product_name,
-          sku: r.sku,
-          category: r.category || '',
-          units_sold: r.unitsSold || 0,
-          revenue: r.revenue || 0,
-          on_hand: r.available_stock,
-          status: r.status,
-        }));
-        title = `Inventory (${rangeHint || periodHint}) — ${branchName || 'Branch'}`;
+        if (orgAll) {
+          rows = orgBranchExportRows('inventory', inventoryData);
+          auditDetail = 'By branch';
+        } else {
+          rows = sortedInventory.map((r) => ({
+            product: r.product_name,
+            sku: r.sku,
+            category: r.category || '',
+            units_sold: r.unitsSold || 0,
+            revenue: r.revenue || 0,
+            on_hand: r.available_stock,
+            status: r.status,
+          }));
+        }
+        title = `Inventory (${rangeHint || periodHint}) — ${scopeLabel || 'Branch'}`;
       } else if (tab === 'delinquency') {
         if (loadErrors.delinquency || !delinquencyData) {
           showToast('Delinquency report is unavailable. Retry before exporting.', 'error');
           return;
         }
-        rows = sortedOverdue.map((r) => ({
+        let exportAccounts = sortedOverdue;
+        if (canPickBranch) {
+          // the screen only holds one server page; export the whole list
+          const full = await getReportDelinquency({ ...rangeParams, sort: delinqSortRef.current.key, dir: delinqSortRef.current.dir });
+          if (!full.success) {
+            showToast('Could not load the full overdue list for export.', 'error');
+            return;
+          }
+          exportAccounts = full.data?.accounts || [];
+        }
+        if (canPickBranch) {
+          auditDetail = 'Overdue accounts';
+          headerRange = `${rangeHint || periodHint} (overdue as of ${formatDisplayDate(delinquencyData.asOf)})`;
+        }
+        rows = exportAccounts.map((r) => ({
+          ...(canPickBranch ? { branch: r.branchName || '' } : {}),
           customer: r.customerName,
           collector: r.collectorName,
           territory: r.territory,
@@ -660,17 +811,48 @@ export function BranchReportsPage({
           bucket: r.bucket,
           last_payment: r.lastPaymentDate || '',
         }));
-        title = `Delinquency as of ${formatDisplayDate(delinquencyData.asOf)} — ${branchName || 'Branch'}`;
+        title = `Delinquency as of ${formatDisplayDate(delinquencyData.asOf)} — ${scopeLabel || 'Branch'}`;
       } else {
         showToast('Nothing to export for this tab.', 'error');
         return;
       }
-      const ok = exportRows(rows, { format, filename, title });
+      let fileOptions = { format, filename, title };
+      // Every export (Branch Manager, OM, Super Admin) is written to the audit log BEFORE the file is produced,
+      // so no export goes unrecorded. The server decides the branch from the caller's role.
+      if (!rows.length) {
+        showToast('Nothing to export.', 'error');
+        return;
+      }
+      if (canPickBranch) {
+        // OM / Super Admin: the file header names the branches, the tab and the date range.
+        const tabLabel = tabs.find((t) => t.key === tab)?.label || tab;
+        const branchesText = orgAll
+          ? orgExportBranchesText(tab === 'collection' ? collectionData : tab === 'sales' ? salesData : tab === 'inventory' ? inventoryData : delinquencyData)
+          : (selectedBranch?.name || scopeLabel);
+        fileOptions = {
+          ...fileOptions,
+          ...orgExportHeader({ tabLabel, branchesText, rangeText: headerRange }),
+        };
+      }
+      const audit = await logReportExport({
+        tab,
+        format,
+        from,
+        to,
+        preset,
+        ...(canPickBranch && branchId ? { branch_id: branchId } : {}),
+        rows: rows.length,
+        ...(auditDetail ? { detail: auditDetail } : {}),
+      });
+      if (!audit?.success) {
+        showToast(audit?.message || 'Could not record the export. Nothing was downloaded.', 'error');
+        return;
+      }
+      const ok = exportRows(rows, fileOptions);
       if (ok) showToast(format === 'pdf' ? 'Report exported as PDF.' : 'Excel file downloaded.', 'success');
       else showToast('Nothing to export.', 'error');
     } finally {
       setExportBusy(false);
-      setExportOpen(false);
     }
   };
 
@@ -688,6 +870,7 @@ export function BranchReportsPage({
         status: drawerStatus !== 'All' ? drawerStatus : undefined,
         sales_agent_id: invoiceDrawer.salesAgentId || undefined,
       };
+      if (canPickBranch && branchId) paramsBase.branch_id = branchId;
       if (invoiceDrawer.day) paramsBase.day = invoiceDrawer.day;
       do {
         const res = await getReportInvoices({
@@ -711,11 +894,48 @@ export function BranchReportsPage({
         status: row.status,
         sales_agent: row.sales_agent_name || '',
       }));
-      const ok = exportRows(rows, {
+      let invoiceOptions = {
         format,
         filename: 'branch-invoices-report',
-        title: `Sales Invoices (${formatDisplayDate(drawerRange.from)} – ${formatDisplayDate(drawerRange.to)}) — ${branchName || 'Branch'}`,
+        title: `Sales Invoices (${formatDisplayDate(drawerRange.from)} – ${formatDisplayDate(drawerRange.to)}) — ${scopeLabel || 'Branch'}`,
+      };
+      // Same rules as the page export: audit-logged (with the drawer's active filters) before the file exists.
+      if (!rows.length) {
+        showToast('Nothing to export.', 'error');
+        return;
+      }
+      const drawerFilters = [
+        drawerStatus !== 'All' ? `Status ${drawerStatus}` : '',
+        invoiceDrawer.salesAgentId ? 'Sales agent filter' : '',
+        invoiceDrawer.day ? `Day ${invoiceDrawer.day}` : '',
+        drawerSearch.trim() ? `Search ${drawerSearch.trim()}` : '',
+      ].filter(Boolean).join('; ');
+      const audit = await logReportExport({
+        tab: 'sales',
+        format,
+        from: drawerRange.from,
+        to: drawerRange.to,
+        ...(canPickBranch && branchId ? { branch_id: branchId } : {}),
+        rows: rows.length,
+        detail: 'Sales invoices',
+        ...(drawerFilters ? { filters: drawerFilters } : {}),
       });
+      if (!audit?.success) {
+        showToast(audit?.message || 'Could not record the export. Nothing was downloaded.', 'error');
+        return;
+      }
+      if (canPickBranch) {
+        // OM / Super Admin: header names branches, tab and dates.
+        invoiceOptions = {
+          ...invoiceOptions,
+          ...orgExportHeader({
+            tabLabel: 'Sales invoices',
+            branchesText: branchId ? (selectedBranch?.name || scopeLabel) : 'All branches',
+            rangeText: `${formatDisplayDate(drawerRange.from)} – ${formatDisplayDate(drawerRange.to)}`,
+          }),
+        };
+      }
+      const ok = exportRows(rows, invoiceOptions);
       if (ok) showToast(format === 'pdf' ? 'Invoices exported as PDF.' : 'Invoices Excel downloaded.', 'success');
       else showToast('Nothing to export.', 'error');
     } finally {
@@ -723,16 +943,14 @@ export function BranchReportsPage({
     }
   };
 
-  if (loading && !collectionData && !salesData) {
-    return <LoadingState message="Loading reports..." />;
-  }
-
   const openScorecard = (role, id) => {
     const params = new URLSearchParams();
     params.set('from', from);
     params.set('to', to);
     params.set('preset', preset);
     params.set('tab', role === 'sales' ? 'sales' : 'collectors');
+    // the OM / Super Admin carry the branch they are looking at; the Branch Manager's own branch is implicit
+    if (canPickBranch && branchId) params.set('branch_id', branchId);
     navigate(`${opsBase}/staff-performance/${role}/${id}?${params.toString()}`);
   };
 
@@ -743,10 +961,24 @@ export function BranchReportsPage({
           <div>
             <h3 className="bm-reports-card__title" style={{ fontSize: '1.05rem' }}>Reports & Analytics</h3>
             <p className="bm-reports-card__subtitle">
-              {branchName === 'All Branches' ? 'Organization-wide view' : (branchName || 'Branch')}
+              {canPickBranch
+                ? (selectedBranch ? selectedBranch.name : 'All branches')
+                : (branchName === 'All Branches' ? 'Organization-wide view' : (branchName || 'Branch'))}
             </p>
+            {canPickBranch && !branchId ? (
+              <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.8rem' }}>
+                All branches includes history from deactivated branches.
+              </p>
+            ) : null}
           </div>
           <div className="flex flex-wrap gap-2" style={{ alignItems: 'center' }}>
+            <ReportBranchSelect
+              currentUser={currentUser}
+              value={branchId}
+              options={branchOptions}
+              disabled={!branchesReady}
+              onChange={applyBranch}
+            />
             <DateRangePopover
               buttonLabel={rangeButtonLabel}
               preset={preset}
@@ -757,38 +989,25 @@ export function BranchReportsPage({
               onOpenChange={setRangeOpen}
               onApply={applyReportsRange}
             />
-            <div style={{ position: 'relative' }}>
+            {tab === 'inventory' ? (
               <button
-                className="button secondary"
                 type="button"
-                disabled={exportBusy}
-                aria-haspopup="menu"
-                aria-expanded={exportOpen}
-                onClick={() => setExportOpen((v) => !v)}
+                className="button secondary"
+                onClick={() => navigate(canPickBranch ? '/operating-manager/admin/inventory' : `${opsBase}/branch-inventory`)}
               >
-                {exportBusy ? 'Preparing…' : 'Export'}
+                Open Inventory Overview →
               </button>
-              {exportOpen ? (
-                <div
-                  role="menu"
-                  style={{
-                    position: 'absolute',
-                    right: 0,
-                    top: 'calc(100% + 6px)',
-                    zIndex: 40,
-                    minWidth: 160,
-                    padding: 6,
-                    background: 'var(--surface, #fff)',
-                    border: '1px solid var(--border, #e2e8f0)',
-                    borderRadius: 8,
-                    boxShadow: '0 8px 24px rgba(11,33,51,0.14)',
-                  }}
-                >
-                  <button type="button" className="button ghost" role="menuitem" style={{ width: '100%', justifyContent: 'flex-start' }} onClick={() => { setExportOpen(false); exportBranchReport('pdf'); }}>Export PDF</button>
-                  <button type="button" className="button ghost" role="menuitem" style={{ width: '100%', justifyContent: 'flex-start' }} onClick={() => { setExportOpen(false); exportBranchReport('excel'); }}>Export Excel / CSV</button>
-                </div>
-              ) : null}
-            </div>
+            ) : null}
+            <RowActionMenu
+              label="Export report"
+              triggerClassName="button secondary"
+              triggerChildren={exportBusy ? 'Preparing…' : 'Export'}
+              disabled={exportBusy}
+              items={[
+                { key: 'pdf', label: 'Export PDF', onSelect: () => exportBranchReport('pdf') },
+                { key: 'excel', label: 'Export Excel / CSV', onSelect: () => exportBranchReport('excel') },
+              ]}
+            />
             <button
               className="icon-action-button"
               type="button"
@@ -801,10 +1020,15 @@ export function BranchReportsPage({
           </div>
         </div>
         <div className="bm-reports-header-tabs">
-          <div className="segmented-control">
+          <div className="segmented-control" role="tablist" aria-label="Report sections" onKeyDown={onTabKeyDown}>
             {tabs.map((t) => (
               <button
                 key={t.key}
+                id={`reports-tab-${t.key}`}
+                role="tab"
+                aria-selected={tab === t.key}
+               
+                tabIndex={tab === t.key ? 0 : -1}
                 className={tab === t.key ? 'segment active' : 'segment'}
                 type="button"
                 onClick={() => selectTab(t.key)}
@@ -816,11 +1040,29 @@ export function BranchReportsPage({
         </div>
       </ReportCard>
 
+      {tab === 'comparison' && canPickBranch ? (
+        status.comparison !== 'ready' ? (
+          <ReportTabPlaceholder
+            state={status.comparison === 'error' ? 'error' : 'loading'}
+            layout={REPORT_TAB_LAYOUTS.comparison}
+            what="branch comparison"
+            onRetry={() => loadReport('comparison', comparisonParams)}
+          />
+        ) : (
+          <OrgBranchComparisonView
+            data={comparisonData}
+            onViewBranch={viewBranchFromComparison}
+            error={false}
+            onRetry={() => loadReport('comparison', comparisonParams)}
+          />
+        )
+      ) : null}
+
       {tab === 'collection' && (
-        loadErrors.collection ? (
-          <ReportCard>
-            <EmptyState title="Collections report unavailable" description="The collections API failed for this date range." actionLabel="Retry" onAction={() => reloadCore(rangeParams)} />
-          </ReportCard>
+        status.collection !== 'ready' ? (
+          <ReportTabPlaceholder state={status.collection === 'error' ? 'error' : 'loading'} layout={REPORT_TAB_LAYOUTS.collection} what="collection report" onRetry={() => loadReport('collection')} />
+        ) : canPickBranch && !branchId && collectionData?.byBranch ? (
+          <OrgCollectionsView data={collectionData} onViewBranch={applyBranch} />
         ) : (
           <>
             <ReportCard>
@@ -830,14 +1072,42 @@ export function BranchReportsPage({
                   value: formatCollectionsKpiValue(collectionData),
                   sub: (
                     <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: '0 0.35rem', alignItems: 'baseline' }}>
-                      <BranchGoalSub data={collectionData} metric="cash" onSetGoal={() => setGoalsOpen(true)} />
+                      <BranchGoalSub data={collectionData} metric="cash" readOnly={canPickBranch} onSetGoal={() => setGoalsOpen(true)} />
                       <CollectionsExpectedSub data={collectionData} />
+                      {canPickBranch ? (
+                        <InfoTip label="About collected vs expected">
+                          After a customer is transferred to another branch, cash already received stays with the
+                          branch that recorded it, while expected collection follows the customer&apos;s current branch.
+                        </InfoTip>
+                      ) : null}
                     </span>
                   ),
                 },
-                { label: 'Avg daily', value: formatCurrency(collectionData?.summary?.avgDaily || 0) },
-                { label: 'Trend', value: <TrendText trend={collectionData?.summary?.trend} /> },
+                {
+                  label: 'Avg payment',
+                  value: formatCurrency(collectionData?.summary?.avgPayment || 0),
+                  sub: <span className="muted" style={{ fontSize: '0.8rem' }}>{collectionData?.summary?.paymentCount || 0} receipts</span>,
+                },
+                {
+                  label: 'Avg daily',
+                  value: formatCurrency(collectionData?.summary?.avgDaily || 0),
+                  sub: <TrendText trend={collectionData?.summary?.trend} />,
+                },
+                {
+                  label: 'Peak vs low day',
+                  value: collectionData?.summary?.peakDayAmount != null
+                    ? `${formatCurrency(collectionData.summary.peakDayAmount)} / ${formatCurrency(collectionData.summary.lowestDayAmount || 0)}`
+                    : '—',
+                },
               ]}
+              />
+              <DescriptiveCallout
+                text={buildCollectionsNarrative({
+                  summary: collectionData?.summary,
+                  series: collectionSeries,
+                  collectors,
+                  isOrg: false,
+                })}
               />
             </ReportCard>
             <div className="bm-reports-chart-row">
@@ -870,11 +1140,12 @@ export function BranchReportsPage({
                 <EmptyState title="No collectors" description="No active collectors for this branch." />
               ) : (
                 <>
-                  <div className="corvex-table-wrapper">
+                  <div className="corvex-table-wrapper" role="region" aria-label="Collectors table" tabIndex={0}>
                     <table className="corvex-table">
                       <thead>
                         <tr>
                           <SortTh label="Collector" active={sortKey === 'name'} dir={sortDir} onClick={() => toggleSort('name')} />
+                          {canPickBranch ? <th>Branch</th> : null}
                           <SortTh label="Collected" align="right" active={sortKey === 'primary'} dir={sortDir} onClick={() => toggleSort('primary')} />
                           <th style={{ textAlign: 'right' }}>Expected</th>
                           <SortTh label="Payments" align="right" active={sortKey === 'payments'} dir={sortDir} onClick={() => toggleSort('payments')} />
@@ -886,6 +1157,7 @@ export function BranchReportsPage({
                         {pageCollectors.paginatedData.map((c) => (
                           <tr key={c.id}>
                             <td><strong>{c.name}</strong></td>
+                            {canPickBranch ? <td>{c.branchName || selectedBranch?.name || '—'}</td> : null}
                             <td style={{ textAlign: 'right' }}>{formatCurrency(c.collected)}</td>
                             <td style={{ textAlign: 'right' }} title={[
                               `Current due: ${formatCurrency(c.expectedCurrentDue || 0)}`,
@@ -905,6 +1177,7 @@ export function BranchReportsPage({
                           && (Number(collectionData.expectedCollection.unassigned.expected) || 0) > 0 ? (
                           <tr>
                             <td><strong>Unassigned</strong></td>
+                            {canPickBranch ? <td>—</td> : null}
                             <td style={{ textAlign: 'right' }} className="muted">—</td>
                             <td style={{ textAlign: 'right' }} title={[
                               `Current due: ${formatCurrency(collectionData.expectedCollection.unassigned.currentDue || 0)}`,
@@ -929,10 +1202,14 @@ export function BranchReportsPage({
       )}
 
       {tab === 'sales' && (
-        loadErrors.sales ? (
-          <ReportCard>
-            <EmptyState title="Sales report unavailable" description="The sales API failed for this date range." actionLabel="Retry" onAction={() => reloadCore(rangeParams)} />
-          </ReportCard>
+        status.sales !== 'ready' ? (
+          <ReportTabPlaceholder state={status.sales === 'error' ? 'error' : 'loading'} layout={REPORT_TAB_LAYOUTS.sales} what="sales report" onRetry={() => loadReport('sales')} />
+        ) : canPickBranch && !branchId && salesData?.byBranch ? (
+          <OrgSalesView
+            data={salesData}
+            onViewBranch={applyBranch}
+            onViewInvoices={() => openInvoiceDrawer({ title: 'Sales invoices' })}
+          />
         ) : (
           <>
             <ReportCard>
@@ -940,15 +1217,29 @@ export function BranchReportsPage({
                 {
                   label: 'Confirmed sales',
                   value: formatCurrency(salesData?.summary?.totalActual || 0),
-                  sub: <BranchGoalSub data={salesData} metric="sales" onSetGoal={() => setGoalsOpen(true)} />,
+                  sub: <BranchGoalSub data={salesData} metric="sales" readOnly={canPickBranch} onSetGoal={() => setGoalsOpen(true)} />,
                 },
-                { label: 'Invoices', value: String(salesData?.summary?.totalInvoices || 0) },
-                { label: 'Avg invoice', value: formatCurrency(salesData?.summary?.avgInvoice || 0) },
                 {
-                  label: 'Cash vs Credit',
-                  value: `${formatCurrency(salesData?.summary?.cashAmount || 0)} / ${formatCurrency(salesData?.summary?.creditAmount || 0)}`,
+                  label: 'Invoices',
+                  value: String(salesData?.summary?.totalInvoices || 0),
+                  sub: <TrendText trend={salesData?.summary?.trend} />,
+                },
+                { label: 'Avg invoice (AOV)', value: formatCurrency(salesData?.summary?.avgInvoice || 0) },
+                {
+                  label: 'Invoice range',
+                  value: salesData?.summary?.largestInvoice != null
+                    ? `${formatCurrency(salesData.summary.smallestInvoice || 0)} – ${formatCurrency(salesData.summary.largestInvoice)}`
+                    : '—',
                 },
               ]}
+              />
+              <DescriptiveCallout
+                text={buildSalesNarrative({
+                  summary: salesData?.summary,
+                  series: salesSeries,
+                  agents: salesData?.agents || [],
+                  isOrg: false,
+                })}
               />
             </ReportCard>
             <div className="bm-reports-chart-row">
@@ -1014,11 +1305,12 @@ export function BranchReportsPage({
                 <EmptyState title="No sales agents" description="No active sales agents for this branch." />
               ) : (
                 <>
-                  <div className="corvex-table-wrapper">
+                  <div className="corvex-table-wrapper" role="region" aria-label="Sales agents table" tabIndex={0}>
                     <table className="corvex-table">
                       <thead>
                         <tr>
                           <SortTh label="Sales agent" active={sortKey === 'name'} dir={sortDir} onClick={() => toggleSort('name')} />
+                          {canPickBranch ? <th>Branch</th> : null}
                           <SortTh label="Confirmed revenue" align="right" active={sortKey === 'primary'} dir={sortDir} onClick={() => toggleSort('primary')} />
                           <SortTh label="Invoices" align="right" active={sortKey === 'invoices'} dir={sortDir} onClick={() => toggleSort('invoices')} />
                           <SortTh label="Last invoice" align="right" active={sortKey === 'last'} dir={sortDir} onClick={() => toggleSort('last')} />
@@ -1029,6 +1321,7 @@ export function BranchReportsPage({
                         {pageAgents.paginatedData.map((a) => (
                           <tr key={a.id}>
                             <td><strong>{a.name}</strong></td>
+                            {canPickBranch ? <td>{selectedBranch?.name || '—'}</td> : null}
                             <td style={{ textAlign: 'right' }}>{formatCurrency(a.revenue)}</td>
                             <td style={{ textAlign: 'right' }}>{a.invoiceCount}</td>
                             <td style={{ textAlign: 'right' }}>{a.lastInvoiceDate ? formatDisplayDate(a.lastInvoiceDate) : '—'}</td>
@@ -1049,23 +1342,47 @@ export function BranchReportsPage({
       )}
 
       {tab === 'delinquency' && (
-        loadErrors.delinquency ? (
-          <ReportCard>
-            <EmptyState title="Delinquency report unavailable" description="The delinquency API failed for this date range." actionLabel="Retry" onAction={() => reloadCore(rangeParams)} />
-          </ReportCard>
+        status.delinquency !== 'ready' ? (
+          <ReportTabPlaceholder state={status.delinquency === 'error' ? 'error' : 'loading'} layout={REPORT_TAB_LAYOUTS.delinquency} what="delinquency report" onRetry={() => loadReport('delinquency')} />
+        ) : canPickBranch && !branchId && delinquencyData?.byBranch ? (
+          <>
+            <OrgDelinquencyView data={delinquencyData} onViewBranch={applyBranch} />
+            {orgAccountsCard}
+          </>
         ) : (
           <>
             <ReportCard>
               <KpiStrip items={[
-                { label: 'Overdue amount', value: formatCurrency(delinquencyData?.summary?.overdueAmount || 0) },
-                { label: 'Overdue accounts', value: String(delinquencyData?.summary?.overdueAccounts || 0) },
-                { label: 'PAR %', value: `${delinquencyData?.summary?.parPct ?? 0}%` },
-                { label: 'Trend', value: <TrendText trend={delinquencyData?.summary?.trend} /> },
+                { label: 'Overdue exposure', value: formatCurrency(exposure.overdueAmount || 0), sub: <span className="muted" style={{ fontSize: '0.8rem' }}>as of today</span> },
+                { label: 'Overdue accounts', value: String(exposure.overdueAccounts || 0) },
+                {
+                  label: 'PAR %',
+                  value: canPickBranch
+                    ? parText(exposure.parPct, exposure.portfolio)
+                    : `${exposure.parPct ?? 0}%`,
+                },
+                {
+                  label: 'Avg / max DPD',
+                  value: delinquencyData?.summary?.avgDpd != null
+                    ? `${delinquencyData.summary.avgDpd} / ${delinquencyData.summary.maxDpd ?? '—'} days`
+                    : '—',
+                  sub: <TrendText trend={delinquencyData?.summary?.trend} invert />,
+                },
               ]}
               />
               <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.85rem' }}>
-                As of {formatDisplayDate(delinquencyData?.asOf)} · installment invoices only
+                Exposure, accounts and PAR are as of today ({formatDisplayDate(exposure.asOf || delinquencyData?.asOf)}).
+                Trend, aging and the list below are as of {formatDisplayDate(delinquencyData?.asOf)} · installment invoices only
               </p>
+              <DescriptiveCallout
+                text={buildDelinquencyNarrative({
+                  summary: delinquencyData?.summary,
+                  pointInTime: exposure,
+                  accounts: overdueAccounts,
+                  aging,
+                  isOrg: false,
+                })}
+              />
             </ReportCard>
             <div className="bm-reports-chart-row bm-reports-chart-row--single">
               <ReportCard title="Overdue aging">
@@ -1086,6 +1403,7 @@ export function BranchReportsPage({
                 )}
               </ReportCard>
             </div>
+            {canPickBranch ? orgAccountsCard : (
             <ReportCard title="Overdue accounts">
               <p className="muted" style={{ margin: '0 0 8px', fontSize: '0.85rem' }}>
                 Collector, territory and status are current values.
@@ -1094,7 +1412,7 @@ export function BranchReportsPage({
                 <EmptyState title="No overdue accounts" description="No installment accounts are overdue as of the range end." />
               ) : (
                 <>
-                  <div className="corvex-table-wrapper">
+                  <div className="corvex-table-wrapper" role="region" aria-label="Overdue accounts table" tabIndex={0}>
                     <table className="corvex-table">
                       <thead>
                         <tr>
@@ -1137,33 +1455,33 @@ export function BranchReportsPage({
                 </>
               )}
             </ReportCard>
+            )}
           </>
         )
       )}
 
       {tab === 'inventory' && (
-        loadErrors.inventory ? (
-          <ReportCard>
-            <EmptyState title="Inventory report unavailable" description="The inventory API failed." actionLabel="Retry" onAction={() => reloadCore(rangeParams)} />
-          </ReportCard>
+        status.inventory !== 'ready' ? (
+          <ReportTabPlaceholder
+            state={status.inventory === 'error' ? 'error' : 'loading'}
+            layout={canPickBranch
+              ? REPORT_TAB_LAYOUTS.inventory.filter((block) => !(block && !Array.isArray(block) && block.title === 'Product movement'))
+              : REPORT_TAB_LAYOUTS.inventory}
+            what="inventory report"
+            onRetry={() => loadReport('inventory')}
+          />
+        ) : canPickBranch && !branchId && inventoryData?.byBranch ? (
+          <OrgInventoryView data={inventoryData} onViewBranch={applyBranch} />
         ) : (
           <>
-            <ReportCard
-              title="Inventory movement and valuation"
-              headerRight={(
-                <button
-                  type="button"
-                  className="button ghost"
-                  style={{ textDecoration: 'underline' }}
-                  onClick={() => navigate(`${opsBase}/branch-inventory`)}
-                >
-                  Manage live stock in Branch Inventory
-                </button>
-              )}
-            >
+            <ReportCard title="Inventory movement and valuation">
               <KpiStrip items={[
                 { label: 'Total stock value', value: formatCurrency(inventoryData?.stockValue || 0) },
                 { label: 'Units sold', value: String(inventoryData?.unitsSold || 0) },
+                {
+                  label: 'Avg stock / SKU',
+                  value: formatCurrency(inventoryData?.avgStockValuePerSku || 0),
+                },
                 {
                   label: 'Sell-through rate',
                   info: <InfoTip label="Sell-through formula" text="units sold ÷ (units sold + units on hand)" />,
@@ -1177,6 +1495,17 @@ export function BranchReportsPage({
                   {inventoryData.rangeNote}
                 </p>
               ) : null}
+              <DescriptiveCallout
+                text={buildInventoryNarrative({
+                  stockValue: inventoryData?.stockValue,
+                  unitsSold: inventoryData?.unitsSold,
+                  sellThroughPct: inventorySellThrough,
+                  outOfStock: inventoryData?.outOfStock ?? inventoryData?.summary?.outOfStock,
+                  avgStockValuePerSku: inventoryData?.avgStockValuePerSku,
+                  byCategory: inventoryData?.stockValueByCategory,
+                  isOrg: false,
+                })}
+              />
             </ReportCard>
             <div className="bm-reports-chart-row">
               <ReportCard title="Stock value by category">
@@ -1198,12 +1527,13 @@ export function BranchReportsPage({
                 <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.8rem' }}>Low includes Critical</p>
               </ReportCard>
             </div>
+            {canPickBranch ? null : (
             <ReportCard title="Product movement">
               {!inventoryItems.length ? (
                 <EmptyState title="No inventory" description="No monitored stock products for this branch." />
               ) : (
                 <>
-                  <div className="corvex-table-wrapper">
+                  <div className="corvex-table-wrapper" role="region" aria-label="Product movement table" tabIndex={0}>
                     <table className="corvex-table">
                       <thead>
                         <tr>
@@ -1247,6 +1577,7 @@ export function BranchReportsPage({
                 </>
               )}
             </ReportCard>
+            )}
           </>
         )
       )}
@@ -1254,6 +1585,8 @@ export function BranchReportsPage({
       {invoiceDrawer ? (
         <div className="drawer-overlay" role="presentation" onClick={closeInvoiceDrawer}>
           <aside
+            ref={drawerPanelRef}
+            tabIndex={-1}
             className="invoice-review-drawer"
             role="dialog"
             aria-modal="true"
@@ -1339,7 +1672,7 @@ export function BranchReportsPage({
                 <EmptyState title="No invoices found" description="No sales invoices match this filter and date range." />
               ) : (
                 <>
-                  <div className="corvex-table-wrapper">
+                  <div className="corvex-table-wrapper" role="region" aria-label="Invoices table" tabIndex={0}>
                     <table className="corvex-table">
                       <thead>
                         <tr>
@@ -1397,19 +1730,22 @@ export function BranchReportsPage({
 
       {viewingInvoiceId ? (
         <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="Sales invoice details" onClick={() => setViewingInvoiceId(null)}>
-          <div className="modal-content" style={{ maxWidth: 880, width: 'min(880px, 100%)', maxHeight: 'calc(100vh - 48px)', overflowY: 'auto' }} onClick={(e) => e.stopPropagation()}>
+          <div ref={invoiceModalRef} tabIndex={-1} className="modal-content" style={{ maxWidth: 880, width: 'min(880px, 100%)', maxHeight: 'calc(100vh - 48px)', overflowY: 'auto' }} onClick={(e) => e.stopPropagation()}>
             <InvoiceDetailsPage invoiceId={viewingInvoiceId} onClose={() => setViewingInvoiceId(null)} />
           </div>
         </div>
       ) : null}
 
-      <SetBranchGoalModal
-        open={goalsOpen}
-        onClose={() => setGoalsOpen(false)}
-        showToast={showToast}
-        initialPeriod={preset === 'this_month' || preset === 'last_month' || preset === 'month' ? 'month' : 'week'}
-        onSaved={() => { void reloadCore(rangeParams); }}
-      />
+      {/* Only the Branch Manager sets goals; the OM / Super Admin view is read-only (the API rejects their edits too). */}
+      {canPickBranch ? null : (
+        <SetBranchGoalModal
+          open={goalsOpen}
+          onClose={() => setGoalsOpen(false)}
+          showToast={showToast}
+          initialPeriod={preset === 'this_month' || preset === 'last_month' || preset === 'month' ? 'month' : 'week'}
+          onSaved={() => { void reloadCore(rangeParams); }}
+        />
+      )}
     </div>
   );
 }

@@ -32,6 +32,23 @@ export function addManilaDays(iso, days) {
   }).format(d);
 }
 
+/**
+ * The same resolved range collapsed to "today" (previous = yesterday): the point-in-time view used for overdue
+ * exposure on the BM dashboard and the Delinquency tab KPI strip.
+ */
+export function delinquencyAsOfToday(resolved) {
+  const today = manilaToday();
+  const previousEnd = addManilaDays(today, -1);
+  return {
+    ...resolved,
+    start: today,
+    end: today,
+    previousStart: previousEnd,
+    previousEnd,
+    dayCount: 1,
+  };
+}
+
 function mondayOf(iso) {
   const d = new Date(`${iso}T12:00:00+08:00`);
   const day = d.getDay();

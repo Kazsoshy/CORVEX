@@ -29,7 +29,7 @@ function boundsSignature(bounds) {
     .join('|');
 }
 
-function FitBounds({ bounds, padding = DEFAULT_FIT_PADDING }) {
+function FitBounds({ bounds, padding = DEFAULT_FIT_PADDING, revision = 0 }) {
   const map = useMap();
   const signature = boundsSignature(bounds);
   useEffect(() => {
@@ -39,9 +39,9 @@ function FitBounds({ bounds, padding = DEFAULT_FIT_PADDING }) {
     } catch {
       /* ignore invalid bounds */
     }
-    // signature captures actual coordinate changes; avoid ref-churn refits that drop overlays
+    // signature + revision capture coordinate changes and explicit Reset View
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signature, map]);
+  }, [signature, revision, map]);
   return null;
 }
 
@@ -161,7 +161,11 @@ export default function LeafletMap({
   zoom = 5,
   height = 560,
   fitBounds = null,
+  fitBoundsPadding = DEFAULT_FIT_PADDING,
+  fitRevision = 0,
   showFullscreen = true,
+  showResetView = false,
+  onResetView = null,
   onMapClick = null,
   pinStatusLabel = null,
 }) {
@@ -189,18 +193,31 @@ export default function LeafletMap({
 
   const mapBody = (
     <>
-      {showFullscreen ? (
+      {(showFullscreen || showResetView) ? (
         <div className="leaflet-map-controls" role="toolbar" aria-label="Map view controls">
-          <button
-            type="button"
-            className="leaflet-map-control-btn"
-            onClick={() => setIsFullscreen((current) => !current)}
-            aria-pressed={isFullscreen}
-            aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'}
-            title={isFullscreen ? 'Exit full screen (Esc)' : 'Full screen'}
-          >
-            <NavIcon name={isFullscreen ? 'minimize' : 'maximize'} className="nav-svg" />
-          </button>
+          {showResetView ? (
+            <button
+              type="button"
+              className="leaflet-map-control-btn leaflet-map-reset-btn"
+              onClick={() => onResetView?.()}
+              aria-label="Reset view"
+              title="Reset view"
+            >
+              Reset View
+            </button>
+          ) : null}
+          {showFullscreen ? (
+            <button
+              type="button"
+              className="leaflet-map-control-btn"
+              onClick={() => setIsFullscreen((current) => !current)}
+              aria-pressed={isFullscreen}
+              aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'}
+              title={isFullscreen ? 'Exit full screen (Esc)' : 'Full screen'}
+            >
+              <NavIcon name={isFullscreen ? 'minimize' : 'maximize'} className="nav-svg" />
+            </button>
+          ) : null}
         </div>
       ) : null}
 
@@ -235,7 +252,9 @@ export default function LeafletMap({
         {/* When fitBounds is active, skip setView — fighting the two makes the road line flicker away. */}
         <Recenter center={center} zoom={zoom} enabled={!fitBounds?.length} />
         {typeof onMapClick === 'function' ? <MapClickHandler onMapClick={onMapClick} /> : null}
-        {fitBounds?.length ? <FitBounds bounds={fitBounds} /> : null}
+        {fitBounds?.length ? (
+          <FitBounds bounds={fitBounds} padding={fitBoundsPadding} revision={fitRevision} />
+        ) : null}
 
         {polygons.map((polygon) => (
           <Polygon

@@ -13,6 +13,8 @@ export function ConfirmModal({
   children = null,
   confirmLabel = 'Confirm',
   cancelLabel = 'Cancel',
+  /** When false, only the confirm action is shown (plus the header ×). */
+  showCancel = true,
   confirmTone = 'primary',
   busy = false,
   busyLabel = 'Submitting…',
@@ -93,10 +95,12 @@ export function ConfirmModal({
           </dl>
         ) : null}
         {children}
-        <div className="modal-actions">
-          <button className="button secondary" type="button" disabled={busy} onClick={onCancel}>
-            {cancelLabel}
-          </button>
+        <div className={`modal-actions${showCancel ? '' : ' modal-actions--single'}`}>
+          {showCancel ? (
+            <button className="button secondary" type="button" disabled={busy} onClick={onCancel}>
+              {cancelLabel}
+            </button>
+          ) : null}
           <button className={confirmClass} type="button" disabled={busy} onClick={onConfirm}>
             {busy ? busyLabel : confirmLabel}
           </button>

@@ -76,6 +76,44 @@ export function dedupeEarliestDue(rows) {
 }
 
 /**
+ * Active criterion weights for one cohort.
+ * Manuscript: if a criterion is unused for the whole set (e.g. all days overdue = 0),
+ * drop it and renormalize the remaining 40/30/30 shares so they still sum to 1.
+ */
+export function resolveActiveSawWeights({ maxBalance, maxDays, minDistance }) {
+  const activeBalance = Number(maxBalance) > 0;
+  const activeDays = Number(maxDays) > 0;
+  const activeDistance = Number(minDistance) > 0;
+  const raw = {
+    balance: activeBalance ? WEIGHT_BALANCE : 0,
+    daysOverdue: activeDays ? WEIGHT_DAYS : 0,
+    distance: activeDistance ? WEIGHT_DISTANCE : 0,
+  };
+  const sum = raw.balance + raw.daysOverdue + raw.distance;
+  if (sum <= 0) {
+    return { balance: 0, daysOverdue: 0, distance: 0, renormalized: true };
+  }
+  if (activeBalance && activeDays && activeDistance) {
+    return {
+      balance: WEIGHT_BALANCE,
+      daysOverdue: WEIGHT_DAYS,
+      distance: WEIGHT_DISTANCE,
+      renormalized: false,
+    };
+  }
+  return {
+    balance: raw.balance / sum,
+    daysOverdue: raw.daysOverdue / sum,
+    distance: raw.distance / sum,
+    renormalized: true,
+  };
+}
+
+/**
+ * Org-wide (or portfolio) cohort scoring.
+ * Normalization maxima/minima come from the supplied row set — callers must pass the
+ * same cohort scope they intend to persist (CORVEX SAW Results uses org-wide).
+ *
  * @param {Array<{ customer_id, outstanding_balance, days_overdue, distance_km }>} rows
  */
 export function computeSawScores(rows) {
@@ -83,24 +121,34 @@ export function computeSawScores(rows) {
 
   const maxBalance = Math.max(...rows.map((r) => Number(r.outstanding_balance) || 0), 0);
   const maxDays = Math.max(...rows.map((r) => Number(r.days_overdue) || 0), 0);
-  const distances = rows.map((r) => Number(r.distance_km)).filter((d) => d > 0);
+  const distances = rows
+    .map((r) => Number(r.distance_km))
+    .filter((d) => Number.isFinite(d) && d > 0);
   const minDist = distances.length ? Math.min(...distances) : 0;
+  const weights = resolveActiveSawWeights({
+    maxBalance,
+    maxDays,
+    minDistance: minDist,
+  });
 
   const scored = rows.map((row) => {
-    const balance_norm = maxBalance > 0
-      ? round2(Number(row.outstanding_balance) / maxBalance)
-      : 0;
-    const days_norm = maxDays > 0
-      ? round2(Number(row.days_overdue) / maxDays)
-      : 0;
+    const balance = Number(row.outstanding_balance);
+    const days = Number(row.days_overdue);
     const dist = Number(row.distance_km);
+    const balance_norm = maxBalance > 0 && Number.isFinite(balance)
+      ? round2(Math.max(0, balance) / maxBalance)
+      : 0;
+    const days_norm = maxDays > 0 && Number.isFinite(days)
+      ? round2(Math.max(0, days) / maxDays)
+      : 0;
+    // Cost criterion: closer (smaller km) → higher priority. Zero/invalid distance → 0.
     const distance_norm = dist > 0 && minDist > 0
       ? round2(minDist / dist)
       : 0;
     const score = round3(
-      WEIGHT_BALANCE * balance_norm
-      + WEIGHT_DAYS * days_norm
-      + WEIGHT_DISTANCE * distance_norm
+      weights.balance * balance_norm
+      + weights.daysOverdue * days_norm
+      + weights.distance * distance_norm
     );
     return {
       ...row,
@@ -110,9 +158,9 @@ export function computeSawScores(rows) {
       cohort_max_balance: maxBalance,
       cohort_max_days: maxDays,
       cohort_min_distance: minDist,
-      weight_balance: WEIGHT_BALANCE,
-      weight_days: WEIGHT_DAYS,
-      weight_distance: WEIGHT_DISTANCE,
+      weight_balance: weights.balance,
+      weight_days: weights.daysOverdue,
+      weight_distance: weights.distance,
       score,
     };
   });

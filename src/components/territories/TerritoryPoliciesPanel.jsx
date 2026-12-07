@@ -1,14 +1,28 @@
 import { useEffect, useState } from 'react';
 import { fetchTerritoryPolicies, saveTerritoryPolicies } from '../../api/territoriesService';
+import {
+  OrgPolicyCheckRow,
+  OrgPolicyField,
+  OrgPolicyLayout,
+  OrgPolicyModeCards,
+} from '../operatingManager/OrgPolicyLayout.jsx';
 
 const MODE_OPTIONS = [
-  { value: 'off', label: 'Off', detail: 'No automatic flagging or deactivation (recommended).' },
+  { value: 'off', label: 'Off', detail: 'No automatic flagging or deactivation (recommended until a runner is approved).' },
   { value: 'flag_for_review', label: 'Flag for review', detail: 'Eligible territories are listed for BM/OM review only.' },
-  { value: 'auto_deactivate', label: 'Auto-deactivate', detail: 'Reserved for a future scheduled job — not run in this release.' },
+  {
+    value: 'auto_deactivate',
+    label: 'Auto-deactivate',
+    detail: 'Reserved — no scheduled job runs in this release.',
+    disabled: true,
+    badge: 'Future Release — Not Active',
+  },
 ];
 
-export function TerritoryPoliciesPanel({ showToast }) {
+export function TerritoryPoliciesPanel({ showToast, navigate }) {
   const [policy, setPolicy] = useState(null);
+  const [meta, setMeta] = useState(null);
+  const [preview, setPreview] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -18,8 +32,18 @@ export function TerritoryPoliciesPanel({ showToast }) {
       setLoading(true);
       try {
         const res = await fetchTerritoryPolicies();
-        if (!cancelled && res.success) setPolicy(res.data);
-        else if (!cancelled) showToast?.(res.message || 'Failed to load territory policies.', 'error');
+        if (!cancelled && res.success) {
+          const next = res.data || {};
+          setPolicy({
+            ...next,
+            // Auto-deactivate has no runner yet — never leave it selected in the UI.
+            mode: next.mode === 'auto_deactivate' ? 'off' : next.mode,
+          });
+          setMeta(res.meta || null);
+          setPreview(res.preview || null);
+        } else if (!cancelled) {
+          showToast?.(res.message || 'Failed to load territory policies.', 'error');
+        }
       } catch (err) {
         if (!cancelled) showToast?.(err.response?.data?.message || 'Failed to load territory policies.', 'error');
       } finally {
@@ -32,6 +56,10 @@ export function TerritoryPoliciesPanel({ showToast }) {
 
   async function handleSave() {
     if (!policy) return;
+    if (policy.mode === 'auto_deactivate') {
+      showToast?.('Auto-deactivate is not available in this release.', 'error');
+      return;
+    }
     setSaving(true);
     try {
       const res = await saveTerritoryPolicies(policy);
@@ -40,6 +68,8 @@ export function TerritoryPoliciesPanel({ showToast }) {
         return;
       }
       setPolicy(res.data);
+      setMeta(res.meta || meta);
+      setPreview(res.preview || preview);
       showToast?.(res.message || 'Territory policy saved.', 'success');
     } catch (err) {
       showToast?.(err.response?.data?.message || 'Failed to save territory policies.', 'error');
@@ -48,125 +78,117 @@ export function TerritoryPoliciesPanel({ showToast }) {
     }
   }
 
-  if (loading) return <p className="muted">Loading territory policies…</p>;
-  if (!policy) return <p className="muted">Territory policies unavailable.</p>;
+  if (loading) return <p className="muted" style={{ padding: 20 }}>Loading territory policies…</p>;
+  if (!policy) return <p className="muted" style={{ padding: 20 }}>Territory policies unavailable.</p>;
 
   return (
-    <div>
-      <header style={{ marginBottom: 12 }}>
-        <h4 style={{ margin: 0 }}>Territory Policies</h4>
-        <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
-          Only Operating Manager sets when territories may be flagged or deactivated.
-          Branch Managers soft-deactivate manually from Territories until mode leaves Off and a scheduled runner is approved.
-          Mode ships as Off — no silent auto-deactivate. Historical records are always preserved.
-        </p>
-      </header>
-
-      <div className="account-detail-grid two-up" style={{ marginBottom: 12 }}>
-        <div className="form-group">
-          <label htmlFor="tp-inactivity">Inactivity threshold (days)</label>
-          <input
-            id="tp-inactivity"
-            type="number"
-            min={1}
-            max={3650}
-            value={policy.inactivityDays}
-            onChange={(e) => setPolicy((prev) => ({ ...prev, inactivityDays: Number(e.target.value) }))}
-          />
+    <OrgPolicyLayout
+      title="Territory Policies"
+      description="Only Operating Manager sets when territories may be flagged. Branch Managers soft-deactivate manually until mode leaves Off."
+      meta={meta}
+      impact={(
+        <>
+          <p className="org-policy-metric">{preview?.activeTerritories ?? '—'}</p>
+          <p className="org-policy-metric-note">
+            Active territories in the network. Flagging uses the inactivity threshold and usage signals below.
+          </p>
+        </>
+      )}
+      links={[
+        {
+          key: 'territories',
+          label: 'Manage Territories →',
+          onClick: () => navigate?.('/operating-manager/territories'),
+        },
+        {
+          key: 'map',
+          label: 'Open Network Map →',
+          onClick: () => navigate?.('/operating-manager/leaflet'),
+        },
+      ]}
+      footer={(
+        <div className="org-policy-actions">
+          <button className="button" type="button" disabled={saving} onClick={handleSave}>
+            {saving ? 'Saving…' : 'Save territory policies'}
+          </button>
         </div>
-        <div className="form-group">
-          <label>Policy mode</label>
-          <div className="settings-choice settings-choice-segment" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-            {MODE_OPTIONS.map((option) => {
-              const selected = policy.mode === option.value;
-              return (
-                <label
-                  key={option.value}
-                  className={selected ? 'settings-choice-btn active' : 'settings-choice-btn'}
-                  style={{ flex: '1 1 140px' }}
-                >
-                  <input
-                    type="radio"
-                    name="territory-policy-mode"
-                    value={option.value}
-                    checked={selected}
-                    onChange={() => setPolicy((prev) => ({ ...prev, mode: option.value }))}
-                  />
-                  <span>
-                    <strong>{option.label}</strong>
-                    <small style={{ display: 'block' }}>{option.detail}</small>
-                  </span>
-                </label>
-              );
-            })}
-          </div>
-        </div>
-      </div>
+      )}
+    >
+      <OrgPolicyField
+        id="tp-inactivity"
+        label="Inactivity threshold"
+        suffix="days"
+        hint="Days without qualifying usage before a territory becomes eligible."
+      >
+        <input
+          id="tp-inactivity"
+          type="number"
+          min={1}
+          max={3650}
+          className="filter-input"
+          value={policy.inactivityDays}
+          onChange={(e) => setPolicy((prev) => ({ ...prev, inactivityDays: Number(e.target.value) }))}
+        />
+      </OrgPolicyField>
 
-      <h5 style={{ marginBottom: 8 }}>What counts as usage</h5>
-      <div className="account-detail-grid two-up" style={{ marginBottom: 12 }}>
+      <p className="org-policy-group-title">Policy mode</p>
+      <OrgPolicyModeCards
+        name="territory-policy-mode"
+        value={policy.mode === 'auto_deactivate' ? 'off' : policy.mode}
+        options={MODE_OPTIONS}
+        onChange={(mode) => setPolicy((prev) => ({ ...prev, mode }))}
+      />
+
+      <p className="org-policy-group-title">What counts as usage</p>
+      <div className="org-policy-check-stack">
         {[
           ['assignments', 'Field assignments'],
           ['sales', 'Sales activity'],
           ['collections', 'Collections'],
           ['customerActivity', 'Customer activity'],
         ].map(([key, label]) => (
-          <label key={key} className="settings-switch settings-switch-inline">
-            <span><strong>{label}</strong></span>
-            <input
-              type="checkbox"
-              checked={Boolean(policy.usageSignals?.[key])}
-              onChange={(e) => setPolicy((prev) => ({
-                ...prev,
-                usageSignals: { ...prev.usageSignals, [key]: e.target.checked },
-              }))}
-            />
-          </label>
+          <OrgPolicyCheckRow
+            key={key}
+            id={`tp-usage-${key}`}
+            label={label}
+            checked={Boolean(policy.usageSignals?.[key])}
+            onChange={(e) => setPolicy((prev) => ({
+              ...prev,
+              usageSignals: { ...prev.usageSignals, [key]: e.target.checked },
+            }))}
+          />
         ))}
       </div>
 
-      <h5 style={{ marginBottom: 8 }}>Deactivate blockers</h5>
-      <div className="account-detail-grid two-up" style={{ marginBottom: 12 }}>
+      <p className="org-policy-group-title">Deactivate blockers</p>
+      <div className="org-policy-check-stack">
         {[
           ['activeCustomers', 'Active customers linked'],
           ['overdueBalances', 'Overdue balances'],
           ['openAssignments', 'Open assignments'],
         ].map(([key, label]) => (
-          <label key={key} className="settings-switch settings-switch-inline">
-            <span><strong>{label}</strong></span>
-            <input
-              type="checkbox"
-              checked={Boolean(policy.blockers?.[key])}
-              onChange={(e) => setPolicy((prev) => ({
-                ...prev,
-                blockers: { ...prev.blockers, [key]: e.target.checked },
-              }))}
-            />
-          </label>
+          <OrgPolicyCheckRow
+            key={key}
+            id={`tp-block-${key}`}
+            label={label}
+            checked={Boolean(policy.blockers?.[key])}
+            onChange={(e) => setPolicy((prev) => ({
+              ...prev,
+              blockers: { ...prev.blockers, [key]: e.target.checked },
+            }))}
+          />
         ))}
       </div>
 
-      <label className="settings-switch settings-switch-inline" style={{ marginBottom: 12 }}>
-        <span>
-          <strong>Notify Branch Manager</strong>
-          <small style={{ display: 'block' }}>When mode leaves Off, BMs can be notified of eligible territories.</small>
-        </span>
-        <input
-          type="checkbox"
+      <div className="org-policy-check-stack">
+        <OrgPolicyCheckRow
+          id="tp-notify-bm"
+          label="Notify Branch Manager"
+          hint="When mode leaves Off, BMs can be notified of eligible territories."
           checked={Boolean(policy.notifyBranchManager)}
           onChange={(e) => setPolicy((prev) => ({ ...prev, notifyBranchManager: e.target.checked }))}
         />
-      </label>
-
-      <p className="muted" style={{ fontSize: '0.85rem' }}>
-        Historical territory records are always preserved. Auto-deactivate is configuration-only until a scheduled runner is approved.
-      </p>
-
-      <div className="flex gap-2" style={{ marginTop: 12 }}>
-        <button className="button" type="button" disabled={saving} onClick={handleSave}>
-          {saving ? 'Saving…' : 'Save territory policies'}
-        </button>
       </div>
-    </div>
+    </OrgPolicyLayout>
   );
 }

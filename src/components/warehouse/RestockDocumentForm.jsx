@@ -332,7 +332,8 @@ export function RestockDocumentForm({
       <section className="panel form-panel content-panel">
         <h3 style={{ marginTop: 0 }}>New Restock</h3>
         <p className="muted" style={{ marginTop: 4 }}>
-          Save a draft or submit for Branch Manager approval. On-hand stock increases only after approval.
+          Choose the product&apos;s assigned supplier first, then add only that supplier&apos;s SKUs.
+          Stock increases only after Branch Manager approval.
         </p>
 
         <div className="form-group">
@@ -348,6 +349,9 @@ export function RestockDocumentForm({
               <option key={s.suppliers_id} value={s.suppliers_id}>{s.supplier_name}</option>
             ))}
           </select>
+          <p className="muted" style={{ margin: '6px 0 0', fontSize: '0.8rem' }}>
+            Each product has one primary supplier. Lines must match that assignment.
+          </p>
           {supplierPrefillNote ? <p className="form-error">{supplierPrefillNote}</p> : null}
           {errors.supplierId ? <p className="form-error">{errors.supplierId}</p> : null}
         </div>

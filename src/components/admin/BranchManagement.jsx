@@ -996,7 +996,7 @@ export function BranchDetailPage({
           <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 520 }}>
             <h3>Record Branch Operations</h3>
             <p className="muted" style={{ fontSize: '0.88rem' }}>
-              Use this when the branch formally suspends or ceases operations. Prolonged inactivity is handled separately by System Configuration policies — do not invent cessation without a real record.
+              Use this when the branch formally suspends or ceases operations. Prolonged inactivity is handled separately by Org Policies — do not invent cessation without a real record.
             </p>
             <div className="form-group">
               <label htmlFor="ops-state">Operations state</label>

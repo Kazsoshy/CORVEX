@@ -10,6 +10,7 @@ import {
   saveProductImage,
 } from '../lib/productImages.js';
 import { AUDIT_STATUS, writeAuditFromReq } from '../lib/auditLog.js';
+import { notifyCatalogStakeholders } from '../lib/catalogNotifications.js';
 
 const router = express.Router();
 router.use(allow(ROLE_SETS.catalogRead, ROLE_SETS.catalogWrite));
@@ -93,6 +94,7 @@ router.get('/', async (req, res) => {
           p.image_url,
           p.supplier_id,
           s.supplier_name,
+          COALESCE(p.catalog_review_needed, FALSE) AS catalog_review_needed,
           (i.inventory_id IS NOT NULL) AS has_stock_record,
           COALESCE(i.available_stock, i.quantity, 0)::int AS quantity,
           COALESCE(i.available_stock, i.quantity, 0)::int AS available_stock,
@@ -132,6 +134,7 @@ router.get('/', async (req, res) => {
           p.image_url,
           p.supplier_id,
           s.supplier_name,
+          COALESCE(p.catalog_review_needed, FALSE) AS catalog_review_needed,
           FALSE AS has_stock_record,
           COALESCE(SUM(COALESCE(i.available_stock, i.quantity, 0)), 0)::int AS quantity,
           COALESCE(SUM(COALESCE(i.available_stock, i.quantity, 0)), 0)::int AS available_stock,
@@ -147,7 +150,7 @@ router.get('/', async (req, res) => {
         LEFT JOIN suppliers s ON s.suppliers_id = p.supplier_id
         LEFT JOIN branch_inventory i ON i.product_id = p.id
         ${where}
-        GROUP BY p.id, p.sku, p.category_id, pc.category_name, p.unit_price, p.status, p.image_url, p.supplier_id, s.supplier_name
+        GROUP BY p.id, p.sku, p.category_id, pc.category_name, p.unit_price, p.status, p.image_url, p.supplier_id, s.supplier_name, p.catalog_review_needed
         ORDER BY p.name
         LIMIT $${limitIdx} OFFSET $${offsetIdx}
       `;
@@ -375,6 +378,18 @@ router.post('/', requireRole(CATALOG_OWNER_ROLES), async (req, res) => {
     if (!productName || !sku) {
       return res.status(400).json({ success: false, message: 'name and sku are required.' });
     }
+    const supplierId = Number(supplier_id);
+    if (!Number.isFinite(supplierId) || supplierId <= 0) {
+      return res.status(400).json({ success: false, message: 'A primary supplier is required.' });
+    }
+    const supplierCheck = await pool.query(
+      `SELECT suppliers_id FROM suppliers
+       WHERE suppliers_id = $1 AND COALESCE(status, 'Active') = 'Active'`,
+      [supplierId]
+    );
+    if (!supplierCheck.rows.length) {
+      return res.status(400).json({ success: false, message: 'Selected supplier is missing or inactive.' });
+    }
     if (normalizedImage && !(normalizedImage.startsWith('data:image/') || /^https?:\/\//i.test(normalizedImage))) {
       return res.status(400).json({ success: false, message: 'image_url must be an image upload or URL.' });
     }
@@ -399,7 +414,7 @@ router.post('/', requireRole(CATALOG_OWNER_ROLES), async (req, res) => {
         Number(unit_price) || 0,
         unit_type || 'Unit',
         barcode || null,
-        supplier_id ? Number(supplier_id) : null,
+        supplierId,
         Number(reorder_point) || 5,
         normalizedImage,
       ]
@@ -412,6 +427,12 @@ router.post('/', requireRole(CATALOG_OWNER_ROLES), async (req, res) => {
       description: `Created product ${productName} (SKU ${sku.toUpperCase().trim()}).`,
       status: AUDIT_STATUS.CREATED,
       affectedRecord: `product:${result.rows[0].product_id}`,
+    });
+    await notifyCatalogStakeholders(pool, {
+      title: 'Product catalog updated',
+      message: `New product ${productName} (${sku.toUpperCase().trim()}) was added to the catalog.`,
+      relatedEntity: 'product',
+      relatedId: result.rows[0].product_id,
     });
 
     return res.status(201).json({ success: true, message: 'Product created.', data: result.rows[0] });
@@ -460,7 +481,22 @@ router.put('/:id', requireRole(CATALOG_OWNER_ROLES), async (req, res) => {
     if (unit_price !== undefined) { updates.push(`unit_price = $${pIdx++}`); params.push(Number(unit_price)); }
     if (unit_type) { updates.push(`unit_type = $${pIdx++}`); params.push(unit_type); }
     if (barcode !== undefined) { updates.push(`barcode = $${pIdx++}`); params.push(barcode || null); }
-    if (supplier_id !== undefined) { updates.push(`supplier_id = $${pIdx++}`); params.push(supplier_id ? Number(supplier_id) : null); }
+    if (supplier_id !== undefined) {
+      const nextSupplierId = Number(supplier_id);
+      if (!Number.isFinite(nextSupplierId) || nextSupplierId <= 0) {
+        return res.status(400).json({ success: false, message: 'A primary supplier is required.' });
+      }
+      const supplierCheck = await pool.query(
+        `SELECT suppliers_id FROM suppliers
+         WHERE suppliers_id = $1 AND COALESCE(status, 'Active') = 'Active'`,
+        [nextSupplierId]
+      );
+      if (!supplierCheck.rows.length) {
+        return res.status(400).json({ success: false, message: 'Selected supplier is missing or inactive.' });
+      }
+      updates.push(`supplier_id = $${pIdx++}`);
+      params.push(nextSupplierId);
+    }
     if (reorder_point !== undefined) { updates.push(`reorder_point = $${pIdx++}`); params.push(Number(reorder_point)); }
     if (status) { updates.push(`status = $${pIdx++}`); params.push(status); }
     if (image_url !== undefined) {
@@ -485,6 +521,12 @@ router.put('/:id', requireRole(CATALOG_OWNER_ROLES), async (req, res) => {
       description: `Edited product #${productId}${productName ? ` (${productName})` : ''}.`,
       status: AUDIT_STATUS.UPDATED,
       affectedRecord: `product:${productId}`,
+    });
+    await notifyCatalogStakeholders(pool, {
+      title: 'Product catalog updated',
+      message: `Product #${productId}${productName ? ` (${productName})` : ''} was edited by Operating Manager.`,
+      relatedEntity: 'product',
+      relatedId: productId,
     });
 
     return res.status(200).json({ success: true, message: 'Product updated.', data: result.rows[0] });
@@ -577,6 +619,50 @@ router.delete('/:id', async (req, res) => {
       });
     }
 
+    const blockers = await pool.query(
+      `SELECT
+         COALESCE((SELECT SUM(available_stock)::int FROM branch_inventory WHERE product_id = $1), 0) AS total_stock,
+         (
+           SELECT COUNT(DISTINCT t.transfer_id)::int
+           FROM inventory_transfers t
+           LEFT JOIN inventory_transfer_lines l ON l.transfer_id = t.transfer_id
+           WHERE t.status IN ('Pending Approval', 'Submitted', 'Approved', 'In Transit')
+             AND (t.product_id = $1 OR l.product_id = $1)
+         ) AS open_transfers,
+         (
+           SELECT COUNT(DISTINCT rh.restock_id)::int
+           FROM restock_headers rh
+           JOIN restock_lines rl ON rl.restock_id = rh.restock_id
+           WHERE rl.product_id = $1
+             AND rh.status IN ('Pending', 'Submitted', 'Pending Approval')
+         ) AS open_restocks,
+         (
+           SELECT COUNT(*)::int
+           FROM sales_invoice_items sii
+           JOIN sales_invoices si ON si.sales_invoices_id = sii.sales_invoices_id
+           WHERE sii.product_id = $1
+             AND (
+               COALESCE(si.payment_status, '') ILIKE '%installment%'
+               OR COALESCE(si.payment_type, '') ILIKE '%installment%'
+             )
+             AND COALESCE(si.status, '') NOT IN ('Cancelled', 'Void', 'Fully Paid')
+         ) AS open_installments`,
+      [productId]
+    );
+    const block = blockers.rows[0] || {};
+    const reasons = [];
+    if (Number(block.total_stock) > 0) reasons.push(`total stock is ${Number(block.total_stock)}`);
+    if (Number(block.open_transfers) > 0) reasons.push(`${Number(block.open_transfers)} open transfer(s)`);
+    if (Number(block.open_restocks) > 0) reasons.push(`${Number(block.open_restocks)} open restock(s)`);
+    if (Number(block.open_installments) > 0) reasons.push(`${Number(block.open_installments)} open installment sale(s)`);
+    if (reasons.length) {
+      return res.status(409).json({
+        success: false,
+        message: `Cannot archive this product because ${reasons.join(', ')}. Clear stock and open documents first.`,
+        data: block,
+      });
+    }
+
     await pool.query(
       `UPDATE products SET status = 'Inactive', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
       [productId]
@@ -589,6 +675,12 @@ router.delete('/:id', async (req, res) => {
       description: `Archived product ${existing.rows[0].name} (${existing.rows[0].sku}).`,
       status: AUDIT_STATUS.ARCHIVED,
       affectedRecord: `product:${productId}`,
+    });
+    await notifyCatalogStakeholders(pool, {
+      title: 'Product archived',
+      message: `Product ${existing.rows[0].name} (${existing.rows[0].sku}) was archived and removed from active catalogs.`,
+      relatedEntity: 'product',
+      relatedId: productId,
     });
 
     return res.status(200).json({

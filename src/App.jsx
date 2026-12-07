@@ -133,7 +133,7 @@ function App() {
       <Route path="/sales" element={<Navigate to={salesRole.entryPath} replace />} />
       <Route path="/warehouse" element={<Navigate to={warehouseRole.entryPath} replace />} />
       <Route path="/branch-manager" element={<Navigate to={branchManagerRole.entryPath} replace />} />
-      <Route path="/admin" element={<Navigate to="/operating-manager/admin/dashboard" replace />} />
+      <Route path="/admin" element={<Navigate to="/operating-manager/dashboard" replace />} />
       <Route path="/operating-manager" element={<Navigate to={operatingManagerRole.entryPath} replace />} />
       <Route path="/customer" element={<Navigate to={customerRole.entryPath} replace />} />
       <Route path="/super-admin" element={<Navigate to={superAdminRole.entryPath} replace />} />
@@ -503,7 +503,16 @@ function PrototypeShell() {
                           </Link>
                         )}
                         {otherSections.map((section) => (
-                          <details key={section.title} className="nav-group" open={isSidebarCollapsed ? true : undefined}>
+                          <details
+                            key={section.title}
+                            className="nav-group"
+                            open={
+                              isSidebarCollapsed
+                              || (isOperatingManager && section.items.some((link) => isNavItemActive(link.to)))
+                                ? true
+                                : undefined
+                            }
+                          >
                             <summary
                               className="nav-group-summary"
                               onClick={(e) => {
