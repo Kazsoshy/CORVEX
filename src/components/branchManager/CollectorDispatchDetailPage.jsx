@@ -428,8 +428,9 @@ function visitReasonTooltip(reason, row = {}) {
   return label || 'Visit reason';
 }
 
-function VisitReasonChips({ row, empty = '—', onOpenDetail = null }) {
-  const tags = displayVisitReasonChips({
+/** Same chip list the table renders. Completed stops use the outcome chip, never "Overdue". */
+export function rowVisitChips(row = {}) {
+  return displayVisitReasonChips({
     status: row.status,
     visitOutcome: row.visitOutcome || row.visit_outcome,
     visit_reasons: row.visit_reasons,
@@ -437,6 +438,10 @@ function VisitReasonChips({ row, empty = '—', onOpenDetail = null }) {
     earlySettlement: row.earlySettlement || row.early_settlement,
     visitRemarks: row.visitRemarks || row.visit_remarks,
   });
+}
+
+function VisitReasonChips({ row, empty = '—', onOpenDetail = null }) {
+  const tags = rowVisitChips(row);
   if (!tags.length) return empty;
   const completed = String(row.status || '').toLowerCase() === 'completed';
   return (
@@ -1542,7 +1547,7 @@ export function CollectorDispatchDetailPage({
                           {bookTag}
                         </span>
                       ) : null}
-                      {!visitReasonChips(row).length && !bookTag ? '—' : null}
+                      {!rowVisitChips(row).length && !bookTag ? '—' : null}
                     </span>
                   </td>
                 </tr>
