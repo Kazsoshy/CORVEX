@@ -9671,6 +9671,70 @@ table td.table-actions > .button:not(:first-child) {
   margin: 0;
   color: #153450;
 }
+
+/* Info tips must not inherit table-header uppercase / tracking */
+.info-tip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  flex: 0 0 auto;
+}
+.info-tip__button {
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  padding: 0;
+  border: 1px solid var(--border-strong, #CBD5E1);
+  border-radius: 999px;
+  background: var(--surface, #fff);
+  color: var(--text-secondary, #475569);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: normal;
+  text-transform: none;
+  cursor: help;
+}
+.info-tip__button:hover,
+.info-tip__button:focus-visible {
+  border-color: var(--brand, #153450);
+  color: var(--brand, #153450);
+  outline: none;
+}
+.info-tip__bubble {
+  position: absolute;
+  z-index: 90;
+  top: calc(100% + 6px);
+  left: 0;
+  width: max-content;
+  max-width: min(280px, 70vw);
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--border, #E2E8F0);
+  box-shadow: 0 8px 24px rgba(11, 33, 51, 0.16);
+  color: var(--text, #0B2133);
+  font-size: 0.8rem;
+  font-weight: 500;
+  line-height: 1.45;
+  letter-spacing: normal;
+  text-transform: none;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.info-tip--end .info-tip__bubble {
+  left: auto;
+  right: 0;
+}
+.corvex-table th .info-tip__bubble,
+.corvex-table th .info-tip__button {
+  text-transform: none;
+  letter-spacing: normal;
+}
 .bm-reports-chart-row {
   display: grid;
   grid-template-columns: minmax(0, 1.85fr) minmax(0, 1fr);

@@ -108,7 +108,7 @@ export function OrgBranchComparisonView({ data, onViewBranch, loading, error, on
                     active={sortKey === 'received'}
                     dir={sortDir}
                     onClick={() => toggleSort('received')}
-                    info={<InfoTip label="About collected vs expected" text={TIP.collected} />}
+                    info={<InfoTip placement="end" label="About collected vs expected" text={TIP.collected} />}
                   />
                   <SortTh
                     label="Overdue"
@@ -116,7 +116,7 @@ export function OrgBranchComparisonView({ data, onViewBranch, loading, error, on
                     active={sortKey === 'overdue'}
                     dir={sortDir}
                     onClick={() => toggleSort('overdue')}
-                    info={<InfoTip label="About overdue" text={TIP.overdue} />}
+                    info={<InfoTip placement="end" label="About overdue" text={TIP.overdue} />}
                   />
                   <SortTh
                     label="PAR %"
@@ -124,7 +124,7 @@ export function OrgBranchComparisonView({ data, onViewBranch, loading, error, on
                     active={sortKey === 'par'}
                     dir={sortDir}
                     onClick={() => toggleSort('par')}
-                    info={<InfoTip label="About PAR %" text={TIP.par} />}
+                    info={<InfoTip placement="end" label="About PAR %" text={TIP.par} />}
                   />
                   <SortTh
                     label="Active accounts"
@@ -132,7 +132,7 @@ export function OrgBranchComparisonView({ data, onViewBranch, loading, error, on
                     active={sortKey === 'accounts'}
                     dir={sortDir}
                     onClick={() => toggleSort('accounts')}
-                    info={<InfoTip label="About active accounts" text={TIP.accounts} />}
+                    info={<InfoTip placement="end" label="About active accounts" text={TIP.accounts} />}
                   />
                   <SortTh
                     label="Team"
@@ -140,7 +140,7 @@ export function OrgBranchComparisonView({ data, onViewBranch, loading, error, on
                     active={sortKey === 'team'}
                     dir={sortDir}
                     onClick={() => toggleSort('team')}
-                    info={<InfoTip label="About team" text={TIP.team} />}
+                    info={<InfoTip placement="end" label="About team" text={TIP.team} />}
                   />
                   <SortTh
                     label="Stops closed"
@@ -148,7 +148,7 @@ export function OrgBranchComparisonView({ data, onViewBranch, loading, error, on
                     active={sortKey === 'stops'}
                     dir={sortDir}
                     onClick={() => toggleSort('stops')}
-                    info={<InfoTip label="About stops closed" text={TIP.stops} />}
+                    info={<InfoTip placement="end" label="About stops closed" text={TIP.stops} />}
                   />
                   <SortTh
                     label="Confirmed sales"
@@ -156,7 +156,7 @@ export function OrgBranchComparisonView({ data, onViewBranch, loading, error, on
                     active={sortKey === 'sales'}
                     dir={sortDir}
                     onClick={() => toggleSort('sales')}
-                    info={<InfoTip label="About confirmed sales" text={TIP.sales} />}
+                    info={<InfoTip placement="end" label="About confirmed sales" text={TIP.sales} />}
                   />
                   <th>Actions</th>
                 </tr>

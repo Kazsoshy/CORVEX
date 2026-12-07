@@ -242,7 +242,7 @@ export function SortTh({ label, active, dir, onClick, align = 'left', info = nul
           type="button"
           className="button ghost"
           onClick={onClick}
-          style={{ padding: 0, height: 'auto', fontWeight: 600 }}
+          style={{ padding: 0, height: 'auto', fontWeight: 600, textTransform: 'none', letterSpacing: 'normal' }}
         >
           {label}
           {active ? (dir === 'asc' ? ' ↑' : ' ↓') : ''}
