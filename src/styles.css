@@ -9551,6 +9551,122 @@ table td.table-actions > .button:not(:first-child) {
   border-radius: var(--radius-md, 10px);
   padding: 14px 16px;
 }
+.bm-reports-card--header {
+  /* Keep header filters in normal flow so content is never covered by a sticky bar. */
+  position: relative;
+  overflow: visible;
+  z-index: 20;
+}
+
+/* OM / SA branch picker: readable closed state + list above sticky cards */
+.report-branch-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  color: var(--text, #0B2133);
+}
+.report-branch-select__label {
+  flex: 0 0 auto;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-secondary, #475569);
+}
+.report-branch-select__control {
+  position: relative;
+  min-width: min(220px, 70vw);
+  max-width: 280px;
+}
+.report-branch-select__trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 12px;
+  box-sizing: border-box;
+  border: 1px solid var(--border-strong, #CBD5E1);
+  border-radius: var(--radius-md, 8px);
+  background: var(--surface, #FFFFFF);
+  color: var(--text, #0B2133);
+  color-scheme: light dark;
+  font: inherit;
+  font-size: 0.9rem;
+  cursor: pointer;
+  text-align: left;
+}
+.report-branch-select__trigger:hover:not(:disabled) {
+  border-color: var(--brand, #153450);
+}
+.report-branch-select__trigger:focus-visible {
+  outline: 2px solid var(--brand, #153450);
+  outline-offset: 2px;
+}
+.report-branch-select__trigger:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.report-branch-select__value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.report-branch-select__chevron {
+  flex: 0 0 auto;
+  width: 0;
+  height: 0;
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-top: 6px solid var(--text-secondary, #475569);
+}
+.report-branch-select__list {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 80;
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+  max-height: min(280px, 50vh);
+  overflow-y: auto;
+  border: 1px solid var(--border-strong, #CBD5E1);
+  border-radius: var(--radius-md, 8px);
+  background: var(--surface, #FFFFFF);
+  color: var(--text, #0B2133);
+  box-shadow: 0 8px 24px rgba(11, 33, 51, 0.14);
+}
+.report-branch-select__option {
+  padding: 8px 12px;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+.report-branch-select__option.is-active,
+.report-branch-select__option:hover {
+  background: var(--surface-2, #F5FAFC);
+}
+.report-branch-select__option.is-selected {
+  font-weight: 600;
+  color: var(--brand, #153450);
+}
+@media (max-width: 390px) {
+  .report-branch-select {
+    width: 100%;
+  }
+  .report-branch-select__control {
+    flex: 1;
+    max-width: none;
+  }
+}
+@media (prefers-color-scheme: dark) {
+  .report-branch-select__trigger,
+  .report-branch-select__list {
+    background: var(--surface, #FFFFFF);
+    color: var(--text, #0B2133);
+    border-color: var(--border-strong, #CBD5E1);
+  }
+}
 .bm-reports-card__title {
   margin: 0;
   color: #153450;
