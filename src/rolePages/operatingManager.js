@@ -44,7 +44,6 @@
         { label: 'SAW Results', to: '/operating-manager/saw-results' },
         { label: 'Map', to: '/operating-manager/leaflet' },
         { label: 'Reports & Analytics', to: '/operating-manager/reports' },
-        { label: 'Operations Reports', to: '/operating-manager/operations/reports' },
       ],
     },
     {
@@ -81,7 +80,6 @@
     { label: 'SAW Results', to: '/operating-manager/saw-results' },
     { label: 'Leaflet | OpenStreetMap', to: '/operating-manager/leaflet' },
     { label: 'Reports & Analytics', to: '/operating-manager/reports' },
-    { label: 'Operations Reports', to: '/operating-manager/operations/reports' },
     { label: 'Inventory Management', to: '/operating-manager/admin/inventory' },
     { label: 'Suppliers', to: '/operating-manager/admin/suppliers' },
     { label: 'Product Categories', to: '/operating-manager/admin/product-categories' },

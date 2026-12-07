@@ -8,8 +8,6 @@ const { resolveOperatingManagerPage } = await import('../../src/utils/operatingM
 const { resolveBranchManagerPage } = await import('../../src/utils/branchManagerRoutes.js');
 
 const OM_OPERATIONS_PATHS = [
-  '/operating-manager/operations/reports/collection',
-  '/operating-manager/operations/reports/sales',
   '/operating-manager/operations/staff-performance',
   '/operating-manager/operations/alerts',
   '/operating-manager/operations/field-activity-reports',
@@ -37,3 +35,4 @@ test('the Branch Manager breadcrumbs are unchanged', () => {
   const page = resolveBranchManagerPage('/branch-manager/reports/collection');
   assert.deepEqual(page.breadcrumbs[0], { label: 'Dashboard', to: '/branch-manager/dashboard' });
 });
+

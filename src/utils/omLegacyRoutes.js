@@ -1,3 +1,19 @@
+const REPORTS_PAGE = '/operating-manager/reports';
+
+/** Redirect entries for the retired per-tab report paths under `base`; `withRoot` also redirects `base` itself. */
+function reportsRedirects(base, tabs, withRoot = false) {
+  const entries = {};
+  if (withRoot) entries[base] = { to: REPORTS_PAGE, title: 'Reports & Analytics' };
+  for (const [segment, tab] of Object.entries(tabs)) {
+    entries[`${base}/${segment}`] = {
+      to: REPORTS_PAGE,
+      title: 'Reports & Analytics',
+      ...(tab ? { defaultParams: { tab } } : {}),
+    };
+  }
+  return entries;
+}
+
 /**
  * Retired Operating Manager URLs that now redirect to an existing page (query params kept).
  * Pure helpers so route resolution and tests can share one table.
@@ -28,6 +44,23 @@ export const OM_LEGACY_REDIRECTS = {
     to: '/operating-manager/reports',
     title: 'Reports & Analytics',
   },
+  // The report tab now lives only in ?tab= on the one page. `tab` is added only when the old URL has none.
+  ...reportsRedirects('/operating-manager/reports', {
+    collections: 'collection',
+    collection: 'collection',
+    sales: 'sales',
+    inventory: 'inventory',
+    delinquency: 'delinquency',
+    'executive-summary': null,
+  }),
+  ...reportsRedirects('/operating-manager/operations/reports', {
+    collections: 'collection',
+    collection: 'collection',
+    sales: 'sales',
+    inventory: 'inventory',
+    delinquency: 'delinquency',
+    invoices: 'sales',
+  }, true),
 };
 
 function stripTrailingSlash(pathname) {
@@ -46,6 +79,9 @@ export function getOmLegacyRedirect(pathname, search = '') {
   if (!entry) return null;
   const params = new URLSearchParams(String(search || '').replace(/^\?/, ''));
   if (entry.defaultStatus && !params.get('status')) params.set('status', entry.defaultStatus);
+  for (const [key, value] of Object.entries(entry.defaultParams || {})) {
+    if (!params.get(key)) params.set(key, value);
+  }
   const qs = params.toString();
   return qs ? `${entry.to}?${qs}` : entry.to;
 }

@@ -7,6 +7,7 @@ import { Link } from 'react-router-dom';
 import { AreaChart, Area, BarChart, Bar, LineChart, Line, RadarChart, Radar, PolarGrid, PolarAngleAxis, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
 import { AdminPageBody } from '../admin/AdminPageBody';
 import { BranchManagerPageBody } from '../branchManager/BranchManagerPageBody';
+import { BranchReportsPage } from '../branchManager/BranchReportsPage.jsx';
 import { OrgLeafletPage } from './OrgLeafletPage';
 import { SawResultsPage } from './SawResultsPage';
 import { fetchNotifications, markNotificationRead, markAllNotificationsRead, mapNotificationRow, countUnreadNotifications, resolveNotificationNavForRole } from '../../api/notificationService.js';
@@ -2956,12 +2957,17 @@ export function OperatingManagerPageBody({
     case 'leafletTerritory':
       return <OrgLeafletPage pageType="leafletTerritory" navigate={props.navigate} showToast={props.showToast} />;
     case 'reports':
-    case 'reportCollections':
-    case 'reportSales':
-    case 'reportInventory':
-    case 'reportDelinquency':
-    case 'reportExecutive':
-      return <LiveReportsPage {...props} />;
+      // The one Reports & Analytics page (same component the Branch Manager uses), branch-aware for the OM.
+      return (
+        <BranchReportsPage
+          navigate={navigate}
+          showToast={showToast}
+          pageType="reports"
+          opsBase="/operating-manager/operations"
+          reportsBase="/operating-manager/reports"
+          currentUser={getCurrentUser()}
+        />
+      );
     case 'legacyRedirect':
       return <OmLegacyRedirect navigate={navigate} />;
     case 'notifications':

@@ -31,17 +31,17 @@ const EXPECTED_GROUPS = {
   'Customers & Credit': ['Customer Records', 'Payments & Ledger', 'Credit Investigations'],
   Organization: ['Branch Management', 'Territories', 'User Management'],
   Oversight: ['Approval Center', 'Alerts & Exceptions'],
-  'Performance & Analytics': ['Branch Performance', 'Staff Performance', 'Field Operations', 'SAW Results', 'Map', 'Reports & Analytics', 'Operations Reports'],
+  'Performance & Analytics': ['Branch Performance', 'Staff Performance', 'Field Operations', 'SAW Results', 'Map', 'Reports & Analytics'],
   Inventory: ['Inventory Management', 'Suppliers', 'Product Categories'],
   Administration: ['Audit Logs', 'System Configuration'],
 };
 
-test('OM sidebar has the confirmed groups and 21 links', () => {
+test('OM sidebar has the confirmed groups and 20 links', () => {
   assert.deepEqual(
     Object.fromEntries(sections.map((s) => [s.title, s.items.map((i) => i.label)])),
     EXPECTED_GROUPS,
   );
-  assert.equal(links.length, 21);
+  assert.equal(links.length, 20);
 });
 
 test('branch detail breadcrumb uses no mock branch name', () => {
@@ -122,10 +122,7 @@ test('each sidebar link highlights itself, and the ledger link highlights on eve
   }
 });
 
-test('Operations Reports stays highlighted on its sub-reports; Map does not match the retired /leaflet-map', () => {
-  const opsReports = '/operating-manager/operations/reports';
-  assert.equal(isOperatingManagerNavActive('/operating-manager/operations/reports/collection?period=week', opsReports), true);
-  assert.equal(isOperatingManagerNavActive('/operating-manager/reports/sales', opsReports), false);
+test('Map does not match the retired /leaflet-map', () => {
   assert.equal(isOperatingManagerNavActive('/operating-manager/leaflet/territory', '/operating-manager/leaflet'), true);
   assert.equal(isOperatingManagerNavActive('/operating-manager/leaflet-map', '/operating-manager/leaflet'), false);
 });
@@ -147,3 +144,4 @@ test('active group opens by default for the OM only; shared sidebar code otherwi
   // Other roles keep the uncontrolled default (open undefined) outside the collapsed sidebar.
   assert.match(app, /\? true\s*:\s*undefined/);
 });
+

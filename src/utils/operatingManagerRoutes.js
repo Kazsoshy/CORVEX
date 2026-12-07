@@ -15,12 +15,8 @@ const ROUTE_DEFINITIONS = [
   { pattern: /^\/operating-manager\/leaflet\/delinquency$/, pageType: 'leafletDelinquency' },
   { pattern: /^\/operating-manager\/leaflet\/profitability$/, pageType: 'leafletProfitability' },
   { pattern: /^\/operating-manager\/leaflet\/territory$/, pageType: 'leafletTerritory' },
+  // The one Reports & Analytics page; the tab lives in ?tab=. Old per-tab paths are in omLegacyRoutes.js.
   { pattern: /^\/operating-manager\/reports$/, pageType: 'reports' },
-  { pattern: /^\/operating-manager\/reports\/collections$/, pageType: 'reportCollections' },
-  { pattern: /^\/operating-manager\/reports\/sales$/, pageType: 'reportSales' },
-  { pattern: /^\/operating-manager\/reports\/inventory$/, pageType: 'reportInventory' },
-  { pattern: /^\/operating-manager\/reports\/delinquency$/, pageType: 'reportDelinquency' },
-  { pattern: /^\/operating-manager\/reports\/executive-summary$/, pageType: 'reportExecutive' },
   { pattern: /^\/operating-manager\/notifications$/, pageType: 'notifications' },
   { pattern: /^\/operating-manager\/profile$/, pageType: 'profile' },
   { pattern: /^\/operating-manager\/customers$/, pageType: 'customers' },
@@ -73,16 +69,6 @@ export function buildOperatingManagerBreadcrumbs(pageType, params = {}) {
       return [...crumbs, ...gis, { label: 'Territory Analysis', to: '/operating-manager/leaflet/territory' }];
     case 'reports':
       return [...crumbs, ...reports];
-    case 'reportCollections':
-      return [...crumbs, ...reports, { label: 'Collection Reports', to: '/operating-manager/reports/collections' }];
-    case 'reportSales':
-      return [...crumbs, ...reports, { label: 'Sales Reports', to: '/operating-manager/reports/sales' }];
-    case 'reportInventory':
-      return [...crumbs, ...reports, { label: 'Inventory Reports', to: '/operating-manager/reports/inventory' }];
-    case 'reportDelinquency':
-      return [...crumbs, ...reports, { label: 'Delinquency Reports', to: '/operating-manager/reports/delinquency' }];
-    case 'reportExecutive':
-      return [...crumbs, ...reports, { label: 'Executive Summary', to: '/operating-manager/reports/executive-summary' }];
     case 'notifications':
       return [...crumbs, { label: 'Notifications', to: '/operating-manager/notifications' }];
     case 'profile':
@@ -211,11 +197,6 @@ export function resolveOperatingManagerPage(pathname) {
     leafletProfitability: 'Profitability Analysis',
     leafletTerritory: 'Territory Analysis',
     reports: 'Reports & Analytics',
-    reportCollections: 'Collection Reports',
-    reportSales: 'Sales Reports',
-    reportInventory: 'Inventory Reports',
-    reportDelinquency: 'Delinquency Reports',
-    reportExecutive: 'Executive Summary',
     notifications: 'Notifications',
     profile: 'Profile',
     customers: 'Customer Records',
@@ -250,11 +231,12 @@ export function isOperatingManagerNavActive(fullPath, navTo) {
   if (navTo === '/operating-manager/leaflet') {
     return pathname === '/operating-manager/leaflet' || pathname.startsWith('/operating-manager/leaflet/');
   }
-  if (navTo === '/operating-manager/operations/reports') {
-    return pathname === navTo || pathname.startsWith(`${navTo}/`);
-  }
   if (navTo === '/operating-manager/reports') {
-    return pathname.startsWith('/operating-manager/reports');
+    // The page itself, plus the retired per-tab paths while they redirect to it.
+    return pathname === '/operating-manager/reports'
+      || pathname.startsWith('/operating-manager/reports/')
+      || pathname === '/operating-manager/operations/reports'
+      || pathname.startsWith('/operating-manager/operations/reports/');
   }
   if (navTo === '/operating-manager/operations/field-activity-reports') {
     return pathname.startsWith('/operating-manager/operations/field-activity-reports');

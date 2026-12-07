@@ -169,7 +169,7 @@ test('the retired System Reports page redirects to Reports & Analytics and its c
   }
   // The pages it pointed people to are untouched.
   assert.equal(resolveOperatingManagerPage('/operating-manager/reports').pageType, 'reports');
-  assert.equal(resolveOperatingManagerPage('/operating-manager/operations/reports').pageType, 'reports');
+  assert.equal(resolveOperatingManagerPage('/operating-manager/operations/reports').pageType, 'legacyRedirect');
   const sidebar = readFileSync(new URL('../../src/rolePages/operatingManager.js', import.meta.url), 'utf8');
   assert.equal(sidebar.includes('admin/reports'), false);
   assert.equal(sidebar.includes('System Reports'), false);
@@ -177,3 +177,4 @@ test('the retired System Reports page redirects to Reports & Analytics and its c
   const body = readFileSync(new URL('../../src/components/admin/AdminPageBody.jsx', import.meta.url), 'utf8');
   assert.equal(/case 'reports'|ReportsPage|reportRows/.test(body), false);
 });
+

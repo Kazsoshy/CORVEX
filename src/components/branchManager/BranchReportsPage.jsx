@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import {
   Bar,
   BarChart,
@@ -79,7 +80,12 @@ function parseReportsQuery(pageType) {
   }
 }
 
-function reportsPathForTab(opsBase, tab) {
+/**
+ * Branch Manager: one path per tab under `opsBase`. Operating Manager / Super Admin pass `reportsBase`
+ * (the single Reports & Analytics page); the tab then lives only in `?tab=`.
+ */
+export function reportsPathForTab(opsBase, tab, reportsBase) {
+  if (reportsBase) return reportsBase;
   if (tab === 'sales') return `${opsBase}/reports/sales`;
   if (tab === 'inventory') return `${opsBase}/reports/inventory`;
   if (tab === 'delinquency') return `${opsBase}/reports/delinquency`;
@@ -159,9 +165,12 @@ export function BranchReportsPage({
   showToast,
   pageType,
   opsBase,
+  reportsBase,
   branchName,
   currentUser,
 }) {
+  // With a `reportsBase` (OM / Super Admin) every tab shares one path, so a Back / Forward step only changes the query.
+  const urlSearch = useLocation().search;
   // Only OM / Super Admin choose a branch. A branch manager is always pinned to their own branch
   // (the server enforces this too), so for them the selector and the `branch` URL parameter do not exist.
   const canPickBranch = canPickReportBranch(currentUser);
@@ -221,7 +230,7 @@ export function BranchReportsPage({
     if (nextFrom) params.set('from', nextFrom);
     if (nextTo) params.set('to', nextTo);
     if (canPickBranch && nextBranch) params.set('branch', nextBranch);
-    navigate(`${reportsPathForTab(opsBase, nextTab)}?${params.toString()}`, { replace });
+    navigate(`${reportsPathForTab(opsBase, nextTab, reportsBase)}?${params.toString()}`, { replace });
   };
 
   useEffect(() => {
@@ -234,7 +243,7 @@ export function BranchReportsPage({
     setBranchId(urlBranch);
     if (pageType === 'reports') {
       syncReportsUrl({
-        nextTab: 'collection',
+        nextTab: reportsBase ? q.tab : 'collection',
         nextPreset: q.preset,
         nextFrom: q.from,
         nextTo: q.to,
@@ -251,7 +260,7 @@ export function BranchReportsPage({
         replace: true,
       });
     }
-  }, [pageType, opsBase]);
+  }, [pageType, opsBase, reportsBase ? urlSearch : '']);
 
   // Active branches for the selector. A `branch` in the URL that is not an active branch falls back
   // to All branches instead of showing an error.
