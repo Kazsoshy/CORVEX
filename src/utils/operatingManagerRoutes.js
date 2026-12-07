@@ -30,9 +30,6 @@ const ROUTE_DEFINITIONS = [
   { pattern: /^\/operating-manager\/territories$/, pageType: 'territories' },
   { pattern: /^\/operating-manager\/ledger$/, pageType: 'ledger' },
   { pattern: /^\/operating-manager\/saw-results$/, pageType: 'sawResults' },
-  // Legacy redirects support
-  { pattern: /^\/operating-manager\/leaflet-map$/, pageType: 'leafletMap' },
-  { pattern: /^\/operating-manager\/compare$/, pageType: 'branchComparison' },
 ];
 
 export function matchOperatingManagerRoute(pathname) {
@@ -233,10 +230,10 @@ export function isOperatingManagerNavActive(fullPath, navTo) {
       || pathname === '/operating-manager/inventory-centralization';
   }
   if (navTo === '/operating-manager/branch-performance') {
-    return pathname.startsWith('/operating-manager/branch-performance') || pathname === '/operating-manager/compare';
+    return pathname.startsWith('/operating-manager/branch-performance');
   }
   if (navTo === '/operating-manager/leaflet') {
-    return pathname.startsWith('/operating-manager/leaflet') || pathname === '/operating-manager/leaflet-map';
+    return pathname.startsWith('/operating-manager/leaflet');
   }
   if (navTo === '/operating-manager/reports') {
     return pathname.startsWith('/operating-manager/reports');

@@ -77,3 +77,15 @@ test('OM alert notifications deep-link to the full desk', () => {
 test('/operating-manager/performance-summary route is gone', () => {
   assert.equal(resolveOperatingManagerPage('/operating-manager/performance-summary'), null);
 });
+
+test('retired alias routes /leaflet-map and /compare are gone; their real pages still resolve', () => {
+  assert.equal(resolveOperatingManagerPage('/operating-manager/leaflet-map'), null);
+  assert.equal(resolveOperatingManagerPage('/operating-manager/compare'), null);
+  assert.equal(resolveOperatingManagerPage('/operating-manager/leaflet').pageType, 'leafletMap');
+  assert.equal(resolveOperatingManagerPage('/operating-manager/branch-performance/comparison').pageType, 'branchComparison');
+});
+
+test('/operating-manager/inventory-centralization is kept (it redirects to the real Inventory Management page)', () => {
+  const page = resolveOperatingManagerPage('/operating-manager/inventory-centralization');
+  assert.equal(page.pageType, 'inventoryCentralizationRedirect');
+});
