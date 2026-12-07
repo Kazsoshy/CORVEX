@@ -725,7 +725,7 @@ function DashboardPage({
 
       <PageToolbar actions={[{
       label: 'Compare Branches',
-      to: '/operating-manager/branch-performance/comparison'
+      to: '/operating-manager/reports?tab=comparison'
     }, {
       label: 'Leaflet | OpenStreetMap',
       to: '/operating-manager/leaflet',
@@ -829,126 +829,6 @@ function PerformanceHistoryPanel() {
       </div>
     </section>;
 }
-function BranchPerformanceHub({
-  navigate
-}) {
-  const [activeTab, setActiveTab] = useState('overview');
-  const [branches, setBranches] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const tabs = [{
-    key: 'overview',
-    label: 'Overview'
-  }, {
-    key: 'comparison',
-    label: 'Comparison'
-  }, {
-    key: 'trends',
-    label: 'Trends'
-  }];
-  useEffect(() => {
-    async function load() {
-      setLoading(true);
-      try {
-        const res = await apiClient.get('/branches');
-        if (res.data.success) setBranches(res.data.data);
-      } catch (err) {
-        console.error('[BranchPerformanceHub] load error:', err.message);
-      }
-      setLoading(false);
-    }
-    load();
-  }, []);
-  if (loading) return <LoadingState message="Loading branch data…" />;
-
-  // Build chart data from real DB fields
-  const branchBarData = branches.map(b => ({
-    name: (b.branch_name || '').replace(' Branch', ''),
-    Staff: Number(b.active_staff) || 0,
-    Customers: Number(b.customer_count) || 0,
-    LowStock: Number(b.low_stock_count) || 0
-  }));
-  return <div className="page">
-      <div className="segmented-control">
-        {tabs.map(t => <button key={t.key} className={activeTab === t.key ? 'segment active' : 'segment'} type="button" onClick={() => setActiveTab(t.key)}>
-            {t.label}
-          </button>)}
-      </div>
-
-      {activeTab === 'overview' && <>
-          {/* Staff / Customers / Low Stock bar — real DB data */}
-          {branchBarData.length > 0 && <ChartCard title="Branch Staff & Customer Overview" subtitle="Source: branches, users, customers, branch_inventory tables">
-              <ResponsiveContainer width="100%" height={220}>
-                <BarChart data={branchBarData} barGap={4}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                  <XAxis dataKey="name" tick={{
-              fontSize: 12
-            }} />
-                  <YAxis tick={{
-              fontSize: 12
-            }} />
-                  <Tooltip />
-                  <Legend />
-                  <Bar dataKey="Staff" fill="#153450" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="Customers" fill="#0B2133" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="LowStock" name="Low Stock Items" fill="#ef4444" radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </ChartCard>}
-
-          {/* Branch directory — real fields: phone, email, region, manager */}
-          <section className="panel content-panel">
-            <div className="panel-section-header">
-              <h3>Branch Directory</h3>
-              <p className="muted" style={{
-            margin: 0,
-            fontSize: '0.82rem'
-          }}>Source: branches table — phone, email, region, manager_id</p>
-            </div>
-            <div className="table-shell">
-              <table className="corvex-table">
-                <thead>
-                  <tr>
-                    <th>Branch</th>
-                    <th>Region</th>
-                    <th>Phone</th>
-                    <th>Email</th>
-                    <th>Manager</th>
-                    <th>Active Staff</th>
-                    <th>Customers</th>
-                    <th>Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {branches.length === 0 ? <tr><td colSpan={8} style={{
-                  textAlign: 'center',
-                  color: '#5F7385'
-                }}>No branches found.</td></tr> : branches.map(b => <tr key={b.branch_id ?? b.id}>
-                      <td>
-                        <strong>{b.branch_name}</strong>
-                        <br /><span className="muted" style={{
-                    fontSize: '0.75rem'
-                  }}>{b.address}</span>
-                      </td>
-                      <td>{b.region || '—'}</td>
-                      <td>{formatPhone(b.contact_no || b.phone)}</td>
-                      <td>{b.email || '—'}</td>
-                      <td>{b.manager_name || '—'}</td>
-                      <td>{b.active_staff || 0}</td>
-                      <td>{b.customer_count || 0}</td>
-                      <td>
-                        <StatusBadge status={b.status} />
-                      </td>
-                    </tr>)}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </>}
-
-      {activeTab === 'comparison' && <LiveBranchComparisonPage navigate={navigate} showToast={() => {}} />}
-      {activeTab === 'trends' && <LiveHistoricalTrendsPage />}
-    </div>;
-}
 function BranchDetailPage({
   branchId,
   navigate
@@ -1006,9 +886,9 @@ function BranchDetailPage({
   if (metaError || !branchMeta) {
     return <EmptyState
       title="Branch not found"
-      description={metaError || 'Select a branch from Branch Performance.'}
+      description={metaError || 'Select a branch from Branch Comparison.'}
       actionLabel="Back"
-      onAction={() => navigate('/operating-manager/branch-performance')}
+      onAction={() => navigate('/operating-manager/reports?tab=comparison')}
     />;
   }
   if (error || !data) {
@@ -1115,7 +995,7 @@ function BranchDetailPage({
       variant: 'secondary'
     }, {
       label: 'Back',
-      to: '/operating-manager/branch-performance',
+      to: '/operating-manager/reports?tab=comparison',
       variant: 'ghost'
     }]} onAction={(a) => navigate(a.to)} />
     </div>;
@@ -2442,7 +2322,7 @@ function LiveOperationsDashboardPage({
 
       <PageToolbar actions={[{
       label: 'Compare Branches',
-      to: '/operating-manager/branch-performance/comparison'
+      to: '/operating-manager/reports?tab=comparison'
     }, {
       label: 'Leaflet | OpenStreetMap',
       to: '/operating-manager/leaflet',
@@ -2451,132 +2331,6 @@ function LiveOperationsDashboardPage({
       label: 'Reports',
       to: '/operating-manager/reports',
       variant: 'secondary'
-    }]} onAction={action => navigate(action.to)} />
-      <ChartDrilldownModal {...drilldown} onClose={closeDrilldown} showToast={showToast} />
-    </div>;
-}
-function LiveBranchComparisonPage({
-  navigate,
-  showToast
-}) {
-  const { drilldown, closeDrilldown, openApiDrilldown } = useChartDrilldown({ showToast });
-  const [filters, setFilters] = useState({
-    preset: 'this_month',
-    startDate: '',
-    endDate: '',
-    branchId: 'all'
-  });
-  const {
-    data,
-    loading,
-    error
-  } = useOperatingManagerAnalytics(filters);
-  if (loading) return <LoadingState message="Loading branch comparison…" />;
-  if (error || !data) return <EmptyState title="Branch comparison unavailable" description={error || 'No comparison data available.'} />;
-
-  function openBranchMetric(branchName, metric) {
-    const branch = (data.branchSummary || []).find((b) => b.branchName === branchName);
-    if (!branch) return;
-    openApiDrilldown(
-      {
-        type: 'om_branch',
-        detail_branch_id: branch.branchId,
-        metric,
-        name: branch.branchName,
-        start_date: data.filters?.startDate || filters.startDate,
-        end_date: data.filters?.endDate || filters.endDate,
-      },
-      {
-        title: `${metric} · ${branch.branchName}`,
-        category: branch.branchName,
-        dateRange: data.filters?.label || `${data.filters?.startDate || ''} – ${data.filters?.endDate || ''}`,
-        columnSet: metric === 'Sales' ? 'sales' : metric === 'Outstanding' ? 'customers' : 'collection',
-        filenameBase: `branch-${branch.branchId}-${metric}`,
-      }
-    );
-  }
-
-  return <div className="page">
-      <AnalyticsFilterBar filters={filters} setFilters={setFilters} branchOptions={data.branchSummary || []} />
-      <div className="grid two-up">
-        <ChartCard title="Collections by Branch" subtitle="Click a bar for payment records">
-          <ResponsiveContainer width="100%" height={240}>
-            <BarChart
-              data={(data.branchSummary || []).map(branch => ({
-            name: branch.branchName,
-            value: branch.totalCollections
-          }))}
-              style={{ cursor: 'pointer' }}
-              onClick={(state) => {
-                const name = state?.activeLabel;
-                if (name) openBranchMetric(name, 'Collections');
-              }}
-            >
-              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-              <XAxis dataKey="name" tick={{
-              fontSize: 12
-            }} />
-              <YAxis tick={{
-              fontSize: 11
-            }} tickFormatter={v => `${(v / 1000).toFixed(0)}k`} />
-              <Tooltip formatter={v => formatCurrency(v)} />
-              <Bar dataKey="value" fill="#153450" radius={[4, 4, 0, 0]} />
-            </BarChart>
-          </ResponsiveContainer>
-        </ChartCard>
-        <ChartCard title="Sales by Branch" subtitle="Click a bar for invoices">
-          <ResponsiveContainer width="100%" height={240}>
-            <BarChart
-              data={(data.branchSummary || []).map(branch => ({
-            name: branch.branchName,
-            value: branch.totalSales
-          }))}
-              style={{ cursor: 'pointer' }}
-              onClick={(state) => {
-                const name = state?.activeLabel;
-                if (name) openBranchMetric(name, 'Sales');
-              }}
-            >
-              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-              <XAxis dataKey="name" tick={{
-              fontSize: 12
-            }} />
-              <YAxis tick={{
-              fontSize: 11
-            }} tickFormatter={v => `${(v / 1000).toFixed(0)}k`} />
-              <Tooltip formatter={v => formatCurrency(v)} />
-              <Bar dataKey="value" fill="#153450" radius={[4, 4, 0, 0]} />
-            </BarChart>
-          </ResponsiveContainer>
-        </ChartCard>
-      </div>
-      <section className="panel content-panel">
-        <div className="panel-section-header"><h3>Branch Scorecard</h3></div>
-        <div className="table-shell">
-          <table className="corvex-table">
-            <thead><tr><th>Branch</th><th>Collections</th><th>Sales</th><th>Balance</th><th>Stops closed</th><th>Inventory</th></tr></thead>
-            <tbody>
-              {(data.branchSummary || []).map(branch => <tr
-                key={branch.branchId}
-                className="clickable-row"
-                onClick={() => navigate(`/operating-manager/branch-performance/branch/${branch.branchId}`)}
-                style={{ cursor: 'pointer' }}
-              >
-                  <td><strong>{branch.branchName}</strong></td>
-                  <td>{formatCurrency(branch.totalCollections)}</td>
-                  <td>{formatCurrency(branch.totalSales)}</td>
-                  <td>{formatCurrency(branch.totalOutstanding)}</td>
-                  <td title={branch.stopsAssigned > 0 ? stopsClosedDisplay(branch).sub : undefined}>{stopsClosedDisplay(branch).value}</td>
-                  <td>{branch.inventoryHealth}%</td>
-                </tr>)}
-            </tbody>
-          </table>
-        </div>
-      </section>
-      <PageToolbar actions={[{
-      label: 'Back to Dashboard',
-      to: '/operating-manager/dashboard',
-      variant: 'ghost'
     }]} onAction={action => navigate(action.to)} />
       <ChartDrilldownModal {...drilldown} onClose={closeDrilldown} showToast={showToast} />
     </div>;
@@ -2702,10 +2456,6 @@ export function OperatingManagerPageBody({
     case 'inventoryCentralization':
     case 'inventoryCentralizationRedirect':
       return <HiddenPageRedirect navigate={navigate} to="/operating-manager/admin/inventory" />;
-    case 'branchPerformance':
-      return <LiveBranchComparisonPage {...props} />;
-    case 'branchComparison':
-      return <LiveBranchComparisonPage {...props} />;
     case 'branchDetail':
       return <BranchDetailPage {...props} />;
     case 'historicalTrends':

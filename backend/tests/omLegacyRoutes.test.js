@@ -104,7 +104,11 @@ test('retired alias routes /leaflet-map and /compare are gone; their real pages 
   assert.equal(resolveOperatingManagerPage('/operating-manager/leaflet-map'), null);
   assert.equal(resolveOperatingManagerPage('/operating-manager/compare'), null);
   assert.equal(resolveOperatingManagerPage('/operating-manager/leaflet').pageType, 'leafletMap');
-  assert.equal(resolveOperatingManagerPage('/operating-manager/branch-performance/comparison').pageType, 'branchComparison');
+  assert.equal(resolveOperatingManagerPage('/operating-manager/branch-performance/comparison').pageType, 'legacyRedirect');
+  assert.equal(
+    getOmLegacyRedirect('/operating-manager/branch-performance/comparison', ''),
+    '/operating-manager/reports?tab=comparison',
+  );
 });
 
 test('/operating-manager/inventory-centralization is kept (it redirects to the real Inventory Management page)', () => {

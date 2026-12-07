@@ -31,17 +31,17 @@ const EXPECTED_GROUPS = {
   'Customers & Credit': ['Customer Records', 'Payments & Ledger', 'Credit Investigations'],
   Organization: ['Branch Management', 'Territories', 'User Management'],
   Oversight: ['Approval Center', 'Alerts & Exceptions'],
-  'Performance & Analytics': ['Branch Performance', 'Staff Performance', 'Field Operations', 'SAW Results', 'Map', 'Reports & Analytics'],
+  'Performance & Analytics': ['Staff Performance', 'Field Operations', 'SAW Results', 'Map', 'Reports & Analytics'],
   Inventory: ['Inventory Management', 'Suppliers', 'Product Categories'],
   Administration: ['Audit Logs', 'System Configuration'],
 };
 
-test('OM sidebar has the confirmed groups and 20 links', () => {
+test('OM sidebar has the confirmed groups and 19 links', () => {
   assert.deepEqual(
     Object.fromEntries(sections.map((s) => [s.title, s.items.map((i) => i.label)])),
     EXPECTED_GROUPS,
   );
-  assert.equal(links.length, 20);
+  assert.equal(links.length, 19);
 });
 
 test('branch detail breadcrumb uses no mock branch name', () => {

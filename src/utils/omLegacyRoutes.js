@@ -61,6 +61,17 @@ export const OM_LEGACY_REDIRECTS = {
     delinquency: 'delinquency',
     invoices: 'sales',
   }, true),
+  // Retired Branch Performance hub / comparison → Reports Branch Comparison tab.
+  '/operating-manager/branch-performance': {
+    to: REPORTS_PAGE,
+    title: 'Reports & Analytics',
+    defaultParams: { tab: 'comparison' },
+  },
+  '/operating-manager/branch-performance/comparison': {
+    to: REPORTS_PAGE,
+    title: 'Reports & Analytics',
+    defaultParams: { tab: 'comparison' },
+  },
 };
 
 function stripTrailingSlash(pathname) {

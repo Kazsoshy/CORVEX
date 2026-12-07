@@ -74,7 +74,7 @@ describe('screens use the one Stops closed display', () => {
     assert.ok(!src.includes('Field execution'));
   });
 
-  it('OM dashboard, Branch Performance and branch detail say "Stops closed", not Compliance', () => {
+  it('OM dashboard and branch detail say "Stops closed", not Compliance', () => {
     const src = read('src/components/operatingManager/OperatingManagerPageBody.jsx');
     const live = src.slice(src.indexOf('function BranchDetailPage'));
     // the dead legacy DashboardPage (not routed) is the only place the old label remains
@@ -82,7 +82,10 @@ describe('screens use the one Stops closed display', () => {
     assert.ok(!/Route Compliance/.test(routed), 'Route Compliance label on a routed page');
     assert.ok(!/<th>Compliance<\/th>/.test(routed), 'Compliance column on a routed page');
     assert.ok(!/metric: 'Compliance'/.test(routed));
-    assert.ok((routed.match(/Stops closed/g) || []).length >= 5);
+    assert.ok((routed.match(/Stops closed/g) || []).length >= 1);
+    const comparison = read('src/components/branchManager/OrgBranchComparisonView.jsx');
+    assert.ok(comparison.includes('Stops closed'));
+    assert.ok(!/Route Compliance|Avg Compliance/.test(comparison));
   });
 
   it('the Overdue accounts list for OM is sortable by header and shared by one and all branches', () => {

@@ -18,6 +18,7 @@ import {
 } from '../lib/branchReports.js';
 import { resolveReportBranchScope, describeReportScope } from '../lib/reportBranchScope.js';
 import {
+  loadBranchComparison,
   loadCollectionByBranch,
   loadDelinquencyByBranch,
   loadInventoryByBranch,
@@ -54,7 +55,7 @@ function branchScope(user, queryBranchId) {
 }
 
 const router = express.Router();
-const ORG_REPORT_PATHS = new Set(['/executive', '/operating-manager', '/performance-history', '/targets']);
+const ORG_REPORT_PATHS = new Set(['/executive', '/operating-manager', '/performance-history', '/targets', '/branch-comparison']);
 const CHART_DETAILS_PATHS = new Set(['/chart-details']);
 
 function isCreditHistoryPath(path) {
@@ -496,6 +497,33 @@ router.patch('/targets', requireAuth, async (req, res) => {
   } catch (err) {
     console.error('[Reports] PATCH /targets error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to save targets.' });
+  }
+});
+
+// GET /api/reports/branch-comparison — OM / Super Admin only (ORG_REPORT_PATHS).
+// Shared loaders only; no composite score. Branch Managers cannot call this path.
+router.get('/branch-comparison', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    // Org-wide only: a branch_id query is ignored so BM-style scoping cannot slip in via query.
+    const scope = await resolveReportBranchScope(pool, user, undefined);
+    if (!scope.ok) return res.status(scope.status).json({ success: false, message: scope.message });
+    if (scope.mode !== 'all') {
+      return res.status(403).json({ success: false, message: 'Branch Comparison is available for organization scope only.' });
+    }
+    const resolved = resolveReportsRange(req.query);
+    if (resolved.error) {
+      return res.status(400).json({ success: false, message: resolved.error });
+    }
+    const data = await loadBranchComparison(pool, { resolved });
+    return res.status(200).json({
+      success: true,
+      data: { ...data, scope: describeReportScope(scope) },
+    });
+  } catch (err) {
+    console.error('[Reports] GET /branch-comparison error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to fetch branch comparison.' });
   }
 });
 

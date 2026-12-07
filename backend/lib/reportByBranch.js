@@ -675,3 +675,134 @@ export async function loadInventoryMovementPage(pool, { resolved, branchId = nul
     pagination: { page: current, pageSize: INVENTORY_PAGE_SIZE, total, totalPages },
   };
 }
+
+async function loadTeamCountsByBranch(pool) {
+  const res = await pool.query(
+    `SELECT u.branch_id,
+            COUNT(*) FILTER (WHERE r.slug = 'collector')::int AS collectors,
+            COUNT(*) FILTER (WHERE r.slug = 'sales_staff')::int AS sales_agents
+     FROM users u
+     JOIN roles r ON r.role_id = u.role_id
+     WHERE u.status = 'Active'
+     GROUP BY u.branch_id`,
+  );
+  const map = new Map();
+  for (const r of res.rows) {
+    map.set(r.branch_id == null ? null : Number(r.branch_id), {
+      collectors: Number(r.collectors) || 0,
+      salesAgents: Number(r.sales_agents) || 0,
+    });
+  }
+  return map;
+}
+
+/**
+ * OM / Super Admin Branch Comparison: one row per branch from the shared report loaders only.
+ * No composite score. Empty branch (no portfolio and no activity) → hasData false ("No data" in UI).
+ */
+export async function loadBranchComparison(pool, { resolved }) {
+  const orgExpected = await loadExpectedCollection(pool, {
+    from: resolved.start,
+    to: resolved.end,
+    branchScoped: false,
+    bid: null,
+  });
+  const orgDelinquency = await loadDelinquencyReport(pool, {
+    resolved,
+    branchScoped: false,
+    bid: null,
+  });
+
+  const [collection, delinquency, sales, team] = await Promise.all([
+    loadCollectionByBranch(pool, { resolved, orgExpected: orgExpected.branchExpected }),
+    loadDelinquencyByBranch(pool, { resolved, org: orgDelinquency.summary }),
+    loadSalesByBranch(pool, { resolved }),
+    loadTeamCountsByBranch(pool),
+  ]);
+
+  const byId = (rows) => {
+    const map = new Map();
+    for (const r of rows) {
+      map.set(r.isUnassigned ? 'unassigned' : String(r.branchId), r);
+    }
+    return map;
+  };
+  const colMap = byId(collection.rows);
+  const delMap = byId(delinquency.rows);
+  const salesMap = byId(sales.rows);
+
+  const keys = new Set([...colMap.keys(), ...delMap.keys(), ...salesMap.keys()]);
+  // Prefer collection order (active branches first), then any leftover keys.
+  const orderedKeys = [
+    ...collection.rows.map((r) => (r.isUnassigned ? 'unassigned' : String(r.branchId))),
+    ...[...keys].filter((k) => !colMap.has(k)),
+  ];
+  const seen = new Set();
+  const rows = [];
+  for (const key of orderedKeys) {
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const c = colMap.get(key);
+    const d = delMap.get(key);
+    const s = salesMap.get(key);
+    const unassigned = key === 'unassigned';
+    const branchId = unassigned ? null : Number(key);
+    const teamRow = unassigned ? { collectors: 0, salesAgents: 0 } : (team.get(branchId) || { collectors: 0, salesAgents: 0 });
+    const hasData = Boolean(
+      (c && c.hasData)
+      || (d && d.hasData)
+      || (s && s.hasData)
+      || teamRow.collectors > 0
+      || teamRow.salesAgents > 0,
+    );
+    rows.push({
+      branchId: unassigned ? null : String(branchId),
+      branchName: c?.branchName || d?.branchName || s?.branchName || (unassigned ? 'Unassigned' : 'Branch'),
+      isUnassigned: unassigned,
+      hasData,
+      collected: c?.collected ?? 0,
+      expected: c?.expected ?? 0,
+      cashReceivedPct: c?.cashReceivedPct ?? null,
+      overdueAmount: d?.overdueAmount ?? 0,
+      overdueAccounts: d?.overdueAccounts ?? 0,
+      parPct: d?.parPct ?? null,
+      portfolio: d?.portfolio ?? 0,
+      activeAccounts: c?.activeAccounts ?? 0,
+      collectors: teamRow.collectors,
+      salesAgents: teamRow.salesAgents,
+      stopsClosed: c?.stopsClosed ?? 0,
+      stopsAssigned: c?.stopsAssigned ?? 0,
+      stopsClosedPct: c?.stopsClosedPct ?? null,
+      confirmedSales: s?.revenue ?? 0,
+      loadError: null,
+    });
+  }
+
+  const sum = (key) => rows.reduce((acc, r) => acc + (Number(r[key]) || 0), 0);
+  const totalExpected = money(sum('expected'));
+  const totalCollected = money(sum('collected'));
+  const totalPortfolio = money(sum('portfolio'));
+  const totalOverdue = money(sum('overdueAmount'));
+  const totals = {
+    collected: totalCollected,
+    expected: totalExpected,
+    cashReceivedPct: cashReceivedPct(totalCollected, totalExpected),
+    overdueAmount: totalOverdue,
+    overdueAccounts: sum('overdueAccounts'),
+    parPct: totalPortfolio > 0 ? Math.round((totalOverdue / totalPortfolio) * 1000) / 10 : null,
+    portfolio: totalPortfolio,
+    activeAccounts: sum('activeAccounts'),
+    collectors: sum('collectors'),
+    salesAgents: sum('salesAgents'),
+    stopsClosed: sum('stopsClosed'),
+    stopsAssigned: sum('stopsAssigned'),
+    stopsClosedPct: pctOrNull(sum('stopsClosed'), sum('stopsAssigned')),
+    confirmedSales: money(sum('confirmedSales')),
+  };
+
+  const issues = rows
+    .filter((r) => !r.isUnassigned && !r.hasData)
+    .map((r) => ({ branchId: r.branchId, branchName: r.branchName, kind: 'no_data' }));
+
+  return { rows, totals, issues, range: { start: resolved.start, end: resolved.end, preset: resolved.preset } };
+}

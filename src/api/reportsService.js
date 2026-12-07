@@ -145,6 +145,21 @@ export async function savePerformanceTargets(collectionDaily, salesDaily) {
   }
 }
 
+/** OM / Super Admin Branch Comparison (shared loaders only). */
+export async function getReportBranchComparison(params = {}) {
+  try {
+    const response = await apiClient.get('/reports/branch-comparison', { params: normalizeReportParams(params) });
+    return response.data;
+  } catch (error) {
+    console.error('Failed to fetch branch comparison:', error);
+    return {
+      success: false,
+      data: null,
+      message: error.response?.data?.message || 'Failed to load branch comparison.',
+    };
+  }
+}
+
 export async function getOperatingManagerAnalytics(params = {}) {
   try {
     const response = await apiClient.get('/reports/operating-manager', { params: normalizeReportParams(params) });

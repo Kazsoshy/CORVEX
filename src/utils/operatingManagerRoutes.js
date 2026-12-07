@@ -7,8 +7,7 @@ const ROUTE_DEFINITIONS = [
   { pattern: /^\/operating-manager\/dashboard$/, pageType: 'dashboard' },
   // Legacy alias — redirects to admin inventory (same module)
   { pattern: /^\/operating-manager\/inventory-centralization$/, pageType: 'inventoryCentralizationRedirect' },
-  { pattern: /^\/operating-manager\/branch-performance$/, pageType: 'branchPerformance' },
-  { pattern: /^\/operating-manager\/branch-performance\/comparison$/, pageType: 'branchComparison' },
+  // Hub + comparison redirect via omLegacyRoutes → Reports Branch Comparison.
   { pattern: /^\/operating-manager\/branch-performance\/branch\/([^/]+)$/, pageType: 'branchDetail', params: ['branchId'] },
   { pattern: /^\/operating-manager\/branch-performance\/trends$/, pageType: 'historicalTrends' },
   { pattern: /^\/operating-manager\/leaflet$/, pageType: 'leafletMap' },
@@ -42,7 +41,7 @@ export function matchOperatingManagerRoute(pathname) {
 
 export function buildOperatingManagerBreadcrumbs(pageType, params = {}) {
   const crumbs = [{ label: 'Operating Dashboard', to: '/operating-manager/dashboard' }];
-  const branchPerf = [{ label: 'Branch Performance', to: '/operating-manager/branch-performance' }];
+  const branchCompare = [{ label: 'Branch Comparison', to: '/operating-manager/reports?tab=comparison' }];
   const gis = [{ label: 'Leaflet | OpenStreetMap', to: '/operating-manager/leaflet' }];
   const reports = [{ label: 'Reports & Analytics', to: '/operating-manager/reports' }];
 
@@ -51,14 +50,10 @@ export function buildOperatingManagerBreadcrumbs(pageType, params = {}) {
       return [{ label: 'Operating Dashboard', to: '/operating-manager/dashboard' }];
     case 'inventoryCentralizationRedirect':
       return [...crumbs, { label: 'Inventory Management', to: '/operating-manager/admin/inventory' }];
-    case 'branchPerformance':
-      return [...crumbs, ...branchPerf];
-    case 'branchComparison':
-      return [...crumbs, ...branchPerf, { label: 'Branch Comparison', to: '/operating-manager/branch-performance/comparison' }];
     case 'branchDetail':
-      return [...crumbs, ...branchPerf, { label: 'Branch Detail', to: `/operating-manager/branch-performance/branch/${params.branchId}` }];
+      return [...crumbs, ...branchCompare, { label: 'Branch Detail', to: `/operating-manager/branch-performance/branch/${params.branchId}` }];
     case 'historicalTrends':
-      return [...crumbs, ...branchPerf, { label: 'Historical Trends', to: '/operating-manager/branch-performance/trends' }];
+      return [...crumbs, ...branchCompare, { label: 'Historical Trends', to: '/operating-manager/branch-performance/trends' }];
     case 'leafletMap':
       return [...crumbs, ...gis];
     case 'leafletDelinquency':
@@ -188,8 +183,6 @@ export function resolveOperatingManagerPage(pathname) {
   const titles = {
     dashboard: 'Operating Dashboard',
     inventoryCentralizationRedirect: 'Inventory Management',
-    branchPerformance: 'Branch Performance',
-    branchComparison: 'Branch Comparison',
     branchDetail: 'Branch Detail',
     historicalTrends: 'Historical Trends',
     leafletMap: 'Leaflet | OpenStreetMap',
@@ -224,9 +217,6 @@ export function isOperatingManagerNavActive(fullPath, navTo) {
   if (navTo === '/operating-manager/admin/inventory') {
     return pathname === '/operating-manager/admin/inventory'
       || pathname === '/operating-manager/inventory-centralization';
-  }
-  if (navTo === '/operating-manager/branch-performance') {
-    return pathname.startsWith('/operating-manager/branch-performance');
   }
   if (navTo === '/operating-manager/leaflet') {
     return pathname === '/operating-manager/leaflet' || pathname.startsWith('/operating-manager/leaflet/');

@@ -12,6 +12,7 @@ import {
 } from 'recharts';
 import apiClient from '../../api/apiClient.js';
 import {
+  getReportBranchComparison,
   getReportCollection,
   getReportDelinquency,
   getReportInventory,
@@ -42,8 +43,9 @@ import { OrgCollectionsView } from './OrgCollectionsView.jsx';
 import { OrgDelinquencyAccounts, OrgDelinquencyView, parText } from './OrgDelinquencyView.jsx';
 import { OrgSalesView } from './OrgSalesView.jsx';
 import { OrgInventoryView } from './OrgInventoryView.jsx';
+import { OrgBranchComparisonView } from './OrgBranchComparisonView.jsx';
 
-function parseReportsQuery(pageType) {
+function parseReportsQuery(pageType, { preferComparison = false } = {}) {
   // Legacy /reports/invoices bookmarks land on Sales (drawer covers the list).
   const tabFromPage = pageType === 'reportSales' || pageType === 'reportInvoices' ? 'sales'
     : pageType === 'reportInventory' ? 'inventory'
@@ -52,14 +54,20 @@ function parseReportsQuery(pageType) {
   try {
     const q = new URLSearchParams(window.location.search);
     const tabRaw = String(q.get('tab') || '').toLowerCase();
-    const tab = ['collection', 'sales', 'inventory', 'delinquency'].includes(tabRaw)
+    const branchRawEarly = String(q.get('branch') || '').trim();
+    const branchEarly = /^[1-9]\d{0,9}$/.test(branchRawEarly) ? branchRawEarly : '';
+    const orgDefault = preferComparison && !branchEarly ? 'comparison' : tabFromPage;
+    let tab = ['collection', 'sales', 'inventory', 'delinquency', 'comparison'].includes(tabRaw)
       ? tabRaw
-      : (tabRaw === 'invoices' ? 'sales' : tabFromPage);
+      : (tabRaw === 'invoices' ? 'sales'
+        : (tabRaw === 'branch-comparison' || tabRaw === 'branch_comparison' ? 'comparison' : orgDefault));
+    // Branch Managers never see Branch Comparison (and must not keep it from a shared URL).
+    if (!preferComparison && tab === 'comparison') tab = 'collection';
     let preset = String(q.get('preset') || '').toLowerCase();
     let from = String(q.get('from') || '').slice(0, 10);
     let to = String(q.get('to') || '').slice(0, 10);
-    const branchRaw = String(q.get('branch') || '').trim();
-    const branch = /^[1-9]\d{0,9}$/.test(branchRaw) ? branchRaw : '';
+    const branchRaw = branchRawEarly;
+    const branch = branchEarly;
     if (!preset && !from && !to) preset = 'this_month';
     if (preset && preset !== 'custom' && (!from || !to)) {
       const r = getPresetDateRange(preset);
@@ -113,6 +121,9 @@ const REPORT_TAB_LAYOUTS = {
     { title: 'Inventory summary', shape: 'kpi' },
     [{ title: 'Stock value by category', shape: 'chart' }, { title: 'Stock status', shape: 'chart' }],
     { title: 'Product movement', shape: 'table' },
+  ],
+  comparison: [
+    { title: 'Branch Comparison', shape: 'table' },
   ],
 };
 
@@ -199,7 +210,7 @@ export function BranchReportsPage({
   // Only OM / Super Admin choose a branch. A branch manager is always pinned to their own branch
   // (the server enforces this too), so for them the selector and the `branch` URL parameter do not exist.
   const canPickBranch = canPickReportBranch(currentUser);
-  const initialQuery = parseReportsQuery(pageType);
+  const initialQuery = parseReportsQuery(pageType, { preferComparison: canPickBranch });
   const [branchId, setBranchId] = useState(canPickBranch ? initialQuery.branch : '');
   const [branchOptions, setBranchOptions] = useState([]);
   const [branchesReady, setBranchesReady] = useState(!canPickBranch);
@@ -212,6 +223,7 @@ export function BranchReportsPage({
   const [salesData, setSalesData] = useState(null);
   const [inventoryData, setInventoryData] = useState(null);
   const [delinquencyData, setDelinquencyData] = useState(null);
+  const [comparisonData, setComparisonData] = useState(null);
   const [delinqPage, setDelinqPage] = useState(1); // OM / Super Admin only: server-paged overdue accounts
   const [delinqPageLoading, setDelinqPageLoading] = useState(false);
   // OM / Super Admin: the overdue accounts list is sorted on the server (all pages, and the export, share one order)
@@ -220,14 +232,15 @@ export function BranchReportsPage({
   const delinqLoadedPage = useRef(1);
   // Each report loads on its own: 'loading' | 'ready' | 'error'. A slow or failed report never blocks the others.
   const [status, setStatus] = useState({
-    collection: 'loading', sales: 'loading', inventory: 'loading', delinquency: 'loading',
+    collection: 'loading', sales: 'loading', inventory: 'loading', delinquency: 'loading', comparison: 'loading',
   });
-  const loadRequest = useRef({ collection: 0, sales: 0, inventory: 0, delinquency: 0 });
+  const loadRequest = useRef({ collection: 0, sales: 0, inventory: 0, delinquency: 0, comparison: 0 });
   const loadErrors = {
     collection: status.collection === 'error',
     sales: status.sales === 'error',
     inventory: status.inventory === 'error',
     delinquency: status.delinquency === 'error',
+    comparison: status.comparison === 'error',
   };
   const [viewingInvoiceId, setViewingInvoiceId] = useState(null);
   const [exportBusy, setExportBusy] = useState(false);
@@ -264,7 +277,7 @@ export function BranchReportsPage({
   };
 
   useEffect(() => {
-    const q = parseReportsQuery(pageType);
+    const q = parseReportsQuery(pageType, { preferComparison: canPickBranch });
     setTab(q.tab);
     setPreset(q.preset);
     setFrom(q.from);
@@ -327,6 +340,7 @@ export function BranchReportsPage({
   };
 
   const tabs = [
+    ...(canPickBranch ? [{ key: 'comparison', label: 'Branch Comparison' }] : []),
     { key: 'collection', label: 'Collections' },
     { key: 'sales', label: 'Sales' },
     { key: 'delinquency', label: 'Delinquency' },
@@ -336,6 +350,11 @@ export function BranchReportsPage({
   const rangeParams = useMemo(
     () => ({ from, to, preset, ...(canPickBranch && branchId ? { branch_id: branchId } : {}) }),
     [from, to, preset, branchId, canPickBranch],
+  );
+  // Branch Comparison is always org-wide (shared loaders); branch_id is not sent.
+  const comparisonParams = useMemo(
+    () => ({ from, to, preset }),
+    [from, to, preset],
   );
   const selectedBranch = canPickBranch ? branchOptions.find((b) => b.id === branchId) : null;
   const scopeLabel = canPickBranch ? (selectedBranch?.name || 'All branches') : branchName;
@@ -355,6 +374,12 @@ export function BranchReportsPage({
         setDelinquencyData(data);
       },
     },
+    ...(canPickBranch ? {
+      comparison: {
+        fetch: (range) => getReportBranchComparison({ from: range.from, to: range.to, preset: range.preset }),
+        apply: setComparisonData,
+      },
+    } : {}),
   };
 
   const loadReport = async (key, range = rangeParams) => {
@@ -540,9 +565,14 @@ export function BranchReportsPage({
     syncReportsUrl({ nextPreset, nextFrom, nextTo });
   };
 
-  const applyBranch = (nextBranch) => {
+  const applyBranch = (nextBranch, { nextTab } = {}) => {
     setBranchId(nextBranch);
-    syncReportsUrl({ nextBranch });
+    if (nextTab) setTab(nextTab);
+    syncReportsUrl({ nextBranch, ...(nextTab ? { nextTab } : {}) });
+  };
+
+  const viewBranchFromComparison = (nextBranch) => {
+    applyBranch(nextBranch, { nextTab: 'collection' });
   };
 
   const collectors = collectionData?.collectors || [];
@@ -653,7 +683,31 @@ export function BranchReportsPage({
       let auditDetail;
       let headerRange = rangeHint || periodHint;
       if (orgAll) filename = `all-branches-${tab}-report`;
-      if (tab === 'collection') {
+      if (tab === 'comparison') {
+        if (!canPickBranch || loadErrors.comparison || !comparisonData) {
+          showToast('Branch comparison is unavailable. Retry before exporting.', 'error');
+          return;
+        }
+        filename = 'branch-comparison-report';
+        auditDetail = 'Branch Comparison';
+        rows = (comparisonData.rows || []).map((r) => ({
+          branch: r.branchName,
+          collected: r.collected,
+          expected: r.expected,
+          collected_vs_expected_pct: r.cashReceivedPct,
+          overdue_amount: r.overdueAmount,
+          overdue_accounts: r.overdueAccounts,
+          par_pct: r.parPct,
+          portfolio: r.portfolio,
+          active_accounts: r.activeAccounts,
+          collectors: r.collectors,
+          sales_agents: r.salesAgents,
+          stops_closed: r.stopsClosed,
+          stops_assigned: r.stopsAssigned,
+          confirmed_sales: r.confirmedSales,
+        }));
+        title = `Branch Comparison (${rangeHint || periodHint}) — All branches`;
+      } else if (tab === 'collection') {
         if (loadErrors.collection || !collectionData) {
           showToast('Collections report is unavailable. Retry before exporting.', 'error');
           return;
@@ -955,6 +1009,24 @@ export function BranchReportsPage({
           </div>
         </div>
       </ReportCard>
+
+      {tab === 'comparison' && canPickBranch ? (
+        status.comparison !== 'ready' ? (
+          <ReportTabPlaceholder
+            state={status.comparison === 'error' ? 'error' : 'loading'}
+            layout={REPORT_TAB_LAYOUTS.comparison}
+            what="branch comparison"
+            onRetry={() => loadReport('comparison', comparisonParams)}
+          />
+        ) : (
+          <OrgBranchComparisonView
+            data={comparisonData}
+            onViewBranch={viewBranchFromComparison}
+            error={false}
+            onRetry={() => loadReport('comparison', comparisonParams)}
+          />
+        )
+      ) : null}
 
       {tab === 'collection' && (
         status.collection !== 'ready' ? (
