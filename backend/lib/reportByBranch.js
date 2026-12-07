@@ -262,3 +262,79 @@ export async function loadDelinquencyByBranch(pool, { resolved, org }) {
     },
   };
 }
+
+async function loadSalesTotalsByBranch(pool, start, end) {
+  // Confirmed only; branch = the customer's branch (same key as the Branch Manager Sales report)
+  const res = await pool.query(
+    `SELECT c.branch_id,
+            COALESCE(SUM(si.total_amount), 0)::float AS revenue,
+            COUNT(*)::int AS invoices
+     FROM sales_invoices si
+     JOIN customers c ON c.customer_id = si.customer_id
+     WHERE si.status = 'Confirmed'
+       AND si.invoices_date >= $1::date AND si.invoices_date <= $2::date
+     GROUP BY c.branch_id`,
+    [start, end],
+  );
+  const map = new Map();
+  for (const r of res.rows) {
+    map.set(r.branch_id == null ? null : Number(r.branch_id), {
+      revenue: money(r.revenue),
+      invoices: Number(r.invoices) || 0,
+    });
+  }
+  return map;
+}
+
+/**
+ * Confirmed sales by branch for the OM / Super Admin "All branches" Sales view.
+ * Same key and definition as the Branch Manager's Sales report (Confirmed only, customers.branch_id), each branch
+ * against its own previous period. Invoices whose customer has no (known) branch go on one "Unassigned" row, so
+ * branch rows + Unassigned equal the org total.
+ */
+export async function loadSalesByBranch(pool, { resolved }) {
+  const [branches, now, prev] = await Promise.all([
+    loadBranches(pool),
+    loadSalesTotalsByBranch(pool, resolved.start, resolved.end),
+    loadSalesTotalsByBranch(pool, resolved.previousStart, resolved.previousEnd),
+  ]);
+  const makeRow = ({ id, name, status, unassigned = false }, cur, before) => ({
+    branchId: unassigned ? null : id,
+    branchName: name,
+    status,
+    isUnassigned: unassigned,
+    revenue: money(cur.revenue),
+    invoices: cur.invoices,
+    avgInvoice: cur.invoices > 0 ? money(cur.revenue / cur.invoices) : null,
+    previousRevenue: money(before.revenue),
+    trend: trendVsPrevious(cur.revenue, before.revenue),
+    hasData: cur.invoices > 0,
+  });
+  const empty = { revenue: 0, invoices: 0 };
+
+  const rows = branches
+    .map((b) => makeRow(b, now.get(b.id) || empty, prev.get(b.id) || empty))
+    .filter((row) => row.status === 'Active' || row.hasData);
+
+  const knownIds = new Set(branches.map((b) => b.id));
+  const rest = (map) => {
+    let revenue = 0;
+    let invoices = 0;
+    for (const [id, v] of map.entries()) {
+      if (id == null || !knownIds.has(id)) { revenue += v.revenue; invoices += v.invoices; }
+    }
+    return { revenue: money(revenue), invoices };
+  };
+  const restNow = rest(now);
+  if (restNow.invoices > 0) {
+    rows.push(makeRow({ id: null, name: 'Unassigned', status: null, unassigned: true }, restNow, rest(prev)));
+  }
+
+  const sum = (key) => rows.reduce((s, r) => s + (Number(r[key]) || 0), 0);
+  const revenue = money(sum('revenue'));
+  const invoices = sum('invoices');
+  return {
+    rows,
+    totals: { revenue, invoices, avgInvoice: invoices > 0 ? money(revenue / invoices) : null },
+  };
+}

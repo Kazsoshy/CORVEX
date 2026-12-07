@@ -3,9 +3,6 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
-  Cell,
-  Pie,
-  PieChart,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -36,11 +33,10 @@ import { StatusBadge } from '../StatusBadge';
 import { InvoiceDetailsPage } from '../sales/InvoiceDetailsPage';
 import { SetBranchGoalModal } from './SetBranchGoalModal.jsx';
 import { ReportBranchSelect, canPickReportBranch } from './ReportBranchSelect.jsx';
-import { ChartEmpty, CollectionsExpectedSub, ReportCard, SortTh, TrendText, sortRows } from './ReportsShared.jsx';
+import { ChartEmpty, CollectionsExpectedSub, DonutWithLegend, ReportCard, SortTh, TrendText, sortRows } from './ReportsShared.jsx';
 import { OrgCollectionsView } from './OrgCollectionsView.jsx';
 import { OrgDelinquencyAccounts, OrgDelinquencyView, parText } from './OrgDelinquencyView.jsx';
-
-const CHART_COLORS = ['#153450', '#0B2133', '#5F7385', '#f59e0b', '#94A3B8'];
+import { OrgSalesView } from './OrgSalesView.jsx';
 
 function parseReportsQuery(pageType) {
   // Legacy /reports/invoices bookmarks land on Sales (drawer covers the list).
@@ -86,24 +82,6 @@ function reportsPathForTab(opsBase, tab) {
   return `${opsBase}/reports/collection`;
 }
 
-function legendPercents(values) {
-  const nums = (values || []).map((v) => Math.max(0, Number(v) || 0));
-  const total = nums.reduce((s, n) => s + n, 0);
-  if (total <= 0) return nums.map(() => 0);
-  const raw = nums.map((n) => (n / total) * 100);
-  const floored = raw.map((n) => Math.floor(n));
-  let remain = 100 - floored.reduce((s, n) => s + n, 0);
-  const order = raw
-    .map((n, i) => ({ i, frac: n - floored[i] }))
-    .sort((a, b) => b.frac - a.frac);
-  const out = [...floored];
-  for (let k = 0; k < order.length && remain > 0; k += 1) {
-    out[order[k].i] += 1;
-    remain -= 1;
-  }
-  return out;
-}
-
 function formatAxisCurrency(v) {
   if (!v) return '';
   return formatCurrency(v);
@@ -146,84 +124,6 @@ function BranchGoalSub({ data, metric, onSetGoal }) {
     <span className="muted" style={{ fontSize: '0.8rem' }}>
       {formatCurrency(actual)} of {formatCurrency(goal)} {label} · {pct}%
     </span>
-  );
-}
-
-function DonutWithLegend({
-  data,
-  valueKey = 'amount',
-  nameKey = 'name',
-  valueFormatter = formatCurrency,
-  centerLabel = 'Total',
-}) {
-  const rows = (data || [])
-    .map((r) => ({ name: r[nameKey], value: Number(r[valueKey]) || 0 }))
-    .filter((r) => r.value > 0);
-  if (!rows.length) return <ChartEmpty />;
-  const total = rows.reduce((s, r) => s + r.value, 0);
-  const percents = legendPercents(rows.map((r) => r.value));
-  return (
-    <div className="flex flex-wrap gap-4" style={{ alignItems: 'center' }}>
-      <div style={{ position: 'relative', width: 160, height: 160, flex: '0 0 160px' }}>
-        <ResponsiveContainer>
-          <PieChart>
-            <Pie data={rows} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={50} outerRadius={72} paddingAngle={rows.length > 1 ? 2 : 0}>
-              {rows.map((r, i) => <Cell key={r.name} fill={CHART_COLORS[i % CHART_COLORS.length]} />)}
-            </Pie>
-            <Tooltip formatter={(v) => valueFormatter(v)} />
-          </PieChart>
-        </ResponsiveContainer>
-        <div
-          style={{
-            position: 'absolute',
-            inset: 0,
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            pointerEvents: 'none',
-            textAlign: 'center',
-          }}
-        >
-          <span className="muted" style={{ fontSize: '0.7rem' }}>{centerLabel}</span>
-          <strong style={{ fontSize: '0.8rem', maxWidth: 88, lineHeight: 1.2 }}>{valueFormatter(total)}</strong>
-        </div>
-      </div>
-      <table style={{ flex: '1 1 200px', minWidth: 0, borderCollapse: 'collapse', fontSize: '0.85rem' }}>
-        <thead>
-          <tr className="muted" style={{ textAlign: 'left' }}>
-            <th style={{ padding: '4px 8px', fontWeight: 600 }}>Label</th>
-            <th style={{ padding: '4px 8px', fontWeight: 600, textAlign: 'right' }}>Value</th>
-            <th style={{ padding: '4px 8px', fontWeight: 600, textAlign: 'right' }}>%</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r, i) => (
-            <tr key={r.name} style={{ borderTop: '1px solid rgba(21, 52, 80, 0.08)' }}>
-              <td style={{ padding: '6px 8px' }}>
-                <span
-                  aria-hidden="true"
-                  style={{
-                    display: 'inline-block',
-                    width: 10,
-                    height: 10,
-                    borderRadius: 2,
-                    marginRight: 8,
-                    background: CHART_COLORS[i % CHART_COLORS.length],
-                  }}
-                />
-                {r.name}
-              </td>
-              <td style={{ padding: '6px 8px', textAlign: 'right' }}>{valueFormatter(r.value)}</td>
-              <td style={{ padding: '6px 8px', textAlign: 'right' }}>
-                {percents[i]}
-                %
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
   );
 }
 
@@ -913,6 +813,7 @@ export function BranchReportsPage({
                       <thead>
                         <tr>
                           <SortTh label="Collector" active={sortKey === 'name'} dir={sortDir} onClick={() => toggleSort('name')} />
+                          {canPickBranch ? <th>Branch</th> : null}
                           <SortTh label="Collected" align="right" active={sortKey === 'primary'} dir={sortDir} onClick={() => toggleSort('primary')} />
                           <th style={{ textAlign: 'right' }}>Expected</th>
                           <SortTh label="Payments" align="right" active={sortKey === 'payments'} dir={sortDir} onClick={() => toggleSort('payments')} />
@@ -924,6 +825,7 @@ export function BranchReportsPage({
                         {pageCollectors.paginatedData.map((c) => (
                           <tr key={c.id}>
                             <td><strong>{c.name}</strong></td>
+                            {canPickBranch ? <td>{c.branchName || selectedBranch?.name || '—'}</td> : null}
                             <td style={{ textAlign: 'right' }}>{formatCurrency(c.collected)}</td>
                             <td style={{ textAlign: 'right' }} title={[
                               `Current due: ${formatCurrency(c.expectedCurrentDue || 0)}`,
@@ -943,6 +845,7 @@ export function BranchReportsPage({
                           && (Number(collectionData.expectedCollection.unassigned.expected) || 0) > 0 ? (
                           <tr>
                             <td><strong>Unassigned</strong></td>
+                            {canPickBranch ? <td>—</td> : null}
                             <td style={{ textAlign: 'right' }} className="muted">—</td>
                             <td style={{ textAlign: 'right' }} title={[
                               `Current due: ${formatCurrency(collectionData.expectedCollection.unassigned.currentDue || 0)}`,
@@ -971,6 +874,12 @@ export function BranchReportsPage({
           <ReportCard>
             <EmptyState title="Sales report unavailable" description="The sales API failed for this date range." actionLabel="Retry" onAction={() => reloadCore(rangeParams)} />
           </ReportCard>
+        ) : canPickBranch && !branchId && salesData?.byBranch ? (
+          <OrgSalesView
+            data={salesData}
+            onViewBranch={applyBranch}
+            onViewInvoices={() => openInvoiceDrawer({ title: 'Sales invoices' })}
+          />
         ) : (
           <>
             <ReportCard>
@@ -1057,6 +966,7 @@ export function BranchReportsPage({
                       <thead>
                         <tr>
                           <SortTh label="Sales agent" active={sortKey === 'name'} dir={sortDir} onClick={() => toggleSort('name')} />
+                          {canPickBranch ? <th>Branch</th> : null}
                           <SortTh label="Confirmed revenue" align="right" active={sortKey === 'primary'} dir={sortDir} onClick={() => toggleSort('primary')} />
                           <SortTh label="Invoices" align="right" active={sortKey === 'invoices'} dir={sortDir} onClick={() => toggleSort('invoices')} />
                           <SortTh label="Last invoice" align="right" active={sortKey === 'last'} dir={sortDir} onClick={() => toggleSort('last')} />
@@ -1067,6 +977,7 @@ export function BranchReportsPage({
                         {pageAgents.paginatedData.map((a) => (
                           <tr key={a.id}>
                             <td><strong>{a.name}</strong></td>
+                            {canPickBranch ? <td>{selectedBranch?.name || '—'}</td> : null}
                             <td style={{ textAlign: 'right' }}>{formatCurrency(a.revenue)}</td>
                             <td style={{ textAlign: 'right' }}>{a.invoiceCount}</td>
                             <td style={{ textAlign: 'right' }}>{a.lastInvoiceDate ? formatDisplayDate(a.lastInvoiceDate) : '—'}</td>

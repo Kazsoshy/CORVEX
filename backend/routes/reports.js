@@ -17,7 +17,7 @@ import {
   DELINQUENCY_PAGE_SIZE,
 } from '../lib/branchReports.js';
 import { resolveReportBranchScope, describeReportScope } from '../lib/reportBranchScope.js';
-import { loadCollectionByBranch, loadDelinquencyByBranch } from '../lib/reportByBranch.js';
+import { loadCollectionByBranch, loadDelinquencyByBranch, loadSalesByBranch } from '../lib/reportByBranch.js';
 import { readCreditExposure } from '../lib/creditExposure.js';
 import {
   OVERDUE_CUSTOMER_SQL,
@@ -538,7 +538,11 @@ router.get('/sales', requireAuth, async (req, res) => {
       branchScoped: scope.branchScoped,
       bid: scope.bid,
     });
-    return res.status(200).json({ success: true, data: { ...data, scope: describeReportScope(scope) } });
+    const byBranch = scope.mode === 'all' ? await loadSalesByBranch(pool, { resolved }) : undefined;
+    return res.status(200).json({
+      success: true,
+      data: { ...data, scope: describeReportScope(scope), ...(byBranch ? { byBranch } : {}) },
+    });
   } catch (err) {
     console.error('[Reports] GET /sales error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to fetch sales data.' });

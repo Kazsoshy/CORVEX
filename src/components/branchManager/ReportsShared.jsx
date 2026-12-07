@@ -3,7 +3,10 @@
  * (Branch report page and the OM "All branches" views). Moved out of BranchReportsPage unchanged.
  */
 
+import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
 import { formatCurrency } from '../../utils/formatters.js';
+
+export const CHART_COLORS = ['#153450', '#0B2133', '#5F7385', '#f59e0b', '#94A3B8'];
 
 /**
  * Sub-line of the Branch Manager Collections KPI: "cash received · 61.2% of ₱117,871.26 expected".
@@ -102,4 +105,100 @@ export function formatAxisShort(v) {
   if (abs >= 1_000_000) return `${sign}₱${Math.round((abs / 1_000_000) * 10) / 10}M`;
   if (abs >= 1_000) return `${sign}₱${Math.round((abs / 1_000) * 10) / 10}k`;
   return `${sign}₱${Math.round(abs)}`;
+}
+
+export function legendPercents(values) {
+  const nums = (values || []).map((v) => Math.max(0, Number(v) || 0));
+  const total = nums.reduce((s, n) => s + n, 0);
+  if (total <= 0) return nums.map(() => 0);
+  const raw = nums.map((n) => (n / total) * 100);
+  const floored = raw.map((n) => Math.floor(n));
+  let remain = 100 - floored.reduce((s, n) => s + n, 0);
+  const order = raw
+    .map((n, i) => ({ i, frac: n - floored[i] }))
+    .sort((a, b) => b.frac - a.frac);
+  const out = [...floored];
+  for (let k = 0; k < order.length && remain > 0; k += 1) {
+    out[order[k].i] += 1;
+    remain -= 1;
+  }
+  return out;
+}
+
+export function DonutWithLegend({
+  data,
+  valueKey = 'amount',
+  nameKey = 'name',
+  valueFormatter = formatCurrency,
+  centerLabel = 'Total',
+}) {
+  const rows = (data || [])
+    .map((r) => ({ name: r[nameKey], value: Number(r[valueKey]) || 0 }))
+    .filter((r) => r.value > 0);
+  if (!rows.length) return <ChartEmpty />;
+  const total = rows.reduce((s, r) => s + r.value, 0);
+  const percents = legendPercents(rows.map((r) => r.value));
+  return (
+    <div className="flex flex-wrap gap-4" style={{ alignItems: 'center' }}>
+      <div style={{ position: 'relative', width: 160, height: 160, flex: '0 0 160px' }}>
+        <ResponsiveContainer>
+          <PieChart>
+            <Pie data={rows} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={50} outerRadius={72} paddingAngle={rows.length > 1 ? 2 : 0}>
+              {rows.map((r, i) => <Cell key={r.name} fill={CHART_COLORS[i % CHART_COLORS.length]} />)}
+            </Pie>
+            <Tooltip formatter={(v) => valueFormatter(v)} />
+          </PieChart>
+        </ResponsiveContainer>
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            pointerEvents: 'none',
+            textAlign: 'center',
+          }}
+        >
+          <span className="muted" style={{ fontSize: '0.7rem' }}>{centerLabel}</span>
+          <strong style={{ fontSize: '0.8rem', maxWidth: 88, lineHeight: 1.2 }}>{valueFormatter(total)}</strong>
+        </div>
+      </div>
+      <table style={{ flex: '1 1 200px', minWidth: 0, borderCollapse: 'collapse', fontSize: '0.85rem' }}>
+        <thead>
+          <tr className="muted" style={{ textAlign: 'left' }}>
+            <th style={{ padding: '4px 8px', fontWeight: 600 }}>Label</th>
+            <th style={{ padding: '4px 8px', fontWeight: 600, textAlign: 'right' }}>Value</th>
+            <th style={{ padding: '4px 8px', fontWeight: 600, textAlign: 'right' }}>%</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => (
+            <tr key={r.name} style={{ borderTop: '1px solid rgba(21, 52, 80, 0.08)' }}>
+              <td style={{ padding: '6px 8px' }}>
+                <span
+                  aria-hidden="true"
+                  style={{
+                    display: 'inline-block',
+                    width: 10,
+                    height: 10,
+                    borderRadius: 2,
+                    marginRight: 8,
+                    background: CHART_COLORS[i % CHART_COLORS.length],
+                  }}
+                />
+                {r.name}
+              </td>
+              <td style={{ padding: '6px 8px', textAlign: 'right' }}>{valueFormatter(r.value)}</td>
+              <td style={{ padding: '6px 8px', textAlign: 'right' }}>
+                {percents[i]}
+                %
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
 }
