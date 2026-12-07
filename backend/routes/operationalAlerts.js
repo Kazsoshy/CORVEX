@@ -5,11 +5,58 @@ import {
   listOperationalAlerts,
   ALERT_CATEGORIES,
 } from '../lib/operationalAlerts.js';
+import {
+  ALERT_AGING_POLICY_KEY,
+  loadAlertAgingPolicies,
+  saveAlertAgingPolicies,
+} from '../lib/alertAgingPolicies.js';
+import { getSystemSettingMeta } from '../lib/systemSettingMeta.js';
 
 const router = express.Router();
 const ALERT_ROLES = [...new Set([...ROLE_SETS.branchOps, 'operating_manager', 'super_admin', 'branch_manager'])];
+const ORG_POLICY_ROLES = ['operating_manager', 'super_admin'];
 
 router.use(requireAuth, requireRole(ALERT_ROLES));
+
+router.get('/aging-policies', async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const data = await loadAlertAgingPolicies(pool);
+    const meta = await getSystemSettingMeta(pool, ALERT_AGING_POLICY_KEY);
+    return res.status(200).json({ success: true, data, meta });
+  } catch (err) {
+    console.error('[OperationalAlerts] GET /aging-policies error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load alert aging policies.' });
+  }
+});
+
+router.put('/aging-policies', requireRole(ORG_POLICY_ROLES), async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const saved = await saveAlertAgingPolicies(pool, req.body || {});
+    await writeAuditFromReq(pool, req, {
+      module: 'Org Policies',
+      activity: 'Update Alert Aging Policies',
+      action: 'Update Alert Aging Policies',
+      description: `Alert aging set to amber=${saved.amberHours}h, red=${saved.redHours}h.`,
+      status: AUDIT_STATUS.UPDATED,
+      affectedRecord: `system_settings:${ALERT_AGING_POLICY_KEY}`,
+    });
+    const meta = await getSystemSettingMeta(pool, ALERT_AGING_POLICY_KEY);
+    return res.status(200).json({
+      success: true,
+      message: 'Alert aging thresholds saved.',
+      data: saved,
+      meta,
+    });
+  } catch (err) {
+    if (err.status === 400) {
+      return res.status(400).json({ success: false, message: err.message });
+    }
+    console.error('[OperationalAlerts] PUT /aging-policies error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to save alert aging policies.' });
+  }
+});
 
 function scopedBranchId(user) {
   if (isUnscoped(user)) return null;
@@ -39,14 +86,22 @@ router.get('/', async (req, res) => {
       status,
       severity,
       category,
+      branch_id: branchIdQuery,
       assigned_to: assignedTo,
       mine,
       search,
       limit,
     } = req.query;
 
+    const requestedBranch = branchIdQuery != null && branchIdQuery !== '' && branchIdQuery !== 'all'
+      ? Number(branchIdQuery)
+      : null;
+    const branchId = isUnscoped(user)
+      ? (Number.isFinite(requestedBranch) ? requestedBranch : null)
+      : scopedBranchId(user);
+
     const rows = await listOperationalAlerts(pool, {
-      branchId: scopedBranchId(user),
+      branchId,
       status: status || undefined,
       severity: severity || undefined,
       category: category || undefined,

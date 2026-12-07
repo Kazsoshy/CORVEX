@@ -46,6 +46,14 @@ function isCredentialCheck(config) {
   return url.includes('/auth/login') || url.includes('/portal/');
 }
 
+function dispatchSessionEnded(notice) {
+  if (notice && !sessionStorage.getItem('corvex_auth_notice')) {
+    sessionStorage.setItem('corvex_auth_notice', notice);
+  }
+  window.dispatchEvent(new Event('corvex-signed-out'));
+  window.dispatchEvent(new Event('session-ended'));
+}
+
 // Response interceptor — keep the sliding session and end rejected sessions
 apiClient.interceptors.response.use(
   (response) => {
@@ -54,11 +62,11 @@ apiClient.interceptors.response.use(
     return response;
   },
   (error) => {
+    const status = error.response?.status;
+    const code = error.response?.data?.code;
     const message = String(error.response?.data?.message || '');
-    const rejectedSession = error.response?.status === 401
-      && !isCredentialCheck(error.config)
-      && !/password/i.test(message);
-    if (rejectedSession) {
+
+    if (status === 401 && !isCredentialCheck(error.config) && !/password/i.test(message)) {
       const failed = requestBearer(error.config);
       const current = localStorage.getItem('corvex_token') || '';
       const staleResponse = Boolean(failed && current && failed !== current);
@@ -69,16 +77,25 @@ apiClient.interceptors.response.use(
         localStorage.removeItem('corvex_last_activity');
         localStorage.removeItem('corvex_idle_prompt_at');
         if (!alreadyCleared || !sessionStorage.getItem('corvex_auth_notice')) {
-          sessionStorage.setItem(
-            'corvex_auth_notice',
+          dispatchSessionEnded(
             /inactivity/i.test(message)
               ? 'Your session ended after a period of inactivity. Sign in again.'
-              : 'Your session is no longer valid. Sign in again.'
+              : message || 'Your session is no longer valid. Sign in again.'
           );
         }
-        window.dispatchEvent(new Event('corvex-signed-out'));
-        window.dispatchEvent(new Event('session-ended'));
       }
+    } else if (status === 401) {
+      localStorage.removeItem('corvex_user');
+      localStorage.removeItem('corvex_token');
+      localStorage.removeItem('corvex_last_activity');
+      localStorage.removeItem('corvex_idle_prompt_at');
+      if (/inactivity/i.test(message)) {
+        dispatchSessionEnded('Your session ended after 15 minutes of inactivity. Sign in again.');
+      } else if (code === 'ACCOUNT_DISABLED' || code === 'SESSION_REVOKED') {
+        dispatchSessionEnded(message || 'Your session is no longer valid. Sign in again.');
+      }
+    } else if (status === 403 && code === 'PASSWORD_CHANGE_REQUIRED') {
+      dispatchSessionEnded();
     }
     return Promise.reject(error);
   }

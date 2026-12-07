@@ -44,7 +44,7 @@ if (!fs.existsSync(csvPath)) {
 }
 
 const raw = parseCsv(fs.readFileSync(csvPath, 'utf8'));
-const eligible = filterEligibleRows(raw, collectorId);
+const eligible = filterEligibleRows(raw, collectorId, { asOfDate: asOf });
 const ranked = runSawPipeline(eligible, { asOfDate: asOf });
 
 console.log('Collector', collectorId, '| AS_OF', asOf);

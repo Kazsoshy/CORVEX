@@ -9,6 +9,7 @@ import {
   applyCreditReviewDecision,
   buildCustomerCreditEvidence,
   mapCreditReviewApiRow,
+  updateRequestedPaymentDueDay,
 } from '../lib/creditReview.js';
 import {
   convertRecommendationToCi,
@@ -42,10 +43,60 @@ import {
 } from '../lib/inventoryTransferNotifications.js';
 import { logWarehouseAudit } from '../lib/branchInventoryStock.js';
 
+import { CREDIT_POLICY_KEY, loadCreditPolicies, saveCreditPolicies } from '../lib/creditPolicies.js';
+import { getSystemSettingMeta } from '../lib/systemSettingMeta.js';
+
 const router = express.Router();
 const APPROVAL_ROLES = [...new Set([...ROLE_SETS.branchOps, 'operating_manager', 'super_admin'])];
 
 router.use(requireAuth, requireRole(APPROVAL_ROLES));
+
+router.get('/credit-policies', async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const policies = await loadCreditPolicies(pool);
+    const meta = await getSystemSettingMeta(pool, CREDIT_POLICY_KEY);
+    return res.status(200).json({ success: true, data: policies, meta });
+  } catch (err) {
+    console.error('[Approvals] GET /credit-policies error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load credit policies.' });
+  }
+});
+
+router.put('/credit-policies', async (req, res) => {
+  try {
+    const slug = req.currentUser?.roleSlug;
+    if (slug !== 'operating_manager' && slug !== 'super_admin') {
+      return res.status(403).json({
+        success: false,
+        message: 'Only Operating Managers can edit credit suggestion policies. Branch Managers approve CI for their branch.',
+      });
+    }
+    const pool = req.app.locals.pool;
+    const saved = await saveCreditPolicies(pool, req.body || {});
+    await writeAuditFromReq(pool, req, {
+      module: 'Org Policies',
+      activity: 'Update Credit Policies',
+      action: 'Update Credit Policies',
+      description: `Updated credit policies; BM ceiling ₱${Number(saved.max_first_limit).toLocaleString('en-PH')}.`,
+      status: AUDIT_STATUS.UPDATED,
+      affectedRecord: 'system_settings:credit_suggestion_policies',
+    });
+    const meta = await getSystemSettingMeta(pool, CREDIT_POLICY_KEY);
+    return res.status(200).json({
+      success: true,
+      message: 'Credit & escalation policies saved. Applications above the BM ceiling escalate to OM Approval Center.',
+      data: saved,
+      meta,
+    });
+  } catch (err) {
+    if (err.status === 400) {
+      return res.status(400).json({ success: false, message: err.message });
+    }
+    console.error('[Approvals] PUT /credit-policies error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to save credit policies.' });
+  }
+});
 
 function branchFilter(user, alias = '', paramOffset = 1) {
   const col = alias ? `${alias}.branch_id` : 'branch_id';
@@ -61,6 +112,7 @@ router.get('/credit-investigations', async (req, res) => {
     const search = String(req.query.search || '').trim();
     const riskLevel = String(req.query.risk_level || '').trim();
     const salesAgentId = req.query.sales_agent_id ? Number(req.query.sales_agent_id) : null;
+    const customerId = req.query.customer_id ? Number(req.query.customer_id) : null;
     const sort = String(req.query.sort || 'newest').trim().toLowerCase();
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 25));
@@ -72,9 +124,14 @@ router.get('/credit-investigations', async (req, res) => {
     let idx = params.length + 1;
     let statusSql = '';
     if (status && status !== 'All') {
-      if (status === 'Needs BM' || status === 'Pending' || status === 'needs_bm' || status === 'Needs Decision') {
+      // Open bucket (legacy Needs BM + Needs Decision): both Pending and Revision Requested
+      if (status === 'Needs BM' || status === 'needs_bm' || status === 'Needs Decision') {
         statusSql = ` AND ci.status IN ('Pending', 'Revision Requested')`;
-      } else if (status === 'Revision Requested') {
+      } else if (status === 'Completed' || status === 'Investigation History') {
+        statusSql = ` AND ci.status IN ('Approved', 'Rejected')`;
+      } else if (status === 'Pending') {
+        statusSql = ` AND ci.status = 'Pending'`;
+      } else if (status === 'Revision Requested' || status === 'Needs More Info') {
         statusSql = ` AND ci.status = 'Revision Requested'`;
       } else {
         statusSql = ` AND ci.status = $${idx++}`;
@@ -99,6 +156,10 @@ router.get('/credit-investigations', async (req, res) => {
     if (Number.isFinite(salesAgentId) && salesAgentId > 0) {
       statusSql += ` AND c.assigned_sales_agent_id = $${idx++}`;
       params.push(salesAgentId);
+    }
+    if (Number.isFinite(customerId) && customerId > 0) {
+      statusSql += ` AND ci.customer_id = $${idx++}`;
+      params.push(customerId);
     }
 
     let orderSql = 'ci.created_at DESC';
@@ -142,23 +203,27 @@ router.get('/credit-investigations', async (req, res) => {
              WHERE ci.status = 'Approved'
                AND COALESCE(ci.decided_at, ci.updated_at)::date >= $${monthParam}::date
            )::int AS approved_this_month,
-           COALESCE(
-             AVG(
-               EXTRACT(EPOCH FROM (ci.decided_at - ci.created_at)) / 3600.0
-             ) FILTER (WHERE ci.decided_at IS NOT NULL AND ci.status IN ('Approved', 'Rejected')),
-             0
-           )::float AS avg_decision_hours
+           COUNT(*) FILTER (
+             WHERE ci.decided_at IS NOT NULL AND ci.status IN ('Approved', 'Rejected')
+           )::int AS decided_count,
+           AVG(
+             EXTRACT(EPOCH FROM (ci.decided_at - ci.created_at)) / 3600.0
+           ) FILTER (WHERE ci.decided_at IS NOT NULL AND ci.status IN ('Approved', 'Rejected'))
+             ::float AS avg_decision_hours
          FROM credit_investigations ci
          WHERE ${statsScope.sql}`,
         [...statsScope.params, monthStart]
       );
       const row = statsResult.rows[0] || {};
+      const decidedCount = Number(row.decided_count) || 0;
       stats = {
         pending: Number(row.pending) || 0,
         revisionRequested: Number(row.revision_requested) || 0,
         highRiskOpen: Number(row.high_risk_open) || 0,
         approvedThisMonth: Number(row.approved_this_month) || 0,
-        averageDecisionHours: Math.round((Number(row.avg_decision_hours) || 0) * 10) / 10,
+        averageDecisionHours: decidedCount > 0 && row.avg_decision_hours != null
+          ? Math.round(Number(row.avg_decision_hours) * 10) / 10
+          : null,
       };
     }
 
@@ -211,6 +276,54 @@ router.get('/credit-investigations/:id', async (req, res) => {
   }
 });
 
+router.patch('/credit-investigations/:id/preferred-due-day', async (req, res) => {
+  const client = await req.app.locals.pool.connect();
+  try {
+    const user = req.currentUser;
+    const ciId = Number(req.params.id);
+    if (!Number.isFinite(ciId)) {
+      return res.status(400).json({ success: false, message: 'Invalid credit review id.' });
+    }
+    const paymentDueDay = req.body.requested_payment_due_day
+      ?? req.body.preferred_payment_due_day
+      ?? req.body.payment_due_day;
+
+    await client.query('BEGIN');
+    const updated = await updateRequestedPaymentDueDay(client, {
+      ciId,
+      paymentDueDay,
+      actorId: user.id,
+      branchId: isUnscoped(user) ? null : user.branchId,
+    });
+    await client.query('COMMIT');
+
+    await writeAuditFromReq(req.app.locals.pool, req, {
+      module: 'Credit Approvals',
+      activity: 'Set Preferred Due Day',
+      action: 'Set Preferred Due Day',
+      description: `Set customer preferred payment due day to ${updated.requestedPaymentDueDay} on credit investigation #${ciId}.`,
+      status: AUDIT_STATUS.UPDATED,
+      affectedRecord: `credit_investigation:${ciId}`,
+      branchId: updated.row?.branch_id ?? null,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: `Preferred payment due day set to every ${updated.requestedPaymentDueDay}.`,
+      data: mapCreditReviewApiRow(updated.row),
+    });
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch { /* ignore */ }
+    if (err.status) {
+      return res.status(err.status).json({ success: false, message: err.message });
+    }
+    console.error('[Approvals] PATCH /credit-investigations/:id/preferred-due-day error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to set preferred due day.' });
+  } finally {
+    client.release();
+  }
+});
+
 router.patch('/credit-investigations/:id', async (req, res) => {
   const client = await req.app.locals.pool.connect();
   try {
@@ -221,6 +334,7 @@ router.patch('/credit-investigations/:id', async (req, res) => {
       rejection_reason: rejectionReason,
       decision_remarks: decisionRemarks,
       approved_credit_limit: approvedCreditLimit,
+      approved_payment_due_day: approvedPaymentDueDay,
     } = req.body;
 
     await client.query('BEGIN');
@@ -230,6 +344,7 @@ router.patch('/credit-investigations/:id', async (req, res) => {
       reviewerId: user.id,
       status,
       approvedCreditLimit,
+      approvedPaymentDueDay,
       rejectionReason,
       decisionRemarks: decisionRemarks || rejectionReason,
     });
@@ -244,7 +359,7 @@ router.patch('/credit-investigations/:id', async (req, res) => {
     });
 
     const message = status === 'Approved'
-      ? `Credit review approved. Limit set to ₱${Number(decided.approvedLimit || 0).toLocaleString('en-PH', { minimumFractionDigits: 2 })}.`
+      ? `Credit review approved. Limit set to ₱${Number(decided.approvedLimit || 0).toLocaleString('en-PH', { minimumFractionDigits: 2 })}${decided.approvedPaymentDueDay != null ? ` · due day ${decided.approvedPaymentDueDay}` : ''}.`
       : `Credit review ${String(status).toLowerCase()}.`;
 
     const auditStatus = status === 'Approved'
@@ -363,26 +478,50 @@ router.get('/sales-invoices', async (req, res) => {
          si.sales_agent_id,
          si.branch_id,
          si.total_amount,
+         si.original_total_amount,
+         si.discount_rate,
+         si.discount_amount,
+         si.final_obligation,
          si.status,
          si.pay_type,
+         si.payment_arrangement,
+         si.spot_cash_settlement,
          si.term_months,
+         si.monthly_amount,
+         si.down_payment,
+         si.first_due_date::text AS first_due_date,
+         si.original_maturity_date::text AS original_maturity_date,
+         si.purchase_bracket,
          si.invoices_date::text AS invoices_date,
          si.due_date::text AS due_date,
          si.notes,
          si.created_at,
          COALESCE(NULLIF(TRIM(CONCAT_WS(' ', c.first_name, c.last_name)), ''), 'Customer') AS customer_name,
          c.customer_code,
+         c.contact_phone,
          COALESCE(NULLIF(TRIM(CONCAT_WS(' ', agent.first_name, agent.last_name)), ''), 'Sales Agent') AS sales_agent_name,
          b.name AS branch_name,
          pm.method_name AS payment_method,
+         pay.reference_number AS gcash_reference,
+         pay.receipt_number AS payment_receipt_number,
+         pay.amount::float AS payment_amount,
+         CASE
+           WHEN pay.payment_proof_image IS NOT NULL AND BTRIM(pay.payment_proof_image) <> '' THEN TRUE
+           ELSE FALSE
+         END AS has_payment_proof,
+         COALESCE(cci.credit_limit, 0)::float AS credit_limit,
+         COALESCE(ca.outstanding_balance, 0)::float AS outstanding_balance,
          COALESCE(
            json_agg(
              json_build_object(
+               'product_id', p.id,
                'product_name', p.name,
+               'sku', p.sku,
                'quantity', sii.quantity,
+               'unit_price', sii.unit_price,
                'line_total', sii.line_total
              )
-             ORDER BY p.name
+             ORDER BY sii.sales_invoices_items_id
            ) FILTER (WHERE sii.sales_invoices_items_id IS NOT NULL),
            '[]'::json
          ) AS items
@@ -393,10 +532,25 @@ router.get('/sales-invoices', async (req, res) => {
        LEFT JOIN payment_methods pm ON pm.payment_method_id = si.payment_method_id
        LEFT JOIN sales_invoice_items sii ON sii.invoices_id = si.sales_invoices_id
        LEFT JOIN products p ON p.id = sii.product_id
+       LEFT JOIN customer_credit_info cci ON cci.customer_id = si.customer_id
+       LEFT JOIN customer_activity ca ON ca.customer_id = si.customer_id
+       LEFT JOIN LATERAL (
+         SELECT cp.reference_number, cp.receipt_number, cp.amount, cp.payment_proof_image
+         FROM credit_history ch
+         JOIN collection_payment cp ON cp.collectionpayment_id = ch.collection_id
+         WHERE ch.sales_id = si.sales_invoices_id
+           AND cp.status <> 'Cancelled'
+         ORDER BY ch.credit_id DESC
+         LIMIT 1
+       ) pay ON TRUE
        WHERE si.status = 'Pending Review' AND ${scope.sql}
-       GROUP BY si.sales_invoices_id, c.first_name, c.last_name, c.customer_code,
+       GROUP BY si.sales_invoices_id, c.first_name, c.last_name, c.customer_code, c.contact_phone,
                 agent.first_name, agent.last_name, b.name, pm.method_name,
-                si.pay_type, si.term_months
+                si.pay_type, si.term_months, si.payment_arrangement, si.spot_cash_settlement,
+                si.original_total_amount, si.discount_rate, si.discount_amount, si.final_obligation,
+                si.monthly_amount, si.down_payment, si.first_due_date, si.original_maturity_date,
+                si.purchase_bracket, pay.reference_number, pay.receipt_number, pay.amount,
+                pay.payment_proof_image, cci.credit_limit, ca.outstanding_balance
        ORDER BY si.created_at ASC`,
       scope.params
     );
@@ -404,6 +558,126 @@ router.get('/sales-invoices', async (req, res) => {
   } catch (err) {
     console.error('[Approvals] GET /sales-invoices error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to load sales invoices for review.' });
+  }
+});
+
+router.get('/sales-invoices/:id', async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const invoiceId = Number(req.params.id);
+    if (!Number.isInteger(invoiceId) || invoiceId <= 0) {
+      return res.status(400).json({ success: false, message: 'Invalid invoice id.' });
+    }
+    const scope = branchFilter(user, 'si');
+    const params = [...scope.params, invoiceId];
+    const idParam = `$${params.length}`;
+    const result = await pool.query(
+      `SELECT
+         si.sales_invoices_id,
+         si.invoice_number,
+         si.customer_id,
+         si.sales_agent_id,
+         si.branch_id,
+         si.total_amount,
+         si.original_total_amount,
+         si.discount_rate,
+         si.discount_amount,
+         si.final_obligation,
+         si.status,
+         si.pay_type,
+         si.payment_arrangement,
+         si.spot_cash_settlement,
+         si.term_months,
+         si.monthly_amount,
+         si.down_payment,
+         si.first_due_date::text AS first_due_date,
+         si.original_maturity_date::text AS original_maturity_date,
+         si.purchase_bracket,
+         si.invoices_date::text AS invoices_date,
+         si.due_date::text AS due_date,
+         si.notes,
+         si.created_at,
+         COALESCE(NULLIF(TRIM(CONCAT_WS(' ', c.first_name, c.last_name)), ''), 'Customer') AS customer_name,
+         c.customer_code,
+         c.contact_phone,
+         COALESCE(NULLIF(TRIM(CONCAT_WS(' ', agent.first_name, agent.last_name)), ''), 'Sales Agent') AS sales_agent_name,
+         b.name AS branch_name,
+         pm.method_name AS payment_method,
+         pay.reference_number AS gcash_reference,
+         pay.receipt_number AS payment_receipt_number,
+         pay.amount::float AS payment_amount,
+         pay.payment_proof_image,
+         pay.notes AS payment_notes,
+         pay.payment_date::text AS payment_date,
+         pay.payment_time::text AS payment_time,
+         COALESCE(cci.credit_limit, 0)::float AS credit_limit,
+         COALESCE(ca.outstanding_balance, 0)::float AS outstanding_balance,
+         COALESCE(
+           (
+             SELECT json_agg(
+               json_build_object(
+                 'installment_number', inst.installment_number,
+                 'due_date', inst.due_date::text,
+                 'scheduled_amount', inst.scheduled_amount
+               )
+               ORDER BY inst.installment_number
+             )
+             FROM sales_invoice_installments inst
+             WHERE inst.invoice_id = si.sales_invoices_id
+           ),
+           '[]'::json
+         ) AS installment_schedule,
+         COALESCE(
+           json_agg(
+             json_build_object(
+               'product_id', p.id,
+               'product_name', p.name,
+               'sku', p.sku,
+               'quantity', sii.quantity,
+               'unit_price', sii.unit_price,
+               'line_total', sii.line_total
+             )
+             ORDER BY sii.sales_invoices_items_id
+           ) FILTER (WHERE sii.sales_invoices_items_id IS NOT NULL),
+           '[]'::json
+         ) AS items
+       FROM sales_invoices si
+       LEFT JOIN customers c ON c.customer_id = si.customer_id
+       LEFT JOIN users agent ON agent.id = si.sales_agent_id
+       LEFT JOIN branches b ON b.id = si.branch_id
+       LEFT JOIN payment_methods pm ON pm.payment_method_id = si.payment_method_id
+       LEFT JOIN sales_invoice_items sii ON sii.invoices_id = si.sales_invoices_id
+       LEFT JOIN products p ON p.id = sii.product_id
+       LEFT JOIN customer_credit_info cci ON cci.customer_id = si.customer_id
+       LEFT JOIN customer_activity ca ON ca.customer_id = si.customer_id
+       LEFT JOIN LATERAL (
+         SELECT cp.reference_number, cp.receipt_number, cp.amount, cp.payment_proof_image,
+                cp.notes, cp.payment_date, cp.payment_time
+         FROM credit_history ch
+         JOIN collection_payment cp ON cp.collectionpayment_id = ch.collection_id
+         WHERE ch.sales_id = si.sales_invoices_id
+           AND cp.status <> 'Cancelled'
+         ORDER BY ch.credit_id DESC
+         LIMIT 1
+       ) pay ON TRUE
+       WHERE si.sales_invoices_id = ${idParam}
+         AND si.status = 'Pending Review'
+         AND ${scope.sql}
+       GROUP BY si.sales_invoices_id, c.first_name, c.last_name, c.customer_code, c.contact_phone,
+                agent.first_name, agent.last_name, b.name, pm.method_name,
+                pay.reference_number, pay.receipt_number, pay.amount, pay.payment_proof_image,
+                pay.notes, pay.payment_date, pay.payment_time,
+                cci.credit_limit, ca.outstanding_balance`,
+      params
+    );
+    if (!result.rows.length) {
+      return res.status(404).json({ success: false, message: 'Invoice not found or not pending review in your branch.' });
+    }
+    return res.status(200).json({ success: true, data: result.rows[0] });
+  } catch (err) {
+    console.error('[Approvals] GET /sales-invoices/:id error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load sales invoice detail.' });
   }
 });
 
@@ -502,6 +776,7 @@ router.patch('/sales-invoices/:id', async (req, res) => {
     await publishStockAlerts(pool, stockAlerts);
     await notifyInvoiceReviewDecision(pool, {
       salesAgentId: invoice.sales_agent_id,
+      invoiceId,
       invoiceNumber: invoice.invoice_number,
       status,
       reviewNote,
@@ -597,6 +872,9 @@ router.patch('/collections/:id', async (req, res) => {
   if (!Number.isInteger(paymentId) || paymentId <= 0 || !action) {
     return res.status(400).json({ success: false, message: 'Confirm, reject, or reverse a valid collection.' });
   }
+  if (action === 'reverse' && !ROLE_SETS.collectionReverse.includes(user.roleSlug)) {
+    return res.status(403).json({ success: false, message: 'Only a Super Admin can reverse a collection.' });
+  }
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -639,6 +917,137 @@ router.patch('/collections/:id', async (req, res) => {
   }
 });
 
+router.get('/customer-change-requests', async (req, res) => {
+  try {
+    const scope = branchFilter(req.currentUser, 'r');
+    const result = await req.app.locals.pool.query(
+      `SELECT r.request_id, r.customer_id, r.branch_id, r.status, r.change_type,
+              r.proposed_json, r.original_json, r.reason, r.created_at,
+              COALESCE(NULLIF(TRIM(u.full_name), ''), CONCAT_WS(' ', u.first_name, u.last_name)) AS requester_name,
+              CONCAT_WS(' ', c.first_name, c.last_name) AS customer_name, c.customer_code
+       FROM customer_change_requests r
+       JOIN customers c ON c.customer_id = r.customer_id
+       LEFT JOIN users u ON u.id = r.requested_by
+       WHERE ${scope.sql}
+         AND ($${scope.params.length + 1} = 'All' OR r.status = $${scope.params.length + 1})
+       ORDER BY CASE WHEN r.status = 'Pending' THEN 0 ELSE 1 END, r.created_at ASC`,
+      [...scope.params, String(req.query.status || 'Pending')]
+    );
+    return res.status(200).json({ success: true, data: result.rows });
+  } catch (err) {
+    console.error('[Approvals] GET /customer-change-requests error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load customer change requests.' });
+  }
+});
+
+router.get('/customer-change-requests/:id', async (req, res) => {
+  try {
+    const scope = branchFilter(req.currentUser, 'r', 2);
+    const result = await req.app.locals.pool.query(
+      `SELECT r.*, CONCAT_WS(' ', c.first_name, c.last_name) AS customer_name, c.customer_code,
+              COALESCE(NULLIF(TRIM(u.full_name), ''), CONCAT_WS(' ', u.first_name, u.last_name)) AS requester_name
+       FROM customer_change_requests r
+       JOIN customers c ON c.customer_id = r.customer_id
+       LEFT JOIN users u ON u.id = r.requested_by
+       WHERE r.request_id = $1 AND ${scope.sql}`,
+      [Number(req.params.id), ...scope.params]
+    );
+    if (!result.rows.length) return res.status(404).json({ success: false, message: 'Customer change request not found.' });
+    return res.status(200).json({ success: true, data: result.rows[0] });
+  } catch (err) {
+    console.error('[Approvals] GET /customer-change-requests/:id error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load customer change request.' });
+  }
+});
+
+router.patch('/customer-change-requests/:id', async (req, res) => {
+  const client = await req.app.locals.pool.connect();
+  try {
+    const requestId = Number(req.params.id);
+    const decision = String(req.body?.status || '').trim();
+    const remarks = String(req.body?.decision_remarks || '').trim();
+    if (!['Approved', 'Rejected'].includes(decision)) {
+      return res.status(400).json({ success: false, message: 'Status must be Approved or Rejected.' });
+    }
+    if (decision === 'Rejected' && !remarks) {
+      return res.status(400).json({ success: false, message: 'Rejection remarks are required.' });
+    }
+
+    await client.query('BEGIN');
+    const scope = branchFilter(req.currentUser, 'r', 2);
+    const loaded = await client.query(
+      `SELECT r.*, c.branch_id
+       FROM customer_change_requests r
+       JOIN customers c ON c.customer_id = r.customer_id
+       WHERE r.request_id = $1 AND ${scope.sql}
+       FOR UPDATE`,
+      [requestId, ...scope.params]
+    );
+    if (!loaded.rows.length) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ success: false, message: 'Customer change request not found.' });
+    }
+    const request = loaded.rows[0];
+    if (request.status !== 'Pending') {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ success: false, message: 'This request has already been decided.' });
+    }
+
+    if (decision === 'Approved') {
+      const allowed = new Set([
+        'first_name', 'middle_name', 'last_name', 'mothers_maiden_name', 'civil_status',
+        'customer_type', 'business_name', 'registration_profile_json', 'address',
+        'address_region', 'address_province', 'address_city', 'address_barangay',
+        'address_street', 'address_zip', 'latitude', 'longitude', 'contact_phone',
+        'contact_person_fname', 'contact_person_mname', 'contact_person_lname',
+        'contact_person_phone', 'contact_person_relationship',
+        'secondary_contact_fname', 'secondary_contact_lname', 'secondary_contact_phone',
+        'secondary_contact_relationship', 'territory_id',
+      ]);
+      const patch = request.proposed_json || {};
+      const entries = Object.entries(patch).filter(([key]) => allowed.has(key));
+      if (entries.length) {
+        const values = [];
+        const clauses = entries.map(([key, value], index) => {
+          values.push(value);
+          return `${key} = $${index + 1}`;
+        });
+        values.push(request.customer_id);
+        await client.query(
+          `UPDATE customers SET ${clauses.join(', ')}, updated_at = CURRENT_TIMESTAMP
+           WHERE customer_id = $${values.length}`,
+          values
+        );
+      }
+    }
+
+    const updated = await client.query(
+      `UPDATE customer_change_requests
+       SET status = $1, decision_remarks = $2, decided_by = $3, decided_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+       WHERE request_id = $4
+       RETURNING *`,
+      [decision, remarks || null, req.currentUser.id, requestId]
+    );
+    await client.query('COMMIT');
+
+    await writeAuditFromReq(req.app.locals.pool, req, {
+      module: 'Customer Management',
+      activity: `${decision} Customer Change`,
+      action: `${decision} Customer Change`,
+      description: `${decision} customer change request #${requestId}.`,
+      status: decision === 'Approved' ? AUDIT_STATUS.APPROVED : AUDIT_STATUS.REJECTED,
+      affectedRecord: `customer_change_request:${requestId}`,
+    });
+    return res.status(200).json({ success: true, message: `Customer change ${decision.toLowerCase()}.`, data: updated.rows[0] });
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch { /* transaction already ended */ }
+    console.error('[Approvals] PATCH /customer-change-requests/:id error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to decide customer change request.' });
+  } finally {
+    client.release();
+  }
+});
+
 router.get('/center-summary', async (req, res) => {
   try {
     const pool = req.app.locals.pool;
@@ -648,7 +1057,7 @@ router.get('/center-summary', async (req, res) => {
     const scopePay = branchFilter(user, 'cp');
     const branchParams = isUnscoped(user) ? [] : [user.branchId];
 
-    const [ciPending, transfersPending, invoicesPending, collectionsPending, restocksPending, countsPending] =
+    const [ciPending, transfersPending, invoicesPending, collectionsPending, restocksPending, countsPending, customerChangesPending, identityPending] =
       await Promise.all([
         pool.query(
           `SELECT COUNT(*)::int AS count
@@ -686,6 +1095,17 @@ router.get('/center-summary', async (req, res) => {
            ${isUnscoped(user) ? '' : 'AND h.branch_id = $1'}`,
           branchParams
         ),
+        pool.query(
+          `SELECT COUNT(*)::int AS count FROM customer_change_requests r
+           WHERE r.status = 'Pending' AND ${branchFilter(user, 'r').sql}`,
+          branchFilter(user, 'r').params
+        ),
+        pool.query(
+          `SELECT COUNT(*)::int AS count FROM customers c
+           WHERE c.status = 'Pending Identity Review'
+           ${isUnscoped(user) ? '' : 'AND c.branch_id = $1'}`,
+          branchParams
+        ),
       ]);
 
     const ci_pending = ciPending.rows[0]?.count || 0;
@@ -694,6 +1114,8 @@ router.get('/center-summary', async (req, res) => {
     const collections_pending = collectionsPending.rows[0]?.count || 0;
     const restocks_pending = restocksPending.rows[0]?.count || 0;
     const stock_counts_pending = countsPending.rows[0]?.count || 0;
+    const customer_changes_pending = customerChangesPending.rows[0]?.count || 0;
+    const identity_pending = identityPending.rows[0]?.count || 0;
 
     return res.status(200).json({
       success: true,
@@ -703,6 +1125,8 @@ router.get('/center-summary', async (req, res) => {
         transfers_pending,
         restocks_pending,
         stock_counts_pending,
+        customer_changes_pending,
+        identity_pending,
         ci_pending,
         needs_action:
           collections_pending
@@ -710,6 +1134,8 @@ router.get('/center-summary', async (req, res) => {
           + transfers_pending
           + restocks_pending
           + stock_counts_pending
+          + customer_changes_pending
+          + identity_pending
           + ci_pending,
       },
     });
@@ -785,12 +1211,16 @@ router.get('/restocks/:id', async (req, res) => {
     const header = await pool.query(
       `SELECT h.*, b.name AS branch_name, s.supplier_name,
               rec.full_name AS recorded_by_name,
-              sub.full_name AS submitted_by_name
+              sub.full_name AS submitted_by_name,
+              appr.full_name AS approved_by_name,
+              comp.full_name AS completed_by_name
        FROM restock_headers h
        JOIN branches b ON b.id = h.branch_id
        JOIN suppliers s ON s.suppliers_id = h.supplier_id
        LEFT JOIN users rec ON rec.id = h.recorded_by
        LEFT JOIN users sub ON sub.id = COALESCE(h.submitted_by, h.recorded_by)
+       LEFT JOIN users appr ON appr.id = h.approved_by
+       LEFT JOIN users comp ON comp.id = h.completed_by
        WHERE h.restock_id = $1${branchSql}`,
       params
     );
@@ -876,6 +1306,7 @@ router.patch('/restocks/:id', async (req, res) => {
       await client.query('COMMIT');
       await notifyRestockDecision(pool, {
         submitterId,
+        restockId,
         restockRef: row.restock_ref,
         status: 'Rejected',
         rejectionReason: reason,
@@ -935,11 +1366,13 @@ router.patch('/restocks/:id', async (req, res) => {
     const summary = summarizeLines(lines);
     await notifyRestockDecision(pool, {
       submitterId,
+      restockId,
       restockRef: row.restock_ref,
       status: 'Posted',
     });
     await notifyRestockRecorded(pool, {
       userId: submitterId,
+      restockId,
       restockRef: row.restock_ref,
       deliveryRef: row.delivery_ref,
       lineCount: summary.line_count,
@@ -1128,6 +1561,7 @@ router.patch('/stock-counts/:id', async (req, res) => {
       await client.query('COMMIT');
       await notifyStockCountDecision(pool, {
         submitterId: row.counted_by,
+        countId,
         countRef: row.count_ref,
         status: 'Rejected',
         rejectionReason: reason,
@@ -1184,6 +1618,7 @@ router.patch('/stock-counts/:id', async (req, res) => {
 
     await notifyStockCountDecision(pool, {
       submitterId: row.counted_by,
+      countId,
       countRef: row.count_ref,
       status: 'Completed',
     });
@@ -1325,6 +1760,9 @@ router.post('/credit-recommendations/:id/convert', async (req, res) => {
     const user = req.currentUser;
     const recommendationId = Number(req.params.id);
     await client.query('BEGIN');
+    const creditProfile = req.body?.credit_profile && typeof req.body.credit_profile === 'object'
+      ? req.body.credit_profile
+      : null;
     const converted = await convertRecommendationToCi(client, {
       recommendationId,
       branchId: isUnscoped(user) ? null : user.branchId,
@@ -1332,6 +1770,7 @@ router.post('/credit-recommendations/:id/convert', async (req, res) => {
       requestReason: req.body?.request_reason || null,
       requestedCreditLimit: req.body?.requested_credit_limit,
       requestRemarks: req.body?.request_remarks || null,
+      creditProfile,
     });
     await client.query('COMMIT');
 

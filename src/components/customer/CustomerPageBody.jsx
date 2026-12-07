@@ -764,14 +764,21 @@ function NotificationsPage({
   navigate,
   showToast
 }) {
-  return <NotificationsInbox navigate={navigate} showToast={showToast} resolveRelatedPath={(item) => {
-    const category = String(item.category || '').toLowerCase();
-    if (category.includes('receipt') || category.includes('payment') || category.includes('collection')) return '/customer/payment-history';
-    if (category.includes('invoice') || category.includes('purchase')) return '/customer/purchases';
-    if (category.includes('overdue') || category.includes('due')) return '/customer/balances';
-    if (category.includes('account')) return '/customer/my-profile';
-    return null;
-  }} />;
+  return (
+    <NotificationsInbox
+      navigate={navigate}
+      showToast={showToast}
+      roleKey="customer"
+      resolveRelatedPath={(item) => {
+        const category = String(item.category || '').toLowerCase();
+        if (category.includes('receipt') || category.includes('payment') || category.includes('collection')) return '/customer/payment-history';
+        if (category.includes('invoice') || category.includes('purchase')) return '/customer/purchases';
+        if (category.includes('overdue') || category.includes('due')) return '/customer/balances';
+        if (category.includes('account')) return '/customer/my-profile';
+        return null;
+      }}
+    />
+  );
 }
 function linkedInvoices(payment) {
   const invoices = Array.isArray(payment?.invoices) ? payment.invoices : [];

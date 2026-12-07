@@ -34,10 +34,17 @@ router.get('/', requireSaNotificationPermission('notifications.view', 'notificat
          n.message,
          n.status,
          n.category,
+         n.related_entity,
+         n.related_id,
+         COALESCE(n.priority, 'normal') AS priority,
          n.created_at
        FROM notifications n
        WHERE n.user_id = $1
-       ORDER BY n.created_at DESC
+       ORDER BY
+         CASE WHEN n.status = 'Unread' AND COALESCE(n.priority, 'normal') = 'urgent' THEN 0
+              WHEN n.status = 'Unread' THEN 1
+              ELSE 2 END,
+         n.created_at DESC
        LIMIT 200`,
       [userId]
     );
@@ -87,7 +94,16 @@ router.patch('/:id/read', requireSaNotificationPermission('notifications.manage'
       `UPDATE notifications
        SET status = 'Read'
        WHERE id = $1 AND user_id = $2
-       RETURNING id AS notification_id, title, message, status, category, created_at`,
+       RETURNING
+         id AS notification_id,
+         title,
+         message,
+         status,
+         category,
+         related_entity,
+         related_id,
+         COALESCE(priority, 'normal') AS priority,
+         created_at`,
       [id, userId]
     );
 

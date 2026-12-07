@@ -18,6 +18,15 @@ export async function readPerformanceTargets(pool) {
   };
 }
 
+/** Soft read for BM reports — never throws; missing keys → null. */
+export async function tryReadPerformanceTargets(pool) {
+  try {
+    return await readPerformanceTargets(pool);
+  } catch {
+    return { collectionDaily: null, salesDaily: null };
+  }
+}
+
 export async function savePerformanceTargets(pool, collectionDaily, salesDaily) {
   await pool.query(
     `INSERT INTO performance_targets (target_key, amount)

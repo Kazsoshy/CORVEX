@@ -1,131 +1,238 @@
-import { useEffect, useState } from 'react';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { useState, useEffect, useRef } from 'react';
 import { landingContent } from '../../content/landingContent';
 import { Kicker } from './Kicker';
 import { Reveal } from './Reveal';
 
-function ArrowIcon() {
-  return (
-    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-      <path d="M2.5 8h11M9 3.5 13.5 8 9 12.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
-    </svg>
-  );
-}
-
-function prefersReducedMotion() {
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    || document.documentElement.dataset.reduceMotion === '1';
-}
+const TRANSITION_MS = 650;
+const SETS = 5;
+const START_SET = 2; // middle set
+const THROTTLE_MS = 220;
 
 export function ProductShowcase() {
   const { productsIntro, products } = landingContent;
-  const [activeId, setActiveId] = useState(products[0].id);
-  const reduced = useReducedMotion();
-  const active = products.find((product) => product.id === activeId) ?? products[0];
-  const activeIndex = Math.max(0, products.findIndex((product) => product.id === active.id));
-  const allowMotion = reduced === false && document.documentElement.dataset.reduceMotion !== '1';
+  const count = products.length;
 
+  // 5 repeated sets for a wide seamless buffer
+  const items = Array.from({ length: SETS }).flatMap(() => products);
+  const [virtualIndex, setVirtualIndex] = useState(START_SET * count);
+  const [isInstant, setIsInstant] = useState(false);
+
+  const settleTimeoutRef = useRef(null);
+  const lastClickRef = useRef(0);
+  const touchStartX = useRef(null);
+
+  // Sync hash if present on initial load
   useEffect(() => {
-    const id = window.location.hash.slice(1);
-    if (products.some((product) => product.id === id)) setActiveId(id);
-  }, [products]);
-
-  const selectProduct = (id, { scrollToStage = false } = {}) => {
-    setActiveId(id);
-    const nextHash = `#${id}`;
-    if (window.location.hash !== nextHash) {
-      window.history.replaceState(null, '', nextHash);
+    const hashId = window.location.hash.slice(1);
+    const foundIdx = products.findIndex((p) => p.id === hashId);
+    if (foundIdx !== -1) {
+      setVirtualIndex(START_SET * count + foundIdx);
     }
-    const narrow = window.matchMedia('(max-width: 959px)').matches;
-    if (scrollToStage && narrow) {
-      document.getElementById('collection-stage')?.scrollIntoView({
-        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-        block: 'start',
-      });
+  }, [products, count]);
+
+  // Navigate to Next product (slides track to the left, revealing next product from right)
+  const handleNext = () => {
+    if (isInstant) return;
+    const now = Date.now();
+    if (now - lastClickRef.current < THROTTLE_MS) return;
+    lastClickRef.current = now;
+    setVirtualIndex((prev) => prev + 1);
+  };
+
+  // Navigate to Previous product (slides track to the right, revealing previous product from left)
+  const handlePrev = () => {
+    if (isInstant) return;
+    const now = Date.now();
+    if (now - lastClickRef.current < THROTTLE_MS) return;
+    lastClickRef.current = now;
+    setVirtualIndex((prev) => prev - 1);
+  };
+
+  // Dot navigation taking the shortest path
+  const goToProduct = (targetProductIdx) => {
+    if (isInstant) return;
+    const now = Date.now();
+    if (now - lastClickRef.current < THROTTLE_MS) return;
+    lastClickRef.current = now;
+
+    const currentReal = ((virtualIndex % count) + count) % count;
+    const forwardDiff = (targetProductIdx - currentReal + count) % count;
+
+    if (forwardDiff === 0) return;
+
+    if (forwardDiff <= count / 2) {
+      setVirtualIndex((prev) => prev + forwardDiff);
+    } else {
+      setVirtualIndex((prev) => prev - (count - forwardDiff));
     }
   };
+
+  const handleCardClick = (idx, dist) => {
+    if (dist === 0 || isInstant) return;
+    const now = Date.now();
+    if (now - lastClickRef.current < THROTTLE_MS) return;
+    lastClickRef.current = now;
+    setVirtualIndex(idx);
+  };
+
+  // Seamless normalization when the carousel has settled at rest
+  useEffect(() => {
+    if (settleTimeoutRef.current) {
+      clearTimeout(settleTimeoutRef.current);
+    }
+
+    settleTimeoutRef.current = setTimeout(() => {
+      // Normalize only if drifted away from the center set (e.g. < count * 1.5 or >= count * 3.5)
+      if (virtualIndex < count * 1.5 || virtualIndex >= count * 3.5) {
+        const realIdx = ((virtualIndex % count) + count) % count;
+        const targetIdx = START_SET * count + realIdx;
+        if (targetIdx !== virtualIndex) {
+          setIsInstant(true);
+          setVirtualIndex(targetIdx);
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              setIsInstant(false);
+            });
+          });
+        }
+      }
+    }, TRANSITION_MS + 60);
+
+    return () => {
+      if (settleTimeoutRef.current) clearTimeout(settleTimeoutRef.current);
+    };
+  }, [virtualIndex, count]);
+
+  const handleTouchStart = (e) => {
+    touchStartX.current = e.touches[0].clientX;
+  };
+
+  const handleTouchEnd = (e) => {
+    if (touchStartX.current === null) return;
+    const deltaX = e.changedTouches[0].clientX - touchStartX.current;
+    touchStartX.current = null;
+    if (deltaX > 40) {
+      handlePrev();
+    } else if (deltaX < -40) {
+      handleNext();
+    }
+  };
+
+  const realIndex = ((virtualIndex % count) + count) % count;
 
   return (
     <section className="cvx-products" id="products" aria-labelledby="products-title">
       <div className="cvx-wrap">
-        <Reveal as="div" className="cvx-section-head">
+        <Reveal as="div" className="cvx-section-head cvx-products-head">
           <div>
             <Kicker>{productsIntro.kicker}</Kicker>
-            <h2 id="products-title">{productsIntro.title}</h2>
+            <h2 id="products-title" className="cvx-products-title">
+              <span>A selection from</span>
+              <span className="cvx-products-title-accent">the collection.</span>
+            </h2>
           </div>
           <p className="cvx-section-lead">{productsIntro.lede}</p>
         </Reveal>
+      </div>
 
-        <div className="cvx-products-layout">
-          <figure
-            id="collection-stage"
-            className="cvx-stage"
-            aria-labelledby="collection-stage-title"
+      {/* Full-width carousel stage inspired by the reference layout */}
+      <div
+        className="cvx-products-carousel"
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
+      >
+        <button
+          type="button"
+          className="cvx-products-arrow cvx-products-arrow-prev"
+          onClick={handlePrev}
+          aria-label="Previous product"
+        >
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <polyline points="15 18 9 12 15 6" />
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          className="cvx-products-arrow cvx-products-arrow-next"
+          onClick={handleNext}
+          aria-label="Next product"
+        >
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <polyline points="9 18 15 12 9 6" />
+          </svg>
+        </button>
+
+        <div className="cvx-products-track-wrap">
+          <div
+            className={`cvx-products-track ${isInstant ? 'is-instant' : ''}`}
+            style={{
+              '--active-idx': virtualIndex,
+            }}
           >
-            <div
-              className={`cvx-stage-media ${active.fit === 'cover' ? 'is-cover' : 'is-contain'}`}
-              style={{ background: active.stage }}
-            >
-              <AnimatePresence initial={false}>
-                <motion.img
-                  key={active.id}
-                  src={active.image}
-                  alt=""
-                  initial={allowMotion ? { opacity: 0 } : false}
-                  animate={{ opacity: 1 }}
-                  exit={allowMotion ? { opacity: 0 } : undefined}
-                  transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-                />
-              </AnimatePresence>
-            </div>
-            <figcaption aria-live="polite">
-              <p className="cvx-stage-count">
-                <span>{String(activeIndex + 1).padStart(2, '0')}</span>
-                <span aria-hidden="true"> / {String(products.length).padStart(2, '0')}</span>
-              </p>
-              <p className="cvx-stage-category">{active.category}</p>
-              <h3 id="collection-stage-title">{active.name}</h3>
-              <p>{active.note}</p>
-            </figcaption>
-          </figure>
+            {items.map((product, idx) => {
+              const dist = Math.abs(idx - virtualIndex);
+              let stateClass = 'is-distant';
+              if (dist === 0) stateClass = 'is-active';
+              else if (dist === 1) stateClass = 'is-adjacent';
+              else if (dist === 2) stateClass = 'is-peek';
 
-          <ul className="cvx-catalog">
-            {products.map((product) => {
-              const selected = product.id === active.id;
               return (
-                <li key={product.id} id={product.id} className={selected ? 'cvx-catalog-item is-active' : 'cvx-catalog-item'}>
-                  <div className="cvx-catalog-row">
-                    <button
-                      type="button"
-                      className="cvx-thumb"
-                      onClick={() => selectProduct(product.id)}
-                      aria-label={`Show ${product.name}`}
-                    >
-                      <img src={product.image} alt="" />
-                    </button>
-                    <div className="cvx-catalog-copy">
-                      <p className="cvx-catalog-category">{product.category}</p>
-                      <p className="cvx-catalog-name">{product.name}</p>
-                      <p className="cvx-catalog-summary">{product.summary}</p>
-                    </div>
-                    <a
-                      className="cvx-learn"
-                      href={`#${product.id}`}
-                      aria-current={selected ? 'true' : undefined}
-                      aria-controls="collection-stage"
-                      onClick={(event) => {
-                        event.preventDefault();
-                        selectProduct(product.id, { scrollToStage: true });
-                      }}
-                    >
-                      Learn More
-                      <ArrowIcon />
-                    </a>
+                <article
+                  key={`${product.id}-${idx}`}
+                  className={`cvx-product-card ${stateClass}`}
+                  onClick={() => handleCardClick(idx, dist)}
+                  role="button"
+                  tabIndex={dist <= 1 ? 0 : -1}
+                  aria-label={`${product.name} — ${product.category}`}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleCardClick(idx, dist);
+                    }
+                  }}
+                >
+                  <div className="cvx-product-card-media">
+                    <img
+                      src={product.image}
+                      alt={product.name}
+                      className="cvx-product-card-img"
+                      loading="lazy"
+                      draggable={false}
+                    />
                   </div>
-                </li>
+                  <div className="cvx-product-card-info">
+                    <span className="cvx-product-category">{product.category}</span>
+                    <h3 className="cvx-product-name">{product.name}</h3>
+                    <p className="cvx-product-summary">{product.summary}</p>
+                  </div>
+                </article>
               );
             })}
-          </ul>
+          </div>
+        </div>
+      </div>
+
+      {/* Dots indicator & Centered Explore More action matching the reference */}
+      <div className="cvx-wrap">
+        <div className="cvx-products-action">
+          <div className="cvx-products-dots" role="tablist" aria-label="Product slides">
+            {products.map((p, idx) => (
+              <button
+                key={p.id}
+                type="button"
+                role="tab"
+                aria-selected={idx === realIndex}
+                aria-label={`Go to ${p.name}`}
+                className={`cvx-products-dot ${idx === realIndex ? 'is-active' : ''}`}
+                onClick={() => goToProduct(idx)}
+              />
+            ))}
+          </div>
+
+          <a className="cvx-products-explore-btn" href="#contact">
+            Explore Collection
+          </a>
         </div>
       </div>
     </section>

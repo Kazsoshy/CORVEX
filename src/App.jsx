@@ -29,6 +29,7 @@ import { collectorRole } from './rolePages/collector';
 import { isCollectorNavActive, resolveCollectorPage } from './utils/collectorRoutes';
 import { isSalesNavActive, resolveSalesPage } from './utils/salesRoutes';
 import { getWarehouseLegacyRedirect, isWarehouseNavActive, resolveWarehousePage } from './utils/warehouseRoutes';
+import { getPaymentHistoryLegacyRedirect } from './utils/paymentHistoryRoutes.js';
 import { isOperatingManagerNavActive, resolveOperatingManagerPage } from './utils/operatingManagerRoutes';
 import { isCustomerAuthPath, isCustomerNavActive, resolveCustomerPage } from './utils/customerRoutes';
 import { salesRole } from './rolePages/sales';
@@ -162,7 +163,7 @@ function App() {
       <Route path="/sales" element={<Navigate to={salesRole.entryPath} replace />} />
       <Route path="/warehouse" element={<Navigate to={warehouseRole.entryPath} replace />} />
       <Route path="/branch-manager" element={<Navigate to={branchManagerRole.entryPath} replace />} />
-      <Route path="/admin" element={<Navigate to="/operating-manager/admin/dashboard" replace />} />
+      <Route path="/admin" element={<Navigate to="/operating-manager/dashboard" replace />} />
       <Route path="/operating-manager" element={<Navigate to={operatingManagerRole.entryPath} replace />} />
       <Route path="/customer" element={<Navigate to={customerRole.entryPath} replace />} />
       <Route path="/super-admin" element={<Navigate to={superAdminRole.entryPath} replace />} />
@@ -299,7 +300,7 @@ function PrototypeShell() {
     if (!currentRole) return;
     const user = getCurrentUser();
     const token = localStorage.getItem('corvex_token');
-    if (!user?.role?.slug || !token) {
+    if (!user?.role?.slug || !token || user.mustChangePassword) {
       navigate('/login', { replace: true });
       return;
     }
@@ -308,12 +309,20 @@ function PrototypeShell() {
       navigate(warehouseRedirect, { replace: true });
       return;
     }
+    const paymentHistoryRedirect = getPaymentHistoryLegacyRedirect(
+      location.pathname,
+      location.search || ''
+    );
+    if (paymentHistoryRedirect) {
+      navigate(paymentHistoryRedirect, { replace: true });
+      return;
+    }
     const home = getEntryPathForRole(user.role.slug);
     const prefix = `/${home.split('/')[1]}`;
     const onOwnArea = location.pathname.startsWith(prefix)
       || (user.role.slug === 'operating_manager' && location.pathname.startsWith('/admin'));
     if (!onOwnArea) navigate(home, { replace: true });
-  }, [location.pathname, navigate, currentRole]);
+  }, [location.pathname, location.search, navigate, currentRole]);
 
   // Keep session permissions fresh so Super Admin grant changes take effect after refresh.
   useEffect(() => {
@@ -554,7 +563,16 @@ function PrototypeShell() {
                           </Link>
                         )}
                         {!isCustomer && otherSections.map((section) => (
-                          <details key={section.title} className="nav-group" open={isSidebarCollapsed ? true : undefined}>
+                          <details
+                            key={section.title}
+                            className="nav-group"
+                            open={
+                              isSidebarCollapsed
+                              || (isOperatingManager && section.items.some((link) => isNavItemActive(link.to)))
+                                ? true
+                                : undefined
+                            }
+                          >
                             <summary
                               className="nav-group-summary"
                               onClick={(e) => {

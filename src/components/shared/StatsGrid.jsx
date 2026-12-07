@@ -27,7 +27,7 @@ export function resolveStatIcon(label = '', explicitIcon) {
  * Layout: label (top-left) · value (right, vertically centered) · icon (bottom-left)
  *
  * @param {{
- *   stats: Array<{ label: string, value: any, icon?: string, title?: string, onClick?: () => void }>,
+ *   stats: Array<{ label: string, value: any, sub?: string, icon?: string, title?: string, onClick?: () => void }>,
  *   className?: string
  * }} props
  */
@@ -59,7 +59,10 @@ export function StatsGrid({ stats, className = '' }) {
               <NavIcon name={icon} />
             </div>
             <strong className="stat-value">{stat.value ?? '0'}</strong>
-            <span className="stat-label">{stat.label}</span>
+            <span className="stat-label">
+              {stat.label}
+              {stat.sub ? <small className="stat-sub">{stat.sub}</small> : null}
+            </span>
           </article>
         );
       })}

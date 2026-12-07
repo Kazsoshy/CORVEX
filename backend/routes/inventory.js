@@ -40,6 +40,16 @@ import {
   parseMovementDocument,
   selectMatchingGroups,
 } from '../lib/stockMovementGroups.js';
+import { AUDIT_STATUS, writeAuditFromReq } from '../lib/auditLog.js';
+import { getSystemSettingMeta } from '../lib/systemSettingMeta.js';
+import {
+  CATALOG_POLICY_KEY,
+  findCatalogInactivityCandidates,
+  loadCatalogPolicies,
+  normalizeCatalogPolicies,
+  saveCatalogPolicies,
+  validateCatalogPolicies,
+} from '../lib/catalogPolicies.js';
 
 const TRANSFER_APPROVER_ROLES = new Set(['branch_manager', 'operating_manager', 'super_admin']);
 /** Stock mutations (restock / count / transfer create / product create) — warehouse only.
@@ -49,6 +59,82 @@ const INVENTORY_APPROVER_ROLES = ['branch_manager', 'operating_manager', 'super_
 
 const router = express.Router();
 router.use(requireRole(ROLE_SETS.inventory), requireAssignedBranch);
+
+router.get('/catalog-policies', requireAuth, requireRole(ROLE_SETS.org), async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const policies = await loadCatalogPolicies(pool);
+    const meta = await getSystemSettingMeta(pool, CATALOG_POLICY_KEY);
+    return res.status(200).json({ success: true, data: policies, meta });
+  } catch (err) {
+    console.error('[Inventory] GET /catalog-policies error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load catalog policies.' });
+  }
+});
+
+router.put('/catalog-policies', requireAuth, requireRole(ROLE_SETS.org), async (req, res) => {
+  try {
+    const validated = validateCatalogPolicies(req.body);
+    if (validated.error) {
+      return res.status(400).json({ success: false, message: validated.error });
+    }
+    const pool = req.app.locals.pool;
+    const policies = await saveCatalogPolicies(pool, validated.policies);
+    await writeAuditFromReq(pool, req, {
+      module: 'Org Policies',
+      activity: 'Update Catalog Policies',
+      action: 'Update Catalog Policies',
+      description: `Updated catalog inactivity policy (mode=${policies.inactivity.mode}, days=${policies.inactivity.inactivityDays ?? 'n/a'}).`,
+      status: AUDIT_STATUS.UPDATED,
+      affectedRecord: 'system_settings:catalog_policies',
+    });
+    const meta = await getSystemSettingMeta(pool, CATALOG_POLICY_KEY);
+    return res.status(200).json({ success: true, message: 'Catalog policies saved.', data: policies, meta });
+  } catch (err) {
+    console.error('[Inventory] PUT /catalog-policies error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to save catalog policies.' });
+  }
+});
+
+router.get('/catalog-policies/inactivity-preview', requireAuth, requireRole(ROLE_SETS.org), async (req, res) => {
+  try {
+    const days = Number(req.query.days);
+    if (!Number.isInteger(days) || days < 1) {
+      return res.status(400).json({ success: false, message: 'Provide a valid days threshold.' });
+    }
+    const policies = normalizeCatalogPolicies({
+      inactivity: { mode: 'notify', inactivityDays: days, preserveHistory: true },
+    });
+    const candidates = await findCatalogInactivityCandidates(req.app.locals.pool, policies);
+    return res.status(200).json({
+      success: true,
+      data: {
+        products: candidates.products.map((row) => ({
+          id: row.product_id,
+          name: row.product_name,
+          sku: row.sku,
+          lastActivityAt: row.last_activity_at,
+          totalStock: row.total_stock,
+        })),
+        suppliers: candidates.suppliers.map((row) => ({
+          id: row.suppliers_id,
+          name: row.supplier_name,
+          lastActivityAt: row.last_activity_at,
+          linkedStock: row.linked_stock,
+        })),
+        categories: candidates.categories.map((row) => ({
+          id: row.category_id,
+          name: row.category_name,
+          lastActivityAt: row.last_activity_at,
+          linkedStock: row.linked_stock,
+        })),
+      },
+    });
+  } catch (err) {
+    console.error('[Inventory] GET /catalog-policies/inactivity-preview error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to preview inactive catalog items.' });
+  }
+});
 
 router.get('/central', requireAuth, async (req, res) => {
   try {
@@ -64,6 +150,11 @@ router.get('/central', requireAuth, async (req, res) => {
         `SELECT p.id AS product_id,
                 p.name AS product_name,
                 p.sku,
+                p.category_id,
+                pc.category_name,
+                p.supplier_id,
+                s.supplier_name,
+                COALESCE(p.reorder_point, 0)::int AS reorder_point,
                 COALESCE(ci.total_quantity, 0)::int AS central_quantity,
                 COALESCE(ci.branch_count, 0)::int AS branch_count,
                 ci.updated_at AS centralized_at,
@@ -92,11 +183,14 @@ router.get('/central', requireAuth, async (req, res) => {
                     ${scopedBranchId != null ? 'AND b.id = $1' : ''}
                 ) AS branches
          FROM products p
+         LEFT JOIN product_categories pc ON pc.category_id = p.category_id
+         LEFT JOIN suppliers s ON s.suppliers_id = p.supplier_id
          LEFT JOIN central_inventory ci ON ci.product_id = p.id
          LEFT JOIN branch_inventory bi ON bi.product_id = p.id
            ${scopedBranchId != null ? 'AND bi.branch_id = $1' : ''}
          WHERE COALESCE(p.status, 'Active') = 'Active'
-         GROUP BY p.id, p.name, p.sku, ci.total_quantity, ci.branch_count, ci.updated_at
+         GROUP BY p.id, p.name, p.sku, p.category_id, pc.category_name, p.supplier_id, s.supplier_name,
+                  p.reorder_point, ci.total_quantity, ci.branch_count, ci.updated_at
          ORDER BY p.name`,
         branchParams
       ),
@@ -162,6 +256,8 @@ router.get('/central', requireAuth, async (req, res) => {
            b.id AS branch_id,
            b.name AS branch_name,
            b.address,
+           b.address_street,
+           b.address_city,
            b.region,
            COALESCE(SUM(bi.available_stock), 0)::int AS total_units,
            COUNT(bi.inventory_id)::int AS products_stocked,
@@ -175,21 +271,18 @@ router.get('/central', requireAuth, async (req, res) => {
            COUNT(*) FILTER (
              WHERE bi.available_stock <= 0 OR bi.stock_status = 'Out of Stock'
            )::int AS out_of_stock,
-           COALESCE((
-             SELECT string_agg(DISTINCT area, ', ' ORDER BY area)
-             FROM (
-               SELECT TRIM(unnest(string_to_array(COALESCE(t.coverage_area, ''), ','))) AS area
-               FROM territories t
-               WHERE t.branch_id = b.id
-                 AND NULLIF(TRIM(t.coverage_area), '') IS NOT NULL
-             ) areas
-             WHERE area <> ''
-           ), NULLIF(TRIM(b.region), ''), NULLIF(TRIM(b.address), ''), 'Coverage pending') AS areas_covered
+           (
+             SELECT COUNT(*)::int
+             FROM territories t
+             WHERE t.branch_id = b.id
+               AND COALESCE(t.status, 'Active') = 'Active'
+           )::int AS territory_count,
+           COALESCE(NULLIF(TRIM(b.address), ''), NULLIF(TRIM(b.region), ''), 'Address pending') AS areas_covered
          FROM branches b
          LEFT JOIN branch_inventory bi ON bi.branch_id = b.id
          WHERE b.status = 'Active'
            ${branchOnlySql}
-         GROUP BY b.id, b.name, b.address, b.region
+         GROUP BY b.id, b.name, b.address, b.address_street, b.address_city, b.region
          ORDER BY total_units DESC, b.name`,
         branchParams
       ),
@@ -718,6 +811,7 @@ router.patch('/transfers/:id', requireAuth, async (req, res) => {
       if (status === 'Approved' || status === 'Rejected') {
         await notifyTransferDecision(pool, {
           submitterId: transferRow.submitted_by,
+          transferId,
           transferRef: transferRow.transfer_ref,
           status,
           rejectionReason: approvalInfo,
@@ -728,6 +822,7 @@ router.patch('/transfers/:id', requireAuth, async (req, res) => {
         const summary = summarizeLines(lines);
         const srcName = await pool.query(`SELECT name FROM branches WHERE id = $1`, [transferRow.source_branch_id]);
         await notifyTransferShipped(pool, {
+          transferId,
           transferRef: transferRow.transfer_ref,
           productName: summary.product_name,
           lineCount: summary.line_count,
@@ -740,6 +835,7 @@ router.patch('/transfers/:id', requireAuth, async (req, res) => {
         if (!lines.length) lines = await loadTransferLines(pool, transferId);
         const summary = summarizeLines(lines);
         await notifyTransferCompleted(pool, {
+          transferId,
           transferRef: transferRow.transfer_ref,
           productName: summary.product_name,
           lineCount: summary.line_count,
@@ -1586,16 +1682,19 @@ router.get('/restocks/:id', requireAuth, async (req, res) => {
               h.branch_id, h.supplier_id, h.recorded_by, h.status,
               h.submitted_by, h.submitted_at, h.approved_by, h.approved_at,
               h.decision_remarks, h.posted_by, h.posted_at,
+              h.completed_by, h.completed_at,
               b.name AS branch_name, s.supplier_name, s.suppliers_id,
               rec.full_name AS recorded_by_name,
               sub.full_name AS submitted_by_name,
-              appr.full_name AS approved_by_name
+              appr.full_name AS approved_by_name,
+              comp.full_name AS completed_by_name
        FROM restock_headers h
        JOIN branches b ON b.id = h.branch_id
        JOIN suppliers s ON s.suppliers_id = h.supplier_id
        LEFT JOIN users rec ON rec.id = h.recorded_by
        LEFT JOIN users sub ON sub.id = h.submitted_by
        LEFT JOIN users appr ON appr.id = h.approved_by
+       LEFT JOIN users comp ON comp.id = h.completed_by
        WHERE h.restock_id = $1${branchSql}`,
       params
     );
@@ -1668,12 +1767,19 @@ router.post('/restocks', requireAuth, requireRole(INVENTORY_WRITER_ROLES), async
         return res.status(400).json({ success: false, message: 'Each line quantity must be a positive number.' });
       }
       const product = await client.query(
-        `SELECT id FROM products WHERE id = $1 AND COALESCE(status, 'Active') = 'Active'`,
+        `SELECT id, supplier_id FROM products WHERE id = $1 AND COALESCE(status, 'Active') = 'Active'`,
         [line.product_id]
       );
       if (!product.rows.length) {
         await client.query('ROLLBACK');
         return res.status(404).json({ success: false, message: `Product ${line.product_id} not found or inactive.` });
+      }
+      if (Number(product.rows[0].supplier_id) !== supplierId) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({
+          success: false,
+          message: `Product ${line.product_id} does not belong to the selected supplier.`,
+        });
       }
     }
 
@@ -1690,7 +1796,7 @@ router.post('/restocks', requireAuth, requireRole(INVENTORY_WRITER_ROLES), async
          status, submitted_by, submitted_at
        ) VALUES (
          $1, $2, $3, $4, $5::date, $6, $7,
-         $8, $9, CASE WHEN $8 = 'Pending Approval' THEN CURRENT_TIMESTAMP ELSE NULL END
+         $8::varchar, $9, $10
        )
        RETURNING restock_id, restock_ref, delivery_ref, status`,
       [
@@ -1703,6 +1809,7 @@ router.post('/restocks', requireAuth, requireRole(INVENTORY_WRITER_ROLES), async
         combinedNotes,
         status,
         submitNow ? user.id : null,
+        submitNow ? new Date() : null,
       ]
     );
     const restockId = header.rows[0].restock_id;
@@ -1725,6 +1832,7 @@ router.post('/restocks', requireAuth, requireRole(INVENTORY_WRITER_ROLES), async
       );
       await notifyRestockSubmitted(pool, {
         branchId,
+        restockId,
         restockRef,
         deliveryRef,
         lineCount: summary.line_count,
@@ -1753,9 +1861,13 @@ router.post('/restocks', requireAuth, requireRole(INVENTORY_WRITER_ROLES), async
       },
     });
   } catch (err) {
-    await client.query('ROLLBACK');
-    console.error('[Inventory] POST /restocks error:', err.message);
-    return res.status(500).json({ success: false, message: 'Failed to save restock.' });
+    try { await client.query('ROLLBACK'); } catch { /* transaction may already be closed */ }
+    console.error('[Inventory] POST /restocks error:', err.message, err.code, err.detail || '');
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to save restock.',
+      error: process.env.NODE_ENV === 'production' ? undefined : err.message,
+    });
   } finally {
     client.release();
   }
@@ -1814,6 +1926,7 @@ router.post('/restocks/:id/submit', requireAuth, requireRole(INVENTORY_WRITER_RO
     );
     await notifyRestockSubmitted(pool, {
       branchId: row.branch_id,
+      restockId,
       restockRef: row.restock_ref,
       deliveryRef: row.delivery_ref,
       lineCount: summary.line_count,
@@ -1831,6 +1944,74 @@ router.post('/restocks/:id/submit', requireAuth, requireRole(INVENTORY_WRITER_RO
     await client.query('ROLLBACK');
     console.error('[Inventory] POST /restocks/:id/submit error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to submit restock.' });
+  } finally {
+    client.release();
+  }
+});
+
+// POST /api/inventory/restocks/:id/complete — Posted → Completed (warehouse verification)
+router.post('/restocks/:id/complete', requireAuth, requireRole(INVENTORY_WRITER_ROLES), async (req, res) => {
+  const pool = req.app.locals.pool;
+  const user = req.currentUser;
+  const restockId = Number(req.params.id);
+  if (!Number.isFinite(restockId)) {
+    return res.status(400).json({ success: false, message: 'Invalid restock ID.' });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const existing = await client.query(
+      `SELECT * FROM restock_headers WHERE restock_id = $1 FOR UPDATE`,
+      [restockId]
+    );
+    if (!existing.rows.length) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ success: false, message: 'Restock not found.' });
+    }
+    const row = existing.rows[0];
+    if (!isUnscoped(user) && Number(row.branch_id) !== Number(user.branchId)) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ success: false, message: 'Restock is outside your branch.' });
+    }
+    if (row.status !== 'Posted') {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        success: false,
+        message: `Only Posted restocks can be marked as completed. Current status: ${row.status}.`,
+      });
+    }
+    if (row.completed_by) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ success: false, message: 'Restock is already completed.' });
+    }
+
+    const updated = await client.query(
+      `UPDATE restock_headers
+       SET status = 'Completed',
+           completed_by = $1,
+           completed_at = CURRENT_TIMESTAMP,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE restock_id = $2
+       RETURNING *`,
+      [user.id, restockId]
+    );
+    await client.query('COMMIT');
+
+    await logWarehouseAudit(pool, user.id, 'Restock completed', row.restock_ref, req.ip, {
+      branchId: row.branch_id,
+      affectedRecord: `restock:${restockId}`,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: `Restock ${row.restock_ref} marked as completed. Receipt verified.`,
+      data: updated.rows[0],
+    });
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch { /* ignore */ }
+    console.error('[Inventory] POST /restocks/:id/complete error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to complete restock.' });
   } finally {
     client.release();
   }
@@ -2082,26 +2263,12 @@ router.post('/stock-counts', requireAuth, requireRole(INVENTORY_WRITER_ROLES), a
       const submitterName = submitterMeta.rows[0]?.display_name || 'Warehouse staff';
       await notifyStockCountSubmitted(pool, {
         branchId,
+        countId,
         countRef,
         discrepancyCount,
         submitterName,
       });
-      try {
-        const { upsertOpenOperationalAlert } = await import('../lib/operationalAlerts.js');
-        await upsertOpenOperationalAlert(pool, {
-          branchId,
-          alertType: 'Inventory Stock Count Variance',
-          severity: discrepancyCount >= 5 ? 'Critical' : 'Warning',
-          title: `Stock count variance: ${countRef}`,
-          message: `${submitterName} submitted ${countRef} with ${discrepancyCount} variance line(s). Review and decide in Approval Center.`,
-          sourceKey: `stock_count:${countId}`,
-          entityType: 'stock_count',
-          entityId: countId,
-          linkPath: 'approval-center',
-        });
-      } catch (alertErr) {
-        console.error('[Inventory] stock count operational alert:', alertErr.message);
-      }
+      // Stock-count variance is decided in Approval Center — no operational_alerts row.
     }
 
     await logWarehouseAudit(
@@ -2212,6 +2379,7 @@ router.post('/transfers', requireAuth, requireRole(INVENTORY_WRITER_ROLES), asyn
 
     await notifyTransferSubmitted(pool, {
       sourceBranchId: branchId,
+      transferId,
       transferRef,
       productName: summary.product_name,
       quantity: summary.total_quantity,

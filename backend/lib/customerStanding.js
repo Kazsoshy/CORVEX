@@ -4,8 +4,9 @@
  *   Current | Overdue | Has Balance
  *
  * Authoritative overdue definition (OVERDUE_CUSTOMER / hasOverdueInvoice):
- *   At least one Confirmed/Pending Review invoice with unpaid balance and due_date
- *   before the as-of Manila calendar date.
+ *   At least one Confirmed/Pending Review invoice with unpaid balance
+ *   (cash paid < COALESCE(final_obligation, total_amount) so early-settlement
+ *   write-downs clear overdue) and due_date before the as-of Manila calendar date.
  *
  * last_collection_date must NOT independently determine overdue status.
  */
@@ -24,7 +25,7 @@ export const OVERDUE_CUSTOMER_SQL = `EXISTS (
     AND si.status IN ('Confirmed', 'Pending Review')
     AND si.due_date IS NOT NULL
     AND si.due_date < (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date
-    AND COALESCE(paid.paid, 0) < si.total_amount
+    AND COALESCE(paid.paid, 0) < COALESCE(si.final_obligation, si.total_amount)
 )`;
 
 /** Boolean SELECT expression usable in SELECT lists (customers alias `c`). */
@@ -51,7 +52,7 @@ export function overdueCustomerAsOfSql(asOfParamIndex) {
     AND si.due_date IS NOT NULL
     AND si.due_date < ${p}::date
     AND COALESCE(si.invoices_date, si.due_date) <= ${p}::date
-    AND COALESCE(paid.paid, 0) < si.total_amount
+    AND COALESCE(paid.paid, 0) < COALESCE(si.final_obligation, si.total_amount)
 )`;
 }
 

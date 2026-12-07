@@ -11,15 +11,15 @@ export async function fetchRouteDepot() {
 }
 
 /**
- * Fetch the Priority-Aware optimized driving route on OpenStreetMap roads.
- * @param {'recommended'|'saw'|'travel'} [orderMode='recommended']
+ * Fetch a driving route on OpenStreetMap roads.
+ * @param {'published'|'recommended'|'saw'|'travel'} [orderMode='published']
  * @param {Array<object>} stops — route stops with id, latitude, longitude, rank, saw_score, etc.
  * @param {{ latitude: number, longitude: number } | null} [origin=null]
  */
-export async function fetchDrivingRoute(orderMode = 'recommended', stops = [], origin = null) {
+export async function fetchDrivingRoute(orderMode = 'published', stops = [], origin = null) {
   try {
     const response = await apiClient.post('/collector/route/driving', {
-      order_mode: orderMode || 'recommended',
+      order_mode: orderMode || 'published',
       stops,
       ...(origin ? { origin } : {}),
     });

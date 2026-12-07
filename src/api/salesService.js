@@ -73,20 +73,211 @@ export async function createCustomer(payload) {
     const response = await apiClient.post('/customers', payload);
     return response.data;
   } catch (error) {
-    const message = error?.response?.data?.message || error?.message || 'Failed to create customer';
+    const body = error?.response?.data || {};
+    const message = body.message || error?.message || 'Failed to create customer';
     console.error('Failed to create customer:', error);
-    return { success: false, message };
+    return {
+      success: false,
+      message,
+      status: error?.response?.status,
+      code: body.code,
+      match_summary: body.match_summary,
+      matches: body.matches,
+      data: body.data,
+    };
+  }
+}
+
+export async function sendCustomerEmailOtp(email) {
+  try {
+    const response = await apiClient.post('/customers/email-otp/send', { email });
+    return response.data;
+  } catch (error) {
+    const body = error?.response?.data || {};
+    return {
+      success: false,
+      message: body.message || error?.message || 'Failed to send verification code.',
+      status: error?.response?.status,
+      cooldown_seconds: body.cooldown_seconds,
+    };
+  }
+}
+
+export async function verifyCustomerEmailOtp(email, code) {
+  try {
+    const response = await apiClient.post('/customers/email-otp/verify', { email, code });
+    return response.data;
+  } catch (error) {
+    const body = error?.response?.data || {};
+    return {
+      success: false,
+      message: body.message || error?.message || 'Failed to verify email code.',
+      status: error?.response?.status,
+    };
+  }
+}
+
+export async function decideCustomerIdentityReview(customerId, payload) {
+  try {
+    const response = await apiClient.post(`/customers/${customerId}/identity-review`, payload);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error?.response?.data?.message || error?.message || 'Failed to decide identity review.',
+      status: error?.response?.status,
+    };
+  }
+}
+
+export async function resubmitCustomerIdentityReview(customerId, payload = {}) {
+  try {
+    const response = await apiClient.post(`/customers/${customerId}/identity-review/resubmit`, payload);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error?.response?.data?.message || error?.message || 'Failed to resubmit registration for review.',
+      status: error?.response?.status,
+      code: error?.response?.data?.code,
+    };
+  }
+}
+
+export async function fetchBranchTransfers(params = {}) {
+  try {
+    const response = await apiClient.get('/customers/branch-transfers', { params });
+    return response.data;
+  } catch (error) {
+    return { success: false, data: [], message: error?.response?.data?.message || error?.message };
+  }
+}
+
+export async function fetchBranchTransferById(transferId) {
+  try {
+    const response = await apiClient.get(`/customers/branch-transfers/${transferId}`);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      data: null,
+      message: error?.response?.data?.message || error?.message || 'Failed to load transfer.',
+      status: error?.response?.status,
+    };
+  }
+}
+
+export async function fetchOpenBranchTransferForCustomer(customerId) {
+  try {
+    const response = await apiClient.get(`/customers/${customerId}/open-branch-transfer`);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      data: null,
+      message: error?.response?.data?.message || error?.message || 'Failed to load open transfer.',
+      status: error?.response?.status,
+    };
+  }
+}
+
+export async function requestCustomerBranchTransfer(customerId, payload) {
+  try {
+    const response = await apiClient.post(`/customers/${customerId}/branch-transfer-requests`, payload);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error?.response?.data?.message || error?.message || 'Failed to request branch transfer.',
+      status: error?.response?.status,
+      code: error?.response?.data?.code,
+      data: error?.response?.data?.data,
+    };
+  }
+}
+
+export async function resubmitBranchTransfer(transferId, payload) {
+  try {
+    const response = await apiClient.post(`/customers/branch-transfers/${transferId}/sa-resubmit`, payload);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error?.response?.data?.message || error?.message || 'Failed to resubmit transfer.',
+      status: error?.response?.status,
+      data: error?.response?.data?.data,
+    };
+  }
+}
+
+export async function fetchBranchTransferTargetTerritories(transferId) {
+  try {
+    const response = await apiClient.get(`/customers/branch-transfers/${transferId}/target-territories`);
+    return response.data;
+  } catch (error) {
+    return { success: false, data: [], message: error?.response?.data?.message || error?.message };
+  }
+}
+
+export async function receivingSubmitBranchTransfer(transferId, payload) {
+  try {
+    const response = await apiClient.post(`/customers/branch-transfers/${transferId}/receiving-submit`, payload);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error?.response?.data?.message || error?.message || 'Failed to submit receiving review.',
+    };
+  }
+}
+
+export async function sourceSubmitBranchTransfer(transferId, payload) {
+  try {
+    const response = await apiClient.post(`/customers/branch-transfers/${transferId}/source-submit`, payload);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error?.response?.data?.message || error?.message || 'Failed to submit transfer.',
+    };
+  }
+}
+
+export async function omDecideBranchTransfer(transferId, payload) {
+  try {
+    const response = await apiClient.post(`/customers/branch-transfers/${transferId}/om-decide`, payload);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error?.response?.data?.message || error?.message || 'Failed to decide transfer.',
+    };
   }
 }
 
 export async function updateCustomer(customerId, payload) {
   try {
     const response = await apiClient.put(`/customers/${customerId}`, payload);
-    return response.data;
+    return {
+      ...response.data,
+      status: response.status,
+      pending: Boolean(response.data?.pending) || response.status === 202,
+    };
   } catch (error) {
     const message = error?.response?.data?.message || error?.message || 'Failed to update customer';
     console.error('Failed to update customer:', error);
-    return { success: false, message };
+    return { success: false, message, status: error?.response?.status };
+  }
+}
+
+/** Sales Agent maker-checker path for protected customer master-data fields. */
+export async function submitCustomerChangeRequest(customerId, payload) {
+  try {
+    const response = await apiClient.post(`/customers/${customerId}/change-requests`, payload);
+    return response.data;
+  } catch (error) {
+    const message = error?.response?.data?.message || error?.message || 'Failed to submit change request';
+    return { success: false, message, status: error?.response?.status };
   }
 }
 
@@ -135,6 +326,17 @@ export async function fetchPaymentMethods() {
     const message = error?.response?.data?.message || error?.message || 'Failed to fetch payment methods';
     console.error('Failed to fetch payment methods:', error);
     return { success: false, data: [], message };
+  }
+}
+
+export async function fetchBranchPaymentSettings() {
+  try {
+    const response = await apiClient.get('/sales/branch-payment-settings');
+    return response.data;
+  } catch (error) {
+    const message = error?.response?.data?.message || error?.message || 'Failed to load branch payment settings';
+    console.error('Failed to fetch branch payment settings:', error);
+    return { success: false, data: null, message };
   }
 }
 
@@ -250,6 +452,21 @@ export async function fetchSalesCreditInvestigationById(id) {
   }
 }
 
+export async function patchSalesCreditInvestigationPreferredDueDay(id, paymentDueDay) {
+  try {
+    const response = await apiClient.patch(`/sales/credit-investigations/${id}/preferred-due-day`, {
+      requested_payment_due_day: Number(paymentDueDay),
+    });
+    return response.data;
+  } catch (error) {
+    console.error('Failed to set preferred due day:', error);
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to set preferred due day.',
+    };
+  }
+}
+
 export async function fetchSalesCreditRecommendations(params = {}) {
   try {
     const response = await apiClient.get('/sales/credit-recommendations', { params });
@@ -305,9 +522,24 @@ export async function submitSalesFieldReport(payload) {
     return {
       success: false,
       offline: unreachable,
+      status: error.response?.status,
       message: error.response?.data?.message || (unreachable
         ? 'The server could not be reached.'
         : 'Failed to submit report.'),
+      data: error.response?.data?.data || null,
+    };
+  }
+}
+
+export async function updateSalesFieldReport(id, payload) {
+  try {
+    const response = await apiClient.put(`/sales/field-reports/${id}`, payload);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to update field activity report.',
+      data: error.response?.data?.data || null,
     };
   }
 }
@@ -344,14 +576,44 @@ export async function fetchSalesAreaAssignmentById(id) {
   }
 }
 
-export async function updateSalesAreaAssignmentStatus(id, status) {
+export async function updateSalesAreaAssignmentStatus(id, status, payload = {}) {
   try {
-    const response = await apiClient.patch(`/sales/area-assignments/${id}/status`, { status });
+    const response = await apiClient.patch(`/sales/area-assignments/${id}/status`, {
+      status,
+      ...payload,
+    });
     return response.data;
   } catch (error) {
     return {
       success: false,
       message: error?.response?.data?.message || 'Failed to update area assignment.',
+    };
+  }
+}
+
+export async function fetchSalesAreaAssignmentCustomers(id) {
+  try {
+    const response = await apiClient.get(`/sales/area-assignments/${id}/customers`);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      data: [],
+      count: 0,
+      message: error?.response?.data?.message || 'Failed to load area customers.',
+    };
+  }
+}
+
+export async function previewSalesAreaAssignmentRoute(id, payload = {}) {
+  try {
+    const response = await apiClient.post(`/sales/area-assignments/${id}/route-preview`, payload);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      data: null,
+      message: error?.response?.data?.message || 'Failed to preview route.',
     };
   }
 }

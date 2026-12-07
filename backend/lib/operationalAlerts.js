@@ -5,18 +5,120 @@
  * Categories are derived from alert_type (no separate category column).
  */
 
-export const ALERT_SEVERITIES = ['Critical', 'Warning', 'Informational'];
+/** FAR-aligned scale preferred; Warning/Informational kept for legacy rows. */
+export const ALERT_SEVERITIES = [
+  'Critical',
+  'High',
+  'Medium',
+  'Low',
+  'Warning',
+  'Informational',
+];
 
+/** Desk filters: only categories that still have live writers (plus Other for leftovers). */
 export const ALERT_CATEGORIES = [
   'Field Incident',
   'Inventory',
-  'Collection',
-  'Delinquency',
-  'Route Operations',
   'Other',
 ];
 
-const SEVERITY_RANK = { Critical: 0, Warning: 1, Informational: 2 };
+export const ALERT_DESK_CATEGORIES = ALERT_CATEGORIES;
+
+const SEVERITY_RANK = {
+  Critical: 0,
+  High: 1,
+  Medium: 2,
+  Low: 3,
+  Warning: 2,
+  Informational: 3,
+};
+
+/** Display label aligned with Field Activity Reports. */
+export function alertSeverityDisplayLabel(severity) {
+  const value = String(severity || '').trim();
+  if (value === 'Warning') return 'Medium';
+  if (value === 'Informational') return 'Low';
+  if (['Critical', 'High', 'Medium', 'Low'].includes(value)) return value;
+  return value || 'Medium';
+}
+
+/**
+ * Build a triage-friendly Field Incident alert message.
+ * Remarks first (unlabeled); labeled meta lines for Alerts desk parsing.
+ * Omits Activity/Severity — those live on title / severity column.
+ */
+export function buildFieldIncidentAlertMessage({
+  remarks = '',
+  collectorName = null,
+  customerCode = null,
+  workDate = null,
+  hasPhoto = null,
+  reportId = null,
+  location = null,
+  gps = null,
+  customerId = null,
+} = {}) {
+  const lines = [];
+  const remarksText = String(remarks || '').trim();
+  if (remarksText) lines.push(remarksText);
+  if (collectorName) lines.push(`Collector: ${String(collectorName).trim()}`);
+  if (customerCode) lines.push(`Customer code: ${String(customerCode).trim()}`);
+  if (workDate) lines.push(`Work date: ${String(workDate).trim().slice(0, 10)}`);
+  if (hasPhoto === true) lines.push('Photo: Yes');
+  if (hasPhoto === false) lines.push('Photo: No');
+  if (location) lines.push(`Location: ${String(location).trim()}`);
+  if (gps) lines.push(`GPS: ${String(gps).trim()}`);
+  if (customerId != null && Number.isFinite(Number(customerId))) {
+    lines.push(`Customer ID: ${Number(customerId)}`);
+  }
+  if (reportId != null && Number.isFinite(Number(reportId))) {
+    lines.push(`Report #${Number(reportId)}`);
+  }
+  return lines.filter(Boolean).join('\n') || 'Field incident';
+}
+
+/** Parse labeled triage lines from an alert message (FAR + ad-hoc formats). */
+export function parseAlertTriageFields(message) {
+  const lines = String(message || '').split(/\r?\n/);
+  const remarks = [];
+  const meta = {};
+  for (const line of lines) {
+    const match = String(line).match(
+      /^(Collector|Reporter|Customer code|Work date|Photo|Location|GPS|Customer ID|Report #)\s*:\s*(.*)$/i
+    );
+    if (match) {
+      const label = match[1].toLowerCase();
+      const value = String(match[2] || '').trim();
+      if (label === 'collector' || label === 'reporter') meta.collector = value;
+      else if (label === 'customer code') meta.customerCode = value;
+      else if (label === 'work date') meta.workDate = value;
+      else if (label === 'photo') meta.photo = value;
+      else if (label === 'location') meta.location = value;
+      else if (label === 'gps') meta.gps = value;
+      else if (label === 'customer id') meta.customerId = value;
+      else if (label === 'report #') meta.reportId = value;
+      continue;
+    }
+    // Also accept "Report #123" without colon (legacy + builder form).
+    const reportMatch = String(line).match(/^Report\s*#\s*(\d+)\s*$/i);
+    if (reportMatch) {
+      meta.reportId = reportMatch[1];
+      continue;
+    }
+    if (String(line).trim()) remarks.push(line);
+  }
+  return {
+    remarks: remarks.join('\n').trim(),
+    collector: meta.collector || null,
+    customerCode: meta.customerCode || null,
+    workDate: meta.workDate || null,
+    photo: meta.photo || null,
+    location: meta.location || null,
+    gps: meta.gps || null,
+    customerId: meta.customerId || null,
+    reportId: meta.reportId || null,
+  };
+}
 
 /** Map free-text alert_type → display category. */
 export function categorizeAlertType(alertType) {
@@ -109,16 +211,29 @@ export async function listOperationalAlerts(pool, opts = {}) {
     params.push(Number(branchId));
   }
 
-  if (openOnly || status === 'Open') {
+  if (openOnly) {
     conditions.push(`oa.status = 'Open'`);
+  } else if (String(status || '') === 'Escalated') {
+    conditions.push(`oa.status = 'Open'`);
+    conditions.push(`oa.escalated_at IS NOT NULL`);
+  } else if (String(status || '') === 'Open') {
+    conditions.push(`oa.status = 'Open'`);
+    conditions.push(`oa.escalated_at IS NULL`);
   } else if (status && status !== 'All') {
     conditions.push(`oa.status = $${idx++}`);
     params.push(status);
   }
 
   if (severity && severity !== 'All') {
-    conditions.push(`oa.severity = $${idx++}`);
-    params.push(severity);
+    // Warning is the legacy label for Medium on older rows.
+    if (String(severity) === 'Medium') {
+      conditions.push(`oa.severity IN ($${idx}, $${idx + 1})`);
+      params.push('Medium', 'Warning');
+      idx += 2;
+    } else {
+      conditions.push(`oa.severity = $${idx++}`);
+      params.push(severity);
+    }
   }
 
   if (assignedToMe && userId != null) {
@@ -154,7 +269,15 @@ export async function listOperationalAlerts(pool, opts = {}) {
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
   const order = criticalFirst
     ? `ORDER BY
-         CASE oa.severity WHEN 'Critical' THEN 0 WHEN 'Warning' THEN 1 ELSE 2 END,
+         CASE oa.severity
+           WHEN 'Critical' THEN 0
+           WHEN 'High' THEN 1
+           WHEN 'Warning' THEN 2
+           WHEN 'Medium' THEN 2
+           WHEN 'Low' THEN 3
+           WHEN 'Informational' THEN 3
+           ELSE 4
+         END,
          oa.created_at ASC`
     : `ORDER BY oa.created_at DESC`;
   const lim = Math.min(Math.max(Number(limit) || 200, 1), 500);

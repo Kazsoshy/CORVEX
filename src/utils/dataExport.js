@@ -100,18 +100,21 @@ export function downloadPdf(rows, options = {}) {
     dateRange ? `Period: ${dateRange}` : null,
     subtitle ? String(subtitle) : null,
   ].filter(Boolean);
-  doc.text(meta.join('  ·  '), marginX, 74);
+  // Long meta lines (for example a list of branches) wrap instead of running off the page.
+  const metaLines = doc.splitTextToSize(meta.join('  ·  '), pageWidth - marginX * 2);
+  doc.text(metaLines, marginX, 74);
+  const metaExtra = (metaLines.length - 1) * 11;
 
   doc.setDrawColor(186, 219, 233);
   doc.setLineWidth(1);
-  doc.line(marginX, 82, pageWidth - marginX, 82);
+  doc.line(marginX, 82 + metaExtra, pageWidth - marginX, 82 + metaExtra);
 
   const body = list.length
     ? list.map((row) => keys.map((key) => formatCell(row[key])))
     : [keys.map((key, i) => (i === 0 ? 'No records found for this selection.' : ''))];
 
   autoTable(doc, {
-    startY: 92,
+    startY: 92 + metaExtra,
     head: [headers],
     body,
     theme: 'grid',
@@ -151,7 +154,7 @@ export function downloadPdf(rows, options = {}) {
   });
 
   if (totals?.length) {
-    let y = (doc.lastAutoTable?.finalY || 92) + 18;
+    let y = (doc.lastAutoTable?.finalY || 92 + metaExtra) + 18;
     const pageHeight = doc.internal.pageSize.getHeight();
     if (y > pageHeight - 60) {
       doc.addPage();
@@ -237,13 +240,39 @@ export function downloadChartSummaryPdf({
   return true;
 }
 
+/** Generic CSV from an array of plain objects (keys = headers). */
+export function downloadCsv(rows, filename = 'export.csv') {
+  const list = Array.isArray(rows) ? rows : [];
+  if (!list.length) return false;
+  const keys = Object.keys(list[0]);
+  const escape = (value) => {
+    const text = formatCell(value);
+    if (/[",\n]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
+    return text;
+  };
+  const lines = [
+    keys.map((k) => escape(humanizeHeader(k))).join(','),
+    ...list.map((row) => keys.map((k) => escape(row[k])).join(',')),
+  ];
+  triggerDownload(
+    new Blob([`\uFEFF${lines.join('\n')}\n`], { type: 'text/csv;charset=utf-8;' }),
+    normalizeFilename(filename, 'csv')
+  );
+  return true;
+}
+
 /** Excel-compatible HTML table. Opens in Excel without an extra library. */
-export function downloadExcel(rows, filename = 'export.xls') {
+export function downloadExcel(rows, filename = 'export.xls', { meta = [] } = {}) {
   if (!rows?.length) return false;
   const keys = Object.keys(rows[0]);
+  // Optional header lines above the table (title, branches, tab, date range), then a blank row.
+  const lines = (meta || []).filter(Boolean);
+  const metaRows = lines.length
+    ? `${lines.map((line, i) => `<tr><td colspan="${keys.length}">${i === 0 ? '<b>' : ''}${escapeHtml(line)}${i === 0 ? '</b>' : ''}</td></tr>`).join('')}<tr><td colspan="${keys.length}"></td></tr>`
+    : '';
   const head = `<tr>${keys.map((k) => `<th>${escapeHtml(humanizeHeader(k))}</th>`).join('')}</tr>`;
   const body = rows.map((row) => `<tr>${keys.map((k) => `<td>${escapeHtml(formatCell(row[k]))}</td>`).join('')}</tr>`).join('');
-  const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office"><head><meta charset="utf-8"></head><body><table>${head}${body}</table></body></html>`;
+  const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office"><head><meta charset="utf-8"></head><body><table>${metaRows}${head}${body}</table></body></html>`;
   triggerDownload(
     new Blob([`\uFEFF${html}`], { type: 'application/vnd.ms-excel;charset=utf-8;' }),
     normalizeFilename(filename, 'xls')
@@ -256,7 +285,21 @@ export function downloadExcel(rows, filename = 'export.xls') {
  * @param {Array<object>} rows
  * @param {{ format?: 'pdf'|'excel', filename?: string, title?: string, subtitle?: string }} options
  */
-export function exportRows(rows, { format = 'pdf', filename = 'export', title = 'CORVEX Export', subtitle = '' } = {}) {
-  if (format === 'excel') return downloadExcel(rows, filename);
-  return downloadPdf(rows, { filename, title, subtitle });
+export function exportRows(rows, {
+  format = 'pdf',
+  filename = 'export',
+  title = 'CORVEX Export',
+  subtitle = '',
+  category = '',
+  dateRange = '',
+  header = false,
+} = {}) {
+  if (format === 'excel') {
+    // The Excel file only carries header lines when the caller asks for them (`header: true`).
+    const meta = header
+      ? [title, category ? `Report: ${category}` : '', dateRange ? `Period: ${dateRange}` : '', subtitle]
+      : [];
+    return downloadExcel(rows, filename, { meta });
+  }
+  return downloadPdf(rows, { filename, title, subtitle, category, dateRange });
 }

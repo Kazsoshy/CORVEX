@@ -26,25 +26,15 @@ const MIGRATIONS_DIR = fs.existsSync(path.join(process.cwd(), 'migrations'))
 
 const MIGRATIONS = [
   { file: '001_initial_schema.sql',                  label: '001_initial_schema.sql' },
+  // Foundation only (roles/permissions/branches/payment_methods). Demo ops: npm run seed:operational-demo
   { file: '002_seed_data.sql',                       label: '002_seed_data.sql' },
   { file: '000_prepare_existing_tables.sql',         label: '000_prepare_existing_tables.sql' },
   { file: '004_fix_password_hash.sql',               label: '004_fix_password_hash.sql' },
-  { file: '008_seed_customers.sql',                  label: '008_seed_customers.sql' },
-  { file: '009_seed_customer_activity.sql',          label: '009_seed_customer_activity.sql' },
-  { file: '010_seed_field_operations.sql',           label: '010_seed_field_operations.sql' },
-  { file: '011_seed_reports.sql',                    label: '011_seed_reports.sql' },
-  { file: '012_seed_customer_activity.sql',          label: '012_seed_customer_activity.sql' },
-  { file: '013_seed_realistic_transactions.sql',     label: '013_seed_realistic_transactions.sql' },
   { file: '014_acm_schema_alignment.sql',            label: '014_acm_schema_alignment.sql' },
   { file: '015_cleanup_branch_columns.sql',          label: '015_cleanup_branch_columns.sql' },
-  { file: '016_seed_missing_tables.sql',             label: '016_seed_missing_tables.sql' },
   { file: '017_fix_unscoped_roles.sql',              label: '017_fix_unscoped_roles.sql' },
-  { file: '018_seed_credit_history.sql',             label: '018_seed_credit_history.sql' },
-  { file: '019_seed_digital_receipts.sql',           label: '019_seed_digital_receipts.sql' },
   { file: '020_customer_contact_fields.sql',         label: '020_customer_contact_fields.sql' },
-  { file: '021_seed_customer_contacts.sql',          label: '021_seed_customer_contacts.sql' },
   { file: '022_branch_inventory_created_at.sql',     label: '022_branch_inventory_created_at.sql' },
-  { file: '023_seed_stock_movements.sql',            label: '023_seed_stock_movements.sql' },
   { file: '024_product_images_notification_category.sql', label: '024_product_images_notification_category.sql' },
   { file: '025_saw_results_drop_engine_type.sql',       label: '025_saw_results_drop_engine_type.sql' },
   { file: '026_territory_assignments.sql',              label: '026_territory_assignments.sql' },
@@ -58,9 +48,7 @@ const MIGRATIONS = [
   { file: '034_customers_assigned_sales_agent.sql',     label: '034_customers_assigned_sales_agent.sql' },
   { file: '035_operations_approvals_alerts.sql',      label: '035_operations_approvals_alerts.sql' },
   { file: '036_branch_manager_notifications.sql',     label: '036_branch_manager_notifications.sql' },
-  { file: '037_seed_password_and_davao_city.sql',     label: '037_seed_password_and_davao_city.sql' },
   { file: '038_sales_agent_notifications.sql',        label: '038_sales_agent_notifications.sql' },
-  { file: '039_seed_davao_saw_collection.sql',        label: '039_seed_davao_saw_collection.sql' },
   { file: '040_saw_results_factors.sql',              label: '040_saw_results_factors.sql' },
   { file: '041_field_report_sync_status.sql',         label: '041_field_report_sync_status.sql' },
   { file: '042_offline_sync_queue_unique.sql',        label: '042_offline_sync_queue_unique.sql' },
@@ -93,6 +81,44 @@ const MIGRATIONS = [
   { file: '065_inventory_approval_controls.sql', label: '065_inventory_approval_controls.sql' },
   { file: '066_operational_alerts_desk.sql', label: '066_operational_alerts_desk.sql' },
   { file: '067_audit_logs_branch_id.sql', label: '067_audit_logs_branch_id.sql' },
+  { file: '068_territories_barangay_geo.sql', label: '068_territories_barangay_geo.sql' },
+  { file: '069_user_management_controls.sql', label: '069_user_management_controls.sql' },
+  { file: '070_branch_management_controls.sql', label: '070_branch_management_controls.sql' },
+  { file: '071_sales_area_assignment_date_range.sql', label: '071_sales_area_assignment_date_range.sql' },
+  { file: '072_sales_area_assignment_autoclose_statuses.sql', label: '072_sales_area_assignment_autoclose_statuses.sql' },
+  { file: '073_customer_registration_credit_profile.sql', label: '073_customer_registration_credit_profile.sql' },
+  { file: '074_sa_far_assignment_summary.sql', label: '074_sa_far_assignment_summary.sql' },
+  { file: '075_customer_credit_consistency.sql', label: '075_customer_credit_consistency.sql' },
+  { file: '077_sales_pricing_policy.sql', label: '077_sales_pricing_policy.sql' },
+  { file: '078_optional_customer_alternate_contact.sql', label: '078_optional_customer_alternate_contact.sql' },
+  { file: '079_sa_cash_registration.sql', label: '079_sa_cash_registration.sql' },
+  { file: '080_identity_verify_branch_transfer.sql', label: '080_identity_verify_branch_transfer.sql' },
+  { file: '081_identity_verify_phone_uniqueness.sql', label: '081_identity_verify_phone_uniqueness.sql' },
+  { file: '082_identity_verify_waiting_transfer_link.sql', label: '082_identity_verify_waiting_transfer_link.sql' },
+  { file: '083_restock_completed_status.sql', label: '083_restock_completed_status.sql' },
+  { file: '084_notification_related_entity.sql', label: '084_notification_related_entity.sql' },
+  { file: '085_branch_transfer_receiving_first.sql', label: '085_branch_transfer_receiving_first.sql' },
+  { file: '086_branch_transfer_staffing.sql', label: '086_branch_transfer_staffing.sql' },
+  { file: '087_customer_email_otp.sql', label: '087_customer_email_otp.sql' },
+  { file: '088_customer_status_and_name_width.sql', label: '088_customer_status_and_name_width.sql' },
+  { file: '089_customer_status_rejected.sql', label: '089_customer_status_rejected.sql' },
+  { file: '090_branch_gcash_spot_cash.sql', label: '090_branch_gcash_spot_cash.sql' },
+  { file: '091_collection_payment_proof_image.sql', label: '091_collection_payment_proof_image.sql' },
+  { file: '092_spot_cash_pickup_visit.sql', label: '092_spot_cash_pickup_visit.sql' },
+  { file: '093_customer_payment_due_day.sql', label: '093_customer_payment_due_day.sql' },
+  { file: '094_requested_payment_due_day.sql', label: '094_requested_payment_due_day.sql' },
+  { file: '095_far_followup_edit_used.sql', label: '095_far_followup_edit_used.sql' },
+  { file: '096_collector_unavailability_coverage.sql', label: '096_collector_unavailability_coverage.sql' },
+  { file: '097_collector_unavailability_reject.sql', label: '097_collector_unavailability_reject.sql' },
+  { file: '098_bm_user_management_permissions.sql', label: '098_bm_user_management_permissions.sql' },
+  { file: '100_collection_early_settlement.sql', label: '100_collection_early_settlement.sql' },
+  { file: '101_spot_cash_missed_pickup.sql', label: '101_spot_cash_missed_pickup.sql' },
+  { file: '102_collection_follow_up.sql', label: '102_collection_follow_up.sql' },
+  { file: '103_unavailability_evidence.sql', label: '103_unavailability_evidence.sql' },
+  { file: '104_field_outcome_bm_review.sql', label: '104_field_outcome_bm_review.sql' },
+  { file: '105_field_visit_dispatch_snapshot.sql', label: '105_field_visit_dispatch_snapshot.sql' },
+  { file: '106_resolve_non_urgent_operational_alerts.sql', label: '106_resolve_non_urgent_operational_alerts.sql' },
+  { file: '107_alerts_refused_dispatch_only.sql', label: '107_alerts_refused_dispatch_only.sql' },
 ];
 
 async function ensureMigrationsTable() {
@@ -152,13 +178,7 @@ async function runMigrations() {
     }
 
       console.log(`All migrations completed successfully (${pending.length} processed).`);
-    }
-
-    try {
-      const { seedDavaoSawCollection } = await import('./scripts/seed_davao_saw_collection.js');
-      await seedDavaoSawCollection(pool);
-    } catch (seedErr) {
-      console.warn('Optional Davao SAW seed skipped or failed:', seedErr.message);
+      console.log('Operational demo data: npm run seed:operational-demo (local only).');
     }
 
     await pool.end();

@@ -1,26 +1,27 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
-  fetchCustomers,
   fetchSalesAreaAssignments,
+  fetchSalesAreaAssignmentById,
   fetchSalesFieldReportById,
   fetchSalesFieldReports,
   submitSalesFieldReport,
+  updateSalesFieldReport,
 } from '../../api/salesService';
-import { formatDisplayDate, formatDisplayDateTime } from '../../data/salesMockData';
+import { formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters.js';
 import { usePagination } from '../../hooks/usePagination';
 import { isBrowserOnline } from '../../offline/connection.js';
 import { saveOfflineRecord } from '../../offline/db.js';
 import { DeviceQueue, loadWaiting } from '../../offline/DeviceQueue.jsx';
 import { isSalesAutoSyncEnabled, isSalesOfflineEnabled } from '../../offline/prefs.js';
-import { NavIcon } from '../../navIcons';
+import { SALES_ASSIGNMENT_OUTCOMES, outcomeLabel, reportPhotoSrc } from '../../utils/fieldActivityReports.js';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
 import { Pagination } from '../shared/Pagination';
+import { RowActionMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
-
-const SA_ACTIVITY_TYPES = ['Canvassing', 'Follow-up', 'Site Check', 'No Prospects Found'];
+import { FarSubmitModal } from './fieldReports/FarSubmitModal';
 
 function manilaToday() {
   return new Intl.DateTimeFormat('en-CA', {
@@ -31,10 +32,43 @@ function manilaToday() {
   }).format(new Date());
 }
 
-function areaLabel(assignment) {
-  if (!assignment) return '—';
-  const date = assignment.work_date ? formatDisplayDate(assignment.work_date) : '';
-  return [assignment.area_name, date].filter(Boolean).join(' · ');
+function toManilaDateKey(value) {
+  if (value == null || value === '') return '';
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    if (/^\d{4}-\d{2}-\d{2}[T\s]/.test(trimmed)) {
+      const parsed = new Date(trimmed);
+      if (!Number.isNaN(parsed.getTime())) {
+        return new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Asia/Manila',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(parsed);
+      }
+    }
+  }
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Manila',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+function reviewStatusLabel(status) {
+  const value = String(status || 'Submitted').trim();
+  if (value === 'Reviewed') return 'Acknowledged';
+  return value || 'Submitted';
+}
+
+function canEditSalesFar(report) {
+  if (!report || report.is_superseded) return false;
+  if (String(report.review_status || '') === 'Reviewed') return false;
+  return report.editable !== false;
 }
 
 function reportAreaLabel(report) {
@@ -42,35 +76,84 @@ function reportAreaLabel(report) {
     const date = report.work_date || report.scheduled_date;
     return [report.area_name, date ? formatDisplayDate(date) : null].filter(Boolean).join(' · ');
   }
-  if (report.customer_name) return report.customer_name;
   return '—';
+}
+
+function emptyForm(assignmentId = '') {
+  return {
+    assignment_id: assignmentId ? String(assignmentId) : '',
+    overall_outcome: '',
+    remarks: '',
+    photo: '',
+    photoName: '',
+    photo_exception: false,
+    photo_exception_reason: '',
+  };
+}
+
+function normalizeFarSummary(raw) {
+  if (!raw) return null;
+  if (Object.prototype.hasOwnProperty.call(raw, 'customers_visited_count')) {
+    return raw;
+  }
+
+  const salesRows = Array.isArray(raw.sales) ? raw.sales : [];
+  const customerRows = Array.isArray(raw.customers) ? raw.customers : [];
+  const handledMap = new Map();
+  for (const row of [...salesRows, ...customerRows]) {
+    const id = Number(row?.customer_id);
+    if (!Number.isInteger(id) || id <= 0 || handledMap.has(id)) continue;
+    handledMap.set(id, row?.customer_name || 'Customer');
+  }
+  const amount = salesRows.reduce((sum, row) => sum + Number(row?.total_amount || 0), 0);
+  return {
+    sales_logged: Number(raw.sales_logged || salesRows.length || 0),
+    new_accounts_created: Number(raw.new_customers || customerRows.length || 0),
+    total_sales_amount: Number(amount.toFixed(2)),
+    customers_visited_count: handledMap.size,
+    customers_visited_names: [...handledMap.values()].slice(0, 25),
+    new_accounts_names: customerRows
+      .map((row) => row?.customer_name || 'Customer')
+      .filter(Boolean)
+      .slice(0, 25),
+    assignment_progress: {
+      covered: handledMap.size,
+      total: customerRows.length,
+    },
+  };
+}
+
+async function readImageAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read image.'));
+    reader.readAsDataURL(file);
+  });
 }
 
 export function FieldActivityReportsPage({ navigate, showToast }) {
   const location = useLocation();
-  const preselectedAssignmentId = new URLSearchParams(location.search).get('assignmentId') || '';
+  const searchParams = new URLSearchParams(location.search);
+  const preselectedAssignmentId = searchParams.get('assignmentId') || '';
+  const mode = searchParams.get('mode') || '';
 
   const [reports, setReports] = useState([]);
   const [assignments, setAssignments] = useState([]);
-  const [customers, setCustomers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [listScope, setListScope] = useState('today');
-  const [form, setForm] = useState({
-    assignment_id: preselectedAssignmentId,
-    activity_type: '',
-    remarks: '',
-    photo: '',
-    photoName: '',
-    customer_id: '',
-  });
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [formOpen, setFormOpen] = useState(Boolean(preselectedAssignmentId) || mode === 'new');
+  const [editingId, setEditingId] = useState(null);
+  const [form, setForm] = useState(emptyForm(preselectedAssignmentId));
   const [errors, setErrors] = useState({});
   const [deviceReports, setDeviceReports] = useState([]);
+  const [modalSummary, setModalSummary] = useState(null);
 
   async function loadDeviceReports() {
     try {
-      const rows = await loadWaiting('field_activity_reports');
-      setDeviceReports(rows);
+      setDeviceReports(await loadWaiting('field_activity_reports'));
     } catch {
       setDeviceReports([]);
     }
@@ -78,19 +161,16 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
 
   async function loadReports() {
     setLoading(true);
-    const [reportsResult, todayAssignments, upcomingAssignments, historyAssignments, customersResult] = await Promise.all([
+    const [reportsResult, todayAssignments, historyAssignments] = await Promise.all([
       fetchSalesFieldReports(),
       fetchSalesAreaAssignments({ scope: 'today' }),
-      fetchSalesAreaAssignments({ scope: 'upcoming' }),
       fetchSalesAreaAssignments({ scope: 'history' }),
-      fetchCustomers({ limit: 200, status: 'Active' }),
     ]);
 
     if (reportsResult.success) setReports(reportsResult.data || []);
     const combined = [
       ...(todayAssignments.success ? todayAssignments.data || [] : []),
-      ...(upcomingAssignments.success ? upcomingAssignments.data || [] : []),
-      ...(historyAssignments.success ? (historyAssignments.data || []).slice(0, 20) : []),
+      ...(historyAssignments.success ? (historyAssignments.data || []).slice(0, 30) : []),
     ];
     const deduped = [];
     const seen = new Set();
@@ -101,291 +181,345 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
       deduped.push(row);
     }
     setAssignments(deduped);
-    if (customersResult.success) setCustomers(customersResult.data || []);
-
-    const todayIds = new Set((todayAssignments.success ? todayAssignments.data || [] : []).map((a) => String(a.assignment_id)));
-    setForm((prev) => {
-      if (prev.assignment_id) return prev;
-      if (preselectedAssignmentId) return { ...prev, assignment_id: String(preselectedAssignmentId) };
-      const active = (todayAssignments.success ? todayAssignments.data || [] : [])
-        .find((a) => a.status === 'In Progress')
-        || (todayAssignments.success ? todayAssignments.data || [] : [])[0];
-      return active ? { ...prev, assignment_id: String(active.assignment_id) } : prev;
-    });
-
-    // Prefer active today assignment when query param missing
-    if (!preselectedAssignmentId && todayIds.size) {
-      /* form state handled above */
-    }
-
-    await loadDeviceReports();
     setLoading(false);
+    await loadDeviceReports();
   }
 
   useEffect(() => {
     loadReports();
-  }, [preselectedAssignmentId]);
+  }, []);
 
-  async function keepReportOnDevice() {
-    const assignment = assignments.find((row) => String(row.assignment_id) === String(form.assignment_id));
-    const customer = customers.find((row) => String(row.customer_id) === String(form.customer_id));
-    await saveOfflineRecord({
-      tableName: 'field_activity_reports',
-      payload: {
-        assignment_id: Number(form.assignment_id),
-        customer_id: form.customer_id ? Number(form.customer_id) : undefined,
-        activity_type: form.activity_type,
-        remarks: form.remarks.trim(),
-        photo: form.photo,
-        area_name: assignment?.area_name || '',
-        customer_name: customer
-          ? `${customer.first_name || ''} ${customer.last_name || ''}`.trim()
-          : '',
-      },
-    });
-    showToast(
-      isSalesAutoSyncEnabled()
-        ? 'Saved on this device. It will sync when you are online.'
-        : 'Saved on this device. Send it from Settings while auto-sync is off.',
-      'success'
+  useEffect(() => {
+    if (!preselectedAssignmentId) return;
+    const existing = reports.find(
+      (r) => String(r.assignment_id) === String(preselectedAssignmentId) && !r.is_superseded
     );
-    setForm({
-      assignment_id: form.assignment_id,
-      activity_type: '',
-      remarks: '',
-      photo: '',
-      photoName: '',
-      customer_id: '',
-    });
-    await loadDeviceReports();
-  }
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    const nextErrors = {};
-    if (!form.assignment_id) nextErrors.assignment_id = 'Select an assigned area.';
-    if (!form.activity_type) nextErrors.activity_type = 'Select an activity type.';
-    if (!form.remarks.trim()) nextErrors.remarks = 'Remarks are required.';
-    if (!form.photo) nextErrors.photo = 'Photo evidence is required.';
-    setErrors(nextErrors);
-    if (Object.keys(nextErrors).length) return;
-
-    if (!isBrowserOnline()) {
-      if (isSalesOfflineEnabled()) {
-        await keepReportOnDevice();
-      } else {
-        showToast('Turn on offline mode in Settings to keep this report on the device.', 'error');
+    if (existing) {
+      if (!canEditSalesFar(existing)) {
+        setFormOpen(false);
+        setEditingId(null);
+        showToast?.(
+          String(existing.review_status || '') === 'Reviewed'
+            ? 'This report was acknowledged and can no longer be edited.'
+            : 'Editing is closed for this report. Ask your Branch Manager to reopen if needed.',
+          'error'
+        );
+        return;
       }
-      return;
-    }
-
-    setSubmitting(true);
-    const result = await submitSalesFieldReport({
-      assignment_id: Number(form.assignment_id),
-      customer_id: form.customer_id ? Number(form.customer_id) : undefined,
-      activity_type: form.activity_type,
-      remarks: form.remarks.trim(),
-      photo: form.photo,
-    });
-    setSubmitting(false);
-
-    if (result.success) {
-      showToast(
-        result.message || 'Field activity report submitted successfully. Your Branch Manager can now review this report.',
-        'success'
-      );
+      setEditingId(existing.report_id);
       setForm({
-        assignment_id: form.assignment_id,
-        activity_type: '',
-        remarks: '',
+        assignment_id: String(preselectedAssignmentId),
+        overall_outcome: existing.activity_type || '',
+        remarks: existing.remarks || '',
         photo: '',
         photoName: '',
-        customer_id: '',
+        photo_exception: Boolean(existing.photo_exception_reason),
+        photo_exception_reason: existing.photo_exception_reason || '',
       });
-      loadReports();
-    } else if (result.offline && isSalesOfflineEnabled()) {
-      await keepReportOnDevice();
+      setFormOpen(true);
     } else {
-      showToast(result.message || 'Failed to submit report.', 'error');
+      setEditingId(null);
+      setForm((prev) => ({ ...prev, assignment_id: String(preselectedAssignmentId) }));
+      setFormOpen(true);
     }
-  };
+  }, [preselectedAssignmentId, reports, showToast]);
+
+  const reportsByAssignment = useMemo(() => {
+    const map = new Map();
+    for (const report of reports) {
+      if (report.is_superseded) continue;
+      if (report.assignment_id) map.set(String(report.assignment_id), report);
+    }
+    return map;
+  }, [reports]);
+
+  const eligibleForCreate = useMemo(
+    () => assignments.filter((a) => {
+      if (a.status !== 'In Progress') return false;
+      return !reportsByAssignment.has(String(a.assignment_id));
+    }),
+    [assignments, reportsByAssignment]
+  );
 
   const today = manilaToday();
   const filteredReports = useMemo(() => {
-    if (listScope === 'all') return reports;
-    return reports.filter((report) => {
-      const workDate = String(report.work_date || report.scheduled_date || '').slice(0, 10);
-      const created = report.created_at
-        ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date(report.created_at))
-        : '';
-      const dateKey = workDate || created;
-      if (listScope === 'today') return dateKey === today;
-      return dateKey && dateKey < today;
+    const active = reports.filter((r) => !r.is_superseded);
+    const byDate = active.filter((r) => {
+      const work = toManilaDateKey(r.work_date || r.scheduled_date || r.end_date);
+      const created = toManilaDateKey(r.created_at);
+      const day = work || created;
+      if (listScope === 'today') return day === today;
+      return Boolean(day) && day < today;
     });
-  }, [reports, listScope, today]);
+    const byStatus = statusFilter === 'all'
+      ? byDate
+      : byDate.filter((r) => {
+        const status = String(r.review_status || 'Submitted');
+        if (statusFilter === 'acknowledged') return status === 'Reviewed';
+        if (statusFilter === 'followup') return status === 'Needs Follow-up';
+        return status === 'Submitted';
+      });
+    return [...byStatus].sort((a, b) => {
+      const dayA = toManilaDateKey(a.work_date || a.scheduled_date || a.created_at);
+      const dayB = toManilaDateKey(b.work_date || b.scheduled_date || b.created_at);
+      if (dayA !== dayB) return dayB.localeCompare(dayA);
+      return String(b.created_at || '').localeCompare(String(a.created_at || ''));
+    });
+  }, [reports, listScope, statusFilter, today]);
 
-  const pagination = usePagination(filteredReports, { resetKey: listScope });
+  const pagination = usePagination(filteredReports, {
+    resetKey: `${listScope}-${statusFilter}`,
+  });
 
-  if (loading) return <LoadingState message="Loading field activity reports..." />;
+  const updateField = (key, value) => {
+    setForm((prev) => ({ ...prev, [key]: value }));
+    setErrors((prev) => ({ ...prev, [key]: undefined }));
+  };
+
+  useEffect(() => {
+    async function loadAssignmentSummary() {
+      if (!formOpen || !form.assignment_id) {
+        setModalSummary(null);
+        return;
+      }
+      const assignmentId = Number(form.assignment_id);
+      if (!Number.isInteger(assignmentId) || assignmentId <= 0) {
+        setModalSummary(null);
+        return;
+      }
+      const result = await fetchSalesAreaAssignmentById(assignmentId);
+      if (result.success) {
+        setModalSummary(normalizeFarSummary(result.data?.outcomes));
+      } else {
+        setModalSummary(null);
+      }
+    }
+    loadAssignmentSummary();
+  }, [formOpen, form.assignment_id]);
+
+  const onPhotoChange = async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (!String(file.type || '').startsWith('image/')) {
+      setErrors((prev) => ({ ...prev, photo: 'Choose an image file (JPG, PNG, or WebP).' }));
+      return;
+    }
+    if (file.size > 700_000) {
+      setErrors((prev) => ({ ...prev, photo: 'Image must be 700KB or smaller.' }));
+      return;
+    }
+    try {
+      const dataUrl = await readImageAsDataUrl(file);
+      updateField('photo', dataUrl);
+      updateField('photoName', file.name);
+      updateField('photo_exception', false);
+      updateField('photo_exception_reason', '');
+    } catch {
+      setErrors((prev) => ({ ...prev, photo: 'Could not read that image.' }));
+    }
+  };
+
+  const validate = () => {
+    const next = {};
+    if (!form.assignment_id) next.assignment_id = 'Select an assigned area.';
+    if (!form.overall_outcome) next.overall_outcome = 'Select an overall assignment outcome.';
+    if (!String(form.remarks || '').trim()) next.remarks = 'Remarks are required.';
+    if (form.photo_exception) {
+      if (!String(form.photo_exception_reason || '').trim()) {
+        next.photo_exception_reason = 'Explain why photo evidence cannot be provided.';
+      }
+    } else if (!editingId && !form.photo) {
+      next.photo = 'Photo evidence is required, or mark a photo exception.';
+    } else if (editingId && !form.photo && !form.photo_exception) {
+      // Keep existing photo on edit unless exception is chosen / new photo uploaded.
+    }
+    setErrors(next);
+    return Object.keys(next).length === 0;
+  };
+
+  const buildPayload = () => ({
+    assignment_id: Number(form.assignment_id),
+    overall_outcome: form.overall_outcome,
+    activity_type: form.overall_outcome,
+    remarks: String(form.remarks || '').trim(),
+    photo: form.photo_exception ? undefined : (form.photo || undefined),
+    photo_exception_reason: form.photo_exception
+      ? String(form.photo_exception_reason || '').trim()
+      : (form.photo ? null : undefined),
+  });
+
+  const handleSubmit = async () => {
+    if (!validate()) return;
+    setSubmitting(true);
+    const payload = buildPayload();
+
+    if (!isBrowserOnline()) {
+      if (!isSalesOfflineEnabled()) {
+        showToast?.('Turn on offline mode in Settings to save this report on the device.', 'error');
+        setSubmitting(false);
+        return;
+      }
+      await saveOfflineRecord({
+        tableName: 'field_activity_reports',
+        payload: { ...payload, saved_offline: true },
+      });
+      showToast?.(
+        isSalesAutoSyncEnabled()
+          ? 'Saved on this device. It will sync when you are online.'
+          : 'Saved on this device. Send it from Settings while auto-sync is off.',
+        'success'
+      );
+      setForm(emptyForm());
+      setFormOpen(false);
+      setEditingId(null);
+      await loadDeviceReports();
+      setSubmitting(false);
+      return;
+    }
+
+    let result;
+    if (editingId) {
+      result = await updateSalesFieldReport(editingId, payload);
+    } else {
+      result = await submitSalesFieldReport(payload);
+      if (!result.success && result.status === 409 && result.data?.report_id) {
+        showToast?.(result.message || 'A report already exists. Opening it for edit.', 'error');
+        navigate(`/sales/field-reports/${result.data.report_id}`);
+        setSubmitting(false);
+        return;
+      }
+    }
+
+    setSubmitting(false);
+    if (result.success) {
+      showToast?.(result.message || (editingId ? 'Visit outcome updated.' : 'Visit outcome submitted.'), 'success');
+      const reportId = result.data?.report_id || editingId;
+      setForm(emptyForm());
+      setFormOpen(false);
+      setEditingId(null);
+      await loadReports();
+      if (reportId) navigate(`/sales/field-reports/${reportId}`);
+    } else {
+      showToast?.(result.message || 'Could not save report.', 'error');
+    }
+  };
+
+  const startCreate = () => {
+    setEditingId(null);
+    setForm(emptyForm(eligibleForCreate[0]?.assignment_id || ''));
+    setErrors({});
+    setFormOpen(true);
+  };
+
+  const startEdit = (report) => {
+    if (!canEditSalesFar(report)) {
+      showToast?.(
+        String(report.review_status || '') === 'Reviewed'
+          ? 'This report was acknowledged and can no longer be edited.'
+          : 'Editing is closed for this report. Ask your Branch Manager to reopen if needed.',
+        'error'
+      );
+      return;
+    }
+    setEditingId(report.report_id);
+    setForm({
+      assignment_id: String(report.assignment_id || ''),
+      overall_outcome: SALES_ASSIGNMENT_OUTCOMES.includes(report.activity_type)
+        ? report.activity_type
+        : '',
+      remarks: report.remarks || '',
+      photo: '',
+      photoName: '',
+      photo_exception: Boolean(report.photo_exception_reason) && !report.has_photo,
+      photo_exception_reason: report.photo_exception_reason || '',
+    });
+    setErrors({});
+    setFormOpen(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  if (loading) return <LoadingState message="Loading visit outcomes..." />;
 
   return (
     <div className="page">
+      <DeviceQueue rows={deviceReports} />
+
       <section className="panel content-panel">
-        <div className="panel-section-header">
-          <h3>Field Activity Reports</h3>
-          <p className="muted">
-            Report what you did in your assigned area today (photo + notes for your Branch Head).
-          </p>
-        </div>
-
-        {deviceReports.length ? <DeviceQueue rows={deviceReports} /> : null}
-
-        <form className="field-report-form" onSubmit={handleSubmit}>
-          <div className="field-report-filter-row">
-            <label className="field-report-field">
-              <span>Assigned Area<span className="required">*</span></span>
-              <select
-                className="filter-select"
-                value={form.assignment_id}
-                onChange={(e) => setForm((p) => ({ ...p, assignment_id: e.target.value }))}
-              >
-                <option value="">Select assigned area</option>
-                {assignments.map((assignment) => (
-                  <option key={assignment.assignment_id} value={assignment.assignment_id}>
-                    {areaLabel(assignment)} · {assignment.status}
-                  </option>
-                ))}
-              </select>
-              {errors.assignment_id ? <p className="form-error">{errors.assignment_id}</p> : null}
-            </label>
-            <label className="field-report-field">
-              <span>Activity Type<span className="required">*</span></span>
-              <select
-                className="filter-select"
-                value={form.activity_type}
-                onChange={(e) => setForm((p) => ({ ...p, activity_type: e.target.value }))}
-              >
-                <option value="">Select activity type</option>
-                {SA_ACTIVITY_TYPES.map((type) => (
-                  <option key={type} value={type}>{type}</option>
-                ))}
-              </select>
-              {errors.activity_type ? <p className="form-error">{errors.activity_type}</p> : null}
-            </label>
-          </div>
-
-          {!assignments.length ? (
-            <p className="field-report-hint">
-              No area assigned yet. Ask your Branch Head to assign a canvass area before filing a report.
-            </p>
-          ) : null}
-
-          <div className="form-group field-report-block">
-            <label>Related Customer (optional)</label>
-            <select
-              className="filter-select"
-              value={form.customer_id}
-              onChange={(e) => setForm((p) => ({ ...p, customer_id: e.target.value }))}
-            >
-              <option value="">No customer linked</option>
-              {customers.map((customer) => (
-                <option key={customer.customer_id} value={customer.customer_id}>
-                  {`${customer.first_name || ''} ${customer.last_name || ''}`.trim() || `Customer #${customer.customer_id}`}
-                </option>
-              ))}
-            </select>
+        <div className="list-section-header">
+          <div>
+            <h3>Visit Outcomes</h3>
             <p className="muted" style={{ marginTop: 4 }}>
-              Only use this if you met someone while canvassing. Not required to submit.
+              One consolidated outcome per assigned area. Submit before marking the assignment Done.
             </p>
           </div>
-
-          <div className="form-group field-report-block">
-            <label>Remarks<span className="required">*</span></label>
-            <textarea
-              rows={3}
-              placeholder="Describe your area coverage, potential customers encountered, activities performed, or reasons no sale was made."
-              value={form.remarks}
-              onChange={(e) => setForm((p) => ({ ...p, remarks: e.target.value }))}
-            />
-            {errors.remarks ? <p className="form-error">{errors.remarks}</p> : null}
-          </div>
-
-          <div className="form-group field-report-block">
-            <label>Photo Evidence<span className="required">*</span></label>
-            <p className="muted" style={{ marginTop: 0, marginBottom: 8 }}>
-              Capture an area landmark, storefront, canvassing activity, or other field evidence.
-            </p>
-            <input
-              type="file"
-              accept="image/*"
-              capture="environment"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (!file) {
-                  setForm((p) => ({ ...p, photo: '', photoName: '' }));
-                  return;
-                }
-                if (!file.type.startsWith('image/')) {
-                  setErrors((prev) => ({ ...prev, photo: 'Please select an image file.' }));
-                  return;
-                }
-                if (file.size > 700_000) {
-                  setErrors((prev) => ({ ...prev, photo: 'Image must be 700 KB or smaller.' }));
-                  return;
-                }
-                const reader = new FileReader();
-                reader.onload = () => {
-                  setForm((p) => ({
-                    ...p,
-                    photo: typeof reader.result === 'string' ? reader.result : '',
-                    photoName: file.name,
-                  }));
-                  setErrors((prev) => {
-                    const next = { ...prev };
-                    delete next.photo;
-                    return next;
-                  });
-                };
-                reader.readAsDataURL(file);
-              }}
-            />
-            {form.photoName ? <p className="muted">Selected: {form.photoName}</p> : null}
-            {form.photo ? (
-              <img
-                src={form.photo}
-                alt="Report preview"
-                style={{ marginTop: 8, maxWidth: 200, maxHeight: 140, borderRadius: 8, border: '1px solid #E2E8F0' }}
-              />
-            ) : null}
-            {errors.photo ? <p className="form-error">{errors.photo}</p> : null}
-          </div>
-
-          <div className="flex justify-end">
-            <button className="button" type="submit" disabled={submitting || !assignments.length}>
-              {submitting ? 'Submitting…' : 'Submit Report'}
+          <div className="list-section-actions flex flex-wrap gap-2">
+            <button
+              className="button"
+              type="button"
+              onClick={startCreate}
+              disabled={!eligibleForCreate.length}
+            >
+              Submit outcome
             </button>
           </div>
-        </form>
+        </div>
+
+        <FarSubmitModal
+          open={formOpen}
+          editingId={editingId}
+          lockAssignedArea={Boolean(preselectedAssignmentId)}
+          form={form}
+          errors={errors}
+          submitting={submitting}
+          assignments={assignments}
+          eligibleForCreate={eligibleForCreate}
+          summary={modalSummary}
+          formatDisplayDate={formatDisplayDate}
+          onClose={() => { setFormOpen(false); setEditingId(null); setModalSummary(null); }}
+          onSubmit={handleSubmit}
+          onPhotoChange={onPhotoChange}
+          updateField={updateField}
+        />
       </section>
 
       <section className="panel content-panel">
         <div className="list-section-header">
-          <h3>My reports</h3>
-          <div className="segmented-control">
-            {[
-              { key: 'today', label: 'Today' },
-              { key: 'history', label: 'History' },
-              { key: 'all', label: 'All' },
-            ].map((option) => (
+          <div>
+            <h3>My Outcomes</h3>
+            <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.82rem' }}>
+              Submitted visit outcomes for your assignments. Use filters to find items that need follow-up.
+            </p>
+          </div>
+        </div>
+        <div className="list-section-toolbar">
+          <div className="list-section-controls" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            <div className="segmented-control" role="group" aria-label="Today or history">
               <button
-                key={option.key}
-                className={listScope === option.key ? 'segment active' : 'segment'}
                 type="button"
-                onClick={() => setListScope(option.key)}
+                className={listScope === 'today' ? 'segment active' : 'segment'}
+                onClick={() => setListScope('today')}
               >
-                {option.label}
+                Today
               </button>
-            ))}
+              <button
+                type="button"
+                className={listScope === 'history' ? 'segment active' : 'segment'}
+                onClick={() => setListScope('history')}
+              >
+                History
+              </button>
+            </div>
+            <select
+              className="filter-select"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Review status"
+            >
+              <option value="all">All statuses</option>
+              <option value="submitted">Submitted</option>
+              <option value="followup">Needs Follow-up</option>
+              <option value="acknowledged">Acknowledged</option>
+            </select>
           </div>
         </div>
 
@@ -395,53 +529,46 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
               <table className="corvex-table">
                 <thead>
                   <tr>
-                    <th>Area / Date</th>
-                    <th>Activity</th>
-                    <th>Photo</th>
-                    <th>Submitted</th>
-                    <th>Remarks</th>
+                    <th>Assigned Area</th>
+                    <th>Work Date</th>
+                    <th>Overall Outcome</th>
+                    <th>Activity Summary</th>
+                    <th>Outcome Status</th>
+                    <th>Submitted At</th>
+                    <th>Last Updated</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {pagination.paginatedData.map((report) => (
-                    <tr
-                      key={report.report_id}
-                      className="clickable-row"
-                      onClick={() => navigate(`/sales/field-reports/${report.report_id}`)}
-                    >
+                    <tr key={report.report_id}>
+                      <td>{reportAreaLabel(report)}</td>
+                      <td>{report.work_date ? formatDisplayDate(report.work_date) : '—'}</td>
+                      <td>{outcomeLabel(report.activity_type)}</td>
                       <td>
-                        <strong>{reportAreaLabel(report)}</strong>
-                        {report.customer_name ? (
-                          <div className="muted">Customer: {report.customer_name}</div>
-                        ) : null}
+                        {report.activity_summary
+                          ? `Sales ${report.activity_summary.sales_logged || 0} · New ${report.activity_summary.new_accounts_created || 0} · Customers ${report.activity_summary.customers_visited_count || 0}`
+                          : '—'}
                       </td>
-                      <td>{report.activity_type}</td>
-                      <td>
-                        {report.photo ? (
-                          <img
-                            src={report.photo}
-                            alt="Report"
-                            style={{ width: 48, height: 48, objectFit: 'cover', borderRadius: 6, border: '1px solid #E2E8F0' }}
-                          />
-                        ) : '—'}
-                      </td>
+                      <td><StatusBadge status={reviewStatusLabel(report.review_status)} /></td>
                       <td>{formatDisplayDateTime(report.created_at)}</td>
-                      <td
-                        style={{ maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                        title={report.remarks}
-                      >
-                        {report.remarks || '—'}
-                      </td>
+                      <td>{formatDisplayDateTime(report.updated_at || report.created_at)}</td>
                       <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          className="icon-action-button"
-                          type="button"
-                          title="View"
-                          onClick={() => navigate(`/sales/field-reports/${report.report_id}`)}
-                        >
-                          <NavIcon name="view" />
-                        </button>
+                        <RowActionMenu
+                          label="Outcome actions"
+                          items={[
+                            {
+                              key: 'view',
+                              label: 'View',
+                              onSelect: () => navigate(`/sales/field-reports/${report.report_id}`),
+                            },
+                            canEditSalesFar(report) ? {
+                              key: 'edit',
+                              label: 'Edit',
+                              onSelect: () => startEdit(report),
+                            } : null,
+                          ]}
+                        />
                       </td>
                     </tr>
                   ))}
@@ -452,8 +579,14 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
           </>
         ) : (
           <EmptyState
-            title="No reports yet — submit after working your assigned area."
-            description={listScope === 'today' ? 'No reports for today.' : 'Adjust the Today / History filter or submit a new report.'}
+            title={listScope === 'today' ? 'No visit outcome submitted today' : 'No historical outcomes'}
+            description={
+              eligibleForCreate.length
+                ? 'Submit a visit outcome for an In Progress assignment.'
+                : 'No outcomes match these filters. Start an In Progress assignment from your schedule when you need a new visit outcome.'
+            }
+            actionLabel={eligibleForCreate.length ? 'Submit outcome' : undefined}
+            onAction={eligibleForCreate.length ? startCreate : undefined}
           />
         )}
       </section>
@@ -464,23 +597,14 @@ export function FieldActivityReportsPage({ navigate, showToast }) {
 export function FieldActivityReportDetailPage({ reportId, navigate, showToast }) {
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
 
   useEffect(() => {
     async function load() {
-      if (!reportId) {
-        setError('No report id provided.');
-        setLoading(false);
-        return;
-      }
       setLoading(true);
       const result = await fetchSalesFieldReportById(reportId);
-      if (result.success && result.data) {
-        setReport(result.data);
-        setError(null);
-      } else {
+      if (result.success) setReport(result.data);
+      else {
         setReport(null);
-        setError(result.message || 'Report not found.');
         showToast?.(result.message || 'Report not found.', 'error');
       }
       setLoading(false);
@@ -488,80 +612,130 @@ export function FieldActivityReportDetailPage({ reportId, navigate, showToast })
     load();
   }, [reportId, showToast]);
 
-  if (loading) return <LoadingState message="Loading report..." />;
-  if (error || !report) {
+  if (loading) return <LoadingState message="Loading visit outcome..." />;
+  if (!report) {
     return (
       <EmptyState
-        title="Report not found"
-        description={error || 'This report is not on your account.'}
-        actionLabel="Back to Field Reports"
+        title="Outcome not found"
+        actionLabel="Back to Visit Outcomes"
         onAction={() => navigate('/sales/field-reports')}
       />
     );
   }
 
+  const photoSrc = reportPhotoSrc(report.photo);
+  const canEdit = canEditSalesFar(report);
+  const acknowledged = String(report.review_status || '') === 'Reviewed';
+  const needsFollowup = String(report.review_status || '') === 'Needs Follow-up';
+  const summary = report.activity_summary || null;
+  const bmNotes = String(report.review_notes || '').trim();
+
   return (
     <div className="page">
       <section className="panel content-panel">
         <div className="panel-section-header">
-          <h3>Field Activity Report</h3>
-          <p className="muted">Your submitted fieldwork report — view only.</p>
+          <h3>Visit Outcome</h3>
+          <StatusBadge status={reviewStatusLabel(report.review_status)} />
         </div>
         <DetailRowsTable
           rows={[
             { label: 'Assigned Area', value: report.area_name || '—' },
+            { label: 'Work Date', value: report.work_date ? formatDisplayDate(report.work_date) : '—' },
+            { label: 'Assignment', value: report.assignment_id ? `#${report.assignment_id}` : '—' },
+            { label: 'Overall Outcome', value: outcomeLabel(report.activity_type) },
+            { label: 'Remarks', value: report.remarks || '—' },
+            { label: 'Branch Manager Notes', value: bmNotes || '—' },
+            { label: 'Photo Exception', value: report.photo_exception_reason || '—' },
+            { label: 'Submitted', value: formatDisplayDateTime(report.created_at) },
+            { label: 'Last Updated', value: formatDisplayDateTime(report.updated_at || report.created_at) },
             {
-              label: 'Work Date',
-              value: report.work_date || report.scheduled_date
-                ? formatDisplayDate(report.work_date || report.scheduled_date)
+              label: 'Activity Summary',
+              value: summary
+                ? `Sales ${summary.sales_logged || 0} · New accounts ${summary.new_accounts_created || 0} · Customers ${summary.customers_visited_count || 0} · Amount PHP ${Number(summary.total_sales_amount || 0).toFixed(2)}`
                 : '—',
             },
-            { label: 'Activity Type', value: report.activity_type || '—' },
-            { label: 'Related Customer', value: report.customer_name || 'None' },
-            { label: 'Submitted', value: formatDisplayDateTime(report.created_at) },
-            { label: 'Sync Status', value: <StatusBadge status={report.sync_status || 'Synced'} /> },
           ]}
         />
-      </section>
-
-      <section className="panel content-panel">
-        <div className="panel-section-header">
-          <h3>Remarks</h3>
-        </div>
-        <p style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{report.remarks || '—'}</p>
-      </section>
-
-      <section className="panel content-panel">
-        <div className="panel-section-header">
-          <h3>Photo Evidence</h3>
-        </div>
-        {report.photo ? (
-          <a href={report.photo} target="_blank" rel="noreferrer">
-            <img
-              src={report.photo}
-              alt="Field evidence"
-              style={{ maxWidth: '100%', maxHeight: 480, borderRadius: 8, border: '1px solid #E2E8F0' }}
-            />
-          </a>
-        ) : (
-          <p className="muted">No photo attached.</p>
-        )}
-      </section>
-
-      <div className="flex justify-end gap-2 mt-4">
-        <button className="button secondary" type="button" onClick={() => navigate('/sales/field-reports')}>
-          Back to Field Reports
-        </button>
-        {report.assignment_id ? (
-          <button
-            className="button ghost"
-            type="button"
-            onClick={() => navigate(`/sales/schedule/${report.assignment_id}`)}
-          >
-            Open Assigned Area
-          </button>
+        {acknowledged ? (
+          <p className="muted" style={{ marginTop: 12 }}>
+            This report was acknowledged by your Branch Manager. No further edits are allowed.
+          </p>
         ) : null}
-      </div>
+        {(needsFollowup || (bmNotes && canEdit)) ? (
+          <div className="panel" style={{ marginTop: 12, padding: 12 }}>
+            <h4 style={{ margin: '0 0 6px' }}>Branch Manager follow-up</h4>
+            <p style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{bmNotes || 'Follow-up requested.'}</p>
+            {canEdit ? (
+              <p className="muted" style={{ margin: '8px 0 0' }}>
+                You can edit this report once based on the note above, then wait for Branch Manager acknowledgement.
+              </p>
+            ) : (
+              <p className="muted" style={{ margin: '8px 0 0' }}>
+                Waiting for Branch Manager review. Ask BM to reopen if another change is needed.
+              </p>
+            )}
+          </div>
+        ) : null}
+        {!canEdit && !acknowledged && !needsFollowup ? (
+          <p className="muted" style={{ marginTop: 12 }}>
+            Editing is closed for this report. Ask your Branch Manager to reopen editing if another change is needed.
+          </p>
+        ) : null}
+        {photoSrc ? (
+          <div style={{ marginTop: 12 }}>
+            <p className="muted">Photo evidence</p>
+            <a href={photoSrc} target="_blank" rel="noreferrer">
+              <img src={photoSrc} alt="Field evidence" style={{ maxWidth: 320, borderRadius: 8 }} />
+            </a>
+          </div>
+        ) : null}
+        {(report.revision_history || []).length ? (
+          <div style={{ marginTop: 16 }}>
+            <h4>Revision history</h4>
+            <ul>
+              {(report.revision_history || []).slice().reverse().map((rev, idx) => (
+                <li key={`${rev.at}-${idx}`}>
+                  {formatDisplayDateTime(rev.at)} · {outcomeLabel(rev.activity_type)}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        {summary ? (
+          <div style={{ marginTop: 16 }}>
+            <h4 style={{ marginBottom: 8 }}>System Activity Summary</h4>
+            <p className="muted" style={{ margin: '4px 0' }}>
+              New accounts: {(summary.new_accounts_names || []).slice(0, 8).join(', ') || 'None yet'}
+            </p>
+            <p className="muted" style={{ margin: '4px 0' }}>
+              Assignment progress: {summary.assignment_progress?.covered || 0}/{summary.assignment_progress?.total || 0}
+            </p>
+          </div>
+        ) : null}
+        <div className="flex flex-wrap justify-end gap-2 mt-4">
+          <button className="button secondary" type="button" onClick={() => navigate('/sales/field-reports')}>
+            Back
+          </button>
+          {report.assignment_id ? (
+            <button
+              className="button secondary"
+              type="button"
+              onClick={() => navigate(`/sales/schedule/${report.assignment_id}`)}
+            >
+              Open Assignment
+            </button>
+          ) : null}
+          {canEdit ? (
+            <button
+              className="button"
+              type="button"
+              onClick={() => navigate(`/sales/field-reports?assignmentId=${report.assignment_id}&mode=edit`)}
+            >
+              Edit Outcome
+            </button>
+          ) : null}
+        </div>
+      </section>
     </div>
   );
 }

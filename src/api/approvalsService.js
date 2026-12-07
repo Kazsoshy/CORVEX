@@ -30,6 +30,21 @@ export async function patchCreditInvestigation(id, body) {
   }
 }
 
+export async function patchCreditInvestigationPreferredDueDay(id, paymentDueDay) {
+  try {
+    const response = await apiClient.patch(`/approvals/credit-investigations/${id}/preferred-due-day`, {
+      requested_payment_due_day: Number(paymentDueDay),
+    });
+    return response.data;
+  } catch (error) {
+    console.error('Failed to set preferred due day:', error);
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to set preferred due day.',
+    };
+  }
+}
+
 export async function fetchSpecialCollectionRequests() {
   try {
     const response = await apiClient.get('/approvals/special-collections');
@@ -57,6 +72,19 @@ export async function fetchPendingSalesInvoices() {
   } catch (error) {
     console.error('Failed to fetch invoices for review:', error);
     return { success: false, data: [] };
+  }
+}
+
+export async function fetchPendingSalesInvoiceById(id) {
+  try {
+    const response = await apiClient.get(`/approvals/sales-invoices/${id}`);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      data: null,
+      message: error.response?.data?.message || 'Failed to load invoice detail.',
+    };
   }
 }
 
@@ -101,6 +129,33 @@ export async function fetchApprovalCenterSummary() {
   } catch (error) {
     console.error('Failed to fetch approval summary:', error);
     return { success: false, data: null };
+  }
+}
+
+export async function fetchCustomerChangeRequests(params = {}) {
+  try {
+    const response = await apiClient.get('/approvals/customer-change-requests', { params });
+    return response.data;
+  } catch (error) {
+    return { success: false, data: [], message: error.response?.data?.message || 'Failed to load customer changes.' };
+  }
+}
+
+export async function fetchCustomerChangeRequestById(id) {
+  try {
+    const response = await apiClient.get(`/approvals/customer-change-requests/${id}`);
+    return response.data;
+  } catch (error) {
+    return { success: false, data: null, message: error.response?.data?.message || 'Failed to load customer change.' };
+  }
+}
+
+export async function patchCustomerChangeRequest(id, body) {
+  try {
+    const response = await apiClient.patch(`/approvals/customer-change-requests/${id}`, body);
+    return response.data;
+  } catch (error) {
+    return { success: false, message: error.response?.data?.message || 'Failed to decide customer change.' };
   }
 }
 
@@ -219,6 +274,10 @@ export function mapCreditInvestigationRow(row) {
     || row.snapshot?.financial?.payment_history
     || [];
   const reason = row.request_reason || row.purpose;
+  const snapshot = row.snapshot || row.financial_snapshot_json || null;
+  const snapSuggestion = snapshot?.suggestion?.suggested_limit
+    ?? snapshot?.financial?.suggested_limit
+    ?? null;
   return {
     id: String(row.ci_id),
     ciId: row.ci_id,
@@ -233,7 +292,19 @@ export function mapCreditInvestigationRow(row) {
     purpose: reason,
     requestReason: reason,
     requestedLimit: row.requested_credit_limit != null ? Number(row.requested_credit_limit) : null,
+    suggestedLimit: snapSuggestion != null ? Number(snapSuggestion) : null,
     approvedLimit: row.approved_credit_limit != null ? Number(row.approved_credit_limit) : null,
+    approvedPaymentDueDay: row.approved_payment_due_day != null
+      ? Number(row.approved_payment_due_day)
+      : null,
+    requestedPaymentDueDay: row.requested_payment_due_day != null
+      ? Number(row.requested_payment_due_day)
+      : null,
+    livePaymentDueDay: row.live_payment_due_day != null
+      ? Number(row.live_payment_due_day)
+      : (row.live?.financial?.payment_due_day != null
+        ? Number(row.live.financial.payment_due_day)
+        : null),
     riskLevel: row.risk_level || row.leaflet_classification || null,
     monthlyIncome: Number(row.monthly_income || 0),
     businessType: row.business_type,
@@ -243,7 +314,7 @@ export function mapCreditInvestigationRow(row) {
     leafletClassification: row.leaflet_classification || row.risk_level,
     rejectionReason: row.rejection_reason,
     decisionRemarks: row.decision_remarks || null,
-    snapshot: row.snapshot || row.financial_snapshot_json || null,
+    snapshot,
     live: row.live || null,
     delinquencyFlags: Array.isArray(flags) ? flags : [],
     paymentHistory: Array.isArray(payments)

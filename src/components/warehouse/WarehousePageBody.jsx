@@ -1,6 +1,8 @@
 import { Pagination } from '../shared/Pagination';
 import { StatsGrid, Stats } from '../shared/StatsGrid';
 import { usePagination } from '../../hooks/usePagination';
+import { useNotificationHighlight } from '../../hooks/useNotificationHighlight.js';
+import { idsMatch, readHighlightId, recordKey } from '../../utils/notificationHighlight.js';
 import { useEffect, useMemo, useState } from 'react';
 import {
   createInventoryTransfer,
@@ -22,6 +24,7 @@ import {
   fetchWarehouseDashboard,
   patchInventoryTransfer,
   submitRestock,
+  completeRestock,
 } from '../../api/inventoryService';
 import { getCurrentUser } from '../../api/authService.js';
 import { AccountProfilePanel } from '../shared/AccountProfilePanel';
@@ -416,7 +419,6 @@ function InventoryPage({
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
           <div>
-            <h3 style={{ margin: 0 }}>Products</h3>
             <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.88rem' }}>
               Active products available for your branch stock work
               {user?.branch?.name ? ` · ${branchName}` : ''}.
@@ -1235,6 +1237,8 @@ function StockCountHistoryPage({ navigate }) {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [reloadTick, setReloadTick] = useState(0);
+  const [highlightReady, setHighlightReady] = useState(false);
+  useNotificationHighlight('stock_count', { enabled: !loading, ready: highlightReady });
 
   useEffect(() => {
     let cancelled = false;
@@ -1256,6 +1260,28 @@ function StockCountHistoryPage({ navigate }) {
     return () => window.removeEventListener('focus', onFocus);
   }, []);
 
+  useEffect(() => {
+    if (loading) {
+      setHighlightReady(false);
+      return undefined;
+    }
+    const focusId = readHighlightId(window.location.search);
+    if (!focusId) {
+      setHighlightReady(true);
+      return undefined;
+    }
+    const match = rows.find((row) => idsMatch(row.count_id, focusId) || idsMatch(row.count_ref, focusId));
+    if (match?.count_id) {
+      navigate(
+        `/warehouse/stock-counts/${match.count_id}?highlight=${encodeURIComponent(match.count_id)}`,
+        { replace: true }
+      );
+      return undefined;
+    }
+    const timer = window.setTimeout(() => setHighlightReady(true), 40);
+    return () => window.clearTimeout(timer);
+  }, [loading, rows, navigate]);
+
   const pagination = usePagination(rows, { pageSize: PAGE_SIZE });
 
   if (loading && !rows.length) return <LoadingState message="Loading stock counts…" />;
@@ -1265,7 +1291,7 @@ function StockCountHistoryPage({ navigate }) {
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
           <div>
-            <h3 style={{ margin: 0 }}>Stock Counts</h3>
+            
             <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.88rem' }}>
               Physical inventory verification sessions · {branchName}
             </p>
@@ -1297,6 +1323,8 @@ function StockCountHistoryPage({ navigate }) {
                     <tr
                       key={row.count_id}
                       className="clickable-row"
+                      data-record-key={recordKey('stock_count', row.count_id)}
+                      data-highlight-alt={row.count_ref || undefined}
                       onClick={() => navigate(`/warehouse/stock-counts/${row.count_id}`)}
                     >
                       <td><span className="mono-cell">{formatDocumentRef(row.count_ref)}</span></td>
@@ -1344,6 +1372,7 @@ function StockCountDetailPage({ countId, navigate }) {
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  useNotificationHighlight('stock_count', { enabled: Boolean(countId) });
 
   useEffect(() => {
     let cancelled = false;
@@ -1380,7 +1409,10 @@ function StockCountDetailPage({ countId, navigate }) {
 
   return (
     <div className="page">
-      <section className="panel content-panel relative overflow-hidden">
+      <section
+        className="panel content-panel relative overflow-hidden"
+        data-record-key={recordKey('stock_count', detail.count_id || countId)}
+      >
         <div className="list-section-header">
           <div>
             <h3 style={{ margin: 0 }}>{detail.count_ref ? formatDocumentRef(detail.count_ref) : `Count #${detail.count_id}`}</h3>
@@ -1598,7 +1630,6 @@ function MovementsPage({
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
           <div>
-            <h3 style={{ margin: 0 }}>Stock Movements</h3>
             <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.88rem' }}>
               Inventory transactions for your branch · {branchName}
             </p>
@@ -2071,6 +2102,8 @@ function TransfersPage({
   const [transfers, setTransfers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [reloadTick, setReloadTick] = useState(0);
+  const [highlightReady, setHighlightReady] = useState(false);
+  useNotificationHighlight('transfer', { enabled: !loading, ready: highlightReady });
 
   useEffect(() => {
     let cancelled = false;
@@ -2095,6 +2128,28 @@ function TransfersPage({
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, []);
+
+  useEffect(() => {
+    if (loading) {
+      setHighlightReady(false);
+      return undefined;
+    }
+    const focusId = readHighlightId(window.location.search);
+    if (!focusId) {
+      setHighlightReady(true);
+      return undefined;
+    }
+    const match = transfers.find((t) => idsMatch(t.transfer_id, focusId) || idsMatch(t.transfer_ref, focusId));
+    if (match?.transfer_id) {
+      navigate(
+        `/warehouse/transfers/${match.transfer_id}?highlight=${encodeURIComponent(match.transfer_id)}&from=${mainTab === 'history' ? 'history' : 'requests'}`,
+        { replace: true }
+      );
+      return undefined;
+    }
+    const timer = window.setTimeout(() => setHighlightReady(true), 40);
+    return () => window.clearTimeout(timer);
+  }, [loading, transfers, navigate, mainTab]);
 
   const setMainTab = (tab) => {
     if (tab === 'history') {
@@ -2236,19 +2291,6 @@ function TransfersPage({
   return (
     <div className="page">
       <section className="panel content-panel relative overflow-hidden">
-        <div className="list-section-header">
-          <div>
-            <h3 style={{ margin: 0 }}>Transfers</h3>
-            <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.88rem' }}>
-              Request stock moves from your branch, track approval, and confirm shipment.
-              {' · '}From: <strong>{branchName}</strong>
-            </p>
-          </div>
-          <button className="button whitespace-nowrap" type="button" onClick={() => navigate('/warehouse/transfers/new')}>
-            + New Transfer
-          </button>
-        </div>
-
         <div className="transfers-toolbar" style={{ marginBottom: 12 }}>
           <div className="segmented-control">
             <button className={mainTab === 'requests' ? 'segment active' : 'segment'} type="button" onClick={() => setMainTab('requests')}>
@@ -2282,38 +2324,43 @@ function TransfersPage({
           </div>
         ) : null}
 
-        <div className="list-section-controls" style={{ marginBottom: 12 }}>
-          <input
-            className="filter-input search"
-            type="search"
-            placeholder="Search by transfer ref or product"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            aria-label="Search transfers"
-          />
-          {mainTab === 'history' ? (
+        <div className="list-section-toolbar">
+          <div className="list-section-controls" style={{ marginBottom: 12 }}>
+            <input
+              className="filter-input search"
+              type="search"
+              placeholder="Search by transfer ref or product"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              aria-label="Search transfers"
+            />
+            {mainTab === 'history' ? (
+              <select
+                className="filter-select"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                aria-label="Filter by status"
+              >
+                {['Closed', 'All', 'Pending', 'Approved', 'Shipped', 'Completed', 'Rejected'].map((s) => (
+                  <option key={s} value={s}>{s === 'All' ? 'All statuses' : s}</option>
+                ))}
+              </select>
+            ) : null}
             <select
               className="filter-select"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              aria-label="Filter by status"
+              value={destinationFilter}
+              onChange={(e) => setDestinationFilter(e.target.value)}
+              aria-label="Filter by destination"
             >
-              {['Closed', 'All', 'Pending', 'Approved', 'Shipped', 'Completed', 'Rejected'].map((s) => (
-                <option key={s} value={s}>{s === 'All' ? 'All statuses' : s}</option>
+              <option value="All">All destinations</option>
+              {destinationOptions.map((name) => (
+                <option key={name} value={name}>{name}</option>
               ))}
             </select>
-          ) : null}
-          <select
-            className="filter-select"
-            value={destinationFilter}
-            onChange={(e) => setDestinationFilter(e.target.value)}
-            aria-label="Filter by destination"
-          >
-            <option value="All">All destinations</option>
-            {destinationOptions.map((name) => (
-              <option key={name} value={name}>{name}</option>
-            ))}
-          </select>
+            <button className="button whitespace-nowrap" type="button" onClick={() => navigate('/warehouse/transfers/new')}>
+              + New Transfer
+            </button>
+          </div>
         </div>
 
         {activeList.length ? (
@@ -2339,6 +2386,8 @@ function TransfersPage({
                       <tr
                         key={t.transfer_id}
                         className="clickable-row"
+                        data-record-key={recordKey('transfer', t.transfer_id)}
+                        data-highlight-alt={t.transfer_ref || undefined}
                         onClick={() => openDetail(t.transfer_id)}
                       >
                         <td>
@@ -2403,6 +2452,7 @@ function TransferDetailPage({
   const [transfer, setTransfer] = useState(null);
   const [loading, setLoading] = useState(true);
   const [completing, setCompleting] = useState(false);
+  useNotificationHighlight('transfer', { enabled: Boolean(transferId) });
 
   const reload = async () => {
     setLoading(true);
@@ -2489,7 +2539,10 @@ function TransferDetailPage({
 
   return (
     <div className="page">
-      <section className="panel content-panel relative overflow-hidden">
+      <section
+        className="panel content-panel relative overflow-hidden"
+        data-record-key={recordKey('transfer', transfer.transfer_id || transferId)}
+      >
         <div className="flex flex-col md:flex-row justify-between gap-3 items-start md:items-center mb-3">
           <div>
             <h3 style={{ margin: 0 }}>
@@ -2669,11 +2722,43 @@ function RestockHistoryPage({ navigate }) {
   const [restocks, setRestocks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [reloadTick, setReloadTick] = useState(0);
+  const [highlightReady, setHighlightReady] = useState(false);
+  useNotificationHighlight('restock', { enabled: !loading, ready: highlightReady });
 
   useEffect(() => {
     const timer = setTimeout(() => setSearch(searchInput.trim()), 300);
     return () => clearTimeout(timer);
   }, [searchInput]);
+
+  useEffect(() => {
+    if (loading) {
+      setHighlightReady(false);
+      return undefined;
+    }
+    const focusId = readHighlightId(window.location.search);
+    if (!focusId) {
+      setHighlightReady(true);
+      return undefined;
+    }
+    const match = restocks.find((r) => (
+      idsMatch(r.restock_id, focusId)
+      || idsMatch(r.restock_ref, focusId)
+      || idsMatch(r.delivery_ref, focusId)
+    ));
+    if (match?.restock_id) {
+      // Clear search filters that could hide the target, then open detail.
+      setSearchInput('');
+      setSearch('');
+      setSupplier('All');
+      navigate(
+        `/warehouse/restock-history/${match.restock_id}?highlight=${encodeURIComponent(match.restock_id)}`,
+        { replace: true }
+      );
+      return undefined;
+    }
+    const timer = window.setTimeout(() => setHighlightReady(true), 40);
+    return () => window.clearTimeout(timer);
+  }, [loading, restocks, navigate]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2735,22 +2820,7 @@ function RestockHistoryPage({ navigate }) {
   return (
     <div className="page">
       <section className="panel content-panel relative overflow-hidden">
-        <div className="list-section-header">
-          <div>
-            <h3 style={{ margin: 0 }}>Restock</h3>
-            <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.88rem' }}>
-              Deliveries recorded for your branch · {branchName}
-            </p>
-            <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.82rem' }}>
-              Record a goods receipt to increase stock immediately. No manager approval required.
-            </p>
-          </div>
-          <button className="button whitespace-nowrap" type="button" onClick={() => navigate('/warehouse/restock-history/new')}>
-            + New Restock
-          </button>
-        </div>
-
-        <div className="list-section-controls" style={{ marginBottom: 12 }}>
+        <div className="list-section-controls restock-filter-controls" style={{ marginBottom: 12 }}>
           <input
             className="filter-input search"
             type="search"
@@ -2765,6 +2835,9 @@ function RestockHistoryPage({ navigate }) {
           <input className="filter-input" type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} aria-label="From date" />
           <input className="filter-input" type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} aria-label="To date" />
           <button className="button ghost" type="button" onClick={clearFilters}>Clear filters</button>
+          <button className="button whitespace-nowrap" type="button" onClick={() => navigate('/warehouse/restock-history/new')}>
+            + New Restock
+          </button>
         </div>
 
         {productFilter ? (
@@ -2801,6 +2874,8 @@ function RestockHistoryPage({ navigate }) {
                       <tr
                         key={r.restock_id}
                         className="clickable-row"
+                        data-record-key={recordKey('restock', r.restock_id)}
+                        data-highlight-alt={r.restock_ref || r.delivery_ref || undefined}
                         onClick={() => navigate(`/warehouse/restock-history/${r.restock_id}`)}
                       >
                         <td>
@@ -2862,14 +2937,16 @@ function RestockHistoryPage({ navigate }) {
   );
 }
 
-function RestockNewPage({ navigate, showToast }) {
-  const params = new URLSearchParams(window.location.search);
-  const supplierId = params.get('supplier') || '';
+function RestockNewPage({ navigate, showToast, supplierId: propSupplierId, productId: propProductId }) {
+  const searchStr = typeof window !== 'undefined' ? window.location.search : '';
+  const params = new URLSearchParams(searchStr);
+  const supplierId = propSupplierId || params.get('supplier') || '';
+  const productId = propProductId || params.get('product') || '';
   return (
     <RestockDocumentForm
       navigate={navigate}
       showToast={showToast}
-      initialProductId={params.get('product') || ''}
+      initialProductId={productId}
       initialSupplierId={supplierId}
       cancelTo={supplierId ? `/warehouse/suppliers/${supplierId}` : '/warehouse/restock-history'}
     />
@@ -2880,6 +2957,7 @@ function RestockDetailPage({ restockId, navigate, showToast }) {
   const [restock, setRestock] = useState(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  useNotificationHighlight('restock', { enabled: Boolean(restockId) });
   const reload = async () => {
     setLoading(true);
     const res = await fetchRestockById(restockId);
@@ -2906,6 +2984,8 @@ function RestockDetailPage({ restockId, navigate, showToast }) {
   const movementSearch = restock.restock_ref || restock.delivery_ref || '';
   const canSubmitDraft = restock.status === 'Draft';
   const isPosted = restock.status === 'Posted';
+  const isCompleted = restock.status === 'Completed';
+  const canComplete = isPosted;
 
   const handleSubmitDraft = async () => {
     setSubmitting(true);
@@ -2919,9 +2999,24 @@ function RestockDetailPage({ restockId, navigate, showToast }) {
     }
   };
 
+  const handleComplete = async () => {
+    setSubmitting(true);
+    const result = await completeRestock(restockId);
+    setSubmitting(false);
+    if (result.success) {
+      showToast?.(result.message || 'Restock marked as completed.', 'success');
+      reload();
+    } else {
+      showToast?.(result.message || 'Failed to complete restock.', 'error');
+    }
+  };
+
   return (
     <div className="page">
-      <section className="panel content-panel relative overflow-hidden">
+      <section
+        className="panel content-panel relative overflow-hidden"
+        data-record-key={recordKey('restock', restock.restock_id || restockId)}
+      >
         <div className="flex flex-col md:flex-row justify-between gap-3 items-start md:items-center mb-3">
           <div>
             <h3 style={{ margin: 0 }}>
@@ -2945,6 +3040,16 @@ function RestockDetailPage({ restockId, navigate, showToast }) {
             Waiting for Branch Manager approval. On-hand stock is unchanged until posted.
           </p>
         ) : null}
+        {restock.status === 'Posted' ? (
+          <p className="muted" style={{ marginBottom: 12 }}>
+            Stock has been posted to branch inventory. Mark as completed after verifying receipt.
+          </p>
+        ) : null}
+        {isCompleted ? (
+          <p className="muted" style={{ marginBottom: 12, color: '#2A9B6A' }}>
+            Receipt verified and completed by {restock.completed_by_name || 'warehouse staff'}.
+          </p>
+        ) : null}
         {restock.status === 'Rejected' && restock.decision_remarks ? (
           <p className="muted" style={{ marginBottom: 12, color: '#dc2626' }}>
             Rejected: {restock.decision_remarks}
@@ -2956,6 +3061,8 @@ function RestockDetailPage({ restockId, navigate, showToast }) {
           { label: 'Recorded by', value: restock.recorded_by_name || '—' },
           ...(restock.submitted_by_name ? [{ label: 'Submitted by', value: restock.submitted_by_name }] : []),
           ...(restock.approved_by_name ? [{ label: 'Approved by', value: restock.approved_by_name }] : []),
+          ...(restock.completed_by_name ? [{ label: 'Completed by', value: restock.completed_by_name }] : []),
+          ...(restock.completed_at ? [{ label: 'Completed at', value: formatDisplayDate(restock.completed_at) }] : []),
           ...(restock.notes ? [{ label: 'Notes', value: restock.notes }] : []),
         ]} />
       </section>
@@ -3007,7 +3114,7 @@ function RestockDetailPage({ restockId, navigate, showToast }) {
         <button className="button ghost" type="button" onClick={() => navigate('/warehouse/restock-history')}>
           Back to Restock
         </button>
-        {isPosted && movementSearch ? (
+        {(isPosted || isCompleted) && movementSearch ? (
           <button
             className="button secondary"
             type="button"
@@ -3019,6 +3126,11 @@ function RestockDetailPage({ restockId, navigate, showToast }) {
         {canSubmitDraft ? (
           <button className="button" type="button" disabled={submitting} onClick={handleSubmitDraft}>
             {submitting ? 'Submitting…' : 'Submit for approval'}
+          </button>
+        ) : null}
+        {canComplete ? (
+          <button className="button" type="button" disabled={submitting} onClick={handleComplete}>
+            {submitting ? 'Completing…' : 'Mark as Completed'}
           </button>
         ) : null}
       </div>
@@ -3033,22 +3145,7 @@ function NotificationsPage({
     <NotificationsInbox
       navigate={navigate}
       showToast={showToast}
-      resolveRelatedPath={(item) => {
-        const category = String(item.category || '').toLowerCase();
-        if (category.includes('inventory') || category.includes('stock')) {
-          return '/warehouse/branch-stock';
-        }
-        if (category.includes('restock')) {
-          return '/warehouse/restock-history';
-        }
-        if (category.includes('stock count') || category.includes('stock-count')) {
-          return '/warehouse/stock-counts';
-        }
-        if (category.includes('transfer')) {
-          return '/warehouse/transfers';
-        }
-        return null;
-      }}
+      roleKey="warehouse"
     />
   );
 }
@@ -3246,7 +3343,6 @@ function SuppliersPage({
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
           <div>
-            <h3 style={{ margin: 0 }}>Suppliers</h3>
             <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.88rem' }}>
               Vendors used when recording restocks for your branch.
             </p>
@@ -3541,7 +3637,6 @@ function ProductCategoriesPage({
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
           <div>
-            <h3 style={{ margin: 0 }}>Product Categories</h3>
             <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.88rem' }}>
               How products are grouped in the catalog (managed by Operating Manager).
             </p>

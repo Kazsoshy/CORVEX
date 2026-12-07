@@ -195,6 +195,8 @@ export const notifyStockThreshold = guard('stock threshold', async (pool, {
     title,
     message,
     category: 'Stock',
+    relatedEntity: 'product',
+    relatedId: productId,
   })));
 });
 
@@ -265,6 +267,8 @@ export const notifyLowStockDigest = guard('stock digest', async (pool) => {
       title,
       message,
       category: 'Stock',
+      relatedEntity: 'stock',
+      relatedId: branchId,
     })));
   }
 });
@@ -333,6 +337,8 @@ export const notifyOverdueAccounts = guard('overdue', async (pool) => {
       title,
       message,
       category: 'Overdue',
+      relatedEntity: 'customer',
+      relatedId: row.customer_id,
     })));
   }
 
@@ -352,6 +358,8 @@ export const notifyOverdueAccounts = guard('overdue', async (pool) => {
       title: 'Daily overdue accounts summary',
       message,
       category: 'Overdue',
+      relatedEntity: 'overdue',
+      relatedId: today,
     })));
   }
 });
@@ -404,6 +412,7 @@ export const clearOverdueDedup = guard('overdue clear', async (pool, customerId)
 
 export const notifyInvoicePendingReview = guard('invoice review', async (pool, {
   branchId,
+  invoiceId = null,
   invoiceNumber,
   customerId,
   agentId,
@@ -446,11 +455,14 @@ export const notifyInvoicePendingReview = guard('invoice review', async (pool, {
     title: 'Sale waiting for review',
     message: `${agentName} logged invoice ${invoiceNumber} for ${customerName}. Open the Approval Center to confirm or reject it.`,
     category: 'Approval',
+    relatedEntity: 'invoice',
+    relatedId: invoiceId || invoiceNumber,
   })));
 });
 
 export const notifyInvoiceReviewDecision = guard('invoice decision', async (pool, {
   salesAgentId,
+  invoiceId = null,
   invoiceNumber,
   status,
   reviewNote,
@@ -467,7 +479,329 @@ export const notifyInvoiceReviewDecision = guard('invoice decision', async (pool
       ? `Your branch manager confirmed invoice ${invoiceNumber}.`
       : `Your branch manager rejected invoice ${invoiceNumber}.${reason} Stock was returned.${reopen}`,
     category: 'Invoice',
+    relatedEntity: 'invoice',
+    relatedId: invoiceNumber || invoiceId,
   });
+});
+
+export const notifyFarSubmittedToBranchManagers = guard('far submitted', async (pool, {
+  branchId,
+  reportId,
+  areaName,
+  workDate,
+  salesAgentName,
+}) => {
+  if (branchId == null || !reportId) return;
+  const managers = await pool.query(
+    `SELECT u.id
+     FROM users u
+     JOIN roles r ON r.role_id = u.role_id
+     WHERE u.status = 'Active'
+       AND r.slug = 'branch_manager'
+       AND u.branch_id = $1`,
+    [branchId]
+  );
+  if (!managers.rows.length) return;
+  const who = String(salesAgentName || 'A sales agent').trim() || 'A sales agent';
+  const where = String(areaName || 'an assigned area').trim() || 'an assigned area';
+  const when = workDate ? ` (${workDate})` : '';
+  await Promise.all(managers.rows.map((row) => insertUserNotification(pool, {
+    userId: row.id,
+    title: 'Field report submitted',
+    message: `${who} submitted a Field Activity Report for ${where}${when}.`,
+    category: 'Field Report',
+    relatedEntity: 'field_report',
+    relatedId: reportId,
+  })));
+});
+
+export const notifyFarReviewDecisionToSalesAgent = guard('far review decision', async (pool, {
+  salesAgentId,
+  reportId,
+  reviewStatus,
+  reviewNotes,
+}) => {
+  if (!salesAgentId || !reportId || !reviewStatus) return;
+  const note = String(reviewNotes || '').trim();
+  const notePart = note ? ` Note: ${note}` : '';
+  await insertUserNotification(pool, {
+    userId: salesAgentId,
+    title: reviewStatus === 'Reviewed' ? 'Field report reviewed' : 'Field report needs follow-up',
+    message: reviewStatus === 'Reviewed'
+      ? `Your Field Activity Report #${reportId} was marked Reviewed.${notePart}`
+      : `Your Field Activity Report #${reportId} was marked Needs Follow-up.${notePart}`,
+    category: 'Field Report',
+    relatedEntity: 'field_report',
+    relatedId: reportId,
+  });
+});
+
+export const notifyFarReopenedToSalesAgent = guard('far reopen edit', async (pool, {
+  salesAgentId,
+  reportId,
+  reopenUntilIso,
+}) => {
+  if (!salesAgentId || !reportId) return;
+  const until = reopenUntilIso ? ` until ${reopenUntilIso}` : '';
+  await insertUserNotification(pool, {
+    userId: salesAgentId,
+    title: 'Field report reopened for edit',
+    message: `Branch Manager reopened Field Activity Report #${reportId} for editing${until}.`,
+    category: 'Field Report',
+    relatedEntity: 'field_report',
+    relatedId: reportId,
+  });
+});
+
+/** Inform Operating Managers when a Branch Manager creates/edits/disables branch staff. */
+export const notifyOmBranchUserChange = guard('bm user change', async (pool, {
+  actorName,
+  branchName,
+  actionLabel,
+  targetName,
+  targetEmployeeId = null,
+  targetUserId = null,
+  branchId = null,
+}) => {
+  if (!actionLabel || !targetName) return;
+  const managers = await pool.query(
+    `SELECT u.id
+     FROM users u
+     JOIN roles r ON r.role_id = u.role_id
+     WHERE u.status = 'Active'
+       AND r.slug = 'operating_manager'`
+  );
+  if (!managers.rows.length) return;
+
+  const who = actorName || 'Branch Manager';
+  const branch = branchName || (branchId != null ? `branch #${branchId}` : 'their branch');
+  const emp = targetEmployeeId ? ` (${targetEmployeeId})` : '';
+  const title = `Branch staff ${String(actionLabel).toLowerCase()}`;
+  const message = `${who} ${String(actionLabel).toLowerCase()} ${targetName}${emp} at ${branch}. Review User Management or Audit Logs.`;
+
+  await Promise.all(managers.rows.map((row) => insertUserNotification(pool, {
+    userId: row.id,
+    title,
+    message,
+    category: 'User Management',
+    relatedEntity: 'user',
+    relatedId: targetUserId != null ? String(targetUserId) : null,
+  })));
+});
+
+/**
+ * Day summary for a collector's published Collection route on one Manila date.
+ * Used by dashboard + route-complete notifications (FR-16 / FR-39).
+ */
+export async function loadCollectorRouteDaySummary(pool, { collectorId, scheduledDate }) {
+  const date = scheduledDate || manilaDateString();
+  const id = Number(collectorId);
+  if (!Number.isFinite(id) || id <= 0) {
+    return {
+      scheduledDate: date,
+      routePublished: false,
+      routeComplete: false,
+      stopsTotal: 0,
+      stopsCompleted: 0,
+      stopsRemaining: 0,
+      collectionsCount: 0,
+      amountCollected: 0,
+      paidCollected: 0,
+      earlySettled: 0,
+      partial: 0,
+      promiseToPay: 0,
+      noCash: 0,
+    };
+  }
+
+  const [visits, payments] = await Promise.all([
+    pool.query(
+      `SELECT
+         COUNT(*)::int AS total,
+         COUNT(*) FILTER (WHERE status = 'Completed')::int AS completed,
+         COUNT(*) FILTER (WHERE status IS DISTINCT FROM 'Completed')::int AS remaining,
+         COUNT(*) FILTER (
+           WHERE status = 'Completed'
+             AND LOWER(COALESCE(visit_outcome, '')) IN ('collected', 'paid')
+         )::int AS paid_collected,
+         COUNT(*) FILTER (
+           WHERE status = 'Completed'
+             AND (
+               LOWER(COALESCE(visit_outcome, '')) = 'early settlement'
+               OR LOWER(COALESCE(visit_outcome, '')) = 'settled in full'
+             )
+         )::int AS early_settled,
+         COUNT(*) FILTER (
+           WHERE status = 'Completed'
+             AND LOWER(COALESCE(visit_outcome, '')) LIKE '%partial%'
+         )::int AS partial,
+         COUNT(*) FILTER (
+           WHERE status = 'Completed'
+             AND (
+               LOWER(COALESCE(visit_outcome, '')) LIKE '%promise%'
+             )
+         )::int AS promise_to_pay,
+         COUNT(*) FILTER (
+           WHERE status = 'Completed'
+             AND (
+               LOWER(COALESCE(visit_outcome, '')) IN (
+                 'no payment', 'customer unavailable', 'customer not available',
+                 'rescheduled', 'other'
+               )
+               OR LOWER(COALESCE(visit_outcome, '')) LIKE '%refus%'
+             )
+         )::int AS no_cash
+       FROM field_visits
+       WHERE user_id = $1
+         AND visit_type = 'Collection'
+         AND scheduled_date = $2::date`,
+      [id, date]
+    ),
+    pool.query(
+      `SELECT COUNT(*)::int AS count, COALESCE(SUM(amount), 0)::float AS total
+       FROM collection_payment
+       WHERE collector_id = $1
+         AND payment_date = $2::date
+         AND status = 'Completed'`,
+      [id, date]
+    ),
+  ]);
+
+  const v = visits.rows[0] || {};
+  const p = payments.rows[0] || {};
+  const stopsTotal = Number(v.total) || 0;
+  const stopsCompleted = Number(v.completed) || 0;
+  const stopsRemaining = Number(v.remaining) || Math.max(0, stopsTotal - stopsCompleted);
+  const routePublished = stopsTotal > 0;
+  const routeComplete = routePublished && stopsRemaining === 0;
+
+  return {
+    scheduledDate: date,
+    routePublished,
+    routeComplete,
+    stopsTotal,
+    stopsCompleted,
+    stopsRemaining,
+    collectionsCount: Number(p.count) || 0,
+    amountCollected: Number(p.total) || 0,
+    paidCollected: Number(v.paid_collected) || 0,
+    earlySettled: Number(v.early_settled) || 0,
+    partial: Number(v.partial) || 0,
+    promiseToPay: Number(v.promise_to_pay) || 0,
+    noCash: Number(v.no_cash) || 0,
+  };
+}
+
+export function buildRouteCompleteNotificationCopy({
+  scheduledDate,
+  stopsTotal,
+  amountCollected,
+  collectionsCount,
+  collectorName = null,
+}) {
+  const dateLabel = scheduledDate || manilaDateString();
+  const pesos = Number(amountCollected) || 0;
+  const money = `₱${pesos.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const stops = Number(stopsTotal) || 0;
+  const payments = Number(collectionsCount) || 0;
+  const who = String(collectorName || '').trim() || 'Collector';
+
+  return {
+    collectorTitle: "Today's route complete",
+    collectorMessage:
+      `You finished all ${stops} assigned stop${stops === 1 ? '' : 's'} for ${dateLabel}. `
+      + `${payments} collection${payments === 1 ? '' : 's'} recorded · ${money} collected. `
+      + 'Review Collection History and Visit Outcomes, then you are done for today.',
+    bmTitle: 'Collector route complete',
+    bmMessage:
+      `${who} finished today's collection route (${dateLabel}): `
+      + `${stops} stop${stops === 1 ? '' : 's'} · ${payments} payment${payments === 1 ? '' : 's'} · ${money} collected.`,
+  };
+}
+
+/**
+ * When a collector's last Collection stop for the day closes, notify the collector
+ * and branch managers once (FR-39 operational update). Safe to call after every stop.
+ */
+export const notifyRouteCompletedIfDone = guard('route complete', async (pool, {
+  collectorId,
+  branchId,
+  scheduledDate,
+  collectorName = null,
+} = {}) => {
+  const id = Number(collectorId);
+  const date = scheduledDate || manilaDateString();
+  if (!Number.isFinite(id) || id <= 0 || !date) return;
+
+  const summary = await loadCollectorRouteDaySummary(pool, {
+    collectorId: id,
+    scheduledDate: date,
+  });
+  if (!summary.routeComplete) return;
+
+  const dedupKey = `route-complete:${id}:${date}`;
+  const fresh = await claimDedup(pool, dedupKey);
+  if (!fresh) return;
+
+  let displayName = collectorName;
+  if (!displayName) {
+    const nameRes = await pool.query(
+      `SELECT COALESCE(
+         NULLIF(TRIM(full_name), ''),
+         NULLIF(TRIM(CONCAT_WS(' ', first_name, last_name)), ''),
+         'Collector'
+       ) AS display_name,
+       branch_id
+       FROM users WHERE id = $1`,
+      [id]
+    );
+    displayName = nameRes.rows[0]?.display_name || 'Collector';
+    if (branchId == null && nameRes.rows[0]?.branch_id != null) {
+      branchId = nameRes.rows[0].branch_id;
+    }
+  }
+
+  const copy = buildRouteCompleteNotificationCopy({
+    scheduledDate: date,
+    stopsTotal: summary.stopsTotal,
+    amountCollected: summary.amountCollected,
+    collectionsCount: summary.collectionsCount,
+    collectorName: displayName,
+  });
+
+  await insertUserNotification(pool, {
+    userId: id,
+    title: copy.collectorTitle,
+    message: copy.collectorMessage,
+    category: 'Schedule',
+    relatedEntity: 'field_visit',
+    relatedId: `${id}:${date}`,
+  });
+
+  const bid = Number(branchId);
+  if (!Number.isFinite(bid) || bid <= 0) return;
+
+  const managers = await pool.query(
+    `SELECT u.id
+     FROM users u
+     JOIN roles r ON r.role_id = u.role_id
+     WHERE u.status = 'Active'
+       AND r.slug = 'branch_manager'
+       AND u.branch_id = $1`,
+    [bid]
+  );
+  await Promise.all(
+    managers.rows.map((row) =>
+      insertUserNotification(pool, {
+        userId: row.id,
+        title: copy.bmTitle,
+        message: copy.bmMessage,
+        category: 'Schedule',
+        relatedEntity: 'field_visit',
+        relatedId: `${id}:${date}`,
+      })
+    )
+  );
 });
 
 export function startOperationalNotificationSweep(pool) {

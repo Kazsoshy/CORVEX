@@ -12,12 +12,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const week = staffPerformancePeriodRange('week');
 assert.equal(week.period, 'week');
-assert.equal(week.label, 'This Week');
+assert.equal(week.label, 'This Week (to date)');
 assert.ok(week.start <= week.end);
 
 const month = staffPerformancePeriodRange('month');
 assert.equal(month.period, 'month');
-assert.equal(month.label, 'This Month');
+assert.equal(month.label, 'This Month (to date)');
 assert.ok(month.start.endsWith('-01'));
 assert.ok(month.start <= month.end);
 
@@ -32,5 +32,8 @@ assert.match(lib, /visit_type = 'Sales'/);
 assert.match(lib, /status = 'Completed'/);
 assert.match(lib, /status = 'Confirmed'/);
 assert.match(lib, /pctOrNull/);
+assert.match(lib, /PRODUCTIVE_OUTCOMES/);
+assert.match(lib, /collector_unavailability/);
+assert.match(lib, /promisesKeptRate/);
 
 console.log('staff performance period smoke checks passed');

@@ -234,24 +234,6 @@ async function ensurePortfolioLink(client, ctx, collectorId, customerId, seq) {
   );
 }
 
-async function ensureTodayAssignments(client, collectorId, customerIds, scheduledDate) {
-  for (const customerId of customerIds) {
-    const exists = await client.query(
-      `SELECT visit_id FROM field_visits
-       WHERE user_id = $1 AND customer_id = $2 AND visit_type = 'Collection'
-         AND scheduled_date = $3::date AND status IN ('Pending','Completed')`,
-      [collectorId, customerId, scheduledDate]
-    );
-    if (exists.rows.length) continue;
-
-    await client.query(
-      `INSERT INTO field_visits (customer_id, user_id, visit_type, scheduled_date, status)
-       VALUES ($1,$2,'Collection',$3::date,'Pending')`,
-      [customerId, collectorId, scheduledDate]
-    );
-  }
-}
-
 async function nudgeBranchCoincidentCoords(client, ctx) {
   await client.query(
     `UPDATE customers c SET
@@ -291,10 +273,6 @@ export async function seedDavaoSawCollection(dbPool = pool) {
 
     const primaryCollector =
       ctx.collectors.find((c) => c.email === 'maria.dc@corvex.ph') || ctx.collectors[0];
-    if (primaryCollector) {
-      const topFive = customerIds.slice(0, 5);
-      await ensureTodayAssignments(client, primaryCollector.id, topFive, asOf);
-    }
 
     await client.query('COMMIT');
     const summary = {
@@ -305,7 +283,7 @@ export async function seedDavaoSawCollection(dbPool = pool) {
     };
     console.log(
       `Davao SAW seed OK: ${summary.customers} customers, ${summary.collectors} collector(s), ` +
-        `today=${summary.scheduledDate}, primary collector ${summary.primaryCollector} assigned top 5.`
+        `today=${summary.scheduledDate}, primary collector ${summary.primaryCollector} — portfolio ready (BM publishes routes in Dispatch).`
     );
     return summary;
   } catch (err) {

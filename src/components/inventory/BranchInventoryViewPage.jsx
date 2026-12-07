@@ -217,121 +217,75 @@ export function BranchInventoryViewPage({
 
   return (
     <div className="page">
-      <section className="panel content-panel relative overflow-hidden">
-        <div className="list-section-header">
-          <div>
-            <h3 style={{ margin: 0 }}>Branch Stock</h3>
-            <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
-              On-hand inventory at {resolvedBranch}.
-              {isWarehouse
-                ? ' Start restock, transfer, or stock count from here.'
-                : ' Monitor stock health and open approval queues for inventory decisions.'}
-            </p>
+      {isOversight ? (
+        <section className="panel content-panel relative overflow-hidden">
+          <div className="list-section-header">
+            <div className="flex flex-wrap gap-2 items-center">
+              <StatusBadge status="View only" />
+              {navigate ? (
+                <>
+                  <button
+                    className="button secondary"
+                    type="button"
+                    onClick={() => navigate(`${opsBase}/approval-center?tab=transfers`)}
+                  >
+                    Transfer Approvals
+                  </button>
+                  <button
+                    className="button"
+                    type="button"
+                    onClick={() => navigate(`${opsBase}/approval-center?tab=restocks`)}
+                  >
+                    Restock Approvals
+                  </button>
+                  <button
+                    className="button ghost"
+                    type="button"
+                    onClick={() => navigate(`${opsBase}/approval-center?tab=stock-counts`)}
+                  >
+                    Stock Count Approvals
+                  </button>
+                </>
+              ) : null}
+            </div>
           </div>
-          <div className="flex flex-wrap gap-2 items-center">
-            {isOversight ? <StatusBadge status="View only" /> : null}
-            {isOversight && navigate ? (
-              <>
-                <button
-                  className="button secondary"
-                  type="button"
-                  onClick={() => navigate(`${opsBase}/approval-center?tab=transfers`)}
-                >
-                  Transfer Approvals
-                </button>
-                <button
-                  className="button"
-                  type="button"
-                  onClick={() => navigate(`${opsBase}/approval-center?tab=restocks`)}
-                >
-                  Restock Approvals
-                </button>
-                <button
-                  className="button ghost"
-                  type="button"
-                  onClick={() => navigate(`${opsBase}/approval-center?tab=stock-counts`)}
-                >
-                  Stock Count Approvals
-                </button>
-              </>
-            ) : null}
-            {isWarehouse && navigate ? (
-              <>
-                <button
-                  className="button secondary"
-                  type="button"
-                  onClick={() => navigate('/warehouse/restock-history/new')}
-                >
-                  Restock
-                </button>
-                <button
-                  className="button secondary"
-                  type="button"
-                  onClick={() => navigate('/warehouse/transfers/new')}
-                >
-                  Transfer
-                </button>
-                <button
-                  className="button"
-                  type="button"
-                  onClick={() => navigate('/warehouse/stock-counts/new')}
-                >
-                  Stock Count
-                </button>
-              </>
-            ) : null}
-          </div>
-        </div>
 
-        <div className="pos-chips" role="group" aria-label="Stock triage" style={{ marginTop: 12 }}>
-          <button
-            type="button"
-            className={statusFilter === 'All' ? 'pos-chip active' : 'pos-chip'}
-            onClick={() => setStatusFilter('All')}
-          >
-            All tracked · {summary.all}
-          </button>
-          <button
-            type="button"
-            className={statusFilter === 'Attention' ? 'pos-chip active' : 'pos-chip'}
-            onClick={() => setStatusFilter('Attention')}
-          >
-            Needs attention · {summary.attention}
-          </button>
-          <button
-            type="button"
-            className={statusFilter === 'Out of Stock' ? 'pos-chip active' : 'pos-chip'}
-            onClick={() => setStatusFilter('Out of Stock')}
-          >
-            Out · {summary.out}
-          </button>
-          <button
-            type="button"
-            className={statusFilter === 'Pending' ? 'pos-chip active' : 'pos-chip'}
-            onClick={() => setStatusFilter('Pending')}
-          >
-            Pending outbound · {summary.pendingRows}
-          </button>
-          {isWarehouse ? (
+          <div className="pos-chips" role="group" aria-label="Stock triage" style={{ marginTop: 12 }}>
             <button
               type="button"
-              className={statusFilter === 'Never Stocked' ? 'pos-chip active' : 'pos-chip'}
-              onClick={() => {
-                setIncludeNeverStocked(true);
-                setStatusFilter('Never Stocked');
-              }}
-              disabled={!summary.never}
-              title={summary.never ? 'Catalog SKUs not yet stocked at this branch' : 'No unstocked catalog products'}
+              className={statusFilter === 'All' ? 'pos-chip active' : 'pos-chip'}
+              onClick={() => setStatusFilter('All')}
             >
-              Never stocked · {summary.never}
+              All tracked · {summary.all}
             </button>
-          ) : null}
-        </div>
-      </section>
+            <button
+              type="button"
+              className={statusFilter === 'Attention' ? 'pos-chip active' : 'pos-chip'}
+              onClick={() => setStatusFilter('Attention')}
+            >
+              Needs attention · {summary.attention}
+            </button>
+            <button
+              type="button"
+              className={statusFilter === 'Out of Stock' ? 'pos-chip active' : 'pos-chip'}
+              onClick={() => setStatusFilter('Out of Stock')}
+            >
+              Out · {summary.out}
+            </button>
+            <button
+              type="button"
+              className={statusFilter === 'Pending' ? 'pos-chip active' : 'pos-chip'}
+              onClick={() => setStatusFilter('Pending')}
+            >
+              Pending outbound · {summary.pendingRows}
+            </button>
+          </div>
+        </section>
+      ) : null}
 
       <section className="panel content-panel relative overflow-hidden">
-        <div className="list-section-toolbar">
-          <div className="list-section-controls">
+        <div className="list-section-toolbar branch-stock-toolbar">
+          <div className="list-section-controls branch-stock-filter-controls">
             <div className="search-bar">
               <NavIcon name="search" />
               <input
@@ -373,25 +327,37 @@ export function BranchInventoryViewPage({
               <option value="Sufficient">Sufficient</option>
               {isWarehouse ? <option value="Never Stocked">Never Stocked</option> : null}
             </select>
-            {isWarehouse ? (
-              <label className="text-ink/70" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.85rem' }}>
-                <input
-                  type="checkbox"
-                  checked={includeNeverStocked}
-                  onChange={(e) => {
-                    setIncludeNeverStocked(e.target.checked);
-                    if (!e.target.checked && statusFilter === 'Never Stocked') setStatusFilter('All');
-                  }}
-                />
-                Include never stocked
-              </label>
-            ) : null}
             {filtersActive ? (
               <button className="button ghost" type="button" onClick={clearFilters}>
                 Clear filters
               </button>
             ) : null}
           </div>
+          {isWarehouse && navigate ? (
+            <div className="list-section-actions branch-stock-toolbar-actions">
+              <button
+                className="button secondary"
+                type="button"
+                onClick={() => navigate('/warehouse/restock-history/new')}
+              >
+                Restock
+              </button>
+              <button
+                className="button secondary"
+                type="button"
+                onClick={() => navigate('/warehouse/transfers/new')}
+              >
+                Transfer
+              </button>
+              <button
+                className="button"
+                type="button"
+                onClick={() => navigate('/warehouse/stock-counts/new')}
+              >
+                Stock Count
+              </button>
+            </div>
+          ) : null}
         </div>
 
         {filtered.length ? (

@@ -5,11 +5,14 @@ import { NavIcon } from '../../navIcons.jsx';
 import {
   NOTIFICATIONS_EVENT,
   countUnreadNotifications,
+  countUrgentUnreadNotifications,
   fetchNotifications,
   markAllNotificationsRead,
   markNotificationRead,
-  resolveNotificationTargetForRole,
+  resolveNotificationNavForRole,
 } from '../../api/notificationService.js';
+import { useSelectedNotificationFlash } from '../../hooks/useNotificationHighlight.js';
+import { navigateWithHighlight } from '../../utils/notificationHighlight.js';
 import { AccountMenuPopover } from './AccountMenuPopover.jsx';
 import { NotificationsPopover } from './NotificationsPopover.jsx';
 import { initialsFrom } from './profileParts.jsx';
@@ -38,6 +41,7 @@ export function TopNavbar({
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
   const [loadingNotifications, setLoadingNotifications] = useState(false);
+  const [selectedNotificationId, setSelectedNotificationId] = useSelectedNotificationFlash(650);
 
   const profileAnchorRef = useRef(null);
   const bellAnchorRef = useRef(null);
@@ -84,6 +88,10 @@ export function TopNavbar({
     () => countUnreadNotifications(notifications),
     [notifications]
   );
+  const urgentUnreadCount = useMemo(
+    () => countUrgentUnreadNotifications(notifications),
+    [notifications]
+  );
 
   const toggleNotifications = useCallback(() => {
     setAccountMenuOpen(false);
@@ -126,6 +134,7 @@ export function TopNavbar({
   const handleSelectNotification = useCallback(async (item) => {
     if (!item) return;
     const id = item.notification_id ?? item.id;
+    if (id) setSelectedNotificationId(String(id));
     const isUnread = item.status !== 'Read' && !item.read;
     if (isUnread && id) {
       setNotifications((prev) =>
@@ -133,12 +142,19 @@ export function TopNavbar({
       );
       markNotificationRead(id);
     }
-    setNotificationsOpen(false);
-    const target = resolveNotificationTargetForRole(item, currentRole?.key) || notificationsPath;
-    if (target && navigate) {
-      navigate(target);
-    }
-  }, [currentRole?.key, navigate, notificationsPath]);
+    const resolved = resolveNotificationNavForRole(item, currentRole?.key);
+    window.setTimeout(() => {
+      setNotificationsOpen(false);
+      if (resolved?.path && navigate) {
+        navigateWithHighlight(navigate, resolved.path, {
+          id: resolved.id,
+          notificationId: id,
+        });
+        return;
+      }
+      showToast?.('No related record is available for this notification.', 'info');
+    }, 180);
+  }, [currentRole?.key, navigate, setSelectedNotificationId, showToast]);
 
   const handleViewAllNotifications = useCallback(() => {
     setNotificationsOpen(false);
@@ -181,7 +197,6 @@ export function TopNavbar({
             </nav>
           ) : (
             <div className="top-navbar__meta">
-              <span className="top-navbar__role">{userRole}</span>
               {userAssignedLocation && userAssignedLocation !== 'No Branch Assigned' ? (
                 <>
                   <span className="top-navbar__meta-dot" aria-hidden="true">·</span>
@@ -200,15 +215,26 @@ export function TopNavbar({
           type="button"
           className={`top-navbar__icon-btn${notificationsOpen || isNotificationsPage ? ' is-active' : ''}`}
           onClick={toggleNotifications}
-          aria-label={unreadCount > 0 ? `Notifications (${unreadCount} unread)` : 'Notifications'}
+          aria-label={
+            urgentUnreadCount > 0
+              ? `Notifications (${urgentUnreadCount} urgent, ${unreadCount} unread)`
+              : unreadCount > 0
+                ? `Notifications (${unreadCount} unread)`
+                : 'Notifications'
+          }
           aria-haspopup="dialog"
           aria-expanded={notificationsOpen}
           title="Notifications"
         >
           <NavIcon name="bell" />
           {unreadCount > 0 ? (
-            <span className="top-navbar__badge" aria-hidden="true">
-              {unreadCount > 99 ? '99+' : unreadCount}
+            <span
+              className={`top-navbar__badge${urgentUnreadCount > 0 ? ' is-urgent' : ''}`}
+              aria-hidden="true"
+            >
+              {urgentUnreadCount > 0
+                ? (urgentUnreadCount > 99 ? '99+' : urgentUnreadCount)
+                : (unreadCount > 99 ? '99+' : unreadCount)}
             </span>
           ) : null}
         </button>
@@ -242,6 +268,7 @@ export function TopNavbar({
         notifications={notifications}
         loading={loadingNotifications}
         unreadCount={unreadCount}
+        selectedNotificationId={selectedNotificationId}
         onMarkRead={handleMarkRead}
         onMarkAllRead={handleMarkAllRead}
         onSelectNotification={handleSelectNotification}

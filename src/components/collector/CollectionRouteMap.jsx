@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+﻿import { useEffect, useMemo, useRef, useState } from 'react';
 import LeafletMap, { createCustomIcon } from '../common/LeafletMap';
 import { fetchDrivingRoute, fetchRouteDepot } from '../../api/routingService';
 import { formatCurrency, formatPhone } from '../../utils/formatters.js';
@@ -9,8 +9,15 @@ import {
 } from '../../utils/mapsNavigation';
 import { StatusBadge } from '../StatusBadge';
 import { LoadingState } from '../shared/LoadingState';
+import { RouteMapLegend } from '../shared/RouteMapLegend';
 import { NavIcon } from '../../navIcons';
-import { brand, brandDark, brandHover, textMuted } from '../../theme/palette.js';
+import { brand, brandDark, textMuted } from '../../theme/palette.js';
+import {
+  resolveRouteMapPinKind,
+  routeMapPinColor,
+  routeMapCompletionSummary,
+  ROUTE_MAP_PIN,
+} from '../../utils/routeMapPins.js';
 
 function stopCoords(stop) {
   const lat = Number(stop.latitude);
@@ -19,9 +26,22 @@ function stopCoords(stop) {
   return null;
 }
 
-function stopsIdentityKey(stops) {
+/** Geometry-only key — visit status must not refetch/clear the road line. */
+function stopsGeometryKey(stops) {
   return (stops || [])
-    .map((s) => `${s.id}:${s.latitude}:${s.longitude}:${s.routeSequence ?? s.rank ?? ''}:${s.status ?? ''}`)
+    .map((s) => {
+      const lat = Number(s.latitude);
+      const lng = Number(s.longitude);
+      const latKey = Number.isFinite(lat) ? lat.toFixed(5) : '';
+      const lngKey = Number.isFinite(lng) ? lng.toFixed(5) : '';
+      return `${s.id}:${latKey}:${lngKey}:${s.routeSequence ?? s.rank ?? ''}`;
+    })
+    .join('|');
+}
+
+function stopsStatusKey(stops) {
+  return (stops || [])
+    .map((s) => `${s.id}:${s.status ?? ''}:${s.visitOutcome ?? ''}`)
     .join('|');
 }
 
@@ -39,15 +59,18 @@ export default function CollectionRouteMap({
 
   const showToastRef = useRef(showToast);
   const onRoadStatsRef = useRef(onRoadStats);
+  const lastRoadRef = useRef(null);
   showToastRef.current = showToast;
   onRoadStatsRef.current = onRoadStats;
 
-  const stopsKey = useMemo(() => stopsIdentityKey(stops), [stops]);
+  const geometryKey = useMemo(() => stopsGeometryKey(stops), [stops]);
+  const statusKey = useMemo(() => stopsStatusKey(stops), [stops]);
 
   const coordStops = useMemo(
     () => (stops || []).map((s) => ({ ...s, coords: stopCoords(s) })).filter((s) => s.coords),
+    // Keep marker status fresh without changing geometry identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [stopsKey]
+    [geometryKey, statusKey]
   );
 
   useEffect(() => {
@@ -61,38 +84,67 @@ export default function CollectionRouteMap({
     (async () => {
       if (!coordStops.length) {
         setRouteData(null);
+        lastRoadRef.current = null;
         setLoading(false);
         return;
       }
-      setLoading(true);
-      const payload = coordStops.map((s) => ({
-        id: s.id,
-        customer_id: s.id,
-        latitude: s.coords.lat,
-        longitude: s.coords.lng,
-        rank: s.sawRank ?? s.rank,
-        saw_score: s.sawScore,
-        customer_name: s.customerName,
-        address: s.address,
-        outstanding_balance: s.outstandingBalance,
-        days_overdue: s.daysOverdue,
-        status: s.status === 'Completed' ? 'Completed' : 'Pending',
-        visit_outcome: s.visitOutcome || null,
-        phone: s.phone,
-      }));
-      const res = await fetchDrivingRoute('recommended', payload);
+      // Keep the previous road visible while a new OSRM path loads.
+      const isSoftRefresh = Boolean(lastRoadRef.current);
+      if (!isSoftRefresh) setLoading(true);
+      const payload = [...coordStops]
+        .sort((a, b) => (Number(a.routeSequence) || 0) - (Number(b.routeSequence) || 0)
+          || String(a.id).localeCompare(String(b.id)))
+        .map((s, index) => ({
+          id: s.id,
+          customer_id: s.id,
+          latitude: s.coords.lat,
+          longitude: s.coords.lng,
+          rank: s.sawRank ?? s.rank,
+          saw_score: s.sawScore,
+          route_sequence: s.routeSequence ?? s.routeIndex ?? (index + 1),
+          routeSequence: s.routeSequence ?? s.routeIndex ?? (index + 1),
+          customer_name: s.customerName,
+          address: s.address,
+          outstanding_balance: s.outstandingBalance,
+          days_overdue: s.daysOverdue,
+          status: s.status === 'Completed' ? 'Completed' : 'Pending',
+          visit_outcome: s.visitOutcome || null,
+          phone: s.phone,
+        }));
+      // Keep Confirm & Publish order (same # as BM / Today's Route list).
+      const res = await fetchDrivingRoute('published', payload);
       if (cancelled) return;
       if (res.success) {
-        setRouteData(res.data);
-        onRoadStatsRef.current?.(res.data?.road);
+        const next = res.data || null;
+        const roadPositions = next?.road?.positions;
+        if (Array.isArray(roadPositions) && roadPositions.length >= 2) {
+          lastRoadRef.current = roadPositions;
+        }
+        setRouteData(next);
+        onRoadStatsRef.current?.(next?.road);
       } else {
-        showToastRef.current?.(res.message || 'Route path unavailable.', 'error');
-        setRouteData(null);
+        showToastRef.current?.(res.message || 'Route path unavailable — showing stop connectors.', 'error');
+        // Keep prior successful route geometry; never wipe the line on a transient OSRM miss.
+        setRouteData((prev) => prev || {
+          orderedStops: payload.map((stop, idx) => ({
+            ...stop,
+            lat: stop.latitude,
+            lon: stop.longitude,
+            routeIndex: stop.route_sequence ?? stop.routeSequence ?? (idx + 1),
+          })),
+          road: {
+            positions: lastRoadRef.current || [],
+            provider: 'cached-or-fallback',
+            error: res.message || 'Route path unavailable',
+          },
+        });
       }
       setLoading(false);
     })();
     return () => { cancelled = true; };
-  }, [coordStops]);
+    // Refetch only when stop coordinates / sequence change — not on Completed toggles.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [geometryKey]);
 
   const orderedStops = useMemo(() => {
     const raw = routeData?.orderedStops?.length
@@ -127,17 +179,20 @@ export default function CollectionRouteMap({
       setSelectedId(null);
       return;
     }
-    if (selectedId && orderedStops.some((s) => String(s.id) === String(selectedId))) {
-      return;
+    const nextPending = orderedStops.find((s) => s.status !== 'Completed') || null;
+    // Never keep focus on a completed stop — hide it from the action card by advancing.
+    if (selectedId) {
+      const current = orderedStops.find((s) => String(s.id) === String(selectedId));
+      if (current && current.status !== 'Completed') return;
     }
-    const nextPending = orderedStops.find((s) => s.status !== 'Completed') || orderedStops[0];
-    setSelectedId(String(nextPending.id));
+    setSelectedId(nextPending ? String(nextPending.id) : null);
   }, [orderedStops, selectedId]);
 
-  const selectedStop = useMemo(
-    () => orderedStops.find((s) => String(s.id) === String(selectedId)) || null,
-    [orderedStops, selectedId]
-  );
+  const selectedStop = useMemo(() => {
+    const hit = orderedStops.find((s) => String(s.id) === String(selectedId)) || null;
+    if (!hit || hit.status === 'Completed') return null;
+    return hit;
+  }, [orderedStops, selectedId]);
 
   const nextStop = useMemo(
     () => orderedStops.find((s) => s.status !== 'Completed') || null,
@@ -187,7 +242,7 @@ export default function CollectionRouteMap({
         id: 'depot',
         position: [depot.latitude, depot.longitude],
         label: 'B',
-        color: brand,
+        color: ROUTE_MAP_PIN.depot,
         popupContent: (
           <div style={{ minWidth: 180 }}>
             <strong>{depot.name || 'Branch Starting Point'}</strong>
@@ -202,7 +257,18 @@ export default function CollectionRouteMap({
       if (!Number.isFinite(stop.latitude) || !Number.isFinite(stop.longitude)) return;
       const id = String(stop.id);
       const selected = String(selectedId) === id;
-      const markerColor = selected ? brandDark : stop.status === 'Completed' ? brandHover : brand;
+      const pinFields = {
+        status: stop.status,
+        visitOutcome: stop.visitOutcome,
+        visitRemarks: stop.visitRemarks,
+        earlySettlement: Boolean(stop.earlySettlement || stop.early_settlement),
+        payType: stop.payType,
+        isSpotCash: stop.isSpotCash,
+        outstandingBalance: stop.outstandingBalance,
+      };
+      const pinKind = resolveRouteMapPinKind(pinFields);
+      const completionSummary = routeMapCompletionSummary(pinFields);
+      const markerColor = routeMapPinColor(pinKind, { selected });
       const callable = hasCallablePhone(stop.phone);
 
       list.push({
@@ -221,7 +287,8 @@ export default function CollectionRouteMap({
               <strong>Balance:</strong> {formatCurrency(stop.outstandingBalance)}
             </div>
             <div style={{ marginTop: 4, fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: 6 }}>
-              <strong>Status:</strong> <StatusBadge status={stop.status} />
+              <strong>Status:</strong>{' '}
+              <StatusBadge status={completionSummary || stop.status} />
             </div>
             {stop.phone && stop.phone !== '—' ? (
               <div style={{ marginTop: 4, fontSize: '0.82rem', color: textMuted }}>
@@ -265,7 +332,7 @@ export default function CollectionRouteMap({
                   type="button"
                   className="button"
                   style={{ padding: '4px 10px', fontSize: '0.78rem' }}
-                  onClick={() => navigate(`/collector/account-detail/${id}?from=route`)}
+                  onClick={() => navigate(`/collector/customers/${id}?from=route`)}
                 >
                   View Details
                 </button>
@@ -278,19 +345,39 @@ export default function CollectionRouteMap({
     return list;
   }, [depot, orderedStops, selectedId, navigate]);
 
-  const roadPositions = routeData?.road?.positions?.length
-    ? routeData.road.positions
-    : fitBounds || [];
+  const connectorPositions = useMemo(() => {
+    const points = [];
+    if (depot?.latitude != null && depot?.longitude != null) {
+      points.push([Number(depot.latitude), Number(depot.longitude)]);
+    }
+    orderedStops.forEach((s) => {
+      if (Number.isFinite(s.latitude) && Number.isFinite(s.longitude)) {
+        points.push([s.latitude, s.longitude]);
+      }
+    });
+    return points.length >= 2 ? points : [];
+  }, [depot, orderedStops]);
 
-  const polylines = [
-    {
-      id: 'recommended-road',
-      positions: roadPositions,
-      color: brand,
-      weight: 4,
-      opacity: 0.85,
-    },
-  ];
+  const roadPositions = useMemo(() => {
+    const live = routeData?.road?.positions;
+    if (Array.isArray(live) && live.length >= 2) return live;
+    if (Array.isArray(lastRoadRef.current) && lastRoadRef.current.length >= 2) {
+      return lastRoadRef.current;
+    }
+    return connectorPositions;
+  }, [routeData, connectorPositions]);
+
+  const polylines = useMemo(() => (
+    roadPositions.length >= 2
+      ? [{
+        id: 'recommended-road',
+        positions: roadPositions,
+        color: brand,
+        weight: 4,
+        opacity: 0.85,
+      }]
+      : []
+  ), [roadPositions]);
 
   if (!coordStops.length) {
     return null;
@@ -340,7 +427,7 @@ export default function CollectionRouteMap({
         </div>
       </div>
 
-      {loading && !routeData ? (
+      {loading && !routeData && !lastRoadRef.current ? (
         <LoadingState variant="map" message="Loading route map…" />
       ) : (
         <LeafletMap
@@ -354,7 +441,19 @@ export default function CollectionRouteMap({
         />
       )}
 
-      {selectedStop ? (
+      <RouteMapLegend note="Selected stop uses a darker navy pin. Green means the stop is finished for today." />
+
+      {selectedStop ? (() => {
+        const selectedSummary = routeMapCompletionSummary({
+          status: selectedStop.status,
+          visitOutcome: selectedStop.visitOutcome,
+          visitRemarks: selectedStop.visitRemarks,
+          earlySettlement: Boolean(selectedStop.earlySettlement || selectedStop.early_settlement),
+          payType: selectedStop.payType,
+          isSpotCash: selectedStop.isSpotCash,
+          outstandingBalance: selectedStop.outstandingBalance,
+        });
+        return (
         <div
           className="panel"
           style={{
@@ -370,12 +469,7 @@ export default function CollectionRouteMap({
                 <span style={{ fontWeight: 700, fontSize: '1rem', color: brandDark }}>
                   Stop #{selectedStop.routeIndex} · {selectedStop.customerName}
                 </span>
-                <StatusBadge status={selectedStop.status} />
-                {selectedStop.visitOutcome ? (
-                  <span className="muted" style={{ fontSize: '0.82rem' }}>
-                    ({selectedStop.visitOutcome})
-                  </span>
-                ) : null}
+                <StatusBadge status={selectedSummary || selectedStop.status} />
               </div>
               <div
                 className="flex flex-wrap gap-4 mt-1.5"
@@ -418,7 +512,7 @@ export default function CollectionRouteMap({
                   type="button"
                   className="button"
                   onClick={() =>
-                    navigate(`/collector/account-detail/${selectedStop.id}?from=route`)
+                    navigate(`/collector/customers/${selectedStop.id}?from=route`)
                   }
                 >
                   View Details
@@ -427,7 +521,8 @@ export default function CollectionRouteMap({
             </div>
           </div>
         </div>
-      ) : null}
+        );
+      })() : null}
     </div>
   );
 }

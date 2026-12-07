@@ -1,17 +1,74 @@
 import express from 'express';
-import { allow, assertSameBranch, isUnscoped, ROLE_SETS } from '../middleware/auth.js';
+import { allow, assertSameBranch, canViewCustomerFinancialDetails, isUnscoped, ROLE_SETS } from '../middleware/auth.js';
 import {
   createPortalInvitation,
   resendPortalInvitation,
   dispatchPortalActivationEmail,
 } from '../lib/customerPortal.js';
 import { isMailConfigured } from '../lib/mail.js';
+import {
+  isValidEmailFormat,
+  normalizeEmail,
+  sendEmailOtpChallenge,
+  verifyEmailOtpChallenge,
+  verifyEmailVerificationToken,
+} from '../lib/customerEmailOtp.js';
 import { AUDIT_STATUS, writeAuditFromReq } from '../lib/auditLog.js';
-import { notifyCustomerAccountStatus, notifyCustomerProfileUpdated, writeCustomerAudit } from '../lib/customerNotifications.js';
+import {
+  notifyCustomerAccountStatus,
+  notifyCustomerCreated,
+  notifyCustomerProfileUpdated,
+  notifyTerritoryReviewDecided,
+  notifyTerritoryReviewSubmitted,
+  writeCustomerAudit,
+} from '../lib/customerNotifications.js';
+import { resolveAlertsBySourceKey } from '../lib/operationalAlerts.js';
 import {
   OVERDUE_CUSTOMER_SQL,
   paymentStandingFromFlags,
 } from '../lib/customerStanding.js';
+import { createCreditReview } from '../lib/creditReview.js';
+import {
+  findCustomerDuplicates,
+  limitedMatchCard,
+  digitsOnly,
+} from '../lib/customerDuplicateLookup.js';
+import {
+  createBranchTransferRequest,
+  findOpenBranchTransferForCustomer,
+  listBranchTransfers,
+  getBranchTransferById,
+  deriveTransferProgress,
+  receivingBmSubmitTransfer,
+  resubmitBranchTransferBySa,
+  sourceBmSubmitTransfer,
+  omDecideTransfer,
+} from '../lib/customerBranchTransfer.js';
+import {
+  notifyBranchTransferSubmitted,
+  notifyBranchTransferReturnedToSa,
+  notifyBranchTransferPendingSource,
+  notifyBranchTransferPendingOm,
+  notifyBranchTransferRejected,
+  notifyBranchTransferApproved,
+} from '../lib/branchTransferNotifications.js';
+
+function transferCustomerLabel(row) {
+  return [row?.first_name, row?.last_name].filter(Boolean).join(' ')
+    || row?.customer_code
+    || (row?.customer_id != null ? `Customer #${row.customer_id}` : 'Customer');
+}
+
+/** Stable advisory-lock key for concurrent cash registration by phone. */
+const CUSTOMER_CREATE_PHONE_LOCK_NS = 748392210;
+function phoneAdvisoryKey(phoneDigits) {
+  const digits = String(phoneDigits || '');
+  let h = 0;
+  for (let i = 0; i < digits.length; i += 1) {
+    h = ((h << 5) - h + digits.charCodeAt(i)) | 0;
+  }
+  return h || 1;
+}
 
 const GOVERNMENT_ID_TYPES = new Set([
   'Philippine National ID',
@@ -101,10 +158,6 @@ function salesAgentDisplayName(user) {
     || 'Sales Agent';
 }
 
-function wantsPortalAccount(flag) {
-  return flag === true || flag === 'true';
-}
-
 const PORTAL_EMAIL_NOT_CONFIGURED = 'Portal invitations are sent by email. Gmail (SMTP) is not configured on the server yet — ask your administrator to set SMTP in .env and restart the API.';
 
 function buildPortalApiPayload(portalMeta, emailResult) {
@@ -147,6 +200,12 @@ const PURCHASE_VOLUME_UNITS_SQL = `
 const CUSTOMER_SELECT_CORE = `
          c.customer_id,
          c.customer_code,
+         c.customer_type,
+         c.business_name,
+         c.registration_profile_json,
+         c.estimated_monthly_revenue,
+         c.estimated_monthly_expenses,
+         c.existing_obligations,
          c.branch_id,
          c.account_manager_id,
          c.assigned_sales_agent_id,
@@ -155,6 +214,7 @@ const CUSTOMER_SELECT_CORE = `
          c.first_name,
          c.middle_name,
          c.last_name,
+         c.name_suffix,
          c.mothers_maiden_name,
          c.civil_status,
          c.address,
@@ -184,6 +244,17 @@ const CUSTOMER_SELECT_CORE = `
          c.id_number,
          c.id_photo,
          c.id_verification_status,
+         c.privacy_notice_acknowledged_at,
+         c.privacy_notice_version,
+         c.marketing_opt_in,
+         c.phone_verification_status,
+         c.email_verification_status,
+         c.identity_match_json,
+         c.identity_review_note,
+         c.identity_reviewed_by,
+         c.identity_reviewed_at,
+         c.source_assignment_id,
+         c.territory_override_note,
          c.created_at,
          c.updated_at,
          b.name AS branch_name,
@@ -203,10 +274,16 @@ router.get('/', async (req, res) => {
       status,
       search,
       standing,
+      name_search,
       territory_id,
+      assigned_sales_agent_id,
+      agent,
+      eligibility,
       page = 1,
       limit = 20,
       include_stats,
+      sort_by: sortByRaw,
+      sort_dir: sortDirRaw,
     } = req.query;
 
     if (!branch_id && req.currentUser && req.currentUser.branchId) {
@@ -219,6 +296,39 @@ router.get('/', async (req, res) => {
 
     if (branch_id) { conditions.push(`c.branch_id = $${pIdx++}`); params.push(Number(branch_id)); }
     if (status)    { conditions.push(`c.status = $${pIdx++}`);    params.push(status); }
+
+    // Collectors: permanent book + today's published route only (not full branch / cover book).
+    if (req.currentUser?.roleSlug === 'collector' && req.currentUser?.id) {
+      conditions.push(`(
+        c.account_manager_id = $${pIdx}
+        OR EXISTS (
+          SELECT 1
+          FROM field_visits fv
+          WHERE fv.customer_id = c.customer_id
+            AND fv.user_id = $${pIdx}
+            AND fv.visit_type = 'Collection'
+            AND fv.scheduled_date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date
+        )
+      )`);
+      params.push(req.currentUser.id);
+      pIdx += 1;
+    }
+
+    // Match list "creditLimit" column: Cash = no approved limit; Credit = limit > 0.
+    const creditLimitExpr = `COALESCE((
+      SELECT cci.credit_limit FROM customer_credit_info cci WHERE cci.customer_id = c.customer_id LIMIT 1
+    ), 0)`;
+    const eligibilityKey = String(eligibility || req.query.eligibility || '').trim().toLowerCase();
+    if (eligibilityKey === 'cash') {
+      conditions.push(`${creditLimitExpr} <= 0`);
+    } else if (eligibilityKey === 'credit' || eligibilityKey === 'installment') {
+      conditions.push(`${creditLimitExpr} > 0`);
+    }
+    const salesAgentFilter = Number(assigned_sales_agent_id || agent);
+    if (Number.isInteger(salesAgentFilter) && salesAgentFilter > 0) {
+      conditions.push(`c.assigned_sales_agent_id = $${pIdx++}`);
+      params.push(salesAgentFilter);
+    }
     if (territory_id === 'none' || territory_id === 'null') {
       conditions.push(`c.territory_id IS NULL`);
     } else if (territory_id) {
@@ -226,7 +336,14 @@ router.get('/', async (req, res) => {
       params.push(Number(territory_id));
     }
     if (search) {
-      conditions.push(`(
+      const searchFields = name_search === 'true'
+        ? `
+        CONCAT_WS(' ', c.first_name, c.middle_name, c.last_name) ILIKE $${pIdx}
+        OR c.business_name ILIKE $${pIdx}
+        OR c.customer_code ILIKE $${pIdx}
+        OR c.contact_phone ILIKE $${pIdx}
+      `
+        : `
         c.first_name ILIKE $${pIdx}
         OR c.last_name ILIKE $${pIdx}
         OR c.middle_name ILIKE $${pIdx}
@@ -242,6 +359,9 @@ router.get('/', async (req, res) => {
         OR b.name ILIKE $${pIdx}
         OR CONCAT(COALESCE(c.first_name, ''), ' ', COALESCE(c.last_name, '')) ILIKE $${pIdx}
         OR CONCAT(COALESCE(c.contact_person_fname, ''), ' ', COALESCE(c.contact_person_lname, '')) ILIKE $${pIdx}
+      `;
+      conditions.push(`(
+        ${searchFields}
       )`);
       params.push(`%${search}%`);
       pIdx += 1;
@@ -280,6 +400,19 @@ router.get('/', async (req, res) => {
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
     const offset = (Number(page) - 1) * Number(limit);
 
+    const sortKey = String(sortByRaw || 'created_at').trim().toLowerCase();
+    const sortDir = String(sortDirRaw || 'desc').trim().toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+    const SORT_MAP = {
+      name: `LOWER(TRIM(CONCAT_WS(' ', c.first_name, c.middle_name, c.last_name))) ${sortDir} NULLS LAST, c.customer_id DESC`,
+      code: `c.customer_code ${sortDir} NULLS LAST, c.customer_id DESC`,
+      territory: `LOWER(COALESCE(t.territory_name, '')) ${sortDir} NULLS LAST, c.customer_id DESC`,
+      outstanding: `"outstandingBalance" ${sortDir} NULLS LAST, c.customer_id DESC`,
+      credit_limit: `"creditLimit" ${sortDir} NULLS LAST, c.customer_id DESC`,
+      status: `c.status ${sortDir}, c.customer_id DESC`,
+      created_at: `c.created_at ${sortDir} NULLS LAST, c.customer_id DESC`,
+    };
+    const orderSql = SORT_MAP[sortKey] || SORT_MAP.created_at;
+
     const countResult = await pool.query(
       `SELECT COUNT(*) FROM customers c
        LEFT JOIN territories t ON t.territory_id = c.territory_id
@@ -289,12 +422,14 @@ router.get('/', async (req, res) => {
     );
     const total = Number(countResult.rows[0].count);
 
-    let activityColumns = '';
+    let activityColumns = `
+      ${OUTSTANDING_BALANCE_SQL} AS "outstandingBalance",
+    `;
     try {
       const tableCheck = await pool.query(`SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = 'customer_activity')`);
       if (tableCheck.rows[0]?.exists) {
         activityColumns = `
-          COALESCE((SELECT outstanding_balance FROM customer_activity WHERE customer_id = c.customer_id), 0) AS "outstandingBalance",
+          ${OUTSTANDING_BALANCE_SQL} AS "outstandingBalance",
           COALESCE(TO_CHAR((SELECT last_sales_visit FROM customer_activity WHERE customer_id = c.customer_id), 'YYYY-MM-DD'), '') AS "lastVisitDate",
           COALESCE(TO_CHAR((SELECT last_collection_date FROM customer_activity WHERE customer_id = c.customer_id), 'YYYY-MM-DD'), '') AS "lastCollectionDate",
           (
@@ -307,7 +442,7 @@ router.get('/', async (req, res) => {
             WHERE si.customer_id = c.customer_id
               AND si.status IN ('Confirmed', 'Pending Review')
               AND si.due_date IS NOT NULL
-              AND COALESCE(ip.paid, 0) < si.total_amount
+              AND COALESCE(ip.paid, 0) < COALESCE(si.final_obligation, si.total_amount)
           ) AS "earliestDueDate",
           (${OVERDUE_CUSTOMER_SQL}) AS "hasOverdueInvoice",
           CASE
@@ -329,7 +464,7 @@ router.get('/', async (req, res) => {
                       AND si.status IN ('Confirmed', 'Pending Review')
                       AND si.due_date IS NOT NULL
                       AND si.due_date < (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date
-                      AND COALESCE(ip.paid, 0) < si.total_amount
+                      AND COALESCE(ip.paid, 0) < COALESCE(si.final_obligation, si.total_amount)
                   )
                 )
               ),
@@ -343,10 +478,33 @@ router.get('/', async (req, res) => {
       console.error('[Customers] customer_activity check failed:', err.message);
     }
 
+    const creditColumns = `
+      COALESCE((
+        SELECT cci.credit_limit FROM customer_credit_info cci WHERE cci.customer_id = c.customer_id LIMIT 1
+      ), 0) AS "creditLimit",
+      (
+        SELECT ci.ci_id
+        FROM credit_investigations ci
+        WHERE ci.customer_id = c.customer_id
+          AND ci.status IN ('Pending', 'Revision Requested')
+        ORDER BY ci.created_at DESC
+        LIMIT 1
+      ) AS "openCiId",
+      (
+        SELECT ci.status
+        FROM credit_investigations ci
+        WHERE ci.customer_id = c.customer_id
+          AND ci.status IN ('Pending', 'Revision Requested')
+        ORDER BY ci.created_at DESC
+        LIMIT 1
+      ) AS "openCiStatus",
+    `;
+
     const result = await pool.query(
       `SELECT
          ${CUSTOMER_SELECT_CORE},
          ${activityColumns}
+         ${creditColumns}
          COALESCE(c.contact_phone, '') AS phone
        FROM customers c
        LEFT JOIN branches b ON b.id = c.branch_id
@@ -354,7 +512,7 @@ router.get('/', async (req, res) => {
        LEFT JOIN users agent ON agent.id = c.assigned_sales_agent_id
        LEFT JOIN territories t ON t.territory_id = c.territory_id
        ${where}
-       ORDER BY c.customer_id DESC
+       ORDER BY ${orderSql}
        LIMIT $${pIdx++} OFFSET $${pIdx++}`,
       [...params, Number(limit), offset]
     );
@@ -366,9 +524,12 @@ router.get('/', async (req, res) => {
         outstandingBalance,
         hasOverdueInvoice,
       });
+      const creditLimit = Number(row.creditLimit) || 0;
       return {
         ...row,
         outstanding_balance: outstandingBalance,
+        approved_credit_limit: creditLimit,
+        available_credit: creditLimit - outstandingBalance,
         has_overdue_invoice: hasOverdueInvoice,
         paymentStatus,
         paymentStanding: paymentStatus,
@@ -428,39 +589,574 @@ router.get('/', async (req, res) => {
 router.get('/lookup', async (req, res) => {
   try {
     const pool = req.app.locals.pool;
-    const phone = String(req.query.contact_phone || '').trim();
-    const email = String(req.query.portal_email || '').trim().toLowerCase();
-    if (!phone && !email) {
-      return res.status(400).json({ success: false, message: 'Provide contact_phone or portal_email to search.' });
+    const actorBranchId = req.currentUser?.branchId != null ? Number(req.currentUser.branchId) : null;
+    const result = await findCustomerDuplicates(pool, req.query, { actorBranchId });
+    if (result.error) {
+      return res.status(400).json({ success: false, message: result.error });
     }
-
-    const matches = [];
-    if (phone) {
-      const byPhone = await pool.query(
-        `SELECT customer_id, customer_code, first_name, last_name, contact_phone, portal_email, portal_status
-         FROM customers
-         WHERE contact_phone = $1 OR contact_person_phone = $1
-         LIMIT 5`,
-        [phone]
-      );
-      matches.push(...byPhone.rows);
-    }
-    if (email) {
-      const byEmail = await pool.query(
-        `SELECT customer_id, customer_code, first_name, last_name, contact_phone, portal_email, portal_status
-         FROM customers
-         WHERE LOWER(portal_email) = $1
-         LIMIT 5`,
-        [email]
-      );
-      matches.push(...byEmail.rows);
-    }
-
-    const unique = [...new Map(matches.map((row) => [row.customer_id, row])).values()];
-    return res.status(200).json({ success: true, data: unique, count: unique.length });
+    return res.status(200).json({
+      success: true,
+      data: result.matches,
+      count: result.matches.length,
+      summary: result.summary,
+      requires_bm_verification: Boolean(result.requires_bm_verification),
+    });
   } catch (err) {
     console.error('[Customers] GET /lookup error:', err.message);
     return res.status(500).json({ success: false, message: 'Lookup failed.' });
+  }
+});
+
+router.post('/email-otp/send', allow(ROLE_SETS.customerWrite), async (req, res) => {
+  try {
+    const result = await sendEmailOtpChallenge(req.app.locals.pool, {
+      email: req.body?.email,
+      userId: req.currentUser?.id,
+    });
+    return res.status(200).json({
+      success: true,
+      message: 'Verification code sent.',
+      data: result,
+    });
+  } catch (err) {
+    const status = Number(err.status) || 500;
+    if (status >= 500) console.error('[Customers] POST /email-otp/send error:', err.message);
+    return res.status(status).json({
+      success: false,
+      message: err.message || 'Failed to send verification code.',
+      cooldown_seconds: err.cooldownSeconds,
+    });
+  }
+});
+
+router.post('/email-otp/verify', allow(ROLE_SETS.customerWrite), async (req, res) => {
+  try {
+    const result = await verifyEmailOtpChallenge(req.app.locals.pool, {
+      email: req.body?.email,
+      code: req.body?.code,
+      userId: req.currentUser?.id,
+    });
+    return res.status(200).json({
+      success: true,
+      message: 'Email verified.',
+      data: {
+        email: result.email,
+        email_verification_token: result.email_verification_token,
+        expires_in_seconds: result.expires_in_seconds,
+      },
+    });
+  } catch (err) {
+    const status = Number(err.status) || 500;
+    if (status >= 500) console.error('[Customers] POST /email-otp/verify error:', err.message);
+    return res.status(status).json({
+      success: false,
+      message: err.message || 'Failed to verify email code.',
+    });
+  }
+});
+
+router.get('/branch-transfers', allow(ROLE_SETS.customerRead, ROLE_SETS.branchOps), async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const mine = String(req.query.mine || '') === '1';
+    const forOm = String(req.query.for_om || '') === '1' && isUnscoped(req.currentUser);
+    const branchId = isUnscoped(req.currentUser) ? null : req.currentUser.branchId;
+    const rows = await listBranchTransfers(pool, {
+      branchId: mine ? null : branchId,
+      status: req.query.status || null,
+      forOm,
+      requestedBy: mine ? req.currentUser.id : null,
+      limit: req.query.limit,
+    });
+    const enriched = rows.map((row) => ({ ...row, progress: deriveTransferProgress(row) }));
+    return res.json({ success: true, data: enriched });
+  } catch (err) {
+    console.error('[Customers] GET /branch-transfers error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load branch transfers.' });
+  }
+});
+
+router.get('/branch-transfers/:id', allow(ROLE_SETS.customerRead, ROLE_SETS.branchOps), async (req, res) => {
+  try {
+    const transferId = Number(req.params.id);
+    if (!Number.isInteger(transferId) || transferId <= 0) {
+      return res.status(400).json({ success: false, message: 'Invalid transfer id.' });
+    }
+    const row = await getBranchTransferById(req.app.locals.pool, transferId);
+    if (!row) {
+      return res.status(404).json({ success: false, message: 'Transfer not found.' });
+    }
+    const actorId = Number(req.currentUser?.id || req.currentUser?.user_id);
+    const isRequester = Number(row.requested_by) === actorId;
+    const isBranchOps = ROLE_SETS.branchOps.includes(req.currentUser?.roleSlug);
+    if (!isRequester && !isUnscoped(req.currentUser) && !isBranchOps) {
+      return res.status(403).json({ success: false, message: 'Not allowed to view this transfer.' });
+    }
+    if (!isRequester && isBranchOps && !isUnscoped(req.currentUser)) {
+      const actorBranch = Number(req.currentUser.branchId);
+      if (actorBranch !== Number(row.source_branch_id) && actorBranch !== Number(row.target_branch_id)) {
+        return res.status(403).json({ success: false, message: 'Transfer is outside your branch.' });
+      }
+    }
+    return res.json({
+      success: true,
+      data: { ...row, progress: deriveTransferProgress(row) },
+    });
+  } catch (err) {
+    console.error('[Customers] GET /branch-transfers/:id error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load transfer.' });
+  }
+});
+
+router.get('/:id/open-branch-transfer', allow(ROLE_SETS.customerRead, ROLE_SETS.branchOps), async (req, res) => {
+  const customerId = Number(req.params.id);
+  if (!Number.isInteger(customerId) || customerId <= 0) {
+    return res.status(400).json({ success: false, message: 'Invalid customer id.' });
+  }
+  try {
+    const row = await findOpenBranchTransferForCustomer(req.app.locals.pool, customerId);
+    if (!row) {
+      return res.json({ success: true, data: null });
+    }
+    const actorId = Number(req.currentUser?.id || req.currentUser?.user_id);
+    const isRequester = Number(row.requested_by) === actorId;
+    const isBranchOps = ROLE_SETS.branchOps.includes(req.currentUser?.roleSlug);
+    if (!isRequester && !isUnscoped(req.currentUser) && !isBranchOps) {
+      return res.status(403).json({ success: false, message: 'Not allowed to view this transfer.' });
+    }
+    return res.json({
+      success: true,
+      data: { ...row, progress: deriveTransferProgress(row) },
+    });
+  } catch (err) {
+    console.error('[Customers] GET /:id/open-branch-transfer error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load open transfer.' });
+  }
+});
+
+router.post('/:id/branch-transfer-requests', async (req, res) => {
+  const customerId = Number(req.params.id);
+  const targetBranchId = Number(
+    req.body?.target_branch_id
+    || req.currentUser?.branchId
+    || req.currentUser?.branch_id
+    || req.currentUser?.branch?.id
+  );
+  if (!Number.isInteger(customerId) || customerId <= 0) {
+    return res.status(400).json({ success: false, message: 'Invalid customer id.' });
+  }
+  if (!Number.isInteger(targetBranchId) || targetBranchId <= 0) {
+    return res.status(400).json({ success: false, message: 'target_branch_id is required.' });
+  }
+  const client = await req.app.locals.pool.connect();
+  try {
+    await client.query('BEGIN');
+    const transfer = await createBranchTransferRequest(client, {
+      customerId,
+      targetBranchId,
+      requestedBy: req.currentUser.id,
+      reason: req.body?.reason || null,
+      location: {
+        address_region: req.body?.address_region,
+        address_province: req.body?.address_province,
+        address_city: req.body?.address_city,
+        address_barangay: req.body?.address_barangay,
+        address_street: req.body?.address_street,
+        address: req.body?.address,
+        latitude: req.body?.latitude,
+        longitude: req.body?.longitude,
+      },
+      proposedTerritoryId: req.body?.proposed_territory_id
+        ? Number(req.body.proposed_territory_id)
+        : null,
+    });
+    await client.query('COMMIT');
+
+    await writeAuditFromReq(req.app.locals.pool, req, {
+      module: 'Customer Management',
+      activity: 'Branch Transfer',
+      action: 'Request Branch Transfer',
+      description: `Requested branch transfer #${transfer.transfer_id} for customer ${customerId}.`,
+      status: AUDIT_STATUS.CREATED,
+      affectedRecord: `customer_branch_transfer:${transfer.transfer_id}`,
+    });
+
+    const full = await getBranchTransferById(req.app.locals.pool, transfer.transfer_id);
+    try {
+      await notifyBranchTransferSubmitted(req.app.locals.pool, {
+        transferId: transfer.transfer_id,
+        customerName: transferCustomerLabel(full),
+        targetBranchId: full.target_branch_id,
+        sourceBranchId: full.source_branch_id,
+      });
+    } catch (notifyErr) {
+      console.error('[Customers] branch transfer submit notify:', notifyErr.message);
+    }
+    return res.status(201).json({
+      success: true,
+      message: 'Branch transfer requested. Receiving Branch Manager will validate location, territory, and staffing.',
+      data: { ...full, progress: deriveTransferProgress(full) },
+    });
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch { /* ignore */ }
+    const isConflict = err.status === 409 || err.code === '23505' || err.code === 'TRANSFER_IN_PROGRESS'
+      || /uq_customer_branch_transfers_open/i.test(String(err.message || ''));
+    if (isConflict) {
+      let existingId = err.existingId || null;
+      if (!existingId) {
+        try {
+          const open = await findOpenBranchTransferForCustomer(req.app.locals.pool, customerId);
+          existingId = open?.transfer_id || null;
+        } catch { /* ignore */ }
+      }
+      console.error('[Customers] POST /:id/branch-transfer-requests conflict:', err.message);
+      return res.status(409).json({
+        success: false,
+        code: 'TRANSFER_IN_PROGRESS',
+        message: 'A branch transfer is already in progress for this customer.',
+        data: {
+          transfer_id: existingId,
+          status: err.existingStatus || null,
+          can_resubmit: Boolean(err.canResubmit),
+        },
+      });
+    }
+    console.error('[Customers] POST /:id/branch-transfer-requests error:', err.message);
+    return res.status(err.status || 500).json({
+      success: false,
+      message: err.message || 'Failed to request branch transfer.',
+      data: err.existingId ? { transfer_id: err.existingId } : undefined,
+    });
+  } finally {
+    client.release();
+  }
+});
+
+router.post('/branch-transfers/:id/sa-resubmit', async (req, res) => {
+  const transferId = Number(req.params.id);
+  const client = await req.app.locals.pool.connect();
+  try {
+    await client.query('BEGIN');
+    const transfer = await resubmitBranchTransferBySa(client, {
+      transferId,
+      requestedBy: req.currentUser.id,
+      reason: req.body?.reason || null,
+      location: {
+        address_region: req.body?.address_region,
+        address_province: req.body?.address_province,
+        address_city: req.body?.address_city,
+        address_barangay: req.body?.address_barangay,
+        address_street: req.body?.address_street,
+        address: req.body?.address,
+        latitude: req.body?.latitude,
+        longitude: req.body?.longitude,
+      },
+      proposedTerritoryId: req.body?.proposed_territory_id
+        ? Number(req.body.proposed_territory_id)
+        : null,
+    });
+    await client.query('COMMIT');
+
+    await writeAuditFromReq(req.app.locals.pool, req, {
+      module: 'Customer Management',
+      activity: 'Branch Transfer',
+      action: 'Resubmit Branch Transfer',
+      description: `SA resubmitted branch transfer #${transferId}.`,
+      status: AUDIT_STATUS.UPDATED,
+      affectedRecord: `customer_branch_transfer:${transferId}`,
+    });
+
+    const full = await getBranchTransferById(req.app.locals.pool, transfer.transfer_id);
+    try {
+      await notifyBranchTransferSubmitted(req.app.locals.pool, {
+        transferId: transfer.transfer_id,
+        customerName: transferCustomerLabel(full),
+        targetBranchId: full.target_branch_id,
+        sourceBranchId: full.source_branch_id,
+        resubmit: true,
+      });
+    } catch (notifyErr) {
+      console.error('[Customers] branch transfer resubmit notify:', notifyErr.message);
+    }
+    return res.json({
+      success: true,
+      message: 'Transfer resubmitted to Receiving Branch Manager.',
+      data: { ...full, progress: deriveTransferProgress(full) },
+    });
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch { /* ignore */ }
+    return res.status(err.status || 500).json({
+      success: false,
+      message: err.message || 'Failed to resubmit transfer.',
+    });
+  } finally {
+    client.release();
+  }
+});
+
+router.get('/branch-transfers/:id/target-territories', allow(ROLE_SETS.branchOps), async (req, res) => {
+  try {
+    const transferId = Number(req.params.id);
+    const existing = await req.app.locals.pool.query(
+      `SELECT transfer_id, source_branch_id, target_branch_id, status
+       FROM customer_branch_transfers WHERE transfer_id = $1`,
+      [transferId]
+    );
+    if (!existing.rows.length) {
+      return res.status(404).json({ success: false, message: 'Transfer not found.' });
+    }
+    const row = existing.rows[0];
+    // Receiving BM (or OM) lists receiving-branch territories.
+    if (!isUnscoped(req.currentUser) && !assertSameBranch(res, req.currentUser, row.target_branch_id)) {
+      return;
+    }
+    const terr = await req.app.locals.pool.query(
+      `SELECT territory_id, territory_name, branch_id, barangay_name, COALESCE(status, 'Active') AS status
+       FROM territories
+       WHERE branch_id = $1 AND COALESCE(status, 'Active') = 'Active'
+       ORDER BY territory_name ASC`,
+      [row.target_branch_id]
+    );
+    return res.json({ success: true, data: terr.rows });
+  } catch (err) {
+    console.error('[Customers] GET /branch-transfers/:id/target-territories error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load territories.' });
+  }
+});
+
+router.post('/branch-transfers/:id/receiving-submit', allow(ROLE_SETS.branchOps), async (req, res) => {
+  const transferId = Number(req.params.id);
+  const client = await req.app.locals.pool.connect();
+  try {
+    await client.query('BEGIN');
+    const existing = await client.query(
+      `SELECT * FROM customer_branch_transfers WHERE transfer_id = $1 FOR UPDATE`,
+      [transferId]
+    );
+    if (!existing.rows.length) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ success: false, message: 'Transfer not found.' });
+    }
+    if (!assertSameBranch(res, req.currentUser, existing.rows[0].target_branch_id)) {
+      await client.query('ROLLBACK');
+      return;
+    }
+    const transfer = await receivingBmSubmitTransfer(client, {
+      transferId,
+      receivingBmId: req.currentUser.id,
+      decision: req.body?.decision || 'confirm',
+      targetTerritoryId: req.body?.target_territory_id
+        ? Number(req.body.target_territory_id)
+        : null,
+      assignedSalesAgentId: req.body?.assigned_sales_agent_id
+        ? Number(req.body.assigned_sales_agent_id)
+        : null,
+      accountManagerId: req.body?.account_manager_id
+        ? Number(req.body.account_manager_id)
+        : null,
+      note: req.body?.note || req.body?.remarks || null,
+    });
+    await client.query('COMMIT');
+
+    const decisionLabel = String(req.body?.decision || 'confirm').trim().toLowerCase();
+    await writeAuditFromReq(req.app.locals.pool, req, {
+      module: 'Customer Management',
+      activity: 'Branch Transfer',
+      action: decisionLabel === 'return' || decisionLabel === 'needs_revision' || decisionLabel === 'revision'
+        ? 'Receiving Return to SA'
+        : 'Receiving Confirm Territory & Staffing',
+      description: `Receiving BM updated branch transfer #${transferId} (${transfer.status}).`,
+      status: AUDIT_STATUS.UPDATED,
+      affectedRecord: `customer_branch_transfer:${transferId}`,
+    });
+
+    const full = await getBranchTransferById(req.app.locals.pool, transfer.transfer_id);
+    try {
+      if (transfer.status === 'Returned to SA') {
+        await notifyBranchTransferReturnedToSa(req.app.locals.pool, {
+          transferId,
+          customerName: transferCustomerLabel(full),
+          requestedBy: full.requested_by,
+          note: full.revision_note,
+        });
+      } else if (transfer.status === 'Pending Source') {
+        await notifyBranchTransferPendingSource(req.app.locals.pool, {
+          transferId,
+          customerName: transferCustomerLabel(full),
+          sourceBranchId: full.source_branch_id,
+        });
+      }
+    } catch (notifyErr) {
+      console.error('[Customers] branch transfer receiving notify:', notifyErr.message);
+    }
+    return res.json({
+      success: true,
+      message: transfer.status === 'Pending Source'
+        ? 'Territory and staffing confirmed. Waiting on Source Branch Manager ownership release.'
+        : 'Transfer returned to Sales Agent for location correction.',
+      data: { ...full, progress: deriveTransferProgress(full) },
+    });
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch { /* ignore */ }
+    return res.status(err.status || 500).json({
+      success: false,
+      message: err.message || 'Failed to submit receiving review.',
+    });
+  } finally {
+    client.release();
+  }
+});
+
+router.post('/branch-transfers/:id/source-submit', allow(ROLE_SETS.branchOps), async (req, res) => {
+  const transferId = Number(req.params.id);
+  const client = await req.app.locals.pool.connect();
+  try {
+    await client.query('BEGIN');
+    const existing = await client.query(
+      `SELECT * FROM customer_branch_transfers WHERE transfer_id = $1 FOR UPDATE`,
+      [transferId]
+    );
+    if (!existing.rows.length) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ success: false, message: 'Transfer not found.' });
+    }
+    if (!assertSameBranch(res, req.currentUser, existing.rows[0].source_branch_id)) {
+      await client.query('ROLLBACK');
+      return;
+    }
+    const transfer = await sourceBmSubmitTransfer(client, {
+      transferId,
+      sourceBmId: req.currentUser.id,
+      decision: req.body?.decision || 'release',
+      note: req.body?.note || req.body?.remarks || req.body?.reason || null,
+    });
+    await client.query('COMMIT');
+
+    const sourceDecision = String(req.body?.decision || 'release').trim().toLowerCase();
+    await writeAuditFromReq(req.app.locals.pool, req, {
+      module: 'Customer Management',
+      activity: 'Branch Transfer',
+      action: sourceDecision === 'reject' || sourceDecision === 'rejected'
+        ? 'Source Reject Branch Transfer'
+        : 'Source Release Ownership',
+      description: `Source BM updated branch transfer #${transferId} (${transfer.status}).`,
+      status: transfer.status === 'Rejected' ? AUDIT_STATUS.UPDATED : AUDIT_STATUS.UPDATED,
+      affectedRecord: `customer_branch_transfer:${transferId}`,
+    });
+
+    const full = await getBranchTransferById(req.app.locals.pool, transfer.transfer_id);
+    try {
+      if (transfer.status === 'Rejected') {
+        await notifyBranchTransferRejected(req.app.locals.pool, {
+          transferId,
+          customerName: transferCustomerLabel(full),
+          requestedBy: full.requested_by,
+          note: full.rejection_note,
+        });
+      } else if (transfer.status === 'Pending OM') {
+        await notifyBranchTransferPendingOm(req.app.locals.pool, {
+          transferId,
+          customerName: transferCustomerLabel(full),
+        });
+      }
+    } catch (notifyErr) {
+      console.error('[Customers] branch transfer source notify:', notifyErr.message);
+    }
+    return res.json({
+      success: true,
+      message: transfer.status === 'Pending OM'
+        ? 'Ownership released. Transfer submitted to Operating Manager.'
+        : `Transfer updated (${transfer.status}).`,
+      data: { ...full, progress: deriveTransferProgress(full) },
+    });
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch { /* ignore */ }
+    return res.status(err.status || 500).json({ success: false, message: err.message || 'Failed to submit transfer.' });
+  } finally {
+    client.release();
+  }
+});
+
+router.post('/branch-transfers/:id/om-decide', allow(ROLE_SETS.org), async (req, res) => {
+  const transferId = Number(req.params.id);
+  const client = await req.app.locals.pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await omDecideTransfer(client, {
+      transferId,
+      decision: req.body?.decision,
+      note: req.body?.note || req.body?.remarks,
+      omUserId: req.currentUser.id,
+      assignedSalesAgentId: req.body?.assigned_sales_agent_id
+        ? Number(req.body.assigned_sales_agent_id)
+        : null,
+      accountManagerId: req.body?.account_manager_id
+        ? Number(req.body.account_manager_id)
+        : null,
+    });
+
+    // Keep linked identity tickets in sync so SA waiting screens can resolve.
+    if (result.applied) {
+      await client.query(
+        `UPDATE customer_identity_verifications
+         SET status = 'Completed', updated_at = CURRENT_TIMESTAMP
+         WHERE linked_transfer_id = $1 AND status = 'Transfer Linked'`,
+        [transferId]
+      );
+    } else if (result.transfer?.status === 'Rejected') {
+      await client.query(
+        `UPDATE customer_identity_verifications
+         SET decision_note = COALESCE(decision_note, '') || $2,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE linked_transfer_id = $1 AND status = 'Transfer Linked'`,
+        [transferId, `\nTransfer rejected: ${req.body?.note || req.body?.remarks || ''}`.trim()]
+      );
+    }
+
+    await client.query('COMMIT');
+
+    await writeAuditFromReq(req.app.locals.pool, req, {
+      module: 'Customer Management',
+      activity: 'Branch Transfer',
+      action: `OM ${String(req.body?.decision || '').trim()}`,
+      description: `OM decided branch transfer #${transferId}.`,
+      status: result.applied ? AUDIT_STATUS.APPROVED : AUDIT_STATUS.UPDATED,
+      affectedRecord: `customer_branch_transfer:${transferId}`,
+    });
+
+    try {
+      const full = await getBranchTransferById(req.app.locals.pool, transferId);
+      if (result.applied) {
+        await notifyBranchTransferApproved(req.app.locals.pool, {
+          transferId,
+          customerName: transferCustomerLabel(full),
+          requestedBy: full?.requested_by,
+          targetBranchId: full?.target_branch_id,
+        });
+      } else if (result.transfer?.status === 'Rejected') {
+        await notifyBranchTransferRejected(req.app.locals.pool, {
+          transferId,
+          customerName: transferCustomerLabel(full),
+          requestedBy: full?.requested_by,
+          note: full?.rejection_note || req.body?.note || req.body?.remarks,
+        });
+      }
+    } catch (notifyErr) {
+      console.error('[Customers] branch transfer OM notify:', notifyErr.message);
+    }
+
+    return res.json({
+      success: true,
+      message: result.applied
+        ? 'Branch transfer approved. Customer is now in the receiving branch with assigned SA and collector.'
+        : `Transfer updated (${result.transfer.status}).`,
+      data: result.transfer,
+    });
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch { /* ignore */ }
+    return res.status(err.status || 500).json({ success: false, message: err.message || 'Failed to decide transfer.' });
+  } finally {
+    client.release();
   }
 });
 
@@ -483,6 +1179,14 @@ router.get('/:id', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Customer not found.' });
     }
     if (!assertSameBranch(res, req.currentUser, customerResult.rows[0].branch_id)) return;
+
+    if (req.currentUser?.roleSlug === 'collector' && req.currentUser?.id) {
+      const { assertCollectorCustomerAccess } = await import('../lib/collectionPayment.js');
+      const access = await assertCollectorCustomerAccess(pool, req.currentUser, Number(req.params.id));
+      if (!access.ok) {
+        return res.status(access.status || 403).json({ success: false, message: access.message });
+      }
+    }
 
     let activityResult = { rows: [] };
     let creditResult = { rows: [] };
@@ -553,7 +1257,62 @@ router.get('/:id', async (req, res) => {
                   si.invoices_date::text AS invoices_date,
                   si.due_date::text AS due_date,
                   si.pay_type,
-                  GREATEST(0, si.total_amount - COALESCE(ip.paid, 0))::float AS balance
+                  si.payment_arrangement,
+                  si.term_months,
+                  si.monthly_amount,
+                  si.first_due_date::text AS first_due_date,
+                  si.discount_rate,
+                  si.discount_amount,
+                  si.original_total_amount,
+                  si.final_obligation,
+                  si.purchase_bracket,
+                  si.original_maturity_date::text AS original_maturity_date,
+                  -- Use final_obligation so early-settlement write-downs match remaining balance.
+                  GREATEST(
+                    0,
+                    COALESCE(si.final_obligation, si.total_amount) - COALESCE(ip.paid, 0)
+                  )::float AS balance,
+                  EXISTS (
+                    SELECT 1
+                    FROM sales_invoice_adjustments sia
+                    WHERE sia.invoice_id = si.sales_invoices_id
+                      AND sia.adjustment_type ILIKE 'early_settlement%'
+                  ) AS early_settled,
+                  COALESCE(
+                    (
+                      SELECT json_agg(
+                        json_build_object(
+                          'installment_number', inst.installment_number,
+                          'due_date', inst.due_date::text,
+                          'scheduled_amount', inst.scheduled_amount,
+                          'paid_amount', inst.paid_amount,
+                          'status', inst.status
+                        )
+                        ORDER BY inst.installment_number
+                      )
+                      FROM sales_invoice_installments inst
+                      WHERE inst.invoice_id = si.sales_invoices_id
+                    ),
+                    '[]'::json
+                  ) AS installment_schedule,
+                  COALESCE(
+                    (
+                      SELECT json_agg(
+                        json_build_object(
+                          'product_id', p.id,
+                          'product_name', p.name,
+                          'quantity', sii.quantity,
+                          'unit_price', sii.unit_price,
+                          'line_total', sii.line_total
+                        )
+                        ORDER BY sii.sales_invoices_items_id
+                      )
+                      FROM sales_invoice_items sii
+                      JOIN products p ON p.id = sii.product_id
+                      WHERE sii.invoices_id = si.sales_invoices_id
+                    ),
+                    '[]'::json
+                  ) AS items
            FROM sales_invoices si
            LEFT JOIN (
              SELECT sales_id, COALESCE(SUM(payment_amount), 0) AS paid
@@ -574,7 +1333,7 @@ router.get('/:id', async (req, res) => {
            ) ip ON ip.sales_id = si.sales_invoices_id
            WHERE si.customer_id = $1
              AND si.status IN ('Pending Review', 'Confirmed')
-             AND COALESCE(ip.paid, 0) < si.total_amount`,
+             AND COALESCE(ip.paid, 0) < COALESCE(si.final_obligation, si.total_amount)`,
           [req.params.id]
         ),
         pool.query(
@@ -591,7 +1350,7 @@ router.get('/:id', async (req, res) => {
                AND si.status IN ('Confirmed', 'Pending Review')
                AND si.due_date IS NOT NULL
                AND si.due_date < (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date
-               AND COALESCE(paid.paid, 0) < si.total_amount
+               AND COALESCE(paid.paid, 0) < COALESCE(si.final_obligation, si.total_amount)
            ) AS has_overdue`,
           [req.params.id]
         ),
@@ -605,7 +1364,7 @@ router.get('/:id', async (req, res) => {
            WHERE si.customer_id = $1
              AND si.status IN ('Pending Review', 'Confirmed')
              AND si.due_date IS NOT NULL
-             AND COALESCE(ip.paid, 0) < si.total_amount`,
+             AND COALESCE(ip.paid, 0) < COALESCE(si.final_obligation, si.total_amount)`,
           [req.params.id]
         ),
         pool.query(
@@ -642,6 +1401,8 @@ router.get('/:id', async (req, res) => {
     }
 
     const outstandingBalance = Number(activityResult.rows[0]?.outstanding_balance) || 0;
+    const creditLimit = Number(creditResult.rows[0]?.credit_limit) || 0;
+    const canViewFinancialDetails = canViewCustomerFinancialDetails(req.currentUser?.roleSlug);
     const paymentStatus = paymentStandingFromFlags({
       outstandingBalance,
       hasOverdueInvoice,
@@ -660,14 +1421,31 @@ router.get('/:id', async (req, res) => {
       daysOverdue = Math.max(0, diff);
     }
 
+    const activity = activityResult.rows[0] || null;
+    const creditInfo = creditResult.rows[0]
+      ? {
+        ...creditResult.rows[0],
+        approved_credit_limit: creditLimit,
+        available_credit: creditLimit - outstandingBalance,
+      }
+      : {
+        credit_limit: 0,
+        approved_credit_limit: 0,
+        available_credit: -outstandingBalance,
+      };
+
     return res.status(200).json({
       success: true,
       data: {
         ...customerResult.rows[0],
-        activity: activityResult.rows[0] || null,
-        creditInfo: creditResult.rows[0] || null,
-        paymentHistory: paymentsResult.rows,
-        recentSales,
+        activity: canViewFinancialDetails ? activity : (activity ? {
+          outstanding_balance: activity.outstanding_balance,
+          purchase_volume: activity.purchase_volume,
+          updated_at: activity.updated_at,
+        } : null),
+        creditInfo,
+        paymentHistory: canViewFinancialDetails ? paymentsResult.rows : [],
+        recentSales: canViewFinancialDetails ? recentSales : [],
         unpaidInvoiceCount,
         hasOverdueInvoice,
         earliestDueDate,
@@ -675,6 +1453,8 @@ router.get('/:id', async (req, res) => {
         todayVisit,
         outstandingBalance,
         outstanding_balance: outstandingBalance,
+        approved_credit_limit: creditLimit,
+        available_credit: creditLimit - outstandingBalance,
         daysOverdue,
         paymentStatus,
         paymentStanding: paymentStatus,
@@ -689,7 +1469,7 @@ router.get('/:id', async (req, res) => {
 
 router.post('/', async (req, res) => {
   const {
-    first_name, middle_name, last_name, mothers_maiden_name, civil_status,
+    first_name, middle_name, last_name, name_suffix, mothers_maiden_name, civil_status,
     address, latitude, longitude,
     address_region, address_province, address_city, address_barangay, address_street, address_zip,
     contact_phone, contact_person_fname, contact_person_mname, contact_person_lname,
@@ -699,6 +1479,25 @@ router.post('/', async (req, res) => {
     branch_id, territory_id, account_manager_id, status,
     create_portal_account, portal_email,
     id_type, id_number, id_photo,
+    customer_type: customerTypeRaw,
+    business_name: businessNameRaw,
+    registration_profile: registrationProfileRaw,
+    source_assignment_id: sourceAssignmentIdRaw,
+    territory_override_note: territoryOverrideNoteRaw,
+    estimated_monthly_revenue: estimatedMonthlyRevenueRaw,
+    estimated_monthly_expenses: estimatedMonthlyExpensesRaw,
+    existing_obligations: existingObligationsRaw,
+    request_credit: requestCreditRaw,
+    requested_credit_limit: requestedCreditLimitRaw,
+    credit_request_reason: creditRequestReasonRaw,
+    credit_request_remarks: creditRequestRemarksRaw,
+    acknowledge_duplicate: acknowledgeDuplicateRaw,
+    privacy_notice_acknowledged: privacyNoticeAcknowledgedRaw,
+    privacy_notice_version: privacyNoticeVersionRaw,
+    marketing_opt_in: marketingOptInRaw,
+    phone_verification_status: phoneVerificationStatusRaw,
+    email_verification_token: emailVerificationTokenRaw,
+    cash_registration: cashRegistrationRaw,
   } = req.body;
 
   const isSalesAgent = req.currentUser?.roleSlug === 'sales_staff';
@@ -726,16 +1525,49 @@ router.post('/', async (req, res) => {
   };
   const composedAddress = composeAddress(addressParts) || cleanPart(address);
 
-  const maidenName = cleanPart(mothers_maiden_name);
-  const civilStatus = cleanPart(civil_status);
+  const cashRegistration = Boolean(cashRegistrationRaw)
+    || String(cashRegistrationRaw || '').toLowerCase() === 'true'
+    || isSalesAgent;
+  // Sales Agent cash registration always creates natural-person records.
+  const customerType = (cashRegistration || String(customerTypeRaw || 'Individual').trim() !== 'Business')
+    ? 'Individual'
+    : 'Business';
+  const businessName = cleanPart(businessNameRaw);
+  const maidenName = cashRegistration ? null : cleanPart(mothers_maiden_name);
+  const civilStatus = cashRegistration ? null : cleanPart(civil_status);
+  const nameSuffix = cleanPart(name_suffix);
+  const resolvedFirstName = cleanPart(first_name)
+    || (customerType === 'Business' ? cleanPart(contact_person_fname) : '');
+  const resolvedLastName = cleanPart(last_name)
+    || (customerType === 'Business' ? cleanPart(contact_person_lname) : '');
+  if (resolvedFirstName && resolvedFirstName.length > 100) {
+    return res.status(400).json({ success: false, message: 'First name must be 100 characters or fewer.' });
+  }
+  if (resolvedLastName && resolvedLastName.length > 100) {
+    return res.status(400).json({ success: false, message: 'Last name must be 100 characters or fewer.' });
+  }
+  if (middle_name && String(middle_name).trim().length > 50) {
+    return res.status(400).json({ success: false, message: 'Middle name must be 50 characters or fewer.' });
+  }
+  if (nameSuffix && nameSuffix.length > 20) {
+    return res.status(400).json({ success: false, message: 'Name suffix must be 20 characters or fewer.' });
+  }
+  const alternateFirstName = cashRegistration ? null : cleanPart(contact_person_fname);
+  const alternateMiddleName = cashRegistration ? null : cleanPart(contact_person_mname);
+  const alternateLastName = cashRegistration ? null : cleanPart(contact_person_lname);
+  const alternatePhone = cashRegistration ? null : cleanPart(contact_person_phone);
+  const alternateRelationship = cashRegistration ? null : cleanPart(contact_person_relationship);
 
-  if (!first_name || !last_name || !composedAddress || !contact_phone
-    || !contact_person_fname || !contact_person_lname || !contact_person_phone
-    || !contact_person_relationship || !maidenName || !civilStatus) {
+  if (customerType === 'Business' && !businessName) {
+    return res.status(400).json({ success: false, message: 'Business name is required for business customers.' });
+  }
+  if (!resolvedFirstName || !resolvedLastName || !composedAddress || !contact_phone) {
     return res.status(400).json({ success: false, message: 'All required customer fields must be provided.' });
   }
-  if (!CIVIL_STATUSES.has(civilStatus)) {
+  if (!cashRegistration && customerType === 'Individual') {
+    if (civilStatus && !CIVIL_STATUSES.has(civilStatus)) {
     return res.status(400).json({ success: false, message: 'A valid civil status is required.' });
+    }
   }
   if (!addressParts.address_province || !addressParts.address_city || !addressParts.address_barangay) {
     return res.status(400).json({
@@ -743,23 +1575,67 @@ router.post('/', async (req, res) => {
       message: 'Province, city/municipality, and barangay are required.',
     });
   }
+  if (cashRegistration && !addressParts.address_street) {
+    return res.status(400).json({
+      success: false,
+      message: 'House number / street / landmark is required.',
+    });
+  }
 
-  const customerFullName = [first_name, middle_name, last_name].filter(Boolean).join(' ');
+  const privacyAcknowledged = Boolean(privacyNoticeAcknowledgedRaw)
+    || String(privacyNoticeAcknowledgedRaw || '').toLowerCase() === 'true'
+    || Boolean(req.body?.privacy_notice_acknowledged_at);
+  if (cashRegistration && !privacyAcknowledged) {
+    return res.status(400).json({
+      success: false,
+      message: 'CORVEX Privacy Notice acknowledgment is required before registration.',
+    });
+  }
+  const privacyVersion = cleanPart(privacyNoticeVersionRaw) || 'corvex-privacy-2026';
+  const marketingOptIn = Boolean(marketingOptInRaw)
+    || String(marketingOptInRaw || '').toLowerCase() === 'true';
+  const phoneVerificationStatus = String(phoneVerificationStatusRaw || 'Unverified').trim() === 'Verified'
+    ? 'Verified'
+    : 'Unverified';
+
+  if (!cashRegistration) {
+    const customerFullName = [resolvedFirstName, middle_name, resolvedLastName].filter(Boolean).join(' ');
   const contactFullName = [contact_person_fname, contact_person_mname, contact_person_lname].filter(Boolean).join(' ');
-  if (namesMatchCustomer(customerFullName, contactFullName) || phonesMatch(contact_phone, contact_person_phone)) {
+    const alternateContactProvided = Boolean(
+      contact_person_fname || contact_person_mname || contact_person_lname
+        || contact_person_phone || contact_person_relationship
+    );
+    if (alternateContactProvided && (!contact_person_fname || !contact_person_lname
+      || !contact_person_phone || !contact_person_relationship)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Complete all alternate contact fields or leave the alternate contact blank.',
+      });
+    }
+    if (alternateContactProvided && customerType === 'Individual'
+      && (namesMatchCustomer(customerFullName, contactFullName) || phonesMatch(contact_phone, contact_person_phone))) {
     return res.status(400).json({
       success: false,
       message: 'Primary contact must be someone else to call when the customer is unreachable.',
     });
+    }
   }
 
-  const idType = typeof id_type === 'string' ? id_type.trim() : '';
-  const idNumber = typeof id_number === 'string' ? id_number.trim() : '';
+  const idType = cashRegistration ? '' : (typeof id_type === 'string' ? id_type.trim() : '');
+  const idNumber = cashRegistration ? '' : (typeof id_number === 'string' ? id_number.trim() : '');
+  // Credit is a separate process for SA cash registration.
+  const wantsCredit = cashRegistration
+    ? false
+    : (Boolean(requestCreditRaw)
+      || String(requestCreditRaw || '').toLowerCase() === 'true'
+      || String(req.body?.apply_for_credit || '').toLowerCase() === 'true');
+  if (customerType === 'Individual' && wantsCredit) {
   if (!idType || !GOVERNMENT_ID_TYPES.has(idType)) {
     return res.status(400).json({ success: false, message: 'A valid government ID type is required.' });
   }
   if (!idNumber) {
     return res.status(400).json({ success: false, message: 'Government ID number is required.' });
+    }
   }
 
   if (!resolvedBranchId || !Number.isFinite(resolvedBranchId)) {
@@ -769,8 +1645,27 @@ router.post('/', async (req, res) => {
     return res.status(403).json({ success: false, message: 'No branch assigned. Cannot create a customer.' });
   }
 
-  // SA canvassing registration does not create portal accounts from this screen.
-  const portalRequested = !isSalesAgent && wantsPortalAccount(create_portal_account);
+  // A supplied portal email explicitly requests an activation workflow; no default
+  // password is ever created and the invitation remains linked to this customer.
+  const portalEmailNormalized = normalizeEmail(portal_email);
+  const portalRequested = Boolean(portalEmailNormalized);
+  if (portalRequested && !isValidEmailFormat(portalEmailNormalized)) {
+    return res.status(400).json({ success: false, message: 'A valid portal email is required.' });
+  }
+  let emailVerificationStatus = 'Unverified';
+  if (portalRequested) {
+    const tokenCheck = verifyEmailVerificationToken(emailVerificationTokenRaw, portalEmailNormalized);
+    if (!tokenCheck.ok) {
+      return res.status(400).json({
+        success: false,
+        message: tokenCheck.reason === 'expired'
+          ? 'Email verification expired. Send a new code and verify again.'
+          : 'Verify the portal email with the code we sent before registering.',
+        code: 'EMAIL_VERIFICATION_REQUIRED',
+      });
+    }
+    emailVerificationStatus = 'Verified';
+  }
   if (portalRequested && !isMailConfigured()) {
     return res.status(503).json({ success: false, message: PORTAL_EMAIL_NOT_CONFIGURED });
   }
@@ -790,21 +1685,75 @@ router.post('/', async (req, res) => {
 
     await client.query('BEGIN');
 
-    const customerStatus = isSalesAgent ? 'Active' : (status || 'Active');
     let resolvedTerritoryId = territory_id ? Number(territory_id) : null;
-    let territoryDefaultCollectorId = null;
+    const customerFullNameForLookup = [resolvedFirstName, middle_name, resolvedLastName]
+      .filter(Boolean)
+      .join(' ');
 
-    if (customerStatus === 'Active' && !resolvedTerritoryId) {
+    let identityMatchJson = {};
+    let customerStatus = isSalesAgent ? 'Active' : (status || 'Active');
+
+    if (cashRegistration) {
+      const phoneDigits = digitsOnly(contact_phone);
+      if (phoneDigits) {
+        await client.query(
+          'SELECT pg_advisory_xact_lock($1, $2)',
+          [CUSTOMER_CREATE_PHONE_LOCK_NS, phoneAdvisoryKey(phoneDigits)]
+        );
+      }
+
+      const dup = await findCustomerDuplicates(client, {
+        contact_phone: contact_phone.trim(),
+        portal_email: portalEmailNormalized || portal_email,
+        name: customerFullNameForLookup,
+        address_barangay: addressParts.address_barangay,
+        address: composedAddress,
+        customer_code: req.body?.customer_code,
+        id_number: idNumber || req.body?.id_number,
+      }, { actorBranchId: resolvedBranchId });
+
+      const exactMatches = (dup.matches || []).filter((m) => m.match_tier === 'exact');
+      const possibleMatches = (dup.matches || []).filter((m) => m.match_tier === 'possible');
+
+      if (exactMatches.length) {
+        await client.query('ROLLBACK');
+        const primary = exactMatches[0];
+        return res.status(409).json({
+          success: false,
+          message: primary.same_branch
+            ? 'An exact customer match already exists in your branch. Open the existing profile instead of creating a duplicate.'
+            : 'An exact customer match exists in another branch. Request a branch transfer — do not create a duplicate.',
+          code: primary.same_branch ? 'EXACT_SAME_BRANCH' : 'EXACT_CROSS_BRANCH',
+          match_summary: 'exact',
+          matches: exactMatches.map(limitedMatchCard),
+          data: limitedMatchCard(primary),
+        });
+      }
+
+      if (possibleMatches.length) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          success: false,
+          message: 'Possible duplicate detected. Registration cannot continue. Review existing profiles from Find Existing Customer.',
+          code: 'REQUIRES_IDENTITY_VERIFICATION',
+          match_summary: 'possible',
+          matches: possibleMatches.map(limitedMatchCard),
+        });
+      }
+    }
+
+    const requiresTerritory = customerStatus === 'Active' || customerStatus === 'Pending Identity Review';
+    if (requiresTerritory && !resolvedTerritoryId) {
       await client.query('ROLLBACK');
       return res.status(400).json({
         success: false,
-        message: 'An Active customer must be assigned to an Active territory in the same branch.',
+        message: 'Customer must be assigned to an Active territory in the same branch.',
       });
     }
 
     if (resolvedTerritoryId) {
       const territoryCheck = await client.query(
-        `SELECT territory_id, branch_id, COALESCE(status, 'Active') AS status, default_collector_id
+        `SELECT territory_id, branch_id, COALESCE(status, 'Active') AS status
          FROM territories
          WHERE territory_id = $1`,
         [resolvedTerritoryId]
@@ -820,54 +1769,129 @@ router.post('/', async (req, res) => {
           message: 'Territory belongs to a different branch than the customer.',
         });
       }
-      if (customerStatus === 'Active' && territoryCheck.rows[0].status !== 'Active') {
+      if (requiresTerritory && territoryCheck.rows[0].status !== 'Active') {
         await client.query('ROLLBACK');
         return res.status(400).json({
           success: false,
-          message: 'Active customers can only be assigned to Active territories.',
+          message: 'Customers can only be assigned to Active territories.',
         });
       }
-      territoryDefaultCollectorId = territoryCheck.rows[0].default_collector_id != null
-        ? Number(territoryCheck.rows[0].default_collector_id)
-        : null;
     }
 
     const assignedSalesAgentId = isSalesAgent
       ? req.currentUser.id
       : null;
 
-    // Permanent Account Manager is the Collector relationship — not the creating Sales Agent.
+    // Permanent Account Manager is the Collector relationship — not the creating Sales Agent
+    // and not the territory (geography ≠ personnel).
     let resolvedAccountManagerId = account_manager_id ? Number(account_manager_id) : null;
-    if (!resolvedAccountManagerId && territoryDefaultCollectorId) {
-      resolvedAccountManagerId = territoryDefaultCollectorId;
-    }
     if (!resolvedAccountManagerId && !isSalesAgent && req.currentUser?.roleSlug === 'collector') {
       resolvedAccountManagerId = req.currentUser.id;
+    }
+
+    const sourceAssignmentId = Number(sourceAssignmentIdRaw);
+    const hasSourceAssignment = Number.isInteger(sourceAssignmentId) && sourceAssignmentId > 0;
+    if (hasSourceAssignment) {
+      const assignment = await client.query(
+        `SELECT assignment_id, territory_id, sales_agent_id, branch_id
+         FROM sales_area_assignments
+         WHERE assignment_id = $1`,
+        [sourceAssignmentId]
+      );
+      const row = assignment.rows[0];
+      if (!row
+        || Number(row.branch_id) !== Number(resolvedBranchId)
+        || Number(row.territory_id) !== Number(resolvedTerritoryId)
+        || (isSalesAgent && Number(row.sales_agent_id) !== Number(req.currentUser.id))) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({
+          success: false,
+          message: 'The selected territory does not match your assigned schedule.',
+        });
+      }
+    }
+    const territoryOverrideNote = cleanPart(territoryOverrideNoteRaw);
+    const parseMoney = (v) => {
+      if (v === undefined || v === null || v === '') return null;
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null;
+    };
+    const estimatedMonthlyRevenue = cashRegistration ? null : parseMoney(estimatedMonthlyRevenueRaw);
+    const estimatedMonthlyExpenses = cashRegistration ? null : parseMoney(estimatedMonthlyExpensesRaw);
+    const existingObligations = cashRegistration ? null : parseMoney(existingObligationsRaw);
+    const profileInput = registrationProfileRaw && typeof registrationProfileRaw === 'object'
+      ? registrationProfileRaw
+      : {};
+    const registrationProfile = {
+      ...profileInput,
+      customer_type: customerType,
+      business_name: businessName || null,
+      estimated_monthly_revenue: estimatedMonthlyRevenue,
+      estimated_monthly_expenses: estimatedMonthlyExpenses,
+      existing_obligations: existingObligations,
+      requested_credit_limit: cashRegistration ? null : parseMoney(requestedCreditLimitRaw),
+      preferred_payment_terms: profileInput.preferred_payment_terms || null,
+      business_type: profileInput.business_type || null,
+      business_category: profileInput.business_category || null,
+      years_of_operation: profileInput.years_of_operation != null
+        ? Number(profileInput.years_of_operation) : null,
+      store_type: profileInput.store_type || null,
+      supplier_references: profileInput.supplier_references || null,
+      evidence_photos: Array.isArray(profileInput.evidence_photos)
+        ? profileInput.evidence_photos.slice(0, 3)
+        : [],
+      acknowledge_duplicate: Boolean(acknowledgeDuplicateRaw),
+      cash_registration: Boolean(cashRegistration),
+      territory_outside_review: Boolean(territoryOverrideNote) || Boolean(profileInput.territory_outside_review),
+      account_eligibility: 'Cash',
+    };
+
+    const territoryHold = Boolean(territoryOverrideNote)
+      || Boolean(profileInput.territory_outside_review)
+      || String(profileInput.hold_reason || '') === 'territory_exception';
+    if (territoryHold) {
+      if (!territoryOverrideNote) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({
+          success: false,
+          message: 'Territory exception note is required when registering outside coverage.',
+          code: 'TERRITORY_EXCEPTION_NOTE_REQUIRED',
+        });
+      }
+      customerStatus = 'Pending Identity Review';
+      registrationProfile.hold_reason = 'territory_exception';
+      registrationProfile.territory_outside_review = true;
     }
 
     const result = await client.query(
       `INSERT INTO customers
         (branch_id, account_manager_id, assigned_sales_agent_id, territory_id,
-         first_name, middle_name, last_name, mothers_maiden_name, civil_status, address,
+         first_name, middle_name, last_name, name_suffix, mothers_maiden_name, civil_status, address,
          address_region, address_province, address_city, address_barangay, address_street, address_zip,
          latitude, longitude,
          contact_phone, contact_person_fname, contact_person_mname, contact_person_lname, contact_person_phone,
          contact_person_relationship,
          secondary_contact_fname, secondary_contact_lname, secondary_contact_phone,
          secondary_contact_relationship, status,
-         id_type, id_number, id_photo, id_verification_status)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,'Unverified')
+         id_type, id_number, id_photo, id_verification_status,
+         customer_type, business_name, registration_profile_json, source_assignment_id,
+         territory_override_note, estimated_monthly_revenue, estimated_monthly_expenses, existing_obligations,
+         privacy_notice_acknowledged_at, privacy_notice_version, marketing_opt_in,
+         phone_verification_status, email_verification_status, identity_match_json)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,'Unverified',$34,$35,$36::jsonb,$37,$38,$39,$40,$41,
+         $42,$43,$44,$45,$46,$47::jsonb)
        RETURNING customer_id, created_at`,
       [
         resolvedBranchId,
         resolvedAccountManagerId,
         assignedSalesAgentId,
         resolvedTerritoryId,
-        first_name.trim(),
+        resolvedFirstName,
         middle_name ? String(middle_name).trim() : null,
-        last_name.trim(),
-        maidenName,
-        civilStatus,
+        resolvedLastName,
+        nameSuffix || null,
+        maidenName || null,
+        civilStatus || null,
         composedAddress,
         addressParts.address_region,
         addressParts.address_province,
@@ -878,19 +1902,33 @@ router.post('/', async (req, res) => {
         lat,
         lng,
         contact_phone.trim(),
-        contact_person_fname.trim(),
-        contact_person_mname ? String(contact_person_mname).trim() : null,
-        contact_person_lname.trim(),
-        contact_person_phone.trim(),
-        String(contact_person_relationship).trim(),
-        secondary_contact_fname?.trim() || null,
-        secondary_contact_lname?.trim() || null,
-        secondary_contact_phone?.trim() || null,
-        secondary_contact_relationship?.trim() || null,
+        alternateFirstName,
+        alternateMiddleName,
+        alternateLastName,
+        alternatePhone,
+        alternateRelationship,
+        cashRegistration ? null : cleanPart(secondary_contact_fname),
+        cashRegistration ? null : cleanPart(secondary_contact_lname),
+        cashRegistration ? null : cleanPart(secondary_contact_phone),
+        cashRegistration ? null : cleanPart(secondary_contact_relationship),
         customerStatus,
-        idType,
-        idNumber,
+        idType || null,
+        idNumber || null,
         idPhotoValue,
+        customerType,
+        businessName || null,
+        JSON.stringify(registrationProfile),
+        hasSourceAssignment ? sourceAssignmentId : null,
+        territoryOverrideNote || null,
+        estimatedMonthlyRevenue,
+        estimatedMonthlyExpenses,
+        existingObligations,
+        privacyAcknowledged ? new Date() : null,
+        privacyAcknowledged ? privacyVersion : null,
+        marketingOptIn,
+        phoneVerificationStatus,
+        emailVerificationStatus,
+        JSON.stringify(identityMatchJson),
       ]
     );
 
@@ -909,22 +1947,50 @@ router.post('/', async (req, res) => {
       [customerId]
     );
 
+    let creditReview = null;
+    if (wantsCredit) {
+      const reason = String(creditRequestReasonRaw || 'First installment').trim() || 'First installment';
+      const createdCi = await createCreditReview(client, {
+        customerId,
+        branchId: resolvedBranchId,
+        submittedBy: req.currentUser.id,
+        requestReason: reason,
+        requestedCreditLimit: requestedCreditLimitRaw,
+        requestedPaymentDueDay: req.body.requested_payment_due_day
+          ?? req.body.preferred_payment_due_day
+          ?? req.body.payment_due_day,
+        requestRemarks: String(creditRequestRemarksRaw || '').trim()
+          || 'Submitted with customer registration.',
+      });
+      creditReview = createdCi;
+    }
+
     let portalMeta = null;
-    if (portalRequested) {
+    const deferPortalInvite = territoryHold && portalRequested;
+    if (portalRequested && !deferPortalInvite) {
       portalMeta = await createPortalInvitation(client, {
         customerId,
         branchId: resolvedBranchId,
-        portalEmail: portal_email,
+        portalEmail: portalEmailNormalized,
         contactFirstName: contact_person_fname,
         contactLastName: contact_person_lname,
       });
       console.log(`[CustomerPortal] Invitation created for customer ${customerId}: ${portalMeta.activationUrl}`);
+    } else if (deferPortalInvite) {
+      await client.query(
+        `UPDATE customers
+         SET portal_email = $1, portal_status = 'none'
+         WHERE customer_id = $2`,
+        [portalEmailNormalized, customerId]
+      );
     } else {
       await client.query(
         `UPDATE customers SET portal_status = 'none' WHERE customer_id = $1 AND (portal_status IS NULL OR portal_status = 'none')`,
         [customerId]
       );
     }
+
+    // Territory exception is decided in Approval Center / customer review — no operational_alerts row.
 
     await client.query('COMMIT');
 
@@ -952,8 +2018,24 @@ router.post('/', async (req, res) => {
     );
 
     const portalPayload = portalMeta ? buildPortalApiPayload(portalMeta, emailResult) : null;
+    const displayName = `${resolvedFirstName} ${resolvedLastName}`.trim();
+    const actorLabel = salesAgentDisplayName(req.currentUser);
 
     let createMessage = 'Customer created.';
+    if (territoryHold) {
+      createMessage = 'Customer submitted for Branch Manager territory exception review. Sales stay blocked until approved.';
+      if (deferPortalInvite) {
+        createMessage += ' Portal invitation will send after approval.';
+      }
+      await notifyTerritoryReviewSubmitted(req.app.locals.pool, {
+        branchId: resolvedBranchId,
+        customerId,
+        customerCode: generatedCode,
+        customerName: displayName,
+        actorName: actorLabel,
+        note: territoryOverrideNote,
+      });
+    } else {
     if (portalMeta) {
       const inbox = portalMeta.portalEmail;
       createMessage = emailResult?.sent
@@ -962,13 +2044,27 @@ router.post('/', async (req, res) => {
       if (emailResult?.error) {
         createMessage += ` (${emailResult.error})`;
       }
+      }
+      await notifyCustomerCreated(req.app.locals.pool, {
+        branchId: resolvedBranchId,
+        customerId,
+        customerCode: generatedCode,
+        customerName: displayName,
+        actorName: actorLabel,
+      });
+    }
+
+    if (creditReview?.row?.ci_id) {
+      createMessage = `${createMessage.replace(/\.$/, '')}. Credit investigation #${creditReview.row.ci_id} submitted for Branch Manager review.`;
     }
 
     await writeAuditFromReq(req.app.locals.pool, req, {
       module: 'Customer Management',
       activity: 'Create Customer',
-      action: 'Create Customer',
-      description: `Created customer ${first_name} ${last_name}.`,
+      action: territoryHold ? 'Submit Territory Exception' : 'Create Customer',
+      description: territoryHold
+        ? `Submitted territory exception for ${displayName} (#${customerId}).`
+        : `Created customer ${displayName}${creditReview?.row?.ci_id ? ` with CI #${creditReview.row.ci_id}` : ''}.`,
       status: AUDIT_STATUS.CREATED,
       affectedRecord: `customer:${customerId}`,
     });
@@ -978,13 +2074,406 @@ router.post('/', async (req, res) => {
       message: createMessage,
       data: detail.rows[0],
       portal: portalPayload,
+      territory_hold: territoryHold,
+      credit_investigation: creditReview?.row
+        ? {
+          ci_id: creditReview.row.ci_id,
+          status: creditReview.row.status,
+          requested_credit_limit: creditReview.row.requested_credit_limit,
+          suggestion: creditReview.evidence?.suggestion || null,
+        }
+        : null,
     });
   } catch (err) {
-    await client.query('ROLLBACK');
+    try { await client.query('ROLLBACK'); } catch { /* ignore */ }
     console.error('[Customers] POST / error:', err.message);
     const clientMessage = err.message || 'Failed to create customer.';
-    const status = /email|portal|valid/i.test(clientMessage) ? 400 : 500;
-    return res.status(status).json({ success: false, message: clientMessage });
+    const status = err.status || (/email|portal|valid|required/i.test(clientMessage) ? 400 : 500);
+    return res.status(status).json({
+      success: false,
+      message: clientMessage,
+      data: err.existingId ? { ci_id: err.existingId } : undefined,
+    });
+  } finally {
+    client.release();
+  }
+});
+
+router.post('/:id/identity-review', allow(ROLE_SETS.branchOps), async (req, res) => {
+  const customerId = Number(req.params.id);
+  if (!Number.isInteger(customerId) || customerId <= 0) {
+    return res.status(400).json({ success: false, message: 'Invalid customer id.' });
+  }
+  const decision = String(req.body?.decision || '').trim().toLowerCase();
+  if (!['approve', 'reject'].includes(decision)) {
+    return res.status(400).json({
+      success: false,
+      message: 'decision must be approve or reject.',
+    });
+  }
+  const note = cleanPart(req.body?.note) || cleanPart(req.body?.remarks) || null;
+
+  const client = await req.app.locals.pool.connect();
+  try {
+    await client.query('BEGIN');
+    const existing = await client.query(
+      `SELECT customer_id, branch_id, status, first_name, last_name, contact_phone,
+              customer_code, portal_email, portal_status, assigned_sales_agent_id,
+              registration_profile_json, territory_override_note
+       FROM customers
+       WHERE customer_id = $1
+       FOR UPDATE`,
+      [customerId]
+    );
+    if (!existing.rows.length) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ success: false, message: 'Customer not found.' });
+    }
+    const customer = existing.rows[0];
+    if (!assertSameBranch(res, req.currentUser, customer.branch_id)) {
+      await client.query('ROLLBACK');
+      return;
+    }
+    if (String(customer.status) !== 'Pending Identity Review') {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        success: false,
+        message: 'Only customers in Pending Identity Review can be decided here.',
+      });
+    }
+
+    const profile = customer.registration_profile_json && typeof customer.registration_profile_json === 'object'
+      ? customer.registration_profile_json
+      : {};
+    const isTerritoryHold = String(profile.hold_reason || '') === 'territory_exception'
+      || Boolean(profile.territory_outside_review)
+      || Boolean(customer.territory_override_note);
+
+    const nextStatus = decision === 'approve' ? 'Active' : 'Rejected';
+    const clearHold = decision === 'approve';
+    const updated = await client.query(
+      `UPDATE customers
+       SET status = $2,
+           identity_match_json = CASE WHEN $5 THEN '{}'::jsonb ELSE identity_match_json END,
+           identity_review_note = $3,
+           identity_reviewed_by = $4,
+           identity_reviewed_at = CURRENT_TIMESTAMP,
+           registration_profile_json = CASE
+             WHEN $5 THEN COALESCE(registration_profile_json, '{}'::jsonb) - 'hold_reason'
+             ELSE registration_profile_json
+           END,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE customer_id = $1
+       RETURNING customer_id, status, identity_review_note, identity_reviewed_at`,
+      [customerId, nextStatus, note, req.currentUser.id, clearHold]
+    );
+
+    // Close any legacy territory-exception alert rows (writers no longer create these).
+    if (isTerritoryHold) {
+      await resolveAlertsBySourceKey(client, `customer-territory-review:${customerId}`, {
+        resolvedBy: req.currentUser.id,
+        resolutionNote: decision === 'approve'
+          ? (note || 'Territory exception approved — customer activated.')
+          : (note || 'Territory exception rejected — registration declined (Rejected).'),
+      });
+    }
+
+    let portalMeta = null;
+    if (decision === 'approve'
+      && customer.portal_email
+      && String(customer.portal_status || 'none') === 'none') {
+      if (!isMailConfigured()) {
+        await client.query('ROLLBACK');
+        return res.status(503).json({ success: false, message: PORTAL_EMAIL_NOT_CONFIGURED });
+      }
+      portalMeta = await createPortalInvitation(client, {
+        customerId,
+        branchId: customer.branch_id,
+        portalEmail: customer.portal_email,
+        contactFirstName: customer.first_name,
+        contactLastName: customer.last_name,
+      });
+    }
+
+    await client.query('COMMIT');
+
+    if (portalMeta) {
+      const agentContact = await loadSalesAgentContact(
+        req.app.locals.pool,
+        customer.assigned_sales_agent_id
+      );
+      await dispatchPortalActivationEmail(req.app.locals.pool, {
+        portalMeta,
+        customerFirstName: customer.first_name,
+        salesAgentName: agentContact.name || undefined,
+        salesAgentEmail: agentContact.email || undefined,
+        branchId: customer.branch_id,
+      });
+    }
+
+    const displayName = [customer.first_name, customer.last_name].filter(Boolean).join(' ');
+    const actorLabel = salesAgentDisplayName(req.currentUser);
+    await writeAuditFromReq(req.app.locals.pool, req, {
+      module: 'Customer Management',
+      activity: isTerritoryHold ? 'Territory Exception Review' : 'Identity Review',
+      action: decision === 'approve'
+        ? (isTerritoryHold ? 'Approve Territory Exception' : 'Approve Identity')
+        : (isTerritoryHold ? 'Reject Territory Exception' : 'Reject Identity'),
+      description: `${decision === 'approve' ? 'Approved' : 'Rejected'} ${isTerritoryHold ? 'territory exception' : 'identity review'} for ${displayName} (#${customerId}).`,
+      status: decision === 'approve' ? AUDIT_STATUS.APPROVED : AUDIT_STATUS.REJECTED,
+      affectedRecord: `customer:${customerId}`,
+    });
+
+    if (isTerritoryHold) {
+      await notifyTerritoryReviewDecided(req.app.locals.pool, {
+        salesAgentId: customer.assigned_sales_agent_id,
+        customerId,
+        customerCode: customer.customer_code,
+        customerName: displayName,
+        approved: decision === 'approve',
+        note,
+        actorName: actorLabel,
+      });
+    }
+
+    const detail = await req.app.locals.pool.query(
+      `SELECT ${CUSTOMER_SELECT_CORE}
+       FROM customers c
+       LEFT JOIN branches b ON b.id = c.branch_id
+       LEFT JOIN users mgr ON mgr.id = c.account_manager_id
+       LEFT JOIN users agent ON agent.id = c.assigned_sales_agent_id
+       LEFT JOIN territories t ON t.territory_id = c.territory_id
+       WHERE c.customer_id = $1`,
+      [customerId]
+    );
+
+    return res.json({
+      success: true,
+      message: decision === 'approve'
+        ? (isTerritoryHold
+          ? 'Territory exception approved. Account is now Active for cash sales.'
+          : 'Customer identity approved. Account is now Active for cash sales.')
+        : (isTerritoryHold
+          ? 'Territory exception rejected. Registration declined (Rejected) — fix address/territory and resubmit for review; do not create a new customer.'
+          : 'Customer identity rejected. Registration declined (Rejected) — fix details and resubmit for review; do not create a new customer.'),
+      data: detail.rows[0] || updated.rows[0],
+    });
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch { /* ignore */ }
+    console.error('[Customers] POST /:id/identity-review error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to decide identity review.' });
+  } finally {
+    client.release();
+  }
+});
+
+/**
+ * SA reopen: Rejected → Pending Identity Review (same customer_id).
+ * Soft address/territory/exception patches may be included; otherwise use prior PUT edits.
+ */
+router.post('/:id/identity-review/resubmit', allow(ROLE_SETS.customerWrite), async (req, res) => {
+  const customerId = Number(req.params.id);
+  if (!Number.isInteger(customerId) || customerId <= 0) {
+    return res.status(400).json({ success: false, message: 'Invalid customer id.' });
+  }
+  if (req.currentUser?.roleSlug !== 'sales_staff') {
+    return res.status(403).json({ success: false, message: 'Only Sales Agents can resubmit a declined registration.' });
+  }
+
+  const client = await req.app.locals.pool.connect();
+  try {
+    await client.query('BEGIN');
+    const existing = await client.query(
+      `SELECT customer_id, branch_id, status, first_name, last_name, customer_code,
+              assigned_sales_agent_id, territory_id, territory_override_note,
+              registration_profile_json, identity_review_note, identity_reviewed_at,
+              address, address_street, address_barangay, address_city, address_province,
+              address_region, address_zip, latitude, longitude
+       FROM customers
+       WHERE customer_id = $1
+       FOR UPDATE`,
+      [customerId]
+    );
+    if (!existing.rows.length) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ success: false, message: 'Customer not found.' });
+    }
+    const customer = existing.rows[0];
+    if (!assertSameBranch(res, req.currentUser, customer.branch_id)) {
+      await client.query('ROLLBACK');
+      return;
+    }
+    if (Number(customer.assigned_sales_agent_id) !== Number(req.currentUser.id)) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({
+        success: false,
+        message: 'Only the assigned Sales Agent can resubmit this registration.',
+      });
+    }
+    if (String(customer.status) !== 'Rejected') {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        success: false,
+        message: 'Only Rejected registrations can be resubmitted for Branch Manager review.',
+      });
+    }
+
+    const softKeys = [
+      'territory_id', 'territory_override_note',
+      'address', 'address_street', 'address_barangay', 'address_city',
+      'address_province', 'address_region', 'address_zip',
+      'latitude', 'longitude',
+    ];
+    const updates = [];
+    const params = [];
+    let pIdx = 1;
+    for (const key of softKeys) {
+      if (req.body?.[key] !== undefined) {
+        updates.push(`${key} = $${pIdx++}`);
+        const raw = req.body[key];
+        params.push(raw === '' || raw === null ? null : raw);
+      }
+    }
+
+    let nextTerritoryId = req.body?.territory_id !== undefined
+      ? (req.body.territory_id === '' || req.body.territory_id == null ? null : Number(req.body.territory_id))
+      : (customer.territory_id != null ? Number(customer.territory_id) : null);
+    let nextOverrideNote = req.body?.territory_override_note !== undefined
+      ? cleanPart(req.body.territory_override_note)
+      : cleanPart(customer.territory_override_note);
+
+    if (nextTerritoryId != null && !Number.isFinite(nextTerritoryId)) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ success: false, message: 'Invalid territory.' });
+    }
+    if (nextTerritoryId) {
+      const territoryCheck = await client.query(
+        `SELECT territory_id, branch_id, COALESCE(status, 'Active') AS status
+         FROM territories WHERE territory_id = $1`,
+        [nextTerritoryId]
+      );
+      if (!territoryCheck.rows.length || Number(territoryCheck.rows[0].branch_id) !== Number(customer.branch_id)) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ success: false, message: 'Territory must belong to the customer branch.' });
+      }
+      if (territoryCheck.rows[0].status !== 'Active') {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ success: false, message: 'Territory must be Active.' });
+      }
+    } else {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        success: false,
+        message: 'Assign an Active territory before resubmitting.',
+      });
+    }
+
+    const priorProfile = customer.registration_profile_json && typeof customer.registration_profile_json === 'object'
+      ? { ...customer.registration_profile_json }
+      : {};
+    // Hold only when SA still claims outside coverage (note and/or explicit flag).
+    const territoryHold = Boolean(nextOverrideNote)
+      || Boolean(req.body?.territory_outside_review);
+    if (Boolean(req.body?.territory_outside_review) && !nextOverrideNote) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        success: false,
+        message: 'Territory exception note is required when resubmitting outside coverage.',
+        code: 'TERRITORY_EXCEPTION_NOTE_REQUIRED',
+      });
+    }
+
+    const priorRejection = {
+      note: customer.identity_review_note || null,
+      decided_at: customer.identity_reviewed_at || null,
+      resubmitted_at: new Date().toISOString(),
+    };
+    const nextProfile = {
+      ...priorProfile,
+      prior_rejection: priorRejection,
+    };
+    if (territoryHold) {
+      nextProfile.hold_reason = 'territory_exception';
+      nextProfile.territory_outside_review = true;
+    } else {
+      delete nextProfile.hold_reason;
+      delete nextProfile.territory_outside_review;
+    }
+
+    // Still outside coverage → Pending for BM. In coverage with no exception → Active.
+    const nextStatus = territoryHold ? 'Pending Identity Review' : 'Active';
+
+    updates.push(`status = $${pIdx++}`);
+    params.push(nextStatus);
+    updates.push(`registration_profile_json = $${pIdx++}::jsonb`);
+    params.push(JSON.stringify(nextProfile));
+    updates.push('identity_review_note = NULL');
+    updates.push('identity_reviewed_by = NULL');
+    updates.push('identity_reviewed_at = NULL');
+    if (!updates.some((u) => u.startsWith('territory_override_note'))) {
+      updates.push(`territory_override_note = $${pIdx++}`);
+      params.push(nextOverrideNote);
+    }
+    updates.push('updated_at = CURRENT_TIMESTAMP');
+    params.push(customerId);
+
+    const updated = await client.query(
+      `UPDATE customers SET ${updates.join(', ')} WHERE customer_id = $${pIdx}
+       RETURNING customer_id, status, territory_override_note, registration_profile_json`,
+      params
+    );
+
+    // Territory exception is decided in Approval Center / customer review — no operational_alerts row.
+
+    await client.query('COMMIT');
+
+    const displayName = [customer.first_name, customer.last_name].filter(Boolean).join(' ');
+    const actorLabel = salesAgentDisplayName(req.currentUser);
+
+    if (territoryHold) {
+      await notifyTerritoryReviewSubmitted(req.app.locals.pool, {
+        branchId: customer.branch_id,
+        customerId,
+        customerCode: customer.customer_code,
+        customerName: displayName,
+        actorName: actorLabel,
+        note: nextOverrideNote,
+      });
+    }
+
+    await writeAuditFromReq(req.app.locals.pool, req, {
+      module: 'Customer Management',
+      activity: 'Resubmit Identity Review',
+      action: territoryHold ? 'Resubmit Territory Exception' : 'Resubmit Registration After Decline',
+      description: territoryHold
+        ? `Resubmitted territory exception for ${displayName} (#${customerId}) for Branch Manager review.`
+        : `Resubmitted declined registration for ${displayName} (#${customerId}); account activated (in coverage).`,
+      status: AUDIT_STATUS.UPDATED,
+      affectedRecord: `customer:${customerId}`,
+    });
+
+    const detail = await req.app.locals.pool.query(
+      `SELECT ${CUSTOMER_SELECT_CORE}
+       FROM customers c
+       LEFT JOIN branches b ON b.id = c.branch_id
+       LEFT JOIN users mgr ON mgr.id = c.account_manager_id
+       LEFT JOIN users agent ON agent.id = c.assigned_sales_agent_id
+       LEFT JOIN territories t ON t.territory_id = c.territory_id
+       WHERE c.customer_id = $1`,
+      [customerId]
+    );
+
+    return res.json({
+      success: true,
+      message: territoryHold
+        ? 'Resubmitted for Branch Manager territory exception review. Sales stay blocked until approved.'
+        : 'Registration reopened in coverage. Account is now Active for cash sales.',
+      data: detail.rows[0] || updated.rows[0],
+    });
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch { /* ignore */ }
+    console.error('[Customers] POST /:id/identity-review/resubmit error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to resubmit registration for review.' });
   } finally {
     client.release();
   }
@@ -1063,6 +2552,130 @@ router.post('/:id/portal/resend', async (req, res) => {
   }
 });
 
+/** Protected master data — Sales Agents must use change-request / BM approval. */
+const CUSTOMER_PROTECTED_FIELDS = [
+  'first_name', 'middle_name', 'last_name', 'mothers_maiden_name', 'civil_status',
+  'customer_type', 'business_name', 'registration_profile_json',
+  'address', 'address_region', 'address_province', 'address_city', 'address_barangay',
+  'address_street', 'address_zip', 'latitude', 'longitude', 'contact_phone',
+  'contact_person_fname', 'contact_person_mname', 'contact_person_lname',
+  'contact_person_phone', 'contact_person_relationship',
+  'territory_id', 'id_type', 'id_number', 'id_photo',
+  'estimated_monthly_revenue', 'estimated_monthly_expenses', 'existing_obligations',
+];
+
+/** Soft fields Sales Agents may update directly without maker-checker. */
+const CUSTOMER_SOFT_FIELDS = [
+  'secondary_contact_fname', 'secondary_contact_lname', 'secondary_contact_phone',
+  'secondary_contact_relationship', 'portal_email',
+];
+
+const CUSTOMER_CHANGE_FIELDS = [...CUSTOMER_PROTECTED_FIELDS, ...CUSTOMER_SOFT_FIELDS];
+
+function customerChangePatch(body = {}, { protectedOnly = false } = {}) {
+  const proposed = body.proposed && typeof body.proposed === 'object' ? body.proposed : body;
+  const allowed = protectedOnly ? CUSTOMER_PROTECTED_FIELDS : CUSTOMER_CHANGE_FIELDS;
+  const patch = {};
+  for (const field of allowed) {
+    if (proposed[field] !== undefined) patch[field] = proposed[field];
+  }
+  return patch;
+}
+
+function customerSoftPatch(body = {}) {
+  const patch = {};
+  for (const field of CUSTOMER_SOFT_FIELDS) {
+    if (body[field] !== undefined) patch[field] = body[field];
+  }
+  return patch;
+}
+
+router.post('/:id/change-requests', async (req, res) => {
+  try {
+    const customerId = Number(req.params.id);
+    const existing = await req.app.locals.pool.query(
+      'SELECT * FROM customers WHERE customer_id = $1',
+      [customerId]
+    );
+    if (!existing.rows.length) return res.status(404).json({ success: false, message: 'Customer not found.' });
+    if (!assertSameBranch(res, req.currentUser, existing.rows[0].branch_id)) return;
+    if (req.currentUser?.roleSlug !== 'sales_staff') {
+      return res.status(403).json({ success: false, message: 'Only Sales Agents submit customer change requests.' });
+    }
+
+    const proposed = customerChangePatch(req.body, { protectedOnly: true });
+    if (!Object.keys(proposed).length) {
+      return res.status(400).json({
+        success: false,
+        message: 'No protected customer fields were submitted. Soft fields (e.g. alternate phone) can be updated directly.',
+      });
+    }
+    const reason = String(req.body.reason || '').trim();
+    if (!reason) return res.status(400).json({ success: false, message: 'A reason is required.' });
+
+    const credit = await req.app.locals.pool.query(
+      'SELECT * FROM customer_credit_info WHERE customer_id = $1',
+      [customerId]
+    );
+    const original = { ...existing.rows[0], credit_info: credit.rows[0] || null };
+    const type = Object.prototype.hasOwnProperty.call(proposed, 'territory_id')
+      || Object.prototype.hasOwnProperty.call(proposed, 'address')
+      ? 'Profile'
+      : 'Profile';
+    const result = await req.app.locals.pool.query(
+      `INSERT INTO customer_change_requests
+        (customer_id, branch_id, requested_by, change_type, proposed_json, original_json, reason)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7)
+       RETURNING request_id, status, created_at`,
+      [
+        customerId,
+        existing.rows[0].branch_id,
+        req.currentUser.id,
+        type,
+        JSON.stringify(proposed),
+        JSON.stringify(original),
+        reason,
+      ]
+    );
+    return res.status(202).json({
+      success: true,
+      pending: true,
+      message: 'Customer change submitted for Branch Manager approval.',
+      data: result.rows[0],
+    });
+  } catch (err) {
+    if (err.code === '23505') {
+      return res.status(409).json({ success: false, message: 'A customer change request is already pending.' });
+    }
+    console.error('[Customers] POST /:id/change-requests error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to submit customer change.' });
+  }
+});
+
+router.get('/:id/change-requests', async (req, res) => {
+  try {
+    const customerId = Number(req.params.id);
+    const customer = await req.app.locals.pool.query(
+      'SELECT branch_id FROM customers WHERE customer_id = $1',
+      [customerId]
+    );
+    if (!customer.rows.length) return res.status(404).json({ success: false, message: 'Customer not found.' });
+    if (!assertSameBranch(res, req.currentUser, customer.rows[0].branch_id)) return;
+    const result = await req.app.locals.pool.query(
+      `SELECT r.*, COALESCE(NULLIF(TRIM(u.full_name), ''), CONCAT_WS(' ', u.first_name, u.last_name)) AS requester_name
+       FROM customer_change_requests r
+       LEFT JOIN users u ON u.id = r.requested_by
+       WHERE r.customer_id = $1
+       ORDER BY r.created_at DESC`,
+      [customerId]
+    );
+    return res.status(200).json({ success: true, data: result.rows });
+  } catch (err) {
+    console.error('[Customers] GET /:id/change-requests error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load customer change requests.' });
+  }
+});
+
 router.put('/:id', async (req, res) => {
   try {
     const pool = req.app.locals.pool;
@@ -1077,6 +2690,104 @@ router.put('/:id', async (req, res) => {
     if (!assertSameBranch(res, req.currentUser, existing.rows[0].branch_id)) return;
     const before = existing.rows[0];
     const isSalesAgent = req.currentUser?.roleSlug === 'sales_staff';
+    if (isSalesAgent) {
+      const protectedPatch = customerChangePatch(req.body, { protectedOnly: true });
+      const softPatch = customerSoftPatch(req.body);
+
+      // Declined registrations: SA may fix address/territory directly, then resubmit for BM.
+      if (String(before.status) === 'Rejected') {
+        const reopenKeys = new Set([
+          'territory_id', 'territory_override_note',
+          'address', 'address_region', 'address_province', 'address_city',
+          'address_barangay', 'address_street', 'address_zip',
+          'latitude', 'longitude',
+        ]);
+        const reopenOnly = Object.keys(protectedPatch).every((k) => reopenKeys.has(k));
+        if (reopenOnly && (Object.keys(protectedPatch).length || Object.keys(softPatch).length)) {
+          const merged = { ...protectedPatch, ...softPatch };
+          const reopenUpdates = [];
+          const reopenParams = [];
+          let reopenIdx = 1;
+          for (const [col, val] of Object.entries(merged)) {
+            reopenUpdates.push(`${col} = $${reopenIdx++}`);
+            reopenParams.push(val === '' ? null : val);
+          }
+          reopenUpdates.push('updated_at = CURRENT_TIMESTAMP');
+          reopenParams.push(customerId);
+          const reopenResult = await pool.query(
+            `UPDATE customers SET ${reopenUpdates.join(', ')} WHERE customer_id = $${reopenIdx} RETURNING *`,
+            reopenParams
+          );
+          return res.status(200).json({
+            success: true,
+            message: 'Updated declined registration. Use Fix & resubmit to send it back to Branch Manager.',
+            data: reopenResult.rows[0],
+          });
+        }
+      }
+
+      // Soft-only updates apply immediately.
+      if (!Object.keys(protectedPatch).length && Object.keys(softPatch).length) {
+        const softUpdates = [];
+        const softParams = [];
+        let softIdx = 1;
+        for (const [col, val] of Object.entries(softPatch)) {
+          softUpdates.push(`${col} = $${softIdx++}`);
+          softParams.push(val === '' ? null : val);
+        }
+        softUpdates.push('updated_at = CURRENT_TIMESTAMP');
+        softParams.push(customerId);
+        const softResult = await pool.query(
+          `UPDATE customers SET ${softUpdates.join(', ')} WHERE customer_id = $${softIdx} RETURNING *`,
+          softParams
+        );
+        return res.status(200).json({
+          success: true,
+          message: 'Customer soft fields updated.',
+          data: softResult.rows[0],
+        });
+      }
+
+      if (!Object.keys(protectedPatch).length) {
+        return res.status(403).json({
+          success: false,
+          message: 'Sales Agents cannot directly mutate protected customer master data. Submit a change request.',
+        });
+      }
+
+      const reason = String(req.body.reason || 'Customer profile update requested by Sales Agent.').trim();
+      const credit = await pool.query(
+        'SELECT * FROM customer_credit_info WHERE customer_id = $1',
+        [customerId]
+      );
+      try {
+        const request = await pool.query(
+          `INSERT INTO customer_change_requests
+            (customer_id, branch_id, requested_by, change_type, proposed_json, original_json, reason)
+           VALUES ($1, $2, $3, 'Profile', $4::jsonb, $5::jsonb, $6)
+           RETURNING request_id, status, created_at`,
+          [
+            customerId,
+            before.branch_id,
+            req.currentUser.id,
+            JSON.stringify(protectedPatch),
+            JSON.stringify({ ...before, credit_info: credit.rows[0] || null }),
+            reason,
+          ]
+        );
+        return res.status(202).json({
+          success: true,
+          pending: true,
+          message: 'Customer change submitted for Branch Manager approval. Protected fields were not applied directly.',
+          data: request.rows[0],
+        });
+      } catch (err) {
+        if (err.code === '23505') {
+          return res.status(409).json({ success: false, message: 'A customer change request is already pending.' });
+        }
+        throw err;
+      }
+    }
     const {
       first_name, middle_name, last_name, mothers_maiden_name, civil_status,
       address, latitude, longitude,
@@ -1085,7 +2796,7 @@ router.put('/:id', async (req, res) => {
       contact_person_phone, contact_person_relationship,
       secondary_contact_fname, secondary_contact_lname,
       secondary_contact_phone, secondary_contact_relationship,
-      branch_id, territory_id, account_manager_id, status,
+      branch_id, territory_id, account_manager_id, assigned_sales_agent_id, status,
       id_type, id_number, id_photo, id_verification_status,
     } = req.body;
 
@@ -1196,8 +2907,55 @@ router.put('/:id', async (req, res) => {
       }
       addField('territory_id', nextTerritoryId, 'territory');
     }
+    const assertBranchStaff = async (userId, roleSlug, label) => {
+      const id = Number(userId);
+      if (!Number.isInteger(id) || id <= 0) {
+        return { ok: false, message: `${label} is invalid.` };
+      }
+      const customerBranchId = branch_id !== undefined && !isSalesAgent
+        ? Number(branch_id)
+        : Number(before.branch_id);
+      const staff = await pool.query(
+        `SELECT u.id, u.branch_id, u.status, r.slug
+         FROM users u
+         JOIN roles r ON r.role_id = u.role_id
+         WHERE u.id = $1`,
+        [id]
+      );
+      const row = staff.rows[0];
+      if (!row || row.status !== 'Active') {
+        return { ok: false, message: `${label} must be an Active user.` };
+      }
+      if (Number(row.branch_id) !== Number(customerBranchId)) {
+        return { ok: false, message: `${label} must belong to the customer branch.` };
+      }
+      if (String(row.slug) !== String(roleSlug)) {
+        return { ok: false, message: `${label} must have role ${roleSlug}.` };
+      }
+      return { ok: true };
+    };
+
     if (!isSalesAgent && account_manager_id !== undefined) {
-      addField('account_manager_id', account_manager_id ? Number(account_manager_id) : null, 'account manager');
+      if (account_manager_id) {
+        const check = await assertBranchStaff(account_manager_id, 'collector', 'Collector');
+        if (!check.ok) {
+          return res.status(400).json({ success: false, message: check.message });
+        }
+      }
+      addField('account_manager_id', account_manager_id ? Number(account_manager_id) : null, 'collector');
+    }
+    if (!isSalesAgent && assigned_sales_agent_id !== undefined) {
+      if (assigned_sales_agent_id) {
+        const check = await assertBranchStaff(assigned_sales_agent_id, 'sales_staff', 'Sales Agent');
+        if (!check.ok) {
+          return res.status(400).json({ success: false, message: check.message });
+        }
+      }
+      addField(
+        'assigned_sales_agent_id',
+        assigned_sales_agent_id ? Number(assigned_sales_agent_id) : null,
+        'sales agent'
+      );
     }
     if (!isSalesAgent && status !== undefined) {
       addField('status', status, 'account status');

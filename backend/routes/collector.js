@@ -18,13 +18,41 @@ import {
   manilaNow,
 } from '../lib/collectionPayment.js';
 import { notifyCustomerPaymentEvent } from '../lib/customerNotifications.js';
+import {
+  buildCollectionTermsPayload,
+  loadOpenInvoicesForCollectionTerms,
+} from '../lib/collectionInstallmentTerms.js';
 import { AUDIT_STATUS, writeAuditFromReq } from '../lib/auditLog.js';
+import {
+  parseCoverageDate,
+  loadCollectorDutyStatus,
+  loadActiveCoversForCoveringCollector,
+} from '../lib/collectorCoverage.js';
+import {
+  loadCollectorRouteDaySummary,
+  notifyRouteCompletedIfDone,
+} from '../lib/operationalNotifications.js';
+
+async function rejectIfConfirmedUnavailable(pool, { collectorId, branchId, workDate }) {
+  const duty = await loadCollectorDutyStatus(pool, {
+    collectorId,
+    branchId,
+    workDate,
+  });
+  if (!duty.unavailable) return { blocked: false, duty };
+  const cover = duty.coveringCollectorName
+    ? ` Temporary cover: ${duty.coveringCollectorName}.`
+    : ' Temporary cover has not been assigned yet.';
+  return {
+    blocked: true,
+    duty,
+    message: `You are confirmed unavailable for ${duty.scheduledDate}.${cover} Field collection actions are disabled for you on this date.`,
+  };
+}
 
 const router = express.Router();
 
 const COLLECTOR_NORMAL_ACTIVITIES = [
-  'Collection',
-  'Partial Collection',
   'Promise to Pay',
   'Customer Not Available',
   'Follow-up',
@@ -49,6 +77,12 @@ const COLLECTOR_FAR_SELECT = `
   far.sync_status,
   far.photo,
   far.created_at,
+  far.promise_date::text AS promise_date,
+  far.promised_amount,
+  far.next_visit_date::text AS next_visit_date,
+  far.follow_up_reason,
+  far.not_available_count,
+  far.follow_up_status,
   fv.scheduled_date,
   fv.visit_type,
   fv.status AS visit_status,
@@ -68,12 +102,12 @@ function normalizeCollectorSeverity(value) {
   return match || null;
 }
 
+/** Store FAR severity scale on operational_alerts (Critical / High / Medium / Low). */
 function mapIncidentSeverity(severity) {
-  const value = String(severity || 'Medium').toLowerCase();
-  if (value === 'critical' || value === 'high') return 'Critical';
-  if (value === 'low') return 'Informational';
-  return 'Warning';
+  return normalizeCollectorSeverity(severity) || 'Medium';
 }
+
+const FAR_ALERT_ACTIVITIES = new Set(['Safety / Aggression', 'Location Issue']);
 
 // All routes here require the collector role
 router.use(requireRole(['collector']));
@@ -91,7 +125,7 @@ function parseScheduledDate(value) {
 }
 
 // GET /api/collector/saw-priority — Published route stops for a chosen date,
-// ordered by Priority-Aware Route Optimization while preserving original SAW scores & rankings.
+// in the same visit_id / Confirm & Publish order as BM Published Route (SAW rank is metadata only).
 // Pass ?full=true only for auditing/reporting of the full SAW candidate ranking.
 router.get('/saw-priority', async (req, res) => {
   const pool = req.app.locals.pool;
@@ -113,10 +147,13 @@ router.get('/saw-priority', async (req, res) => {
     let published = false;
 
     if (fullList) {
+      // Collector full SAW is own-book only — covered customers appear only via published visits.
       ({ asOf, ranked, stats } = await computeCollectorSawPriority(pool, {
         collectorId: userId,
         branchId,
         asOfDate: scheduledDate,
+        scheduledDate,
+        includeCoverage: false,
       }));
       assignmentMode = false;
       listSource = 'saw';
@@ -145,6 +182,31 @@ router.get('/saw-priority', async (req, res) => {
     const amountCollectedToday = Number(todayCollectedRes.rows[0]?.total || 0);
     const collectionsCountToday = Number(todayCollectedRes.rows[0]?.count || 0);
 
+    const duty = await loadCollectorDutyStatus(pool, {
+      collectorId: userId,
+      branchId,
+      workDate: scheduledDate,
+    });
+    const coveringForRows = await loadActiveCoversForCoveringCollector(pool, {
+      coveringCollectorId: userId,
+      workDate: scheduledDate,
+    });
+    const coveringFor = coveringForRows.map((row) => ({
+      coverage_id: row.coverage_id,
+      primary_collector_id: Number(row.primary_collector_id),
+      primary_collector_name: row.primary_collector_name,
+      start_date: row.start_date,
+      end_date: row.end_date,
+      notes: row.notes || null,
+    }));
+    const effectivePublished = duty.unavailable ? false : published;
+    const ownStopCount = effectivePublished
+      ? ranked.filter((r) => String(r.book_status || '') !== 'coverage').length
+      : 0;
+    const coverStopCount = effectivePublished
+      ? ranked.filter((r) => String(r.book_status || '') === 'coverage').length
+      : 0;
+
     const persisted = Boolean(persist && ranked.length && scheduledDate === manilaDateString());
     if (persisted) {
       await persistSawResults(pool, ranked);
@@ -152,17 +214,29 @@ router.get('/saw-priority', async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      data: ranked.map(mapSawPriorityRow),
+      // When confirmed unavailable, do not present published stops as an active work list.
+      data: duty.unavailable ? [] : ranked.map(mapSawPriorityRow),
       meta: {
         asOf,
         stats,
         persisted,
         assignmentMode,
-        published,
-        listSource,
+        published: effectivePublished,
+        listSource: duty.unavailable ? 'unavailable' : listSource,
         scheduledDate,
         amountCollectedToday,
         collectionsCountToday,
+        unavailable: duty.unavailable,
+        unavailability: duty.unavailability,
+        coveredBy: duty.coveredBy,
+        coveringCollectorId: duty.coveringCollectorId,
+        coveringCollectorName: duty.coveringCollectorName,
+        coveringFor,
+        coveringPrimaryNames: coveringFor.map((r) => r.primary_collector_name).filter(Boolean),
+        needsCoverRoute: !duty.unavailable && coveringFor.length > 0 && !effectivePublished,
+        ownStopCount,
+        coverStopCount,
+        suppressedStopCount: duty.unavailable ? ranked.length : 0,
       },
     });
   } catch (error) {
@@ -181,6 +255,7 @@ router.post('/saw/recompute', async (req, res) => {
     const { asOf, ranked, stats } = await computeCollectorSawPriority(pool, {
       collectorId: userId,
       branchId,
+      includeCoverage: false,
     });
     const saved = ranked.length ? await persistSawResults(pool, ranked) : 0;
 
@@ -233,17 +308,22 @@ router.get('/route/depot', async (req, res) => {
 
 /**
  * POST /api/collector/route/driving
- * Produces ONE recommended route combining SAW collection priority with road-network travel efficiency.
- * Preserves original SAW score and ranking (`sawRank`, `sawScore`) separately from `routeIndex`.
+ * order_mode:
+ * - published — keep Confirm & Publish / visit order (matches BM + Today's Route list)
+ * - recommended — Priority-Aware re-order (preview only; do not use for published work lists)
+ * - saw / travel — alternate orderings
  */
 router.post('/route/driving', async (req, res) => {
   const pool = req.app.locals.pool;
   const branchId = req.currentUser.branchId;
   const requestedMode = req.body?.order_mode;
   const orderMode =
-    requestedMode === 'travel' || requestedMode === 'saw'
+    requestedMode === 'travel'
+    || requestedMode === 'saw'
+    || requestedMode === 'published'
+    || requestedMode === 'recommended'
       ? requestedMode
-      : 'recommended';
+      : 'published';
   const rawStops = Array.isArray(req.body?.stops) ? req.body.stops : [];
 
   if (!rawStops.length) {
@@ -251,13 +331,14 @@ router.post('/route/driving', async (req, res) => {
   }
 
   const stops = rawStops
-    .map((s) => ({
+    .map((s, index) => ({
       ...s,
       id: String(s.id ?? s.customer_id ?? ''),
       lat: Number(s.latitude),
       lon: Number(s.longitude),
       rank: Number(s.rank ?? s.sawRank) || null,
       score: s.saw_score ?? s.sawScore ?? s.score ?? null,
+      route_sequence: Number(s.route_sequence ?? s.routeSequence ?? s.routeIndex) || (index + 1),
     }))
     .filter((s) => Number.isFinite(s.lat) && Number.isFinite(s.lon));
 
@@ -290,7 +371,13 @@ router.post('/route/driving', async (req, res) => {
     let osrmResult = null;
     const startLonLat = [startPoint.lon, startPoint.lat];
 
-    if (orderMode === 'recommended') {
+    if (orderMode === 'published') {
+      orderedStops = [...stops].sort(
+        (a, b) => (Number(a.route_sequence) || 0) - (Number(b.route_sequence) || 0)
+          || String(a.id).localeCompare(String(b.id))
+      );
+      optimizer = 'published';
+    } else if (orderMode === 'recommended') {
       let costMatrix = null;
       let distanceMatrixKm = null;
       let durationMatrixMin = null;
@@ -355,13 +442,19 @@ router.post('/route/driving', async (req, res) => {
       };
     }
 
-    const orderedWithIndex = orderedStops.map((stop, i) => ({
-      ...stop,
-      routeIndex: i + 1,
-      route_sequence: i + 1,
-      sawRank: stop.rank ?? stop.sawRank ?? null,
-      sawScore: stop.score ?? stop.sawScore ?? null,
-    }));
+    const orderedWithIndex = orderedStops.map((stop, i) => {
+      const publishedSeq = Number(stop.route_sequence);
+      const routeIndex = orderMode === 'published' && Number.isFinite(publishedSeq) && publishedSeq > 0
+        ? publishedSeq
+        : (i + 1);
+      return {
+        ...stop,
+        routeIndex,
+        route_sequence: routeIndex,
+        sawRank: stop.rank ?? stop.sawRank ?? null,
+        sawScore: stop.score ?? stop.sawScore ?? null,
+      };
+    });
 
     return res.status(200).json({
       success: true,
@@ -535,6 +628,8 @@ router.get('/field-visits/today', async (req, res) => {
   const userId = req.currentUser.id;
 
   try {
+    // Today = work list. Past Pending leftovers from expired cover books are BM handoff
+    // items for the primary — do not keep them on the covering collector's today list.
     const result = await pool.query(
       `SELECT
          fv.visit_id,
@@ -551,8 +646,12 @@ router.get('/field-visits/today', async (req, res) => {
        JOIN customers c ON c.customer_id = fv.customer_id
        WHERE fv.user_id = $1
          AND (
-           fv.scheduled_date = CURRENT_DATE
-           OR (fv.status = 'Pending' AND fv.scheduled_date <= CURRENT_DATE)
+           fv.scheduled_date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date
+           OR (
+             fv.status = 'Pending'
+             AND fv.scheduled_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date
+             AND c.account_manager_id = $1
+           )
          )
        ORDER BY fv.scheduled_date DESC, fv.status DESC, fv.visit_id ASC`,
       [userId]
@@ -572,6 +671,9 @@ router.get('/field-visits/today', async (req, res) => {
 // ──────────────────────────────────────────────────────────────────────────────
 const VALID_VISIT_OUTCOMES = new Set([
   'Collected',
+  'Partial',
+  'Early Settlement',
+  'Promise to Pay',
   'No Payment',
   'Customer Unavailable',
   'Rescheduled',
@@ -586,11 +688,22 @@ router.post('/field-visits/outcome', async (req, res) => {
   const scheduledDate = parseScheduledDate(req.body.scheduled_date) || manilaDateString();
   const outcome = String(req.body.outcome || '').trim();
   const remarks = req.body.remarks != null ? String(req.body.remarks).trim() : '';
+  const { cancelSpotCashSaleForUnpaidVisit } = await import('../lib/spotCashPayment.js');
+  const { publishStockAlerts } = await import('../lib/operationalNotifications.js');
+
+  const leaveGate = await rejectIfConfirmedUnavailable(pool, {
+    collectorId: userId,
+    branchId: req.currentUser.branchId,
+    workDate: scheduledDate,
+  });
+  if (leaveGate.blocked) {
+    return res.status(409).json({ success: false, message: leaveGate.message });
+  }
 
   if (!VALID_VISIT_OUTCOMES.has(outcome)) {
     return res.status(400).json({
       success: false,
-      message: 'Select a valid visit outcome (Collected, No Payment, Customer Unavailable, Rescheduled, or Other).',
+      message: 'Select a valid visit outcome (Collected, Partial, Early Settlement, Promise to Pay, No Payment, Customer Unavailable, Rescheduled, or Other).',
     });
   }
   if (outcome === 'Other' && !remarks) {
@@ -600,45 +713,94 @@ router.post('/field-visits/outcome', async (req, res) => {
     });
   }
 
+  const rescheduleDateRaw = req.body.reschedule_date != null
+    ? String(req.body.reschedule_date).trim().slice(0, 10)
+    : '';
+  if (outcome === 'Rescheduled') {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(rescheduleDateRaw)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Choose a reschedule date (YYYY-MM-DD) after this visit\'s scheduled date.',
+      });
+    }
+  }
+
+  const client = await pool.connect();
   try {
+    await client.query('BEGIN');
     let visitRow = null;
     if (Number.isFinite(visitId) && visitId > 0) {
-      const r = await pool.query(
-        `SELECT visit_id, customer_id, status, visit_outcome, scheduled_date::text AS scheduled_date
+      const r = await client.query(
+        `SELECT visit_id, customer_id, status, visit_outcome, scheduled_date::text AS scheduled_date,
+                sales_invoice_id
          FROM field_visits
          WHERE visit_id = $1 AND user_id = $2
-         LIMIT 1`,
+         LIMIT 1
+         FOR UPDATE`,
         [visitId, userId]
       );
       visitRow = r.rows[0] || null;
     } else if (Number.isFinite(customerId) && customerId > 0) {
-      const r = await pool.query(
-        `SELECT visit_id, customer_id, status, visit_outcome, scheduled_date::text AS scheduled_date
+      const r = await client.query(
+        `SELECT visit_id, customer_id, status, visit_outcome, scheduled_date::text AS scheduled_date,
+                sales_invoice_id
          FROM field_visits
          WHERE user_id = $1 AND customer_id = $2 AND visit_type = 'Collection'
            AND scheduled_date = $3::date
          ORDER BY visit_id DESC
-         LIMIT 1`,
+         LIMIT 1
+         FOR UPDATE`,
         [userId, customerId, scheduledDate]
       );
       visitRow = r.rows[0] || null;
     }
 
     if (!visitRow) {
+      await client.query('ROLLBACK');
       return res.status(404).json({
         success: false,
         message: 'Assigned visit not found for this customer on the selected route date.',
       });
     }
 
-    if (visitRow.status === 'Completed' && visitRow.visit_outcome) {
+    if (String(visitRow.status || '') === 'Completed') {
+      await client.query('ROLLBACK');
       return res.status(409).json({
         success: false,
-        message: `This visit is already marked Completed (${visitRow.visit_outcome}).`,
+        message: visitRow.visit_outcome
+          ? `This visit is already marked Completed (${visitRow.visit_outcome}).`
+          : 'This visit is already marked Completed.',
       });
     }
 
-    const updated = await pool.query(
+    const visitScheduled = String(visitRow.scheduled_date || scheduledDate).slice(0, 10);
+    if (outcome === 'Rescheduled' && !(rescheduleDateRaw > visitScheduled)) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        success: false,
+        message: 'Reschedule date must be after this visit\'s scheduled date.',
+      });
+    }
+
+    // Spot Cash Cash pickup: unpaid close cancels the sale (same-day settle-or-gone).
+    let cancelledSale = null;
+    if (visitRow.sales_invoice_id && outcome === 'Rescheduled') {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        success: false,
+        message: 'Spot Cash pickups cannot be rescheduled. Collect in full today or cancel the sale with No Payment.',
+      });
+    }
+    const unpaidSpotOutcomes = new Set(['No Payment', 'Customer Unavailable', 'Other']);
+    if (visitRow.sales_invoice_id && unpaidSpotOutcomes.has(outcome)) {
+      cancelledSale = await cancelSpotCashSaleForUnpaidVisit(client, {
+        visitId: visitRow.visit_id,
+        actorUserId: userId,
+        reason: remarks || `${outcome} on Spot Cash pickup day — sale cancelled.`,
+      });
+    }
+
+    const updated = await client.query(
       `UPDATE field_visits
        SET status = 'Completed',
            visit_outcome = $2,
@@ -650,14 +812,82 @@ router.post('/field-visits/outcome', async (req, res) => {
       [visitRow.visit_id, outcome, remarks || null]
     );
 
+    let rebooked = null;
+    if (outcome === 'Rescheduled') {
+      const conflict = await client.query(
+        `SELECT visit_id, user_id, status
+         FROM field_visits
+         WHERE customer_id = $1
+           AND visit_type = 'Collection'
+           AND scheduled_date = $2::date
+           AND sales_invoice_id IS NULL
+           AND status IN ('Pending', 'Completed')
+         LIMIT 1`,
+        [visitRow.customer_id, rescheduleDateRaw]
+      );
+      if (conflict.rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          success: false,
+          message: `Cannot reschedule — this customer already has a Collection visit on ${rescheduleDateRaw}.`,
+          data: { completed: updated.rows[0], conflict: conflict.rows[0] },
+        });
+      }
+      const ins = await client.query(
+        `INSERT INTO field_visits (customer_id, user_id, visit_type, scheduled_date, status, sales_invoice_id)
+         VALUES ($1, $2, 'Collection', $3::date, 'Pending', NULL)
+         RETURNING visit_id, customer_id, scheduled_date::text AS scheduled_date, status`,
+        [visitRow.customer_id, userId, rescheduleDateRaw]
+      );
+      rebooked = ins.rows[0];
+    }
+
+    await client.query('COMMIT');
+    if (cancelledSale?.stockAlerts?.length) {
+      try {
+        await publishStockAlerts(pool, cancelledSale.stockAlerts);
+      } catch (alertErr) {
+        console.warn('[Collector] spot cash cancel stock alerts:', alertErr.message);
+      }
+    }
+    const completedVisit = updated.rows[0];
+    try {
+      await notifyRouteCompletedIfDone(pool, {
+        collectorId: userId,
+        branchId: req.currentUser.branchId,
+        scheduledDate: completedVisit?.scheduled_date || visitScheduled,
+        collectorName: req.currentUser.fullName || req.currentUser.name || null,
+      });
+    } catch (notifyErr) {
+      console.warn('[Collector] route-complete notify skipped:', notifyErr.message);
+    }
     return res.status(200).json({
       success: true,
-      message: `Visit marked Completed (${outcome}).`,
-      data: updated.rows[0],
+      message: cancelledSale?.invoiceNumber
+        ? `Spot Cash sale ${cancelledSale.invoiceNumber} cancelled — not collected in full today.`
+        : (rebooked
+          ? `Visit marked Completed (Rescheduled). New Pending stop created for ${rescheduleDateRaw}.`
+          : `Visit marked Completed (${outcome}).`),
+      data: {
+        ...completedVisit,
+        rebooked_visit: rebooked,
+        cancelled_sale: cancelledSale
+          ? {
+            invoice_id: cancelledSale.invoiceId,
+            invoice_number: cancelledSale.invoiceNumber,
+          }
+          : null,
+      },
     });
   } catch (error) {
+    try { await client.query('ROLLBACK'); } catch { /* ignore */ }
+    if (error?.name === 'ApplyError') {
+      return res.status(error.status || 400).json({ success: false, message: error.message });
+    }
     console.error('[Collector] POST /field-visits/outcome error:', error);
     return res.status(500).json({ success: false, message: 'Failed to record visit outcome.' });
+  } finally {
+    client.release();
   }
 });
 
@@ -670,7 +900,8 @@ router.get('/field-reports', async (req, res) => {
 
   try {
     const result = await pool.query(
-      `SELECT ${COLLECTOR_FAR_SELECT}
+      `SELECT ${COLLECTOR_FAR_SELECT},
+              'report'::text AS source_type
        FROM field_activity_reports far
        LEFT JOIN field_visits fv ON fv.visit_id = far.visit_id
        LEFT JOIN customers c ON c.customer_id = COALESCE(far.customer_id, fv.customer_id)
@@ -681,7 +912,59 @@ router.get('/field-reports', async (req, res) => {
       [userId]
     );
 
-    return res.status(200).json({ success: true, data: result.rows, count: result.rows.length });
+    // Closed unpaid stops with no FAR yet still belong on Visit Outcomes
+    // (keeps Today's Route ↔ history connected when only visit_outcome was set).
+    const orphans = await pool.query(
+      `SELECT
+         NULL::int AS report_id,
+         fv.visit_id,
+         fv.customer_id,
+         CASE
+           WHEN fv.visit_outcome = 'Customer Unavailable' THEN 'Customer Not Available'
+           WHEN fv.visit_outcome = 'No Payment' THEN 'No Payment'
+           ELSE COALESCE(fv.visit_outcome, 'No Payment')
+         END AS activity_type,
+         NULL::text AS severity,
+         fv.visit_remarks AS remarks,
+         'Synced'::text AS sync_status,
+         NULL::text AS photo,
+         COALESCE(fv.visited_at, fv.updated_at, fv.created_at) AS created_at,
+         NULL::text AS promise_date,
+         NULL::numeric AS promised_amount,
+         NULL::text AS next_visit_date,
+         NULL::text AS follow_up_reason,
+         NULL::int AS not_available_count,
+         NULL::text AS follow_up_status,
+         fv.scheduled_date,
+         fv.visit_type,
+         fv.status AS visit_status,
+         fv.visit_outcome,
+         COALESCE(NULLIF(CONCAT_WS(' ', c.first_name, c.last_name), ''), 'Customer') AS customer_name,
+         COALESCE(NULLIF(CONCAT_WS(' ', u.first_name, u.last_name), ''), 'Collector') AS collector_name,
+         'visit'::text AS source_type
+       FROM field_visits fv
+       LEFT JOIN customers c ON c.customer_id = fv.customer_id
+       LEFT JOIN users u ON u.id = fv.user_id
+       WHERE fv.user_id = $1
+         AND fv.visit_type = 'Collection'
+         AND fv.status = 'Completed'
+         AND fv.visit_outcome IN ('No Payment', 'Customer Unavailable')
+         AND NOT EXISTS (
+           SELECT 1 FROM field_activity_reports far
+           WHERE far.visit_id = fv.visit_id
+         )
+       ORDER BY COALESCE(fv.visited_at, fv.updated_at, fv.created_at) DESC
+       LIMIT 100`,
+      [userId]
+    );
+
+    const merged = [...result.rows, ...orphans.rows].sort((a, b) => {
+      const aTime = new Date(a.created_at || 0).getTime();
+      const bTime = new Date(b.created_at || 0).getTime();
+      return bTime - aTime;
+    }).slice(0, 100);
+
+    return res.status(200).json({ success: true, data: merged, count: merged.length });
   } catch (error) {
     console.error('[Collector] GET /field-reports error:', error);
     return res.status(500).json({ success: false, message: 'Failed to fetch field activity reports.' });
@@ -689,6 +972,86 @@ router.get('/field-reports', async (req, res) => {
 });
 
 // ──────────────────────────────────────────────────────────────────────────────
+// GET /api/collector/field-reports/visit/:visitId
+// Prefer linked FAR; otherwise return closed unpaid visit as a visit-outcome row.
+// ──────────────────────────────────────────────────────────────────────────────
+router.get('/field-reports/visit/:visitId', async (req, res) => {
+  const pool = req.app.locals.pool;
+  const userId = req.currentUser.id;
+  const visitId = Number(req.params.visitId);
+
+  if (!Number.isFinite(visitId) || visitId <= 0) {
+    return res.status(400).json({ success: false, message: 'Invalid visit id.' });
+  }
+
+  try {
+    const report = await pool.query(
+      `SELECT ${COLLECTOR_FAR_SELECT},
+              'report'::text AS source_type
+       FROM field_activity_reports far
+       LEFT JOIN field_visits fv ON fv.visit_id = far.visit_id
+       LEFT JOIN customers c ON c.customer_id = COALESCE(far.customer_id, fv.customer_id)
+       LEFT JOIN users u ON u.id = far.user_id
+       WHERE far.visit_id = $1 AND far.user_id = $2
+       ORDER BY far.created_at DESC
+       LIMIT 1`,
+      [visitId, userId]
+    );
+
+    if (report.rows.length) {
+      return res.status(200).json({ success: true, data: report.rows[0] });
+    }
+
+    const visit = await pool.query(
+      `SELECT
+         NULL::int AS report_id,
+         fv.visit_id,
+         fv.customer_id,
+         CASE
+           WHEN fv.visit_outcome = 'Customer Unavailable' THEN 'Customer Not Available'
+           WHEN fv.visit_outcome = 'No Payment' THEN 'No Payment'
+           ELSE COALESCE(fv.visit_outcome, 'No Payment')
+         END AS activity_type,
+         NULL::text AS severity,
+         fv.visit_remarks AS remarks,
+         'Synced'::text AS sync_status,
+         NULL::text AS photo,
+         COALESCE(fv.visited_at, fv.updated_at, fv.created_at) AS created_at,
+         NULL::text AS promise_date,
+         NULL::numeric AS promised_amount,
+         NULL::text AS next_visit_date,
+         NULL::text AS follow_up_reason,
+         NULL::int AS not_available_count,
+         NULL::text AS follow_up_status,
+         fv.scheduled_date,
+         fv.visit_type,
+         fv.status AS visit_status,
+         fv.visit_outcome,
+         COALESCE(NULLIF(CONCAT_WS(' ', c.first_name, c.last_name), ''), 'Customer') AS customer_name,
+         COALESCE(NULLIF(CONCAT_WS(' ', u.first_name, u.last_name), ''), 'Collector') AS collector_name,
+         'visit'::text AS source_type
+       FROM field_visits fv
+       LEFT JOIN customers c ON c.customer_id = fv.customer_id
+       LEFT JOIN users u ON u.id = fv.user_id
+       WHERE fv.visit_id = $1
+         AND fv.user_id = $2
+         AND fv.visit_type = 'Collection'
+         AND fv.status = 'Completed'
+         AND fv.visit_outcome IN ('No Payment', 'Customer Unavailable')`,
+      [visitId, userId]
+    );
+
+    if (!visit.rows.length) {
+      return res.status(404).json({ success: false, message: 'Visit outcome not found.' });
+    }
+
+    return res.status(200).json({ success: true, data: visit.rows[0] });
+  } catch (error) {
+    console.error('[Collector] GET /field-reports/visit/:visitId error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to fetch visit outcome.' });
+  }
+});
+
 // GET /api/collector/field-reports/:id
 // ──────────────────────────────────────────────────────────────────────────────
 router.get('/field-reports/:id', async (req, res) => {
@@ -702,7 +1065,8 @@ router.get('/field-reports/:id', async (req, res) => {
 
   try {
     const result = await pool.query(
-      `SELECT ${COLLECTOR_FAR_SELECT}
+      `SELECT ${COLLECTOR_FAR_SELECT},
+              'report'::text AS source_type
        FROM field_activity_reports far
        LEFT JOIN field_visits fv ON fv.visit_id = far.visit_id
        LEFT JOIN customers c ON c.customer_id = COALESCE(far.customer_id, fv.customer_id)
@@ -728,7 +1092,16 @@ router.get('/field-reports/:id', async (req, res) => {
 router.post('/field-reports', async (req, res) => {
   const pool = req.app.locals.pool;
   const userId = req.currentUser.id;
-  const { visit_id, activity_type, remarks, photo, severity } = req.body;
+  const {
+    visit_id,
+    activity_type,
+    remarks,
+    photo,
+    severity,
+    promise_date,
+    promised_amount,
+    refusal_reason_id,
+  } = req.body;
   const photoValue = typeof photo === 'string' ? photo.trim() : '';
   const activity = String(activity_type || '').trim();
   const remarksText = String(remarks || '').trim();
@@ -769,45 +1142,105 @@ router.post('/field-reports', async (req, res) => {
     });
   }
 
-  if (!photoValue) {
+  const photoOptional = activity === 'Promise to Pay';
+  if (!photoOptional && !photoValue) {
     return res.status(400).json({
       success: false,
       message: 'photo is required.',
     });
   }
 
-  if (!photoValue.startsWith('data:image/')) {
+  if (photoValue && !photoValue.startsWith('data:image/')) {
     return res.status(400).json({
       success: false,
       message: 'photo must be a valid image upload.',
     });
   }
 
-  if (photoValue.length > 900_000) {
+  if (photoValue && photoValue.length > 900_000) {
     return res.status(400).json({
       success: false,
       message: 'photo is too large. Use a smaller image.',
     });
   }
 
+  const client = await pool.connect();
   try {
-    const visitCheck = await pool.query(
-      `SELECT visit_id, customer_id
-       FROM field_visits
-       WHERE visit_id = $1 AND user_id = $2`,
+    await client.query('BEGIN');
+    const visitCheck = await client.query(
+      `SELECT fv.visit_id, fv.customer_id, fv.status, fv.visit_outcome,
+              fv.sales_invoice_id,
+              fv.scheduled_date::text AS scheduled_date,
+              c.customer_code,
+              TRIM(CONCAT_WS(' ', c.first_name, c.last_name)) AS customer_name
+       FROM field_visits fv
+       JOIN customers c ON c.customer_id = fv.customer_id
+       WHERE fv.visit_id = $1 AND fv.user_id = $2
+       FOR UPDATE`,
       [Number(visit_id), userId]
     );
 
     if (!visitCheck.rows.length) {
+      await client.query('ROLLBACK');
       return res.status(404).json({ success: false, message: 'Visit not found for this collector.' });
     }
 
-    const customerId = visitCheck.rows[0].customer_id;
-    const result = await pool.query(
+    const visitRow = visitCheck.rows[0];
+    if (String(visitRow.status || '') === 'Completed') {
+      await client.query('ROLLBACK');
+      return res.status(409).json({
+        success: false,
+        message: visitRow.visit_outcome
+          ? `This visit is already marked Completed (${visitRow.visit_outcome}).`
+          : 'This visit is already marked Completed.',
+      });
+    }
+
+    const customerId = visitRow.customer_id;
+    const balRes = await client.query(
+      `SELECT outstanding_balance FROM customer_activity WHERE customer_id = $1`,
+      [customerId]
+    );
+    const outstanding = Number(balRes.rows[0]?.outstanding_balance) || 0;
+
+    const {
+      planFollowUpForOutcome,
+      bumpNotAvailableCounter,
+      supersedeOpenFollowUps,
+    } = await import('../lib/collectionFollowUp.js');
+    const plan = await planFollowUpForOutcome(client, {
+      branchId: req.currentUser.branchId,
+      customerId,
+      activityType: activity,
+      refusalReasonId: refusal_reason_id || null,
+      promiseDate: promise_date || null,
+      promisedAmount: promised_amount != null ? Number(promised_amount) : null,
+      outstanding,
+    });
+    if (!plan.ok) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ success: false, message: plan.message });
+    }
+
+    if (plan.bumpNotAvailable) {
+      await bumpNotAvailableCounter(client, customerId, visitRow.sales_invoice_id || null);
+    }
+
+    if (plan.followUpReason) {
+      await supersedeOpenFollowUps(client, customerId);
+    }
+
+    const result = await client.query(
       `INSERT INTO field_activity_reports
-         (visit_id, customer_id, user_id, activity_type, severity, remarks, photo, sync_status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'Synced')
-       RETURNING report_id, visit_id, customer_id, activity_type, severity, remarks, photo, sync_status, created_at`,
+         (visit_id, customer_id, user_id, activity_type, severity, remarks, photo, sync_status,
+          promise_date, promised_amount, next_visit_date, follow_up_reason, not_available_count,
+          follow_up_status, sales_invoice_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'Synced',
+               $8::date, $9, $10::date, $11, $12, $13, $14)
+       RETURNING report_id, visit_id, customer_id, activity_type, severity, remarks, photo, sync_status,
+                 created_at, promise_date::text AS promise_date, promised_amount,
+                 next_visit_date::text AS next_visit_date, follow_up_reason, not_available_count,
+                 follow_up_status`,
       [
         Number(visit_id),
         customerId,
@@ -815,47 +1248,145 @@ router.post('/field-reports', async (req, res) => {
         activity,
         incident ? normalizedSeverity : null,
         remarksText,
-        photoValue,
+        photoValue || null,
+        plan.promiseDate,
+        plan.promisedAmount,
+        plan.nextVisitDate,
+        plan.followUpReason,
+        plan.notAvailableCount,
+        plan.followUpStatus || 'open',
+        visitRow.sales_invoice_id || null,
       ]
     );
 
+    await client.query('COMMIT');
     const report = result.rows[0];
+    report.follow_up_toast = plan.toastMessage || null;
 
-    // Exception-desk alert for field incidents (deduped by report id).
-    if (incident && req.currentUser?.branchId != null) {
+    // Exception desk: safety/location only. Refused/Dispute live on Collector Dispatch (notify only).
+    if (incident && FAR_ALERT_ACTIVITIES.has(activity) && req.currentUser?.branchId != null) {
       try {
-        const { upsertOpenOperationalAlert } = await import('../lib/operationalAlerts.js');
-        const customerLabel = customerId ? `Customer #${customerId}` : 'Customer';
+        const {
+          upsertOpenOperationalAlert,
+          buildFieldIncidentAlertMessage,
+        } = await import('../lib/operationalAlerts.js');
+        const customerLabel = String(visitRow.customer_name || '').trim() || `Customer #${customerId}`;
+        const customerCode = String(visitRow.customer_code || '').trim() || null;
+        const workDate = String(visitRow.scheduled_date || '').slice(0, 10) || null;
+        const collectorName = [
+          req.currentUser.firstName,
+          req.currentUser.lastName,
+        ].filter(Boolean).join(' ').trim()
+          || req.currentUser.fullName
+          || req.currentUser.email
+          || 'Collector';
+        let linkPath = `field-activity-reports/${report.report_id}`;
+        // If this customer already has an open Needs-decision follow-up, one desk — Dispatch.
+        try {
+          const openDecision = await pool.query(
+            `SELECT 1
+             FROM field_activity_reports far
+             WHERE far.customer_id = $1
+               AND far.follow_up_status = 'open'
+               AND far.follow_up_reason IN ('bm_review', 'dispute_hold')
+               AND COALESCE(far.is_superseded, FALSE) = FALSE
+             LIMIT 1`,
+            [customerId]
+          );
+          if (openDecision.rows.length) {
+            linkPath = 'field-operations/collectors?desk=needs_decision';
+          }
+        } catch { /* keep FAR detail link */ }
         await upsertOpenOperationalAlert(pool, {
           branchId: req.currentUser.branchId,
           alertType: 'Field Incident',
           severity: mapIncidentSeverity(normalizedSeverity),
-          title: `Field incident: ${activity}`,
-          message: [
-            remarksText,
-            `Activity: ${activity}`,
-            `Severity: ${normalizedSeverity}`,
-            customerId ? `Customer ID: ${customerId}` : null,
-            `Report #${report.report_id}`,
-          ].filter(Boolean).join('\n'),
+          title: `${activity}: ${customerLabel}`.slice(0, 200),
+          message: buildFieldIncidentAlertMessage({
+            remarks: remarksText,
+            collectorName,
+            customerCode,
+            workDate,
+            hasPhoto: Boolean(photoValue),
+            reportId: report.report_id,
+            customerId,
+          }),
           sourceKey: `far:${report.report_id}`,
           entityType: 'field_report',
           entityId: report.report_id,
-          linkPath: `field-activity-reports/${report.report_id}`,
+          linkPath,
         });
       } catch (alertErr) {
         console.error('[Collector] FAR operational alert:', alertErr.message);
       }
     }
 
+    // Inbox notify Branch Managers at save time (does not rely on UI).
+    if (req.currentUser?.branchId != null) {
+      try {
+        const { notifyBranchManagersOfFieldOutcome } = await import('../lib/fieldOutcomeNotifications.js');
+        const { FOLLOW_UP: FU } = await import('../lib/collectionFollowUp.js');
+        let customerName = null;
+        let customerCode = null;
+        try {
+          const cust = await pool.query(
+            `SELECT customer_code,
+                    COALESCE(NULLIF(TRIM(CONCAT_WS(' ', first_name, middle_name, last_name)), ''), 'Customer')
+                      AS customer_name
+             FROM customers WHERE customer_id = $1`,
+            [customerId]
+          );
+          customerName = cust.rows[0]?.customer_name || null;
+          customerCode = cust.rows[0]?.customer_code || null;
+        } catch {
+          /* ignore label lookup */
+        }
+        const collectorName = [
+          req.currentUser.firstName,
+          req.currentUser.lastName,
+        ].filter(Boolean).join(' ').trim()
+          || req.currentUser.fullName
+          || req.currentUser.email
+          || 'Collector';
+        const escalatedToBmQueue = plan.followUpReason === FU.BM_REVIEW
+          || plan.followUpReason === FU.DISPUTE_HOLD;
+        await notifyBranchManagersOfFieldOutcome(pool, {
+          branchId: req.currentUser.branchId,
+          reportId: report.report_id,
+          customerId,
+          customerName,
+          customerCode,
+          collectorName,
+          activityType: activity,
+          followUpReason: plan.followUpReason,
+          remarks: remarksText,
+          escalatedToBmQueue,
+        });
+      } catch (notifyErr) {
+        console.error('[Collector] FAR BM notification:', notifyErr.message);
+      }
+    }
+
+    const followToast = report.follow_up_toast;
     return res.status(201).json({
       success: true,
-      message: 'Field activity report submitted successfully. Your Branch Manager can now review this report.',
+      message: incident
+        ? 'Incident recorded. Your Branch Manager can review escalations from Visit Outcomes.'
+        : followToast
+          ? `Visit outcome recorded. ${followToast}`
+          : 'Visit outcome recorded. Stop closed — no Branch Manager approval required.',
       data: report,
     });
   } catch (error) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      /* ignore */
+    }
     console.error('[Collector] POST /field-reports error:', error);
     return res.status(500).json({ success: false, message: 'Failed to submit field activity report.' });
+  } finally {
+    client.release();
   }
 });
 
@@ -1021,6 +1552,8 @@ router.post('/receipts/:id/send', async (req, res) => {
       title: `Receipt ${receipt.receipt_number}`,
       message: `Your collector sent receipt ${receipt.receipt_number} for PHP ${Number(receipt.amount).toFixed(2)}. Open Digital Receipts to view it.`,
       category: 'Receipt',
+      relatedEntity: 'receipt',
+      relatedId: receipt.collectionpayment_id || receipt.receipt_number,
     });
     return res.status(200).json({
       success: true,
@@ -1162,15 +1695,33 @@ router.get('/dashboard', async (req, res) => {
       ),
     ]);
 
+    const duty = await loadCollectorDutyStatus(pool, {
+      collectorId: userId,
+      branchId,
+      workDate: date,
+    });
+    const coveringForRows = await loadActiveCoversForCoveringCollector(pool, {
+      coveringCollectorId: userId,
+      workDate: date,
+    });
+    const coveringFor = coveringForRows.map((row) => ({
+      coverage_id: row.coverage_id,
+      primary_collector_id: Number(row.primary_collector_id),
+      primary_collector_name: row.primary_collector_name,
+    }));
+
     const visitRow = visits.rows[0] || { total: 0, completed: 0, remaining: 0 };
-    const routeTotal = Number(visitRow.total || 0);
-    const routeCompleted = Number(visitRow.completed || 0);
-    const routeRemaining = Number(visitRow.remaining || Math.max(0, routeTotal - routeCompleted));
+    const rawRouteTotal = Number(visitRow.total || 0);
+    const routeTotal = duty.unavailable ? 0 : rawRouteTotal;
+    const routeCompleted = duty.unavailable ? 0 : Number(visitRow.completed || 0);
+    const routeRemaining = duty.unavailable
+      ? 0
+      : Number(visitRow.remaining || Math.max(0, rawRouteTotal - routeCompleted));
     const routeProgress = routeTotal > 0 ? Math.round((routeCompleted / routeTotal) * 100) : 0;
     const routePublished = routeTotal > 0;
 
     let nextStop = null;
-    if (nextStopRes.rows[0]) {
+    if (!duty.unavailable && nextStopRes.rows[0]) {
       const row = nextStopRes.rows[0];
       const outstanding = Number(row.outstanding_balance) || 0;
       let daysOverdue = 0;
@@ -1194,6 +1745,10 @@ router.get('/dashboard', async (req, res) => {
       };
     }
 
+    const daySummary = duty.unavailable
+      ? null
+      : await loadCollectorRouteDaySummary(pool, { collectorId: userId, scheduledDate: date });
+
     return res.status(200).json({
       success: true,
       data: {
@@ -1206,9 +1761,18 @@ router.get('/dashboard', async (req, res) => {
           routeStopsCompleted: routeCompleted,
           routeStopsRemaining: routeRemaining,
           routeProgressPercent: routeProgress,
-          unsuccessfulVisitsToday: Number(issueVisits.rows[0]?.count || 0),
+          unsuccessfulVisitsToday: duty.unavailable ? 0 : Number(issueVisits.rows[0]?.count || 0),
           branchId,
+          unavailable: duty.unavailable,
+          coveringCollectorId: duty.coveringCollectorId,
+          coveringCollectorName: duty.coveringCollectorName,
+          coveringFor,
+          coveringPrimaryNames: coveringFor.map((r) => r.primary_collector_name).filter(Boolean),
+          needsCoverRoute: !duty.unavailable && coveringFor.length > 0 && !routePublished,
+          suppressedStopCount: duty.unavailable ? rawRouteTotal : 0,
+          routeComplete: Boolean(daySummary?.routeComplete),
         },
+        daySummary,
         nextStop,
         recentCollections: recentPayments.rows,
         recentFieldReports: recentReports.rows,
@@ -1244,6 +1808,85 @@ router.get('/payment-methods', async (req, res) => {
   }
 });
 
+// GET /api/collector/branch-payment-settings — read-only GCash QR for collector's own branch
+router.get('/branch-payment-settings', async (req, res) => {
+  const pool = req.app.locals.pool;
+  const branchId = req.currentUser?.branchId;
+  try {
+    if (branchId == null) {
+      return res.status(400).json({ success: false, message: 'No branch assigned.' });
+    }
+    const result = await pool.query(
+      `SELECT id AS branch_id,
+              name AS branch_name,
+              gcash_account_name,
+              gcash_mobile,
+              gcash_qr_image
+       FROM branches
+       WHERE id = $1`,
+      [branchId]
+    );
+    if (!result.rows.length) {
+      return res.status(404).json({ success: false, message: 'Branch not found.' });
+    }
+    const row = result.rows[0];
+    return res.status(200).json({
+      success: true,
+      data: {
+        ...row,
+        configured: Boolean(String(row.gcash_qr_image || '').trim()),
+      },
+    });
+  } catch (error) {
+    console.error('[Collector] GET /branch-payment-settings error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load branch payment settings.',
+    });
+  }
+});
+
+// GET /api/collector/customers/:id/collection-terms — installment + early-settlement info
+router.get('/customers/:id/collection-terms', async (req, res) => {
+  const pool = req.app.locals.pool;
+  const user = req.currentUser;
+  const customerId = Number(req.params.id);
+  try {
+    if (!Number.isFinite(customerId)) {
+      return res.status(400).json({ success: false, message: 'Invalid customer id.' });
+    }
+    const access = await assertCollectorCustomerAccess(pool, user, customerId);
+    if (!access.ok) {
+      return res.status(access.status).json({ success: false, message: access.message });
+    }
+
+    const [activityRes, invoices] = await Promise.all([
+      pool.query(
+        `SELECT COALESCE(outstanding_balance, 0)::float AS outstanding_balance
+         FROM customer_activity
+         WHERE customer_id = $1`,
+        [customerId]
+      ),
+      loadOpenInvoicesForCollectionTerms(pool, customerId),
+    ]);
+
+    const outstanding = Number(activityRes.rows[0]?.outstanding_balance || 0);
+    const data = buildCollectionTermsPayload({
+      invoices,
+      customerOutstanding: outstanding,
+      asOfDate: manilaDateString(),
+    });
+
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    console.error('[Collector] GET /customers/:id/collection-terms error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load collection terms.',
+    });
+  }
+});
+
 // POST /api/collector/payments — log collection + balance + optional digital receipt
 router.post('/payments', async (req, res) => {
   const pool = req.app.locals.pool;
@@ -1261,6 +1904,15 @@ router.post('/payments', async (req, res) => {
   const access = await assertCollectorCustomerAccess(pool, user, customerId);
   if (!access.ok) {
     return res.status(access.status).json({ success: false, message: access.message });
+  }
+
+  const leaveGate = await rejectIfConfirmedUnavailable(pool, {
+    collectorId: user.id,
+    branchId: user.branchId,
+    workDate: manilaDateString(),
+  });
+  if (leaveGate.blocked) {
+    return res.status(409).json({ success: false, message: leaveGate.message });
   }
 
   const visitGate = await assertCollectorPublishedVisit(
@@ -1289,6 +1941,17 @@ router.post('/payments', async (req, res) => {
       amount: applied.payment?.amount,
       kind: 'submitted',
     });
+
+    try {
+      await notifyRouteCompletedIfDone(pool, {
+        collectorId: user.id,
+        branchId: user.branchId,
+        scheduledDate: manilaDateString(),
+        collectorName: user.fullName || user.name || null,
+      });
+    } catch (notifyErr) {
+      console.warn('[Collector] route-complete notify skipped:', notifyErr.message);
+    }
 
     return res.status(201).json({
       success: true,
@@ -1389,6 +2052,8 @@ router.post('/credit-review-flags', async (req, res) => {
           title: 'Collector credit-review flag',
           message: `${customerName}: ${String(reason).trim()}. Open Credit Investigation → Recommended Customers.`,
           category: 'CI',
+          relatedEntity: 'customer',
+          relatedId: customerId,
         });
       }
       const salesAgent = await req.app.locals.pool.query(
@@ -1402,6 +2067,8 @@ router.post('/credit-review-flags', async (req, res) => {
           title: 'Collector flagged customer for credit review',
           message: `${customerName}: ${String(reason).trim()}. Review under Credit Reviews → Recommended.`,
           category: 'CI',
+          relatedEntity: 'customer',
+          relatedId: customerId,
         });
       }
     } catch (notifyErr) {
@@ -1465,25 +2132,50 @@ router.post('/incidents', async (req, res) => {
     return res.status(403).json({ success: false, message: 'No branch assigned.' });
   }
 
-  const title = `Field incident: ${String(incidentType).trim()}`;
-  const messageParts = [
-    String(description).trim(),
-    location ? `Location: ${String(location).trim()}` : null,
-    gps ? `GPS: ${String(gps).trim()}` : null,
-    customerId ? `Customer ID: ${customerId}` : null,
-  ].filter(Boolean);
+  const incidentLabel = String(incidentType).trim();
+  let customerLabel = customerId ? `Customer #${customerId}` : 'Field report';
+  let customerCode = null;
+  if (customerId) {
+    const nameRes = await pool.query(
+      `SELECT customer_code,
+              TRIM(CONCAT_WS(' ', first_name, last_name)) AS customer_name
+       FROM customers WHERE customer_id = $1`,
+      [customerId]
+    );
+    if (nameRes.rows[0]?.customer_name) customerLabel = nameRes.rows[0].customer_name;
+    customerCode = String(nameRes.rows[0]?.customer_code || '').trim() || null;
+  }
+  const reporterName = [
+    user.firstName,
+    user.lastName,
+  ].filter(Boolean).join(' ').trim()
+    || user.fullName
+    || user.email
+    || 'Collector';
+  const title = `${incidentLabel}: ${customerLabel}`.slice(0, 200);
 
   try {
-    const { upsertOpenOperationalAlert } = await import('../lib/operationalAlerts.js');
+    const {
+      upsertOpenOperationalAlert,
+      buildFieldIncidentAlertMessage,
+    } = await import('../lib/operationalAlerts.js');
     const sourceKey = customerId
-      ? `incident:${branchId}:${customerId}:${String(incidentType).trim().slice(0, 40)}`
+      ? `incident:${branchId}:${customerId}:${incidentLabel.slice(0, 40)}`
       : `incident:${branchId}:${user.id}:${Date.now()}`;
+    // Ad-hoc Report Incident has no FAR/Dispatch stop decision — always alert.
     const { row, created } = await upsertOpenOperationalAlert(pool, {
       branchId,
       alertType: 'Field Incident',
       severity: mapIncidentSeverity(severity),
       title,
-      message: messageParts.join('\n'),
+      message: buildFieldIncidentAlertMessage({
+        remarks: String(description).trim(),
+        collectorName: reporterName,
+        customerCode,
+        location: location ? String(location).trim() : null,
+        gps: gps ? String(gps).trim() : null,
+        customerId: customerId != null && Number.isFinite(customerId) ? customerId : null,
+      }),
       sourceKey,
       entityType: customerId ? 'customer' : 'other',
       entityId: customerId || null,
@@ -1509,6 +2201,183 @@ router.post('/incidents', async (req, res) => {
   } catch (error) {
     console.error('[Collector] POST /incidents error:', error);
     return res.status(500).json({ success: false, message: 'Failed to submit incident report.' });
+  }
+});
+
+// ── Collector self-reported unavailability (BM confirms / covers) ────────────
+
+router.get('/unavailability', async (req, res) => {
+  const pool = req.app.locals.pool;
+  const userId = req.currentUser.id;
+  try {
+    const result = await pool.query(
+      `SELECT unavailability_id, branch_id, collector_id,
+              start_date::text AS start_date, end_date::text AS end_date,
+              status, source, reason, review_notes, created_at, reviewed_at,
+              CASE
+                WHEN evidence_photo IS NOT NULL AND BTRIM(evidence_photo) <> '' THEN TRUE
+                ELSE FALSE
+              END AS has_evidence,
+              evidence_photo
+       FROM collector_unavailability
+       WHERE collector_id = $1
+         AND (
+           status IN ('Requested', 'Confirmed')
+           OR created_at >= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila') - INTERVAL '30 days'
+         )
+       ORDER BY
+         CASE status WHEN 'Requested' THEN 0 WHEN 'Confirmed' THEN 1 ELSE 2 END,
+         start_date DESC,
+         unavailability_id DESC
+       LIMIT 20`,
+      [userId]
+    );
+    return res.status(200).json({ success: true, data: result.rows });
+  } catch (error) {
+    console.error('[Collector] GET /unavailability error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load unavailability.' });
+  }
+});
+
+router.post('/unavailability', async (req, res) => {
+  const pool = req.app.locals.pool;
+  const user = req.currentUser;
+  const userId = user.id;
+  const branchId = user.branchId;
+  if (!branchId) {
+    return res.status(400).json({ success: false, message: 'Your account has no branch assignment.' });
+  }
+  const startDate = parseCoverageDate(req.body.start_date);
+  const endDate = parseCoverageDate(req.body.end_date) || startDate;
+  const reason = String(req.body.reason || '').trim().slice(0, 500);
+  const evidencePhoto = typeof req.body.evidence_photo === 'string'
+    ? req.body.evidence_photo.trim()
+    : (typeof req.body.evidencePhoto === 'string' ? req.body.evidencePhoto.trim() : '');
+  if (!startDate || !endDate) {
+    return res.status(400).json({ success: false, message: 'start_date is required (YYYY-MM-DD).' });
+  }
+  if (endDate < startDate) {
+    return res.status(400).json({ success: false, message: 'end_date must be on or after start_date.' });
+  }
+  if (!reason) {
+    return res.status(400).json({ success: false, message: 'Reason is required.' });
+  }
+  if (!evidencePhoto) {
+    return res.status(400).json({
+      success: false,
+      message: 'Supporting evidence photo is required (leave slip, medical note, or similar).',
+    });
+  }
+  if (!evidencePhoto.startsWith('data:image/')) {
+    return res.status(400).json({ success: false, message: 'evidence_photo must be a valid image upload.' });
+  }
+  if (evidencePhoto.length > 900_000) {
+    return res.status(400).json({ success: false, message: 'Evidence photo is too large. Use a smaller image.' });
+  }
+
+  try {
+    const overlap = await pool.query(
+      `SELECT unavailability_id
+       FROM collector_unavailability
+       WHERE collector_id = $1
+         AND status IN ('Requested', 'Confirmed')
+         AND start_date <= $3::date
+         AND end_date >= $2::date
+       LIMIT 1`,
+      [userId, startDate, endDate]
+    );
+    if (overlap.rows.length) {
+      return res.status(409).json({
+        success: false,
+        message: 'You already have an open unavailability request overlapping these dates.',
+      });
+    }
+
+    const inserted = await pool.query(
+      `INSERT INTO collector_unavailability
+         (branch_id, collector_id, start_date, end_date, status, source, reason, evidence_photo, created_by)
+       VALUES ($1, $2, $3::date, $4::date, 'Requested', 'self', $5, $6, $2)
+       RETURNING unavailability_id, start_date::text AS start_date, end_date::text AS end_date,
+                 status, source, reason, created_at,
+                 CASE WHEN evidence_photo IS NOT NULL AND BTRIM(evidence_photo) <> '' THEN TRUE ELSE FALSE END AS has_evidence`,
+      [branchId, userId, startDate, endDate, reason, evidencePhoto]
+    );
+
+    const managers = await pool.query(
+      `SELECT u.id
+       FROM users u
+       JOIN roles r ON r.role_id = u.role_id
+       WHERE u.status = 'Active'
+         AND r.slug = 'branch_manager'
+         AND u.branch_id = $1`,
+      [branchId]
+    );
+    const collectorName = user.fullName
+      || [user.firstName, user.lastName].filter(Boolean).join(' ')
+      || 'A collector';
+    await Promise.all(managers.rows.map((row) => insertUserNotification(pool, {
+      userId: row.id,
+      title: 'Collector unavailability request',
+      message: `${collectorName} requested unavailability ${startDate}–${endDate}. Open Collector Dispatch to confirm and assign temporary cover.`,
+      category: 'Schedule',
+      relatedEntity: 'unavailability',
+      relatedId: String(inserted.rows[0].unavailability_id),
+    })));
+
+    await writeAuditFromReq(pool, req, {
+      module: 'Collections',
+      activity: 'Unavailability Request',
+      action: 'Request Unavailability',
+      description: `Requested unavailability ${startDate}–${endDate}.`,
+      status: AUDIT_STATUS.CREATED,
+      affectedRecord: `unavailability:${inserted.rows[0].unavailability_id}`,
+    });
+
+    return res.status(201).json({
+      success: true,
+      data: inserted.rows[0],
+      message: 'Unavailability submitted. Your Branch Manager will confirm and arrange cover if needed.',
+    });
+  } catch (error) {
+    console.error('[Collector] POST /unavailability error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to submit unavailability.' });
+  }
+});
+
+router.patch('/unavailability/:id/cancel', async (req, res) => {
+  const pool = req.app.locals.pool;
+  const userId = req.currentUser.id;
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) {
+    return res.status(400).json({ success: false, message: 'Invalid unavailability id.' });
+  }
+  try {
+    const existing = await pool.query(
+      `SELECT unavailability_id, status
+       FROM collector_unavailability
+       WHERE unavailability_id = $1 AND collector_id = $2`,
+      [id, userId]
+    );
+    if (!existing.rows.length) {
+      return res.status(404).json({ success: false, message: 'Unavailability not found.' });
+    }
+    if (existing.rows[0].status !== 'Requested') {
+      return res.status(409).json({
+        success: false,
+        message: 'Only Requested unavailability can be cancelled by you. Ask your Branch Manager for Confirmed records.',
+      });
+    }
+    const updated = await pool.query(
+      `UPDATE collector_unavailability
+       SET status = 'Cancelled', updated_at = CURRENT_TIMESTAMP
+       WHERE unavailability_id = $1 AND collector_id = $2
+       RETURNING unavailability_id, status, start_date::text AS start_date, end_date::text AS end_date`,
+      [id, userId]
+    );
+    return res.status(200).json({ success: true, data: updated.rows[0], message: 'Unavailability request cancelled.' });
+  } catch (error) {
+    console.error('[Collector] PATCH /unavailability cancel error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to cancel unavailability.' });
   }
 });
 

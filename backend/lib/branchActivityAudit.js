@@ -2,47 +2,75 @@
  * Branch Activity (BM audit trail) — scope by affected branch, not actor branch alone.
  */
 
+import {
+  enrichBranchActivityRows,
+  presentBranchActivityRow,
+} from './branchActivityPresent.js';
+
 /** Modules / patterns BM Branch Activity may show. */
 export const BM_ACTIVITY_MODULE_GROUPS = {
   all: null,
+  collections: {
+    label: 'Collections',
+    modules: ['Collections and Payments', 'Collections', 'Payments', 'Payment History'],
+    affectedPrefixes: ['collection_payment:', 'payment:', 'receipt:'],
+  },
   credit: {
-    label: 'Credit Approvals',
+    label: 'Credit',
     modules: ['Credit Approvals', 'Credit'],
-    affectedPrefixes: ['credit_investigation:', 'credit_review:'],
+    affectedPrefixes: ['credit_investigation:', 'credit_review:', 'credit_recommendation:', 'credit_history:'],
   },
   approvals: {
     label: 'Approvals',
     modules: ['Approvals'],
-    affectedPrefixes: ['invoice:', 'restock:', 'stock_count:', 'transfer:'],
-  },
-  collections: {
-    label: 'Collections & Payments',
-    modules: ['Collections and Payments', 'Collections', 'Payments'],
-    affectedPrefixes: ['collection_payment:', 'payment:', 'receipt:'],
+    affectedPrefixes: ['invoice:', 'restock:', 'stock_count:', 'transfer:', 'customer_change_request:'],
   },
   invoices: {
     label: 'Invoices',
     modules: ['Sales', 'Invoices'],
-    affectedPrefixes: ['invoice:'],
+    affectedPrefixes: ['invoice:', 'sales_invoices:'],
     activityLike: ['%Invoice%'],
   },
   inventory: {
-    label: 'Inventory Movements',
+    label: 'Inventory',
     modules: ['Inventory Management', 'Inventory'],
     affectedPrefixes: ['restock:', 'transfer:', 'stock_count:', 'product:'],
   },
+  field_operations: {
+    label: 'Field Operations',
+    modules: ['Field Operations', 'Branch Manager', 'Territories', 'Operations', 'Customer Management'],
+    affectedPrefixes: [
+      'field_report:',
+      'field_activity_reports:',
+      'unavailability:',
+      'coverage:',
+      'visit:',
+      'alert:',
+      'collector:',
+      'territory:',
+      'customer:',
+      'customer_branch_transfer:',
+    ],
+  },
+  users: {
+    label: 'Users',
+    modules: ['User Management'],
+    affectedPrefixes: ['user:'],
+  },
 };
 
-/** Security / admin modules excluded from BM Branch Activity. */
+/** Security / admin modules excluded from BM Branch Activity (exact ILIKE). */
 export const BM_EXCLUDED_MODULE_PATTERNS = [
   'Authentication',
-  'Users',
   'Roles',
+  'Roles and Permissions',
   'Permissions',
   'System',
+  'System Configuration',
   'Configuration',
   'Security',
   'Branches',
+  'Branch Management',
 ];
 
 /**
@@ -87,16 +115,42 @@ export function affectedBranchSql() {
   )`;
 }
 
-function pushExcludedModules(conditions, params, idx) {
+function pushExcludedModules(conditions, params, idx, { allowUserManagement = false } = {}) {
   for (const pattern of BM_EXCLUDED_MODULE_PATTERNS) {
     conditions.push(`COALESCE(a.module, '') NOT ILIKE $${idx}`);
     params.push(pattern);
     idx += 1;
   }
+  if (!allowUserManagement) {
+    // Hide User Management from non-Users tabs / All unless human Users filter.
+    // (System actors are always removed below.)
+    conditions.push(`COALESCE(a.module, '') NOT ILIKE $${idx}`);
+    params.push('User Management');
+    idx += 1;
+  }
   conditions.push(`COALESCE(a.action, '') NOT ILIKE '%login%'`);
   conditions.push(`COALESCE(a.activity, '') NOT ILIKE '%login%'`);
   conditions.push(`COALESCE(a.status, '') NOT ILIKE '%login%'`);
+  // Hide system / job / automated actors from BM (still visible on Super Admin audit).
+  conditions.push(`COALESCE(a.user_name, '') NOT ILIKE 'System%'`);
+  conditions.push(`COALESCE(a.user_name, '') NOT ILIKE '%(inactivity%'`);
+  conditions.push(`COALESCE(a.activity, '') NOT ILIKE '%Automatic Deactivation%'`);
+  conditions.push(`COALESCE(a.activity, '') NOT ILIKE '%Automatic Reactivation%'`);
+  conditions.push(`COALESCE(a.activity, '') NOT ILIKE '%heartbeat%'`);
+  conditions.push(`COALESCE(a.activity, '') NOT ILIKE '%security scan%'`);
+  conditions.push(`COALESCE(a.activity, '') NOT ILIKE '%notification send%'`);
   return idx;
+}
+
+export function isSystemGeneratedAuditRow(row = {}) {
+  const name = String(row.user_name || '').trim();
+  const activity = String(row.activity || row.action || '').toLowerCase();
+  if (!row.user_id && (!name || /^system\b/i.test(name))) return true;
+  if (/^system\b/i.test(name) || /\(inactivity/i.test(name)) return true;
+  if (activity.includes('automatic deactivation') || activity.includes('automatic reactivation')) return true;
+  if (activity.includes('heartbeat') || activity.includes('security scan')) return true;
+  if (activity.includes('notification send')) return true;
+  return false;
 }
 
 /**
@@ -135,7 +189,8 @@ export async function listBranchActivity(pool, opts = {}) {
     idx += 1;
   }
 
-  idx = pushExcludedModules(conditions, params, idx);
+  const allowUserManagement = String(moduleGroup || '').toLowerCase() === 'users';
+  idx = pushExcludedModules(conditions, params, idx, { allowUserManagement });
 
   const group = BM_ACTIVITY_MODULE_GROUPS[moduleGroup];
   if (group) {
@@ -159,7 +214,7 @@ export async function listBranchActivity(pool, opts = {}) {
       conditions.push(`(${parts.join(' OR ')})`);
     }
   } else {
-    // "All Branch Activity" — still only operational/financial modules.
+    // "All" — operational/financial modules + field ops (Users only via Users tab).
     conditions.push(`(
       COALESCE(a.module, '') ILIKE '%Credit%'
       OR COALESCE(a.module, '') ILIKE '%Approval%'
@@ -169,7 +224,10 @@ export async function listBranchActivity(pool, opts = {}) {
       OR COALESCE(a.module, '') ILIKE '%Operation%'
       OR COALESCE(a.module, '') ILIKE '%Customer%'
       OR COALESCE(a.module, '') ILIKE '%Sales%'
-      OR COALESCE(a.affected_record, '') ~ '^(credit_investigation|invoice|collection_payment|payment|alert|restock|stock_count|customer|transfer):'
+      OR COALESCE(a.module, '') ILIKE '%Field%'
+      OR COALESCE(a.module, '') ILIKE '%Branch Manager%'
+      OR COALESCE(a.module, '') ILIKE '%Territor%'
+      OR COALESCE(a.affected_record, '') ~ '^(credit_investigation|invoice|sales_invoices|collection_payment|payment|alert|restock|stock_count|customer|transfer|field_report|field_activity_reports|unavailability|coverage):'
     )`);
   }
 
@@ -254,7 +312,13 @@ export async function listBranchActivity(pool, opts = {}) {
     params
   );
 
-  return result.rows;
+  const enriched = await enrichBranchActivityRows(pool, result.rows);
+  return enriched
+    .filter((row) => !isSystemGeneratedAuditRow(row))
+    .map((row) => presentBranchActivityRow({
+      ...row,
+      activity_label: formatBranchActivityLabel(row),
+    }));
 }
 
 /** Human-readable activity label for BM table. */
@@ -263,6 +327,7 @@ export function formatBranchActivityLabel(row) {
   if (!raw) return 'Activity';
   const map = {
     'Collection recorded': 'Collection Recorded',
+    'Early settlement collection recorded': 'Early Settlement Recorded',
     'Collection confirmed': 'Payment Confirmed',
     'Collection rejected': 'Collection Rejected',
     'Collection reversed': 'Collection Reversed',

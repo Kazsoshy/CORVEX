@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { fetchCentralInventory, realignCentralInventory } from '../../api/inventoryService.js';
-import { formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters.js';
+import { fetchCentralInventory } from '../../api/inventoryService.js';
+import { cleanBranchAddress, formatSupplierCode, productStockUrgency } from '../../utils/catalogCodes.js';
 import { usePagination } from '../../hooks/usePagination';
 import { NavIcon } from '../../navIcons';
 import { EmptyState } from '../shared/EmptyState';
@@ -9,71 +9,40 @@ import { Pagination } from '../shared/Pagination';
 import { StatusBadge } from '../StatusBadge';
 
 const METRIC_DEFS = [
-  {
-    key: 'totalStock',
-    label: 'Total Stock',
-    icon: 'package',
-    tone: 'neutral',
-  },
-  {
-    key: 'productsTracked',
-    label: 'Products Tracked',
-    icon: 'box',
-    tone: 'neutral',
-  },
-  {
-    key: 'lowStock',
-    label: 'Low Stock',
-    icon: 'alert-triangle',
-    tone: 'neutral',
-  },
-  {
-    key: 'outOfStock',
-    label: 'Out of Stock',
-    icon: 'package-x',
-    tone: 'neutral',
-  },
+  { key: 'totalStock', label: 'Total Stock', icon: 'package', filter: null },
+  { key: 'productsTracked', label: 'Products Tracked', icon: 'box', filter: null },
+  { key: 'lowStock', label: 'Low Stock', icon: 'alert-triangle', filter: 'low' },
+  { key: 'outOfStock', label: 'Out of Stock', icon: 'package-x', filter: 'out' },
 ];
 
 export function CentralInventoryPanel({
-  title = 'Inventory Management',
-  showManagement = true,
-  onToast,
+  title = 'Inventory Overview',
+  onToast: _onToast,
 }) {
   const [rows, setRows] = useState([]);
   const [byBranch, setByBranch] = useState([]);
-  const [alerts, setAlerts] = useState([]);
-  const [recentMovements, setRecentMovements] = useState([]);
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [realigning, setRealigning] = useState(false);
   const [error, setError] = useState('');
-  const [branchId, setBranchId] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [search, setSearch] = useState('');
-  const [view, setView] = useState('matrix');
 
-  const load = useCallback(async ({ soft = false } = {}) => {
-    if (soft) setRefreshing(true);
-    else setLoading(true);
+  const load = useCallback(async () => {
+    setLoading(true);
     setError('');
     try {
       const res = await fetchCentralInventory();
       if (!res.success) {
-        setError(res.message || 'Failed to load central inventory.');
+        setError(res.message || 'Failed to load inventory overview.');
         return;
       }
       setRows(res.data || []);
       setByBranch(res.byBranch || []);
-      setAlerts(res.alerts || []);
-      setRecentMovements(res.recentMovements || []);
       setSummary(res.summary || null);
     } catch (err) {
-      setError(err.response?.data?.message || 'Failed to load central inventory.');
+      setError(err.response?.data?.message || 'Failed to load inventory overview.');
     } finally {
       setLoading(false);
-      setRefreshing(false);
     }
   }, []);
 
@@ -92,24 +61,33 @@ export function CentralInventoryPanel({
     return first?.branches || [];
   }, [byBranch, rows]);
 
-  const selectedBranch = branches.find((branch) => String(branch.branch_id) === String(branchId));
+  const enrichedRows = useMemo(() => (
+    (rows || []).map((row) => {
+      const urgency = productStockUrgency(row);
+      return { ...row, urgency };
+    }).sort((a, b) => {
+      if (a.urgency.rank !== b.urgency.rank) return a.urgency.rank - b.urgency.rank;
+      return String(a.product_name || '').localeCompare(String(b.product_name || ''));
+    })
+  ), [rows]);
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return rows.filter((row) => {
-      if (statusFilter === 'misaligned' && row.aligned) return false;
-      if (statusFilter === 'aligned' && !row.aligned) return false;
-      if (statusFilter === 'alerts' && !(Number(row.alert_rows) > 0)) return false;
+    return enrichedRows.filter((row) => {
+      if (statusFilter === 'low' && row.urgency.key !== 'low') return false;
+      if (statusFilter === 'out' && row.urgency.key !== 'out') return false;
       if (!q) return true;
       return (
         String(row.product_name || '').toLowerCase().includes(q)
         || String(row.sku || '').toLowerCase().includes(q)
+        || String(row.category_name || '').toLowerCase().includes(q)
+        || String(row.supplier_name || '').toLowerCase().includes(q)
       );
     });
-  }, [rows, search, statusFilter]);
+  }, [enrichedRows, search, statusFilter]);
 
   const matrixPagination = usePagination(filteredRows, {
-    resetKey: `${search}|${statusFilter}|${branchId}|${view}`,
+    resetKey: `${search}|${statusFilter}`,
   });
   const paginatedMatrixRows = matrixPagination.paginatedData;
 
@@ -120,84 +98,36 @@ export function CentralInventoryPanel({
     outOfStock: summary?.outOfStock ?? 0,
   }), [summary]);
 
-  const aligned = summary
-    ? Number(summary.alignedProducts ?? summary.aligned) === Number(summary.productsTracked ?? summary.products)
-    : false;
-
-  const handleRealign = async () => {
-    setRealigning(true);
-    try {
-      const res = await realignCentralInventory();
-      if (!res.success) {
-        onToast?.(res.message || 'Realign failed.', 'error');
-        setError(res.message || 'Realign failed.');
-        return;
-      }
-      onToast?.(res.message || 'Central inventory realigned.', 'success');
-      await load({ soft: true });
-    } finally {
-      setRealigning(false);
-    }
-  };
-
-  if (loading) return <LoadingState variant="dashboard" message="Loading inventory centralization…" />;
-  if (error && !summary) return <EmptyState title="Central inventory unavailable" description={error} />;
+  if (loading) return <LoadingState variant="dashboard" message="Loading inventory overview…" />;
+  if (error && !summary) return <EmptyState title="Inventory overview unavailable" description={error} />;
 
   return (
     <div className="inv-central page">
-      <section className="inv-overview panel content-panel relative overflow-hidden">
-        <div className="inv-overview-glow" aria-hidden="true" />
-        <div className="list-section-header inv-overview-header">
-          <div>
-            <p className="inv-overview-eyebrow">Inventory Centralization</p>
-            <h3>{title}</h3>
-          </div>
-          <div className="inv-overview-actions">
-            <StatusBadge status={aligned ? 'Aligned' : 'Needs alignment'} />
-            <button
-              className="button ghost"
-              type="button"
-              disabled={refreshing || realigning}
-              onClick={() => load({ soft: true })}
+      <section className="inv-metric-strip" aria-label="Inventory KPIs">
+        {METRIC_DEFS.map((metric) => {
+          const value = Number(metrics[metric.key] || 0);
+          let tone = 'neutral';
+          if (metric.key === 'lowStock') tone = value > 0 ? 'warn' : 'neutral';
+          if (metric.key === 'outOfStock') tone = value > 0 ? 'danger' : 'neutral';
+          const clickable = Boolean(metric.filter);
+          const active = clickable && statusFilter === metric.filter;
+          const Tag = clickable ? 'button' : 'article';
+          return (
+            <Tag
+              key={metric.key}
+              type={clickable ? 'button' : undefined}
+              className={`inv-metric-card tone-${tone}${active ? ' is-active' : ''}${clickable ? ' is-clickable' : ''}`}
+              onClick={clickable ? () => setStatusFilter((prev) => (prev === metric.filter ? 'all' : metric.filter)) : undefined}
+              aria-pressed={clickable ? active : undefined}
             >
-              {refreshing ? 'Refreshing…' : 'Refresh'}
-            </button>
-            <button
-              className="button"
-              type="button"
-              disabled={realigning || refreshing}
-              onClick={handleRealign}
-            >
-              {realigning ? 'Realigning…' : 'Realign Central Totals'}
-            </button>
-          </div>
-        </div>
-
-        <div className="inv-metric-grid">
-          {METRIC_DEFS.map((metric) => {
-            const value = Number(metrics[metric.key] || 0);
-            let tone = metric.tone || 'neutral';
-            if (metric.key === 'lowStock') tone = value > 0 ? 'warn' : 'neutral';
-            if (metric.key === 'outOfStock') tone = value > 0 ? 'danger' : 'neutral';
-            return (
-              <article key={metric.key} className={`inv-metric-card tone-${tone}`}>
-                <div className="inv-metric-icon" aria-hidden="true">
-                  <NavIcon name={metric.icon} />
-                </div>
-                <strong className="inv-metric-value">{value.toLocaleString()}</strong>
-                <span className="inv-metric-label">{metric.label}</span>
-              </article>
-            );
-          })}
-        </div>
-
-        <p className="inv-overview-footnote">
-          Company stock is the sum of every branch. Sales, restocks, transfers, stock counts, and reversals update
-          branch rows and central totals together — reducing delayed updates, duplicates, and overselling.
-          {summary
-            ? ` ${summary.alignedProducts ?? summary.aligned} of ${summary.productsTracked ?? summary.products} products are aligned.`
-            : ''}
-        </p>
+              <div className="inv-metric-icon" aria-hidden="true">
+                <NavIcon name={metric.icon} />
+              </div>
+              <strong className="inv-metric-value">{value.toLocaleString()}</strong>
+              <span className="inv-metric-label">{metric.label}</span>
+            </Tag>
+          );
+        })}
       </section>
 
       <section className="panel content-panel relative overflow-hidden inv-branch-panel">
@@ -219,12 +149,14 @@ export function CentralInventoryPanel({
           <ul className="inv-branch-list">
             {byBranch.map((branch) => {
               const pct = Math.max(0, Math.min(100, Number(branch.share_pct) || 0));
+              const address = cleanBranchAddress(branch);
+              const territories = Number(branch.territory_count || 0);
               return (
                 <li key={branch.branch_id} className="inv-branch-row">
                   <div className="inv-branch-meta">
                     <div>
                       <strong>{branch.branch_name}</strong>
-                      <p>{branch.areas_covered || branch.region || branch.address || 'Coverage pending'}</p>
+                      <p>{address}</p>
                     </div>
                     <div className="inv-branch-stats">
                       <span className="inv-branch-units">{Number(branch.total_units || 0).toLocaleString()} units</span>
@@ -242,7 +174,10 @@ export function CentralInventoryPanel({
                     <span style={{ width: `${pct}%` }} />
                   </div>
                   <div className="inv-branch-foot">
-                    <span>{branch.products_stocked || 0} SKUs</span>
+                    <span>
+                      {branch.products_stocked || 0} SKUs
+                      {territories > 0 ? ` · ${territories} territor${territories === 1 ? 'y' : 'ies'}` : ''}
+                    </span>
                     <span className={branch.low_stock ? 'text-warn' : ''}>{branch.low_stock || 0} low</span>
                     <span className={branch.out_of_stock ? 'text-danger' : ''}>{branch.out_of_stock || 0} out</span>
                   </div>
@@ -253,205 +188,104 @@ export function CentralInventoryPanel({
         )}
       </section>
 
-      {showManagement ? (
-        <>
-          <section className="panel content-panel relative overflow-hidden">
-            <div className="list-section-header">
-              <div>
-                <h3>Stock Alerts</h3>
-                <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
-                  Low, critical, and out-of-stock rows across all branches
-                </p>
-              </div>
-            </div>
-            {!alerts.length ? (
-              <EmptyState title="No stock alerts" description="All tracked products are above reorder thresholds." />
-            ) : (
-              <div className="corvex-table-wrapper">
-                <table className="corvex-table">
-                  <thead>
-                    <tr>
-                      <th>Product</th>
-                      <th>SKU</th>
-                      <th>Branch</th>
-                      <th>Available</th>
-                      <th>Reorder</th>
-                      <th>Status</th>
-                      <th>Updated</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {alerts.map((alert) => (
-                      <tr key={alert.inventory_id}>
-                        <td><strong>{alert.product_name}</strong></td>
-                        <td>{alert.sku || '—'}</td>
-                        <td>{alert.branch_name}</td>
-                        <td>{alert.available_stock}</td>
-                        <td>{alert.reorder_level}</td>
-                        <td><StatusBadge status={alert.stock_status} /></td>
-                        <td>{alert.updated_at ? formatDisplayDateTime(alert.updated_at) : '—'}</td>
-                      </tr>
+      <section className="panel content-panel relative overflow-hidden">
+        <div className="list-section-header">
+          <div>
+            <h3>Central Product Matrix</h3>
+            <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
+              {title}: company stock by product across active branches
+            </p>
+          </div>
+        </div>
+
+        <div className="list-section-controls inv-matrix-controls" style={{ flexWrap: 'wrap', gap: 10 }}>
+          <div className="search-bar" style={{ flex: '1 1 220px', minWidth: 180 }}>
+            <NavIcon name="search" />
+            <input
+              className="search-input"
+              type="search"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search product, SKU, supplier…"
+              aria-label="Search products"
+            />
+          </div>
+          <div className="segmented-control" role="group" aria-label="Stock status">
+            {[
+              { key: 'all', label: 'All' },
+              { key: 'low', label: 'Low Stock' },
+              { key: 'out', label: 'Out of Stock' },
+            ].map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                className={statusFilter === item.key ? 'segment active' : 'segment'}
+                onClick={() => setStatusFilter(item.key)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {!filteredRows.length ? (
+          <EmptyState title="No products" description="Adjust filters or add products to the catalog." />
+        ) : (
+          <>
+            <div className="corvex-table-wrapper">
+              <table className="corvex-table">
+                <thead>
+                  <tr>
+                    <th>Product</th>
+                    <th>Category</th>
+                    <th>Supplier</th>
+                    <th>Total Stock</th>
+                    {branches.map((branch) => (
+                      <th key={branch.branch_id}>{String(branch.branch_name || '').replace(/\s*Branch\s*$/i, '') || branch.branch_name}</th>
                     ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
-
-          <section className="panel content-panel relative overflow-hidden">
-            <div className="list-section-header">
-              <div>
-                <h3>Central Product Matrix</h3>
-                <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
-                  Central quantity must equal the sum of branch stock for every SKU
-                </p>
-              </div>
-              <div className="segmented-control">
-                <button
-                  type="button"
-                  className={view === 'matrix' ? 'segment active' : 'segment'}
-                  onClick={() => setView('matrix')}
-                >
-                  Matrix
-                </button>
-                <button
-                  type="button"
-                  className={view === 'movements' ? 'segment active' : 'segment'}
-                  onClick={() => setView('movements')}
-                >
-                  Recent movements
-                </button>
-              </div>
-            </div>
-
-            {view === 'matrix' ? (
-              <>
-                <div className="list-section-controls inv-matrix-controls">
-                  <label className="form-group inv-matrix-field inv-matrix-field-search">
-                    <span className="login-label" style={{ display: 'block', marginBottom: 6 }}>Search</span>
-                    <div className="search-bar">
-                      <NavIcon name="search" />
-                      <input
-                        className="search-input"
-                        type="search"
-                        value={search}
-                        onChange={(event) => setSearch(event.target.value)}
-                        placeholder="Product or SKU"
-                      />
-                    </div>
-                  </label>
-                  <label className="form-group inv-matrix-field">
-                    <span className="login-label" style={{ display: 'block', marginBottom: 6 }}>Branch</span>
-                    <select className="filter-select" value={branchId} onChange={(event) => setBranchId(event.target.value)}>
-                      <option value="all">All branches</option>
-                      {branches.map((branch) => (
-                        <option key={branch.branch_id} value={branch.branch_id}>{branch.branch_name}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="form-group inv-matrix-field">
-                    <span className="login-label" style={{ display: 'block', marginBottom: 6 }}>Status</span>
-                    <select className="filter-select" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
-                      <option value="all">All products</option>
-                      <option value="aligned">Aligned only</option>
-                      <option value="misaligned">Out of balance</option>
-                      <option value="alerts">With stock alerts</option>
-                    </select>
-                  </label>
-                </div>
-
-                {!filteredRows.length ? (
-                  <EmptyState title="No products" description="Adjust filters or add products to the catalog." />
-                ) : (
-                  <>
-                    <div className="corvex-table-wrapper">
-                      <table className="corvex-table">
-                        <thead>
-                          <tr>
-                            <th>Product</th>
-                            <th>SKU</th>
-                            <th>Central quantity</th>
-                            {selectedBranch ? (
-                              <th>{selectedBranch.branch_name}</th>
-                            ) : (
-                              branches.map((branch) => (
-                                <th key={branch.branch_id}>{branch.branch_name}</th>
-                              ))
-                            )}
-                            <th>Status</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {paginatedMatrixRows.map((row) => {
-                            const byBranchMap = new Map((row.branches || []).map((branch) => [branch.branch_id, branch]));
-                            const visibleBranches = selectedBranch ? [selectedBranch] : branches;
-                            return (
-                              <tr key={row.product_id}>
-                                <td><strong>{row.product_name}</strong></td>
-                                <td>{row.sku || '—'}</td>
-                                <td>{row.central_quantity ?? 0}</td>
-                                {visibleBranches.map((branch) => {
-                                  const stock = byBranchMap.get(branch.branch_id);
-                                  const quantity = stock?.available_stock;
-                                  return (
-                                    <td key={branch.branch_id}>
-                                      {quantity == null ? '—' : quantity}
-                                      {stock?.stock_status ? (
-                                        <div style={{ marginTop: 4 }}>
-                                          <StatusBadge status={stock.stock_status} />
-                                        </div>
-                                      ) : null}
-                                    </td>
-                                  );
-                                })}
-                                <td>
-                                  <StatusBadge status={row.aligned ? 'Aligned' : 'Out of balance'} />
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                    <Pagination {...matrixPagination} />
-                  </>
-                )}
-              </>
-            ) : (
-              !recentMovements.length ? (
-                <EmptyState title="No recent movements" description="Stock movements will appear as sales, restocks, and transfers post." />
-              ) : (
-                <div className="corvex-table-wrapper">
-                  <table className="corvex-table">
-                    <thead>
-                      <tr>
-                        <th>Ref</th>
-                        <th>Type</th>
-                        <th>Product</th>
-                        <th>Branch</th>
-                        <th>Qty</th>
-                        <th>Date</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {paginatedMatrixRows.map((row) => {
+                    const byBranchMap = new Map((row.branches || []).map((branch) => [branch.branch_id, branch]));
+                    return (
+                      <tr key={row.product_id}>
+                        <td>
+                          <strong>{row.product_name}</strong>
+                          <div className="muted" style={{ fontSize: '0.78rem' }}>{row.sku || '—'}</div>
+                        </td>
+                        <td>{row.category_name || '—'}</td>
+                        <td>
+                          {row.supplier_name || '—'}
+                          {row.supplier_id ? (
+                            <div className="muted" style={{ fontSize: '0.75rem' }}>{formatSupplierCode(row.supplier_id)}</div>
+                          ) : null}
+                        </td>
+                        <td>
+                          <strong>{row.central_quantity ?? 0}</strong>
+                          <div style={{ marginTop: 4 }}>
+                            <StatusBadge status={row.urgency.label} />
+                          </div>
+                        </td>
+                        {branches.map((branch) => {
+                          const stock = byBranchMap.get(branch.branch_id);
+                          const quantity = stock?.available_stock;
+                          return (
+                            <td key={branch.branch_id}>
+                              {quantity == null ? '—' : quantity}
+                            </td>
+                          );
+                        })}
                       </tr>
-                    </thead>
-                    <tbody>
-                      {recentMovements.map((movement) => (
-                        <tr key={movement.movement_id}>
-                          <td>{movement.movement_ref}</td>
-                          <td>{movement.type}</td>
-                          <td>{movement.product_name}</td>
-                          <td>{movement.branch_name || '—'}</td>
-                          <td>{movement.quantity}</td>
-                          <td>{formatDisplayDate(movement.movement_date)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )
-            )}
-          </section>
-        </>
-      ) : null}
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <Pagination {...matrixPagination} />
+          </>
+        )}
+      </section>
     </div>
   );
 }

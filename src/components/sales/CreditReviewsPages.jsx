@@ -1,260 +1,28 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
-  convertSalesCreditRecommendation,
   fetchCustomerById,
   fetchSalesCreditInvestigationById,
   fetchSalesCreditInvestigations,
   fetchSalesCreditRecommendations,
 } from '../../api/salesService';
-import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../data/salesMockData';
+import { formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters.js';
 import { usePagination } from '../../hooks/usePagination';
 import {
-  CREDIT_REVIEW_FILTERS,
-  formatMoneyOrNA,
+  SALES_CI_HISTORY_FILTERS,
+  SALES_CI_OPEN_FILTERS,
+  formatCreditAmount,
+  formatEveryNthOfMonth,
   mapCreditReviewRow,
+  missingInfoLabel,
 } from '../../utils/creditReview';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
-import { DetailRowsTable } from '../shared/DetailRowsTable';
 import { Pagination } from '../shared/Pagination';
+import { RowActionMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
-import { NavIcon } from '../../navIcons';
 import { CreditReviewRequestModal } from '../shared/CreditReviewRequestModal';
-
-function limitCell(review) {
-  const suggested = review.suggestion?.suggested_limit ?? review.snapshot?.suggestion?.suggested_limit;
-  const current = review.currentLimit;
-  const requested = review.requestedLimit;
-  const parts = [];
-  if (requested != null) parts.push(`Req ${formatCurrency(requested)}`);
-  if (current != null && current > 0) parts.push(`Cur ${formatCurrency(current)}`);
-  else if (suggested != null) parts.push(`Sug ${formatCurrency(suggested)}`);
-  else if (!parts.length) parts.push('Not available');
-  return parts.join(' · ');
-}
-
-function SnapshotSections({ review }) {
-  const snap = review.snapshot || {};
-  const live = review.live;
-  const customer = snap.customer || {};
-  const financial = snap.financial || {};
-  const liveFinancial = live?.financial;
-  const payments = (live?.financial?.payment_history || financial.payment_history || review.paymentHistory || []).slice(0, 5);
-  const openInvoices = financial.open_invoices || [];
-  const overdue = financial.overdue_invoices || [];
-  const previous = snap.previous_decisions || [];
-
-  return (
-    <>
-      <section className="panel content-panel">
-        <div className="panel-section-header">
-          <h3>Customer Profile</h3>
-        </div>
-        <DetailRowsTable
-          rows={[
-            { label: 'Customer', value: customer.name || review.customerName || '—' },
-            { label: 'Customer Code', value: customer.customer_code || review.customerCode || '—' },
-            { label: 'Account Status', value: customer.status || '—' },
-            { label: 'ID / KYC', value: customer.id_verification_status || '—' },
-            { label: 'Credit Status', value: customer.credit_status || '—' },
-          ]}
-        />
-      </section>
-
-      <section className="panel content-panel">
-        <div className="panel-section-header">
-          <h3>Credit Snapshot</h3>
-          <p className="muted">
-            Frozen at request{snap.captured_at ? ` · ${formatDisplayDateTime(snap.captured_at)}` : ''}
-          </p>
-        </div>
-        <DetailRowsTable
-          rows={[
-            { label: 'Outstanding Balance', value: formatMoneyOrNA(financial.outstanding_balance) },
-            { label: 'Approved Credit Limit', value: formatMoneyOrNA(financial.credit_limit) },
-            { label: 'Remaining Credit', value: formatMoneyOrNA(financial.remaining_credit) },
-            {
-              label: 'Utilization',
-              value: financial.utilization_pct != null ? `${financial.utilization_pct}%` : 'Not available',
-            },
-            { label: 'Requested Limit', value: formatMoneyOrNA(review.requestedLimit) },
-          ]}
-        />
-        {liveFinancial && (review.status === 'Pending' || review.status === 'Revision Requested') ? (
-          <div style={{ marginTop: 16 }}>
-            <h4 className="subsection-title">Live updates since request</h4>
-            <p className="muted">Newer payments or balance changes while this review waits for BM.</p>
-            <DetailRowsTable
-              rows={[
-                { label: 'Live Outstanding', value: formatMoneyOrNA(liveFinancial.outstanding_balance) },
-                { label: 'Live Limit', value: formatMoneyOrNA(liveFinancial.credit_limit) },
-                { label: 'Live Remaining', value: formatMoneyOrNA(liveFinancial.remaining_credit) },
-                {
-                  label: 'Live Overdue',
-                  value: liveFinancial.overdue_count
-                    ? `${liveFinancial.overdue_count} · ${formatMoneyOrNA(liveFinancial.overdue_amount)}`
-                    : 'None',
-                },
-              ]}
-            />
-          </div>
-        ) : null}
-      </section>
-
-      <section className="panel content-panel">
-        <div className="panel-section-header">
-          <h3>Payment History</h3>
-          <p className="muted">Last five records from the shared payment ledger — not manually re-entered.</p>
-        </div>
-        {payments.length ? (
-          <div className="table-shell">
-            <table className="corvex-table">
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Amount Paid</th>
-                  <th>Remaining</th>
-                  <th>Status</th>
-                  <th>Receipt / Invoice</th>
-                </tr>
-              </thead>
-              <tbody>
-                {payments.map((payment, index) => (
-                  <tr key={payment.credit_id || payment.collection_id || index}>
-                    <td>{formatDisplayDate(payment.payment_date || payment.date)}</td>
-                    <td>{formatCurrency(payment.amount || payment.amount_paid)}</td>
-                    <td>{payment.remaining_balance != null ? formatCurrency(payment.remaining_balance) : '—'}</td>
-                    <td><StatusBadge status={payment.payment_status || payment.status || '—'} /></td>
-                    <td>
-                      {[payment.receipt_number, payment.invoice_number, payment.reference_number]
-                        .filter(Boolean)
-                        .filter((value, idx, arr) => arr.indexOf(value) === idx)
-                        .join(' · ') || '—'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <EmptyState title="No payment history" description="No confirmed payments were on file when this review was prepared." />
-        )}
-      </section>
-
-      <section className="panel content-panel">
-        <div className="panel-section-header">
-          <h3>Open Invoices &amp; Overdue</h3>
-        </div>
-        <DetailRowsTable
-          rows={[
-            { label: 'Open Invoices', value: String(openInvoices.length) },
-            {
-              label: 'Overdue',
-              value: overdue.length
-                ? `${overdue.length} · ${formatMoneyOrNA(financial.overdue_amount)}`
-                : 'None detected',
-            },
-          ]}
-        />
-        {openInvoices.length ? (
-          <div className="table-shell" style={{ marginTop: 12 }}>
-            <table className="corvex-table">
-              <thead>
-                <tr>
-                  <th>Invoice</th>
-                  <th>Amount</th>
-                  <th>Due</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {openInvoices.slice(0, 10).map((invoice) => (
-                  <tr key={invoice.invoice_number}>
-                    <td>{invoice.invoice_number}</td>
-                    <td>{formatCurrency(invoice.total_amount)}</td>
-                    <td>{invoice.due_date ? formatDisplayDate(invoice.due_date) : '—'}</td>
-                    <td><StatusBadge status={invoice.status} /></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : null}
-      </section>
-
-      <section className="panel content-panel">
-        <div className="panel-section-header">
-          <h3>Risk Assessment</h3>
-          <p className="muted">Rule-based from account evidence — not entered by Sales.</p>
-        </div>
-        <DetailRowsTable
-          rows={[
-            { label: 'Risk', value: <StatusBadge status={review.riskLevel || '—'} /> },
-            { label: 'Score', value: review.riskScore != null ? String(review.riskScore) : '—' },
-          ]}
-        />
-        {review.riskReasons?.length ? (
-          <ul style={{ marginTop: 12, paddingLeft: 18 }}>
-            {review.riskReasons.map((reason) => (
-              <li key={reason} className="muted">{reason}</li>
-            ))}
-          </ul>
-        ) : null}
-        {review.suggestion?.message ? (
-          <p style={{ marginTop: 12 }}><strong>Suggestion:</strong> {review.suggestion.message}</p>
-        ) : null}
-      </section>
-
-      {previous.length ? (
-        <section className="panel content-panel">
-          <div className="panel-section-header">
-            <h3>Previous Credit Decisions</h3>
-          </div>
-          <div className="table-shell">
-            <table className="corvex-table">
-              <thead>
-                <tr>
-                  <th>When</th>
-                  <th>Reason</th>
-                  <th>Risk</th>
-                  <th>Status</th>
-                  <th>Limit</th>
-                </tr>
-              </thead>
-              <tbody>
-                {previous.map((decision) => (
-                  <tr key={decision.ci_id}>
-                    <td>{formatDisplayDate(decision.decided_at || decision.created_at)}</td>
-                    <td>{decision.reason || '—'}</td>
-                    <td>{decision.risk_level || '—'}</td>
-                    <td><StatusBadge status={decision.status} /></td>
-                    <td>{formatMoneyOrNA(decision.approved_credit_limit || decision.requested_credit_limit)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      ) : null}
-
-      <section className="panel content-panel">
-        <div className="panel-section-header">
-          <h3>Branch Manager Decision</h3>
-        </div>
-        <DetailRowsTable
-          rows={[
-            { label: 'Status', value: <StatusBadge status={review.displayStatus} /> },
-            { label: 'Decided By', value: review.approvedBy || '—' },
-            { label: 'Decided At', value: review.decidedAt ? formatDisplayDateTime(review.decidedAt) : '—' },
-            { label: 'Approved Limit', value: formatMoneyOrNA(review.approvedLimit) },
-            { label: 'Decision Remarks', value: review.decisionRemarks || review.rejectionReason || '—' },
-          ]}
-        />
-      </section>
-    </>
-  );
-}
+import { CreditInvestigationDetailPage } from '../branchManager/CreditInvestigationPages.jsx';
 
 const REC_REASON_MAP = {
   'First Limit': 'First installment',
@@ -266,47 +34,142 @@ const REC_REASON_MAP = {
   'Collector Flag': 'Other',
 };
 
+function resolveSalesListApiStatus(mainTab, filter) {
+  if (mainTab === 'history') {
+    if (filter === 'Completed') return 'Completed';
+    if (filter === 'Approved' || filter === 'Rejected') return filter;
+    return 'Completed';
+  }
+  if (filter === 'Open') return 'Open';
+  if (filter === 'Needs BM') return 'Pending';
+  if (filter === 'Needs More Info') return 'Revision Requested';
+  return 'Open';
+}
+
+function parseSalesListState(search) {
+  const params = new URLSearchParams(search || '');
+  const tabRaw = String(params.get('tab') || 'open').toLowerCase();
+  const mainTab = tabRaw === 'history' ? 'history' : 'open';
+  const filterOptions = mainTab === 'history' ? SALES_CI_HISTORY_FILTERS : SALES_CI_OPEN_FILTERS;
+  const filterRaw = decodeURIComponent(params.get('filter') || '').replace(/\+/g, ' ').trim();
+  const matched = filterOptions.find((f) => f.value === filterRaw || f.label === filterRaw);
+  return {
+    mainTab,
+    filter: matched?.value || filterOptions[0].value,
+  };
+}
+
+function truncateText(value, max = 72) {
+  if (value == null || value === '') return missingInfoLabel('not_provided');
+  const text = String(value);
+  if (text.length <= max) return text;
+  return `${text.slice(0, max - 1)}…`;
+}
+
 export function SalesCreditReviewsPage({ navigate, showToast }) {
   const location = useLocation();
-  const initialFilter = (() => {
-    const raw = new URLSearchParams(location.search || '').get('filter') || 'All';
-    const decoded = decodeURIComponent(raw).replace(/\+/g, ' ').trim();
-    return CREDIT_REVIEW_FILTERS.includes(decoded) ? decoded : 'All';
-  })();
-  const [filter, setFilter] = useState(initialFilter);
+  const initial = useMemo(() => parseSalesListState(location.search), []);
+  const [mainTab, setMainTab] = useState(initial.mainTab);
+  const [filter, setFilter] = useState(initial.filter);
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [recommendations, setRecommendations] = useState([]);
-  const [recLoading, setRecLoading] = useState(true);
+  const [recLoading, setRecLoading] = useState(false);
+  const [recsPanelOpen, setRecsPanelOpen] = useState(false);
   const [requestCustomer, setRequestCustomer] = useState(null);
   const [requestReason, setRequestReason] = useState('');
   const [convertingId, setConvertingId] = useState(null);
 
+  const filterOptions = mainTab === 'history' ? SALES_CI_HISTORY_FILTERS : SALES_CI_OPEN_FILTERS;
+  const isHistory = mainTab === 'history';
+
+  function syncListUrl(nextTab, nextFilter, { replace = true } = {}) {
+    const params = new URLSearchParams(location.search || '');
+    params.set('tab', nextTab);
+    params.set('filter', nextFilter);
+    params.delete('customerId');
+    const next = params.toString();
+    navigate(
+      next ? `/sales/credit-investigations?${next}` : '/sales/credit-investigations',
+      { replace }
+    );
+  }
+
+  function switchTab(nextTab) {
+    const nextFilter = (nextTab === 'history' ? SALES_CI_HISTORY_FILTERS : SALES_CI_OPEN_FILTERS)[0].value;
+    setMainTab(nextTab);
+    setFilter(nextFilter);
+    syncListUrl(nextTab, nextFilter);
+  }
+
+  function changeFilter(nextFilter) {
+    setFilter(nextFilter);
+    syncListUrl(mainTab, nextFilter);
+  }
+
   useEffect(() => {
-    const raw = new URLSearchParams(location.search || '').get('filter');
-    if (!raw) return;
-    const decoded = decodeURIComponent(raw).replace(/\+/g, ' ').trim();
-    if (CREDIT_REVIEW_FILTERS.includes(decoded)) setFilter(decoded);
+    const parsed = parseSalesListState(location.search);
+    setMainTab(parsed.mainTab);
+    setFilter(parsed.filter);
   }, [location.search]);
+
+  // Apply for Credit from customers / Log Sale: /sales/credit-investigations?customerId=
+  useEffect(() => {
+    const params = new URLSearchParams(location.search || '');
+    const rawId = params.get('customerId');
+    if (!rawId) return;
+    const customerId = Number(rawId);
+    if (!Number.isFinite(customerId)) return;
+
+    let cancelled = false;
+    (async () => {
+      const customerRes = await fetchCustomerById(customerId);
+      if (cancelled) return;
+      if (!customerRes.success || !customerRes.data) {
+        showToast?.(customerRes.message || 'Customer not found for credit application.', 'error');
+        return;
+      }
+      const limit = Number(
+        customerRes.data.creditInfo?.credit_limit
+        ?? customerRes.data.credit_info?.credit_limit
+        ?? customerRes.data.credit_limit
+        ?? 0
+      );
+      setRequestReason(limit > 0 ? 'Need higher limit' : 'First installment');
+      setRequestCustomer(customerRes.data);
+      params.delete('customerId');
+      if (!params.get('tab')) params.set('tab', mainTab);
+      if (!params.get('filter')) params.set('filter', filter);
+      const next = params.toString();
+      navigate(
+        next ? `/sales/credit-investigations?${next}` : '/sales/credit-investigations',
+        { replace: true }
+      );
+    })();
+
+    return () => { cancelled = true; };
+  }, [location.search, navigate, showToast]);
 
   const reload = async () => {
     setLoading(true);
-    // API stores Pending/Revision Requested; UI label is "Needs BM"
-    const apiStatus = filter === 'All'
-      ? undefined
-      : filter === 'Needs BM'
-        ? 'Pending'
-        : filter;
-    const res = await fetchSalesCreditInvestigations({ status: apiStatus });
+    const apiStatus = resolveSalesListApiStatus(mainTab, filter);
+    // Aggregate buckets: fetch all of this agent's reviews, then filter client-side.
+    // Avoids empty lists when an older API treats "Open"/"Completed" as literal statuses.
+    const useClientBucket = apiStatus === 'Open' || apiStatus === 'Completed';
+    const res = await fetchSalesCreditInvestigations(
+      useClientBucket ? {} : { status: apiStatus }
+    );
     if (res.success) {
-      const mapped = (res.data || []).map(mapCreditReviewRow);
-      setItems(
-        filter === 'Needs BM'
-          ? mapped.filter((row) => row.status === 'Pending' || row.status === 'Revision Requested')
-          : mapped
-      );
+      let mapped = (res.data || []).map(mapCreditReviewRow);
+      if (apiStatus === 'Open') {
+        mapped = mapped.filter((row) => row.status === 'Pending' || row.status === 'Revision Requested');
+      } else if (apiStatus === 'Completed') {
+        mapped = mapped.filter((row) => row.status === 'Approved' || row.status === 'Rejected');
+      }
+      setItems(mapped);
     } else {
       showToast?.(res.message || 'Failed to load credit reviews.', 'error');
+      setItems([]);
     }
     setLoading(false);
   };
@@ -321,7 +184,7 @@ export function SalesCreditReviewsPage({ navigate, showToast }) {
 
   useEffect(() => {
     reload();
-  }, [filter]);
+  }, [mainTab, filter]);
 
   useEffect(() => {
     reloadRecommendations();
@@ -346,112 +209,138 @@ export function SalesCreditReviewsPage({ navigate, showToast }) {
     });
   }
 
-  async function convertRecommendationDirect(row) {
-    if (!window.confirm(`Submit a formal credit review for ${row.customer_name}?`)) return;
-    setConvertingId(row.recommendation_id);
-    const res = await convertSalesCreditRecommendation(row.recommendation_id, {
-      request_reason: REC_REASON_MAP[row.recommendation_type] || 'Other',
-      request_remarks: row.trigger_reason || undefined,
-    });
-    setConvertingId(null);
-    if (!res.success) {
-      showToast?.(res.message || 'Conversion failed.', 'error');
-      if (res.data?.ci_id) navigate(`/sales/credit-investigations/${res.data.ci_id}`);
-      return;
-    }
-    showToast?.(res.message || 'Credit review submitted.', 'success');
-    navigate(`/sales/credit-investigations/${res.data?.ci_id}`);
+  if (loading && !items.length) {
+    return <LoadingState message={isHistory ? 'Loading review history…' : 'Loading open credit reviews…'} />;
   }
-
-  if (loading && !items.length) return <LoadingState message="Loading credit reviews…" />;
 
   return (
     <div className="page">
-      <section className="panel content-panel">
-        <div className="list-section-header">
-          <h3>Recommended for Credit Review</h3>
-          <p className="muted">
-            System and collector flags for your assigned customers. These are not formal applications until you submit a credit review.
-          </p>
-        </div>
-        {recLoading ? (
-          <LoadingState message="Loading recommendations…" />
-        ) : recommendations.length ? (
-          <div className="corvex-table-wrapper">
-            <table className="corvex-table">
-              <thead>
-                <tr>
-                  <th>Customer</th>
-                  <th>Recommendation</th>
-                  <th>Trigger</th>
-                  <th>Credit Limit</th>
-                  <th>Outstanding</th>
-                  <th>Suggested Action</th>
-                  <th>Status</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {recommendations.map((row) => (
-                  <tr key={row.recommendation_id}>
-                    <td>
-                      <strong>{row.customer_name}</strong>
-                      {row.customer_code ? <div className="muted" style={{ fontSize: '0.78rem' }}>{row.customer_code}</div> : null}
-                    </td>
-                    <td>{row.recommendation_type}</td>
-                    <td>{row.trigger_reason || '—'}</td>
-                    <td>{formatMoneyOrNA(row.credit_limit)}</td>
-                    <td>{formatCurrency(row.outstanding_balance || 0)}</td>
-                    <td>{row.suggested_action || '—'}</td>
-                    <td><StatusBadge status={row.status} /></td>
-                    <td className="table-actions">
-                      <button
-                        className="button ghost"
-                        type="button"
-                        disabled={convertingId === row.recommendation_id}
-                        onClick={() => openRequestFromRecommendation(row)}
-                      >
-                        View / Prefill
-                      </button>
-                      <button
-                        className="button secondary"
-                        type="button"
-                        disabled={convertingId === row.recommendation_id}
-                        onClick={() => convertRecommendationDirect(row)}
-                      >
-                        Request Credit Review
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+      <section className="panel content-panel mb-4">
+        <div className="list-section-header" style={{ alignItems: 'flex-start' }}>
+          <div>
+            <h3>Credit Reviews</h3>
+            <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
+              Open applications waiting on Branch Manager, and your past Approved / Rejected outcomes.
+            </p>
           </div>
-        ) : (
-          <EmptyState
-            title="No recommendations"
-            description="When utilization, delinquency, KYC, or collector flags apply to your customers, they appear here."
-          />
-        )}
+          <button
+            className="button secondary"
+            type="button"
+            disabled={recLoading}
+            onClick={async () => {
+              const next = !recsPanelOpen;
+              setRecsPanelOpen(next);
+              if (next) await reloadRecommendations();
+            }}
+            title="Show or hide credit recommendations for your customers"
+          >
+            {recLoading && !recsPanelOpen
+              ? 'Loading recommendations…'
+              : recsPanelOpen
+                ? 'Hide recommendations'
+                : `My credit recommendations${recommendations.length ? ` (${recommendations.length})` : ''}`}
+          </button>
+        </div>
+        <div className="segmented-control" style={{ marginTop: 12 }}>
+          <button
+            type="button"
+            className={mainTab === 'open' ? 'segment active' : 'segment'}
+            onClick={() => switchTab('open')}
+          >
+            Open
+          </button>
+          <button
+            type="button"
+            className={mainTab === 'history' ? 'segment active' : 'segment'}
+            onClick={() => switchTab('history')}
+          >
+            History
+          </button>
+        </div>
       </section>
 
-      <section className="panel content-panel">
-        <div className="list-section-header">
-          <h3>Credit Reviews</h3>
-          <p className="muted">
-            Status of credit checks for your customers — prepared using payment and account information, with Branch Manager decisions when needed.
+      {recsPanelOpen ? (
+        <section className="panel content-panel mb-4">
+          <div className="flex flex-wrap justify-between gap-2 items-center" style={{ marginBottom: 8 }}>
+            <strong>Recommended for Credit Review</strong>
+            <button
+              className="button ghost"
+              type="button"
+              style={{ padding: '2px 8px' }}
+              onClick={reloadRecommendations}
+              disabled={recLoading}
+            >
+              Refresh
+            </button>
+          </div>
+          <p className="muted" style={{ fontSize: '0.85rem', marginTop: 0 }}>
+            System and collector flags for your assigned customers. These are not formal applications until you submit a credit review.
           </p>
-        </div>
+          {recLoading ? (
+            <LoadingState message="Loading recommendations…" />
+          ) : recommendations.length ? (
+            <div className="corvex-table-wrapper">
+              <table className="corvex-table">
+                <thead>
+                  <tr>
+                    <th>Customer</th>
+                    <th>Recommendation</th>
+                    <th>Trigger</th>
+                    <th>Credit Limit</th>
+                    <th>Outstanding</th>
+                    <th>Suggested Action</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {recommendations.map((row) => (
+                    <tr key={row.recommendation_id}>
+                      <td>
+                        <strong>{row.customer_name}</strong>
+                        {row.customer_code ? <div className="muted" style={{ fontSize: '0.78rem' }}>{row.customer_code}</div> : null}
+                      </td>
+                      <td>{row.recommendation_type}</td>
+                      <td>{row.trigger_reason || '—'}</td>
+                      <td>{formatCreditAmount(row.credit_limit)}</td>
+                      <td>{formatCreditAmount(row.outstanding_balance, { emptyLabel: 'No records available' })}</td>
+                      <td>{row.suggested_action || '—'}</td>
+                      <td><StatusBadge status={row.status} /></td>
+                      <td className="table-actions">
+                        <button
+                          className="button"
+                          type="button"
+                          disabled={convertingId === row.recommendation_id}
+                          onClick={() => openRequestFromRecommendation(row)}
+                        >
+                          {convertingId === row.recommendation_id ? 'Loading…' : 'Apply for Credit'}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <EmptyState
+              title="No recommendations"
+              description="When utilization, delinquency, KYC, or collector flags apply to your customers, they appear here."
+            />
+          )}
+        </section>
+      ) : null}
+
+      <section className="panel content-panel">
         <div className="list-section-toolbar" style={{ marginBottom: 12 }}>
-          <div className="segmented-control">
-            {CREDIT_REVIEW_FILTERS.map((option) => (
+          <div className="segmented-control" style={{ flexWrap: 'wrap' }}>
+            {filterOptions.map((option) => (
               <button
-                key={option}
-                className={filter === option ? 'segment active' : 'segment'}
+                key={option.value}
+                className={filter === option.value ? 'segment active' : 'segment'}
                 type="button"
-                onClick={() => setFilter(option)}
+                onClick={() => changeFilter(option.value)}
               >
-                {option}
+                {option.label}
               </button>
             ))}
           </div>
@@ -462,15 +351,30 @@ export function SalesCreditReviewsPage({ navigate, showToast }) {
             <div className="corvex-table-wrapper">
               <table className="corvex-table">
                 <thead>
-                  <tr>
-                    <th>Customer</th>
-                    <th>Why / Trigger</th>
-                    <th>Risk</th>
-                    <th>Suggested / Current Limit</th>
-                    <th>Status</th>
-                    <th>Updated</th>
-                    <th>Actions</th>
-                  </tr>
+                  {isHistory ? (
+                    <tr>
+                      <th>Customer</th>
+                      <th>Reason</th>
+                      <th>Preferred due day</th>
+                      <th className="is-money">Requested</th>
+                      <th className="is-money">Approved limit</th>
+                      <th>Decision</th>
+                      <th>Remarks</th>
+                      <th>Decided</th>
+                      <th aria-label="Row actions" />
+                    </tr>
+                  ) : (
+                    <tr>
+                      <th>Customer</th>
+                      <th>Reason</th>
+                      <th>Preferred due day</th>
+                      <th className="is-money">Requested</th>
+                      <th>Risk</th>
+                      <th>Status</th>
+                      <th>Updated</th>
+                      <th aria-label="Row actions" />
+                    </tr>
+                  )}
                 </thead>
                 <tbody>
                   {rows.map((review) => (
@@ -483,21 +387,47 @@ export function SalesCreditReviewsPage({ navigate, showToast }) {
                         <div>{review.customerName}</div>
                         {review.customerCode ? <div className="muted">{review.customerCode}</div> : null}
                       </td>
-                      <td>{review.reason || '—'}</td>
-                      <td><StatusBadge status={review.riskLevel || '—'} /></td>
-                      <td>{limitCell(review)}</td>
-                      <td><StatusBadge status={review.displayStatus} /></td>
-                      <td>{formatDisplayDate(review.updatedAt || review.submissionDate)}</td>
+                      <td>{review.reason || missingInfoLabel('not_provided')}</td>
+                      <td>{formatEveryNthOfMonth(review.requestedPaymentDueDay)}</td>
+                      <td className="is-money tabular-nums">
+                        {formatCreditAmount(review.requestedLimit, { emptyLabel: missingInfoLabel('not_provided') })}
+                      </td>
+                      {isHistory ? (
+                        <>
+                          <td className="is-money tabular-nums">{formatCreditAmount(review.approvedLimit)}</td>
+                          <td><StatusBadge status={review.displayStatus} /></td>
+                          <td style={{ maxWidth: 220 }}>
+                            {truncateText(review.decisionRemarks || review.rejectionReason, 72)}
+                          </td>
+                          <td>
+                            {review.decidedAt
+                              ? formatDisplayDateTime(review.decidedAt)
+                              : formatDisplayDate(review.updatedAt || review.submissionDate)}
+                          </td>
+                        </>
+                      ) : (
+                        <>
+                          <td><StatusBadge status={review.riskLevel || '—'} /></td>
+                          <td><StatusBadge status={review.displayStatus} /></td>
+                          <td>{formatDisplayDate(review.updatedAt || review.submissionDate)}</td>
+                        </>
+                      )}
                       <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          className="icon-action-button"
-                          type="button"
-                          title="View"
-                          aria-label={`View credit review for ${review.customerName}`}
-                          onClick={() => navigate(`/sales/credit-investigations/${review.ciId}`)}
-                        >
-                          <NavIcon name="view" />
-                        </button>
+                        <RowActionMenu
+                          label="Row actions"
+                          items={[
+                            {
+                              key: 'view',
+                              label: 'View details',
+                              onSelect: () => navigate(`/sales/credit-investigations/${review.ciId}`),
+                            },
+                            !isHistory && review.status === 'Revision Requested' ? {
+                              key: 'revise',
+                              label: 'Revise and resubmit',
+                              onSelect: () => navigate(`/sales/credit-investigations/${review.ciId}?revise=1`),
+                            } : null,
+                          ]}
+                        />
                       </td>
                     </tr>
                   ))}
@@ -508,10 +438,14 @@ export function SalesCreditReviewsPage({ navigate, showToast }) {
           </>
         ) : (
           <EmptyState
-            title="No credit reviews"
-            description="No credit reviews — sales within the customer's credit limit do not require a review."
-            actionLabel="Browse customers"
-            onAction={() => navigate('/sales/customers')}
+            title={isHistory ? 'No completed reviews' : 'No open credit reviews'}
+            description={
+              isHistory
+                ? 'Approved and rejected reviews you submitted appear here.'
+                : 'No open credit reviews — submit from Customers when a customer needs a first limit or increase.'
+            }
+            actionLabel={isHistory ? undefined : 'Browse customers'}
+            onAction={isHistory ? undefined : () => navigate('/sales/customers')}
           />
         )}
       </section>
@@ -519,6 +453,10 @@ export function SalesCreditReviewsPage({ navigate, showToast }) {
       <CreditReviewRequestModal
         customer={requestCustomer}
         open={Boolean(requestCustomer)}
+        isFirstCredit={
+          !requestCustomer?.creditInfo
+          || Number(requestCustomer?.creditInfo?.credit_limit || 0) <= 0
+        }
         defaultReason={requestReason}
         recommendationId={requestCustomer?._recommendationId || null}
         showToast={showToast}
@@ -535,121 +473,34 @@ export function SalesCreditReviewsPage({ navigate, showToast }) {
 }
 
 export function SalesCreditReviewDetailPage({ ciId, navigate, showToast }) {
-  const [review, setReview] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [requestOpen, setRequestOpen] = useState(false);
+  const location = useLocation();
+  const [autoOpenRevise] = useState(
+    () => new URLSearchParams(location.search || '').get('revise') === '1'
+  );
 
   useEffect(() => {
-    async function load() {
-      setLoading(true);
-      const res = await fetchSalesCreditInvestigationById(ciId);
-      if (res.success && res.data) setReview(mapCreditReviewRow(res.data));
-      else {
-        setReview(null);
-        showToast?.(res.message || 'Credit review not found.', 'error');
-      }
-      setLoading(false);
-    }
-    load();
-  }, [ciId, showToast]);
-
-  if (loading) return <LoadingState message="Loading credit review…" />;
-  if (!review) {
-    return (
-      <EmptyState
-        title="Not found"
-        description="This credit review is not on your account."
-        actionLabel="Back to Credit Reviews"
-        onAction={() => navigate('/sales/credit-investigations')}
-      />
+    if (!autoOpenRevise) return;
+    const params = new URLSearchParams(location.search || '');
+    if (!params.has('revise')) return;
+    params.delete('revise');
+    const next = params.toString();
+    navigate(
+      next ? `/sales/credit-investigations/${ciId}?${next}` : `/sales/credit-investigations/${ciId}`,
+      { replace: true }
     );
-  }
-
-  const canRerequest = review.status === 'Rejected' || review.status === 'Revision Requested';
+  }, [autoOpenRevise, location.search, ciId, navigate]);
 
   return (
-    <div className="page">
-      <section className="panel content-panel">
-        <div className="panel-section-header">
-          <h3>Credit Review · {review.customerName}</h3>
-          <p className="muted">
-            {review.reason || 'Credit review'} · Submitted {formatDisplayDateTime(review.submissionDate)}
-          </p>
-        </div>
-        <DetailRowsTable
-          rows={[
-            { label: 'Status', value: <StatusBadge status={review.displayStatus} /> },
-            { label: 'Risk', value: <StatusBadge status={review.riskLevel || '—'} /> },
-            { label: 'Requested Limit', value: formatMoneyOrNA(review.requestedLimit) },
-            { label: 'Remarks', value: review.requestRemarks || '—' },
-            ...(review.status === 'Revision Requested' ? [{
-              label: 'BM Revision Instructions',
-              value: review.decisionRemarks || review.rejectionReason || '—',
-            }] : []),
-            ...(review.status === 'Rejected' ? [{
-              label: 'Rejection Reason',
-              value: review.rejectionReason || review.decisionRemarks || '—',
-            }] : []),
-          ]}
-        />
-      </section>
-
-      <SnapshotSections review={review} />
-
-      <div className="flex flex-wrap justify-end gap-2 mt-4">
-        <button className="button ghost" type="button" onClick={() => navigate('/sales/credit-investigations')}>
-          Back to Credit Reviews
-        </button>
-        {review.customerId ? (
-          <>
-            <button
-              className="button secondary"
-              type="button"
-              onClick={() => navigate(`/sales/customer-detail/${review.customerId}?from=customers`)}
-            >
-              Customer Details
-            </button>
-            <button
-              className="button secondary"
-              type="button"
-              onClick={() => navigate(`/sales/credit-history?customerId=${review.customerId}`)}
-            >
-              View Payment History
-            </button>
-            <button
-              className="button secondary"
-              type="button"
-              onClick={() => navigate(`/sales/log-sale/${review.customerId}`)}
-            >
-              Log a Sale
-            </button>
-          </>
-        ) : null}
-        {canRerequest && review.customerId ? (
-          <button className="button" type="button" onClick={() => setRequestOpen(true)}>
-            Request Again
-          </button>
-        ) : null}
-      </div>
-
-      <CreditReviewRequestModal
-        open={requestOpen}
-        customer={{
-          customer_id: review.customerId,
-          first_name: review.customerName,
-          customer_code: review.customerCode,
-        }}
-        onClose={() => setRequestOpen(false)}
-        showToast={showToast}
-        defaultReason={review.reason || ''}
-        resubmitCiId={review.status === 'Revision Requested' ? review.ciId : null}
-        onSubmitted={(newId) => {
-          setRequestOpen(false);
-          if (newId) navigate(`/sales/credit-investigations/${newId}`);
-          else navigate('/sales/credit-investigations');
-        }}
-      />
-    </div>
+    <CreditInvestigationDetailPage
+      ciId={ciId}
+      navigate={navigate}
+      showToast={showToast}
+      variant="sales"
+      listPath="/sales/credit-investigations"
+      fetchById={fetchSalesCreditInvestigationById}
+      customerPath={(id) => `/sales/customers/${id}?from=customers`}
+      autoOpenRevise={autoOpenRevise}
+    />
   );
 }
 
@@ -687,13 +538,13 @@ export function SalesCreditReviewRequestPage({
           </p>
         </div>
         <p className="muted">
-          You do not need to re-enter payment history, income, or references already on the customer record.
+          You do not need to re-enter payment history already on the customer record.
         </p>
         <div className="flex flex-wrap gap-2" style={{ marginTop: 12 }}>
           <button
             className="button secondary"
             type="button"
-            onClick={() => navigate(`/sales/customer-detail/${customerId}?from=${parentContext || 'customers'}`)}
+            onClick={() => navigate(`/sales/customers/${customerId}?from=${parentContext || 'customers'}`)}
           >
             Cancel
           </button>
@@ -705,9 +556,18 @@ export function SalesCreditReviewRequestPage({
       <CreditReviewRequestModal
         open={open}
         customer={customer}
+        isFirstCredit={
+          !customer?.creditInfo
+          || Number(customer?.creditInfo?.credit_limit || 0) <= 0
+        }
+        defaultReason={
+          !customer?.creditInfo || Number(customer?.creditInfo?.credit_limit || 0) <= 0
+            ? 'First installment'
+            : 'Need higher limit'
+        }
         onClose={() => {
           setOpen(false);
-          navigate(`/sales/customer-detail/${customerId}?from=${parentContext || 'customers'}`);
+          navigate(`/sales/customers/${customerId}?from=${parentContext || 'customers'}`);
         }}
         showToast={showToast}
         onSubmitted={(newId) => {

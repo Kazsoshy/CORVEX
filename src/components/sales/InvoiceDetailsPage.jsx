@@ -5,8 +5,9 @@ import { fetchInvoiceById, fetchInvoiceItems } from '../../api/salesService';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
+import { ProofLightbox } from '../shared/ProofLightbox';
 import { StatusBadge } from '../StatusBadge';
-import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../data/salesMockData';
+import { formatCurrency, formatDisplayDate, formatDisplayDateTime, formatPaymentTimestamp } from '../../utils/formatters.js';
 
 const sectionStyle = {
   marginBottom: 4,
@@ -35,6 +36,8 @@ export function InvoiceDetailsPage({
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [proofOpen, setProofOpen] = useState(false);
+  const [proofError, setProofError] = useState(null);
 
   useEffect(() => {
     async function load() {
@@ -106,20 +109,62 @@ export function InvoiceDetailsPage({
     : [];
 
   const isInstallment = String(invoice?.pay_type || '').toLowerCase() === 'installment';
+  const isSpotCash = String(invoice?.pay_type || '').toLowerCase() === 'full'
+    || invoice?.payment_arrangement === 'spot_cash';
+  const methodName = String(invoice?.payment_method || '');
+  const methodLower = methodName.toLowerCase();
+  const proofRequired = isSpotCash && (methodLower.includes('gcash') || methodLower.includes('bank'));
+  const hasProof = Boolean(invoice?.payment_proof_image || invoice?.has_payment_proof);
+  const originalTotal = invoice?.original_total_amount != null
+    ? Number(invoice.original_total_amount)
+    : null;
+  const finalTotal = invoice?.final_obligation != null
+    ? Number(invoice.final_obligation)
+    : headerTotal;
   const paymentSummaryRows = [
     { label: 'Items Subtotal', value: formatCurrency(itemsSubtotal) },
-    { label: 'Invoice Total', value: <strong>{formatCurrency(headerTotal)}</strong> },
-    { label: 'Pay Type', value: isInstallment ? 'Installment (Monthly)' : 'Pay in Full' },
-    { label: 'Payment Method', value: invoice?.payment_method || '—' },
+    ...(isSpotCash && originalTotal != null && Math.abs(originalTotal - finalTotal) > 0.009
+      ? [
+          { label: 'Original Total', value: formatCurrency(originalTotal) },
+          {
+            label: 'Spot Cash Discount',
+            value: Number(invoice?.discount_rate) > 0
+              ? `${Math.round(Number(invoice.discount_rate) * 100)}% (−${formatCurrency(invoice.discount_amount || 0)})`
+              : formatCurrency(invoice?.discount_amount || 0),
+          },
+          { label: 'Final Cash Price', value: <strong>{formatCurrency(finalTotal)}</strong> },
+        ]
+      : [
+          { label: 'Invoice Total', value: <strong>{formatCurrency(headerTotal)}</strong> },
+        ]),
+    { label: 'Pay Type', value: isInstallment ? 'Installment (Monthly)' : (isSpotCash ? 'Spot Cash' : 'Pay in Full') },
+    { label: 'Payment Method', value: methodName || '—' },
     ...(isInstallment
       ? [
-          { label: 'Down Payment', value: formatCurrency(invoice?.down_payment || 0) },
           { label: 'Months', value: invoice?.term_months ?? '—' },
           { label: 'Monthly Amount', value: formatCurrency(invoice?.monthly_amount || 0) },
           { label: 'First Due Date', value: formatDisplayDate(invoice?.first_due_date || invoice?.due_date) },
         ]
       : [
-          { label: 'Due Date', value: formatDisplayDate(invoice?.due_date) },
+          ...(invoice?.payment_amount != null
+            ? [{ label: 'Amount Paid', value: formatCurrency(invoice.payment_amount) }]
+            : []),
+          ...(invoice?.payment_receipt_number
+            ? [{ label: 'Receipt', value: invoice.payment_receipt_number }]
+            : []),
+          ...(invoice?.gcash_reference
+            ? [{ label: 'Reference', value: invoice.gcash_reference }]
+            : []),
+          ...(invoice?.payment_date
+            ? [{
+              label: 'Payment Date',
+              value: formatPaymentTimestamp(invoice.payment_date, invoice.payment_time)
+                || formatDisplayDate(invoice.payment_date),
+            }]
+            : [{ label: 'Due Date', value: formatDisplayDate(invoice?.due_date) }]),
+          ...(invoice?.spot_cash_settlement
+            ? [{ label: 'Settlement', value: invoice.spot_cash_settlement }]
+            : []),
         ]),
     { label: 'Payment Status', value: invoice?.status ? <StatusBadge status={invoice.status} /> : '—' },
   ];
@@ -194,6 +239,59 @@ export function InvoiceDetailsPage({
         <h4 className="subsection-title">Payment Summary</h4>
         <DetailRowsTable rows={paymentSummaryRows} />
       </section>
+
+      {isSpotCash ? (
+        <section style={sectionStyle}>
+          <h4 className="subsection-title">Proof of payment</h4>
+          {hasProof && invoice?.payment_proof_image ? (
+            <div className="payment-proof-block">
+              <button
+                type="button"
+                className="payment-proof-thumb"
+                onClick={() => { setProofError(null); setProofOpen(true); }}
+              >
+                <img
+                  src={invoice.payment_proof_image}
+                  alt="Payment proof"
+                  onError={() => setProofError('Proof image failed to load.')}
+                />
+              </button>
+              <div>
+                <p className="muted" style={{ margin: 0 }}>Click to enlarge</p>
+                {proofError ? (
+                  <p className="form-error">
+                    {proofError}{' '}
+                    <button
+                      className="button ghost"
+                      type="button"
+                      onClick={() => { setProofError(null); setProofOpen(true); }}
+                    >
+                      Retry
+                    </button>
+                  </p>
+                ) : null}
+              </div>
+            </div>
+          ) : proofRequired ? (
+            <p className="muted">No proof uploaded.</p>
+          ) : (
+            <p className="muted">Not required for {methodName || 'Cash'}.</p>
+          )}
+        </section>
+      ) : null}
+
+      <ProofLightbox
+        open={proofOpen}
+        src={invoice?.payment_proof_image}
+        title="Proof of payment"
+        meta={[
+          invoice?.payment_receipt_number,
+          invoice?.gcash_reference ? `Ref ${invoice.gcash_reference}` : null,
+        ].filter(Boolean).join(' · ') || null}
+        error={proofError}
+        onRetry={() => setProofError(null)}
+        onClose={() => setProofOpen(false)}
+      />
 
       <div className={embedded ? 'modal-actions' : 'flex justify-end mt-4'}>
         <button className="button ghost" type="button" onClick={handleBack}>

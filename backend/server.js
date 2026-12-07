@@ -34,6 +34,12 @@ import { ensureSchema } from './lib/ensureSchema.js';
 import { loadProductImage } from './lib/productImages.js';
 import { startOperationalNotificationSweep } from './lib/operationalNotifications.js';
 import { startSecurityMonitor } from './lib/security/monitor.js';
+import { startUserInactivitySweep } from './lib/userAccounts.js';
+import { startBranchStatusSweep } from './lib/branchPolicies.js';
+import { startCatalogInactivitySweep } from './lib/catalogPolicies.js';
+import { startSalesAssignmentAutoClose } from './lib/jobs/salesAssignmentAutoClose.js';
+import { startSpotCashMissedPickupJob } from './lib/jobs/spotCashMissedPickupJob.js';
+import { startSawDailyRefreshJob } from './lib/jobs/sawDailyRefreshJob.js';
 import { createSecurityRequestInspector } from './lib/security/requestInspector.js';
 import { isMailConfigured } from './lib/mail.js';
 
@@ -50,8 +56,21 @@ const app = express();
 // ──────────────────────────────────────────────────────────────────────────────
 // MIDDLEWARE
 // ──────────────────────────────────────────────────────────────────────────────
+const allowedOrigins = [
+  'http://localhost:5173',
+  'http://localhost:5174',
+  'http://127.0.0.1:5173',
+  process.env.FRONTEND_URL, // e.g. https://corvex-1.onrender.com
+].filter(Boolean).map((origin) => origin.replace(/\/$/, ''));
+
 app.use(cors({
-  origin: ['http://localhost:5173', 'http://localhost:5174', 'http://127.0.0.1:5173'],
+  origin(origin, callback) {
+    // Allow non-browser tools (curl/Postman) with no Origin header
+    if (!origin || allowedOrigins.includes(origin)) {
+      return callback(null, true);
+    }
+    return callback(new Error(`CORS blocked for origin: ${origin}`));
+  },
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization'],
   exposedHeaders: ['X-Session-Token'],
@@ -239,6 +258,12 @@ async function startServer() {
   }
 
   startOperationalNotificationSweep(pool);
+  startUserInactivitySweep(pool);
+  startBranchStatusSweep(pool);
+  startCatalogInactivitySweep(pool);
+  startSalesAssignmentAutoClose(pool);
+  startSpotCashMissedPickupJob(pool);
+  startSawDailyRefreshJob(pool);
   startSecurityMonitor(pool).catch((err) => {
     console.error('[SecurityMonitor] failed to start:', err.message);
   });

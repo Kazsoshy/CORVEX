@@ -1,6 +1,10 @@
 import { insertStockMovement, upsertBranchInventoryStock } from './branchInventoryStock.js';
 import { manilaDateString } from './sawCollection.js';
 import { ApplyError, SyncConflict } from './syncErrors.js';
+import { calculateSalesPricing, POLICY_VERSION } from './salesPricingPolicy.js';
+import { nextPaymentDueDate, normalizePaymentDueDay } from './paymentDueDay.js';
+import { OVERDUE_CUSTOMER_SQL } from './customerStanding.js';
+import { recordSpotCashGcashPayment } from './spotCashPayment.js';
 
 function positiveInteger(value) {
   const parsed = Number(value);
@@ -17,18 +21,19 @@ function money(value) {
   return Math.round(Number(value) * 100) / 100;
 }
 
-export async function chargeCustomerForSale(client, { customerId, amount }) {
+export async function chargeCustomerForSale(client, { customerId, amount, purchaseAmount = amount }) {
   const charge = money(amount);
-  if (!customerId || charge <= 0) return null;
+  const purchase = money(purchaseAmount);
+  if (!customerId || (charge <= 0 && purchase <= 0)) return null;
   const updated = await client.query(
     `INSERT INTO customer_activity (customer_id, outstanding_balance, purchase_volume)
-     VALUES ($1, $2, $2)
+     VALUES ($1, $2, $3)
      ON CONFLICT (customer_id) DO UPDATE
        SET outstanding_balance = customer_activity.outstanding_balance + EXCLUDED.outstanding_balance,
            purchase_volume = customer_activity.purchase_volume + EXCLUDED.purchase_volume,
            updated_at = NOW()
      RETURNING outstanding_balance, purchase_volume`,
-    [customerId, charge]
+    [customerId, charge, purchase]
   );
   return {
     outstandingBalance: money(updated.rows[0].outstanding_balance),
@@ -143,39 +148,72 @@ export async function applySalesInvoice(client, user, body) {
   await client.query('SELECT pg_advisory_xact_lock($1)', [748392001]);
 
   const customerResult = await client.query(
-    `SELECT customer_id, branch_id FROM customers WHERE customer_id = $1`,
+    `SELECT customer_id, branch_id, status FROM customers WHERE customer_id = $1`,
     [customerId]
   );
   if (!customerResult.rows.length) throw new ApplyError('Customer not found', 404);
   if (customerResult.rows[0].branch_id !== user.branchId) {
     throw new ApplyError('Access denied: customer is not in your assigned branch.', 403);
   }
-
-  let paymentMethodId = positiveInteger(body.payment_method_id);
-  if (payType === 'full') {
-    if (!paymentMethodId) throw new ApplyError('payment_method_id is required for pay-in-full sales.');
-  } else if (downPayment > 0) {
-    if (!paymentMethodId) throw new ApplyError('payment_method_id is required when down payment is greater than zero.');
-  } else {
-    const creditMethod = await client.query(
-      `SELECT payment_method_id FROM payment_methods
-       WHERE LOWER(method_name) = 'credit' AND status = 'Active'
-       ORDER BY payment_method_id ASC
-       LIMIT 1`
+  const customerStatus = String(customerResult.rows[0].status || 'Active');
+  if (customerStatus === 'Pending Identity Review') {
+    throw new ApplyError(
+      'This customer is Pending Identity Review. Wait for Branch Manager approval before logging a sale.',
+      400
     );
-    if (creditMethod.rows.length) {
-      paymentMethodId = creditMethod.rows[0].payment_method_id;
-    } else if (!paymentMethodId) {
-      throw new ApplyError('No Credit payment method is configured for installment sales.');
-    }
+  }
+  if (customerStatus !== 'Active') {
+    throw new ApplyError('Only Active customers can be used for Log a Sale.', 400);
   }
 
-  const paymentResult = await client.query(
-    `SELECT payment_method_id, method_name FROM payment_methods
-     WHERE payment_method_id = $1 AND status = 'Active'`,
-    [paymentMethodId]
-  );
-  if (!paymentResult.rows.length) throw new ApplyError('Invalid payment method.');
+  // Spot Cash: Cash/GCash is chosen now (same-day settlement).
+  // Installment: method is chosen per visit at collection — store Cash as invoice placeholder only.
+  let paymentMethodId = positiveInteger(body.payment_method_id);
+  let methodName = null;
+  if (payType === 'full') {
+    if (!paymentMethodId) throw new ApplyError('payment_method_id is required for pay-in-full sales.');
+    const paymentResult = await client.query(
+      `SELECT payment_method_id, method_name FROM payment_methods
+       WHERE payment_method_id = $1 AND status = 'Active'`,
+      [paymentMethodId]
+    );
+    if (!paymentResult.rows.length) throw new ApplyError('Invalid payment method.');
+    methodName = String(paymentResult.rows[0].method_name || '').trim().toLowerCase();
+    if (!['cash', 'gcash'].includes(methodName)) {
+      throw new ApplyError('Only Cash and GCash payment methods are supported for Spot Cash Log Sale.');
+    }
+  } else {
+    const cashMethod = await client.query(
+      `SELECT payment_method_id, method_name FROM payment_methods
+       WHERE LOWER(TRIM(method_name)) = 'cash' AND status = 'Active'
+       ORDER BY payment_method_id
+       LIMIT 1`
+    );
+    if (!cashMethod.rows.length) {
+      throw new ApplyError('Cash payment method is not configured. Ask an administrator to activate Cash.');
+    }
+    paymentMethodId = Number(cashMethod.rows[0].payment_method_id);
+    methodName = 'cash';
+  }
+
+  const gcashReference = String(body.gcash_reference ?? body.reference_number ?? '').trim();
+  const gcashPaymentProof = body.gcash_payment_proof ?? body.payment_proof_image ?? null;
+  if (payType === 'full' && methodName === 'gcash') {
+    const branchPay = await client.query(
+      `SELECT gcash_qr_image, gcash_account_name, gcash_mobile
+       FROM branches WHERE id = $1`,
+      [user.branchId]
+    );
+    if (!String(branchPay.rows[0]?.gcash_qr_image || '').trim()) {
+      throw new ApplyError(
+        'Branch GCash QR is not configured. Ask your Branch Manager to set it under Settings before Spot Cash GCash sales.',
+        400
+      );
+    }
+    if (!gcashReference || gcashReference.length < 6) {
+      throw new ApplyError('A valid GCash reference number (at least 6 characters) is required for Spot Cash GCash.', 400);
+    }
+  }
 
   const lineItems = [];
   const stockAlerts = [];
@@ -216,8 +254,45 @@ export async function applySalesInvoice(client, user, body) {
     });
   }
 
-  const totalAmount = money(lineItems.reduce((sum, item) => sum + item.lineTotal, 0));
-  if (totalAmount <= 0) throw new ApplyError('Invoice total must be greater than zero.');
+  const originalTotal = money(lineItems.reduce((sum, item) => sum + item.lineTotal, 0));
+  if (originalTotal <= 0) throw new ApplyError('Invoice total must be greater than zero.');
+
+  let creditRow = null;
+  let lockedFirstDue = null;
+  if (payType === 'installment') {
+    const creditResult = await client.query(
+      `SELECT COALESCE(cci.credit_limit, 0) AS credit_limit,
+              cci.payment_due_day,
+              COALESCE(ca.outstanding_balance, 0) AS outstanding_balance,
+              (${OVERDUE_CUSTOMER_SQL}) AS has_overdue
+       FROM customers c
+       LEFT JOIN customer_credit_info cci ON cci.customer_id = c.customer_id
+       LEFT JOIN customer_activity ca ON ca.customer_id = c.customer_id
+       WHERE c.customer_id = $1`,
+      [customerId]
+    );
+    creditRow = creditResult.rows[0] || {};
+    const paymentDueDay = normalizePaymentDueDay(creditRow.payment_due_day);
+    if (paymentDueDay == null) {
+      throw new ApplyError(
+        'Branch Manager must set a payment due day (1–28) on Credit Investigation approve before installment sales.',
+        400
+      );
+    }
+    lockedFirstDue = nextPaymentDueDate(invoicesDate, paymentDueDay);
+    if (!lockedFirstDue) {
+      throw new ApplyError('Could not compute installment first due date from the BM payment due day.');
+    }
+  }
+
+  // Installment first due is server-locked to BM payment_due_day (ignore client first_due_date).
+  const pricing = calculateSalesPricing({
+    total: originalTotal,
+    arrangement: payType,
+    invoiceDate: invoicesDate,
+    firstDueDate: payType === 'installment' ? lockedFirstDue : firstDueDate,
+  });
+  if (pricing.error) throw new ApplyError(pricing.error);
 
   let resolvedDueDate = dueDate && isValidDate(dueDate) ? dueDate : null;
   let resolvedFirstDue = null;
@@ -225,43 +300,45 @@ export async function applySalesInvoice(client, user, body) {
   let resolvedMonthly = null;
   let resolvedDownPayment = 0;
 
+  let spotCashSettlement = null;
+  let invoiceNotes = notes || null;
+
   if (payType === 'full') {
     if (resolvedDueDate && resolvedDueDate < invoicesDate) {
       throw new ApplyError('due_date cannot be earlier than invoices_date.');
     }
-  } else {
-    if (!Number.isInteger(termMonths) || termMonths < 1 || termMonths > 24) {
-      throw new ApplyError('term_months must be a whole number between 1 and 24.');
+    if (methodName === 'cash') {
+      spotCashSettlement = 'awaiting_pickup';
+      if (!resolvedDueDate) resolvedDueDate = invoicesDate;
+      const pickupNote = 'Spot Cash Cash — awaiting same-day collector pickup.';
+      invoiceNotes = invoiceNotes ? `${invoiceNotes}\n${pickupNote}` : pickupNote;
     }
-    if (downPayment >= totalAmount) {
+  } else {
+    if (pricing.termMonths !== termMonths) {
+      throw new ApplyError(`Installment term is determined by the purchase amount: ${pricing.termMonths} months.`);
+    }
+    if (downPayment >= originalTotal) {
       throw new ApplyError('down_payment must be less than the invoice total.');
     }
-    resolvedFirstDue = firstDueDate && isValidDate(firstDueDate) ? firstDueDate : null;
-    if (!resolvedFirstDue) throw new ApplyError('first_due_date is required for installment sales.');
-    if (resolvedFirstDue < invoicesDate) {
-      throw new ApplyError('first_due_date cannot be earlier than invoices_date.');
-    }
 
-    const creditResult = await client.query(
-      `SELECT COALESCE(cci.credit_limit, 0) AS credit_limit,
-              COALESCE(ca.outstanding_balance, 0) AS outstanding_balance
-       FROM customers c
-       LEFT JOIN customer_credit_info cci ON cci.customer_id = c.customer_id
-       LEFT JOIN customer_activity ca ON ca.customer_id = c.customer_id
-       WHERE c.customer_id = $1`,
-      [customerId]
-    );
-    const creditLimit = money(creditResult.rows[0]?.credit_limit || 0);
-    const outstanding = money(creditResult.rows[0]?.outstanding_balance || 0);
+    resolvedFirstDue = lockedFirstDue;
+    const creditLimit = money(creditRow?.credit_limit || 0);
+    const outstanding = money(creditRow?.outstanding_balance || 0);
+    if (creditRow?.has_overdue) {
+      throw new ApplyError(
+        'This customer has overdue credit. Spot Cash is allowed; installment stays locked until overdue is settled through collector collection or a recorded GCash payment.',
+        400
+      );
+    }
     if (creditLimit <= 0) {
       throw new ApplyError(
         'Request a Credit Review / wait for Branch Manager to set a credit limit before installment.',
         400
       );
     }
-    if (outstanding + totalAmount > creditLimit) {
+    if (outstanding + pricing.finalObligation > creditLimit) {
       throw new ApplyError(
-        `Installment blocked. Outstanding ₱${outstanding.toLocaleString('en-PH', { minimumFractionDigits: 2 })} plus this sale ₱${totalAmount.toLocaleString('en-PH', { minimumFractionDigits: 2 })} exceeds the ₱${creditLimit.toLocaleString('en-PH', { minimumFractionDigits: 2 })} credit limit. Request a Credit Review if a higher limit is needed.`,
+        `Installment blocked. Outstanding ₱${outstanding.toLocaleString('en-PH', { minimumFractionDigits: 2 })} plus this sale ₱${pricing.finalObligation.toLocaleString('en-PH', { minimumFractionDigits: 2 })} exceeds the ₱${creditLimit.toLocaleString('en-PH', { minimumFractionDigits: 2 })} credit limit. Request a Credit Review if a higher limit is needed.`,
         400
       );
     }
@@ -284,7 +361,7 @@ export async function applySalesInvoice(client, user, body) {
 
     resolvedDownPayment = downPayment;
     resolvedTermMonths = termMonths;
-    resolvedMonthly = computeMonthlyAmount(totalAmount - downPayment, termMonths);
+    resolvedMonthly = pricing.monthlyAmount;
     resolvedDueDate = resolvedFirstDue;
   }
 
@@ -293,28 +370,58 @@ export async function applySalesInvoice(client, user, body) {
     `INSERT INTO sales_invoices
        (invoice_number, customer_id, sales_agent_id, branch_id, total_amount,
         payment_method_id, status, invoices_date, due_date, notes,
-        pay_type, down_payment, term_months, monthly_amount, first_due_date)
-     VALUES ($1, $2, $3, $4, $5, $6, 'Pending Review', $7, $8, $9, $10, $11, $12, $13, $14)
+        pay_type, down_payment, term_months, monthly_amount, first_due_date,
+        payment_arrangement, original_total_amount, discount_rate, discount_amount,
+        final_obligation, pricing_policy_version, purchase_bracket, original_maturity_date,
+        spot_cash_settlement)
+     VALUES ($1, $2, $3, $4, $5, $6, 'Pending Review', $7, $8, $9, $10, $11, $12, $13, $14,
+              $15, $16, $17, $18, $19, $20, $21, $22, $23)
      RETURNING sales_invoices_id`,
     [
       invoiceNumber,
       customerId,
       user.id,
       user.branchId,
-      totalAmount,
+      pricing.finalObligation,
       paymentMethodId,
       invoicesDate,
       resolvedDueDate,
-      notes || null,
+      invoiceNotes,
       payType,
       resolvedDownPayment,
       resolvedTermMonths,
       resolvedMonthly,
       resolvedFirstDue,
+      pricing.arrangement,
+      pricing.originalTotal,
+      pricing.discountRate,
+      pricing.discountAmount,
+      pricing.finalObligation,
+      POLICY_VERSION,
+      pricing.termMonths ? `${pricing.originalTotal < 3000 ? '1000-2999' : pricing.originalTotal < 5000 ? '3000-4999' : pricing.originalTotal < 7000 ? '5000-6999' : '7000+'}` : null,
+      pricing.maturityDate || null,
+      spotCashSettlement,
     ]
   );
   const invoiceId = invoiceInsert.rows[0].sales_invoices_id;
-  const balance = await chargeCustomerForSale(client, { customerId, amount: totalAmount });
+  // Cash Spot Cash charges outstanding until collector pickup; GCash settles immediately (no charge).
+  const chargeAmount = payType === 'installment' || (payType === 'full' && methodName === 'cash')
+    ? pricing.finalObligation
+    : 0;
+  const balance = await chargeCustomerForSale(client, {
+    customerId,
+    amount: chargeAmount,
+    purchaseAmount: pricing.finalObligation,
+  });
+
+  for (const installment of pricing.schedule) {
+    await client.query(
+      `INSERT INTO sales_invoice_installments
+         (invoice_id, installment_number, due_date, scheduled_amount)
+       VALUES ($1, $2, $3, $4)`,
+      [invoiceId, installment.installmentNumber, installment.dueDate, installment.amount]
+    );
+  }
 
   for (let index = 0; index < lineItems.length; index += 1) {
     const item = lineItems[index];
@@ -356,15 +463,32 @@ export async function applySalesInvoice(client, user, body) {
     );
   }
 
+  let spotCashPayment = null;
+  if (payType === 'full' && methodName === 'gcash') {
+    spotCashPayment = await recordSpotCashGcashPayment(client, user, {
+      invoiceId,
+      customerId,
+      amount: pricing.finalObligation,
+      paymentMethodId,
+      referenceNumber: gcashReference,
+      paymentProofImage: gcashPaymentProof,
+      generateReceipt: true,
+      ipAddress: body.ip_address || '127.0.0.1',
+    });
+  }
+
   return {
     kind: 'invoice',
     invoiceId,
     invoiceNumber,
     customerId,
-    totalAmount,
+    totalAmount: pricing.finalObligation,
     outstandingBalance: balance?.outstandingBalance ?? null,
     stockAlerts,
     branchId: user.branchId,
     agentId: user.id,
+    spotCashSettlement: spotCashPayment?.settlement || spotCashSettlement,
+    spotCashPayment: spotCashPayment?.payment || null,
+    receiptsId: spotCashPayment?.receiptsId || null,
   };
 }
