@@ -24,14 +24,16 @@ test('OM and Super Admin get a Branch selector that defaults to All branches', (
   for (const user of [om, sa]) {
     assert.equal(canPickReportBranch(user), true);
     const html = render(user);
-    assert.match(html, /aria-label="Branch"/);
-    assert.match(html, /<option value="" selected="">All branches<\/option>/);
-    assert.match(html, /General Santos Branch/);
+    assert.match(html, />Branch:</);
+    assert.match(html, /report-branch-select__trigger/);
+    assert.match(html, /aria-haspopup="listbox"/);
+    assert.match(html, /report-branch-select__value">All branches</);
+    assert.match(html, /report-branch-select__chevron/);
   }
 });
 
 test('the selector reflects a chosen branch', () => {
-  assert.match(render(om, '2'), /<option value="2" selected="">General Santos Branch<\/option>/);
+  assert.match(render(om, '2'), /report-branch-select__value">General Santos Branch</);
 });
 
 test('a branch manager never sees the selector', () => {
