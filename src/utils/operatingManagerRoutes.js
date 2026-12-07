@@ -1,4 +1,3 @@
-import { getBranchById as getOperatingBranchById } from '../data/operatingManagerMockData';
 import { resolveAdminPage } from './adminRoutes';
 import { resolveBranchManagerPage } from './branchManagerRoutes';
 import { OM_LEDGER_PATH, getLedgerLegacyTab, buildLedgerUrl, isLedgerPath } from './omLedgerRoutes.js';
@@ -47,7 +46,6 @@ export function matchOperatingManagerRoute(pathname) {
 
 export function buildOperatingManagerBreadcrumbs(pageType, params = {}) {
   const crumbs = [{ label: 'Operating Dashboard', to: '/operating-manager/dashboard' }];
-  const branch = params.branchId ? getOperatingBranchById(params.branchId) : null;
   const branchPerf = [{ label: 'Branch Performance', to: '/operating-manager/branch-performance' }];
   const gis = [{ label: 'Leaflet | OpenStreetMap', to: '/operating-manager/leaflet' }];
   const reports = [{ label: 'Reports & Analytics', to: '/operating-manager/reports' }];
@@ -62,7 +60,7 @@ export function buildOperatingManagerBreadcrumbs(pageType, params = {}) {
     case 'branchComparison':
       return [...crumbs, ...branchPerf, { label: 'Branch Comparison', to: '/operating-manager/branch-performance/comparison' }];
     case 'branchDetail':
-      return [...crumbs, ...branchPerf, { label: branch?.name ?? 'Branch Detail', to: `/operating-manager/branch-performance/branch/${params.branchId}` }];
+      return [...crumbs, ...branchPerf, { label: 'Branch Detail', to: `/operating-manager/branch-performance/branch/${params.branchId}` }];
     case 'historicalTrends':
       return [...crumbs, ...branchPerf, { label: 'Historical Trends', to: '/operating-manager/branch-performance/trends' }];
     case 'leafletMap':

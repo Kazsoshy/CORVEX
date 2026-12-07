@@ -44,6 +44,13 @@ test('OM sidebar has the confirmed groups and 23 links', () => {
   assert.equal(links.length, 23);
 });
 
+test('branch detail breadcrumb uses no mock branch name', () => {
+  const page = resolveOperatingManagerPage('/operating-manager/branch-performance/branch/4');
+  assert.equal(page.breadcrumbs.at(-1).label, 'Branch Detail');
+  const routes = readFileSync(new URL('../../src/utils/operatingManagerRoutes.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(routes, /operatingManagerMockData/);
+});
+
 test('no duplicate labels or targets in the OM sidebar', () => {
   assert.equal(new Set(links.map((l) => l.label)).size, links.length);
   assert.equal(new Set(links.map((l) => pathOf(l.to))).size, links.length);
