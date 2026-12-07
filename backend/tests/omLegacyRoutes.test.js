@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { register } from 'node:module';
 import { getOmLegacyRedirect, getOmLegacyRedirectEntry } from '../../src/utils/omLegacyRoutes.js';
+import { resolveAlertDeskView } from '../../src/api/operationalAlertsService.js';
 
 register(
   `data:text/javascript,${encodeURIComponent(`
@@ -34,15 +35,36 @@ function walk(dir, out = []) {
   return out;
 }
 
-test('/operating-manager/alerts redirects to the full desk and keeps the query', () => {
-  assert.equal(getOmLegacyRedirect('/operating-manager/alerts', ''), '/operating-manager/operations/alerts');
+test('/operating-manager/alerts redirects to the full desk, keeps the query, and opens Escalated', () => {
+  assert.equal(
+    getOmLegacyRedirect('/operating-manager/alerts', ''),
+    '/operating-manager/operations/alerts?status=Escalated',
+  );
   assert.equal(
     getOmLegacyRedirect('/operating-manager/alerts', '?status=Escalated&highlight=4'),
     '/operating-manager/operations/alerts?status=Escalated&highlight=4',
   );
-  assert.equal(getOmLegacyRedirect('/operating-manager/alerts/', '?a=1'), '/operating-manager/operations/alerts?a=1');
+  assert.equal(
+    getOmLegacyRedirect('/operating-manager/alerts', '?status=Open'),
+    '/operating-manager/operations/alerts?status=Open',
+  );
+  assert.equal(
+    getOmLegacyRedirect('/operating-manager/alerts/', '?a=1'),
+    '/operating-manager/operations/alerts?a=1&status=Escalated',
+  );
   assert.equal(getOmLegacyRedirect('/operating-manager/operations/alerts', '?a=1'), null);
   assert.equal(getOmLegacyRedirectEntry('/operating-manager/dashboard'), null);
+});
+
+test('alert desk reads ?status=; the OM defaults to escalated and the BM stays on open', () => {
+  assert.equal(resolveAlertDeskView('', { isOperatingManager: true }), 'escalated');
+  assert.equal(resolveAlertDeskView('?status=open', { isOperatingManager: true }), 'open');
+  assert.equal(resolveAlertDeskView('?status=Resolved', { isOperatingManager: false }), 'resolved');
+  assert.equal(resolveAlertDeskView('?status=nope'), 'open');
+  const desk = readFileSync(new URL('../../src/components/branchManager/BranchManagerPageBody.jsx', import.meta.url), 'utf8');
+  assert.match(desk, /isOperatingManager \? <th>Branch<\/th>/);
+  assert.match(desk, /label: 'View branch'/);
+  assert.match(desk, /isOperatingManager=\{isOperatingManager\}/);
 });
 
 test('the retired alerts route resolves with a title and breadcrumbs (no empty page)', () => {

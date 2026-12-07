@@ -177,6 +177,19 @@ export function alertAgeCue(alert, {
   return null;
 }
 
+const ALERT_DESK_VIEWS = new Set(['open', 'escalated', 'resolved']);
+
+/**
+ * Status tab for the Alerts & Exceptions desk.
+ * Reads ?status= (open | escalated | resolved). OM defaults to escalated; everyone else to open.
+ */
+export function resolveAlertDeskView(search = '', { isOperatingManager = false } = {}) {
+  const raw = new URLSearchParams(String(search || '')).get('status');
+  const key = String(raw || '').trim().toLowerCase();
+  if (ALERT_DESK_VIEWS.has(key)) return key;
+  return isOperatingManager ? 'escalated' : 'open';
+}
+
 /** Build a deep-link path under the role ops base. */
 export function alertDeepLink(alert, opsBase = '/branch-manager') {
   const raw = String(alert?.linkPath || '').trim();

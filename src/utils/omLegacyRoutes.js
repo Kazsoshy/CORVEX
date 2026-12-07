@@ -7,6 +7,8 @@ export const OM_LEGACY_REDIRECTS = {
   '/operating-manager/alerts': {
     to: '/operating-manager/operations/alerts',
     title: 'Alerts & Exceptions',
+    // The retired page opened on Escalated. Add it when the old URL has no status.
+    defaultStatus: 'Escalated',
   },
 };
 
@@ -24,7 +26,8 @@ export function getOmLegacyRedirectEntry(pathname) {
 export function getOmLegacyRedirect(pathname, search = '') {
   const entry = getOmLegacyRedirectEntry(pathname);
   if (!entry) return null;
-  const qs = String(search || '');
-  if (!qs || qs === '?') return entry.to;
-  return `${entry.to}${qs.startsWith('?') ? qs : `?${qs}`}`;
+  const params = new URLSearchParams(String(search || '').replace(/^\?/, ''));
+  if (entry.defaultStatus && !params.get('status')) params.set('status', entry.defaultStatus);
+  const qs = params.toString();
+  return qs ? `${entry.to}?${qs}` : entry.to;
 }

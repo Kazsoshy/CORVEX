@@ -2,6 +2,7 @@ import { Pagination } from '../shared/Pagination';
 import { Stats } from '../shared/StatsGrid';
 import { usePagination } from '../../hooks/usePagination';
 import { useEffect, useMemo, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters.js';
 import { ApprovalCenterPage } from './ApprovalCenterPage.jsx';
@@ -17,6 +18,7 @@ import {
   alertLinksToDispatch,
   parseAlertTriageFields,
   ALERT_DESK_CATEGORIES,
+  resolveAlertDeskView,
 } from '../../api/operationalAlertsService.js';
 import { RowActionMenu } from '../shared/RowActionMenu';
 import { fetchNotifications, markNotificationRead, markAllNotificationsRead, mapNotificationRow, resolveNotificationNavForRole } from '../../api/notificationService.js';
@@ -359,8 +361,10 @@ function AlertsPage({
   currentUser,
   opsBase,
   branchName,
+  isOperatingManager = false,
 }) {
-  const [view, setView] = useState('open'); // open | escalated | resolved
+  const location = useLocation();
+  const [view, setView] = useState(() => resolveAlertDeskView(location.search, { isOperatingManager }));
   const [category, setCategory] = useState('All');
   const [search, setSearch] = useState('');
   const [alerts, setAlerts] = useState([]);
@@ -372,6 +376,16 @@ function AlertsPage({
   const [escalateTarget, setEscalateTarget] = useState(null);
   const [escalateReason, setEscalateReason] = useState('');
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setView(resolveAlertDeskView(location.search, { isOperatingManager }));
+  }, [location.search, isOperatingManager]);
+
+  const selectView = (next) => {
+    const params = new URLSearchParams(location.search);
+    params.set('status', next);
+    navigate(`${opsBase}/alerts?${params.toString()}`, { replace: true });
+  };
 
   const load = async () => {
       setLoading(true);
@@ -509,7 +523,7 @@ function AlertsPage({
                 key={v.key}
                 className={view === v.key ? 'segment active' : 'segment'}
                               type="button"
-                onClick={() => setView(v.key)}
+                onClick={() => selectView(v.key)}
                             >
                 {v.label}
                             </button>
@@ -547,6 +561,7 @@ function AlertsPage({
                 <thead>
                   <tr>
                     <th>Title</th>
+                    {isOperatingManager ? <th>Branch</th> : null}
                     <th>Category</th>
                     <th>Severity</th>
                     <th>Created</th>
@@ -587,7 +602,8 @@ function AlertsPage({
                               {a.escalationReason ? `: ${a.escalationReason}` : ''}
                             </div>
                           ) : null}
-                      </td>
+                        </td>
+                        {isOperatingManager ? <td>{a.branch || '—'}</td> : null}
                         <td>{a.category || a.type || '—'}</td>
                         <td><Severity severity={alertSeverityLabel(a.severity)} /></td>
                         <td>{formatDisplayDateTime(a.time || a.date)}</td>
@@ -604,6 +620,11 @@ function AlertsPage({
                                 label: 'View',
                                 onSelect: () => setDetailAlert(a),
                               },
+                              isOperatingManager && a.branchId ? {
+                                key: 'branch',
+                                label: 'View branch',
+                                onSelect: () => navigate(`/operating-manager/branch-performance/branch/${a.branchId}`),
+                              } : null,
                               !a.resolved ? {
                                 key: 'resolve',
                                 label: 'Resolve',
@@ -1444,7 +1465,7 @@ export function BranchManagerPageBody({
     case 'staffScorecards':
       return <StaffPerformanceListPage {...p} />;
     case 'alerts':
-      return <AlertsPage {...p} />;
+      return <AlertsPage {...p} isOperatingManager={isOperatingManager} />;
     case 'creditHistory':
       return (
         <CreditHistoryListPage
