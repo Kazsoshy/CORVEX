@@ -1,5 +1,4 @@
 const ROUTES = [
-  { pattern: /^\/admin\/dashboard$/,        pageType: 'dashboard' },
   { pattern: /^\/admin\/users$/,            pageType: 'userList' },
   { pattern: /^\/admin\/users\/add$/,       pageType: 'userForm', params: [] },
   { pattern: /^\/admin\/users\/([^/]+)$/,   pageType: 'userForm', params: ['userId'] },
@@ -15,7 +14,6 @@ const ROUTES = [
 ];
 
 const TITLES = {
-  dashboard:   'Admin Dashboard',
   userList:    'User Management',
   userForm:    'Add / Edit User',
   branchList:  'Branch Management',
@@ -49,7 +47,6 @@ export function resolveAdminPage(pathname) {
 function buildCrumbs(pageType, params) {
   const base = [{ label: 'Dashboard', to: '/admin/dashboard' }];
   switch (pageType) {
-    case 'dashboard':    return base;
     case 'userList':     return [...base, { label: 'User Management', to: '/admin/users' }];
     case 'userForm':     return [...base, { label: 'User Management', to: '/admin/users' }, { label: 'Add / Edit User', to: '/admin/users/add' }];
     case 'branchList':   return [...base, { label: 'Branch Management', to: '/admin/branches' }];

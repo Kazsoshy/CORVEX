@@ -111,3 +111,48 @@ test('/operating-manager/inventory-centralization is kept (it redirects to the r
   const page = resolveOperatingManagerPage('/operating-manager/inventory-centralization');
   assert.equal(page.pageType, 'inventoryCentralizationRedirect');
 });
+
+test('the retired Administration dashboard redirects to the Operating Dashboard and keeps the query', () => {
+  for (const from of ['/operating-manager/admin/dashboard', '/admin/dashboard', '/operating-manager/admin/dashboard/']) {
+    assert.equal(getOmLegacyRedirect(from, ''), '/operating-manager/dashboard', from);
+    assert.equal(getOmLegacyRedirect(from, '?a=1'), '/operating-manager/dashboard?a=1', from);
+  }
+  for (const from of ['/operating-manager/admin/dashboard', '/admin/dashboard']) {
+    const page = resolveOperatingManagerPage(from);
+    assert.equal(page.pageType, 'legacyRedirect', from);
+    assert.equal(page.title, 'Operating Dashboard');
+    assert.ok(page.breadcrumbs.every((c) => c.label && c.to));
+  }
+  assert.equal(resolveOperatingManagerPage('/operating-manager/dashboard').pageType, 'dashboard');
+});
+
+test('the OM sidebar and quick links no longer offer an Administration dashboard', () => {
+  const sidebar = readFileSync(new URL('../../src/rolePages/operatingManager.js', import.meta.url), 'utf8');
+  assert.equal(sidebar.includes('admin/dashboard'), false);
+  assert.equal(sidebar.includes("label: 'Administration', to"), false);
+  // The other Administration links are untouched.
+  for (const to of ['/operating-manager/admin/reports', '/operating-manager/admin/audit-logs', '/operating-manager/operations/settings']) {
+    assert.ok(sidebar.includes(to), to);
+  }
+});
+
+test('admin pages have no dashboard page, and their first crumb is the Operating Dashboard', () => {
+  const body = readFileSync(new URL('../../src/components/admin/AdminPageBody.jsx', import.meta.url), 'utf8');
+  assert.equal(/case 'dashboard'|DashboardPage/.test(body), false);
+  for (const path of [
+    '/operating-manager/admin/users',
+    '/operating-manager/admin/branches',
+    '/operating-manager/admin/inventory',
+    '/operating-manager/admin/reports',
+    '/operating-manager/admin/audit-logs',
+    '/operating-manager/admin/suppliers',
+    '/operating-manager/admin/product-categories',
+  ]) {
+    const page = resolveOperatingManagerPage(path);
+    assert.equal(page.module, 'admin', path);
+    assert.deepEqual(page.breadcrumbs[0], { label: 'Operating Dashboard', to: '/operating-manager/dashboard' }, path);
+    assert.ok(page.breadcrumbs.some((c) => c.to.startsWith('/operating-manager/admin')), `${path} keeps the admin base`);
+  }
+  const app = readFileSync(new URL('../../src/App.jsx', import.meta.url), 'utf8');
+  assert.match(app, /path="\/admin" element=\{<Navigate to="\/operating-manager\/dashboard" replace \/>\}/);
+});

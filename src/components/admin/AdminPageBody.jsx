@@ -4,7 +4,6 @@ import { usePagination } from '../../hooks/usePagination';
 import { useEffect, useMemo, useState, useCallback } from 'react';
 import apiClient from '../../api/apiClient';
 import { AreaChart, Area, BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
-import { ADMIN_BRANCHES, ADMIN_INVENTORY, ADMIN_PROFILE, BRANCH_PERFORMANCE_CHART, TRANSFER_REQUESTS, USER_GROWTH, USER_STATS } from '../../data/adminMockData';
 import { fetchAuditLogs } from '../../api/adminService';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
@@ -83,135 +82,6 @@ function getAdminBase(page) {
     return '/operating-manager/admin';
   }
   return '/admin';
-}
-
-// ── Dashboard ─────────────────────────────────────────────────────────────────
-function DashboardPage({
-  navigate,
-  showToast
-}) {
-  return <div className="page">
-      <section className="panel dashboard-greeting">
-        <div className="flex flex-col gap-1">
-          <p className="text-[0.82rem] font-bold tracking-widest uppercase text-navy/60 m-0">Operating Manager Administration</p>
-          <h2>{ADMIN_PROFILE.name}</h2>
-          <p className="text-ink/70">System Administration</p>
-        </div>
-      </section>
-
-      <Stats stats={[{
-      label: 'Total Users',
-      value: String(USER_STATS.total)
-    }, {
-      label: 'Active Users',
-      value: String(USER_STATS.active)
-    }, {
-      label: 'Inactive Users',
-      value: String(USER_STATS.inactive)
-    }, {
-      label: 'New This Month',
-      value: String(USER_STATS.newThisMonth)
-    }, {
-      label: 'Pending Approvals',
-      value: String(USER_STATS.pendingApprovals)
-    }, {
-      label: 'Active Branches',
-      value: String(ADMIN_BRANCHES.filter(b => b.status === 'Active').length)
-    }]} />
-
-      <div className="grid two-up">
-        <Card title="User Growth" sub="Monthly registered users">
-          <ResponsiveContainer width="100%" height={200}>
-            <AreaChart data={USER_GROWTH}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-              <XAxis dataKey="month" tick={{
-              fontSize: 12
-            }} />
-              <YAxis tick={{
-              fontSize: 12
-            }} />
-              <Tooltip />
-              <Area type="monotone" dataKey="users" name="Users" stroke="#153450" fill="#153450" fillOpacity={0.1} strokeWidth={2} />
-            </AreaChart>
-          </ResponsiveContainer>
-        </Card>
-
-        <Card title="Branch Overview" sub="Performance scores">
-          <ResponsiveContainer width="100%" height={200}>
-            <BarChart data={BRANCH_PERFORMANCE_CHART}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-              <XAxis dataKey="branch" tick={{
-              fontSize: 12
-            }} />
-              <YAxis domain={[0, 100]} tick={{
-              fontSize: 12
-            }} />
-              <Tooltip />
-              <Legend />
-              <Bar dataKey="performance" name="Performance" fill="#153450" radius={[4, 4, 0, 0]} />
-              <Bar dataKey="risk" name="Risk Score" fill="#ef4444" radius={[4, 4, 0, 0]} />
-            </BarChart>
-          </ResponsiveContainer>
-        </Card>
-      </div>
-
-      <div className="grid two-up">
-        <Card title="Inventory Alerts" sub="Low stock & out of stock" action="Manage Inventory" onAction={() => navigate('/operating-manager/admin/inventory')}>
-          <ul className="list-none p-0 m-0 flex flex-col gap-3">
-            {ADMIN_INVENTORY.filter(p => p.status !== 'Sufficient').map(p => <li key={p.id}>
-                <div><strong>{p.name}</strong><span className="text-ink/70">{p.branch}</span></div>
-                <StatusPill status={p.status === 'Out of Stock' ? 'Inactive' : 'Pending'} />
-              </li>)}
-          </ul>
-        </Card>
-
-        <Card title="Pending Transfer Requests" sub="Awaiting approval" action="View All" onAction={() => navigate('/operating-manager/admin/inventory')}>
-          <ul className="list-none p-0 m-0 flex flex-col gap-3">
-            {TRANSFER_REQUESTS.filter(t => t.status === 'Pending').map(t => <li key={t.id}>
-                <div><strong>{t.product}</strong><span className="text-ink/70">{t.from} → {t.to}</span></div>
-                <StatusPill status={t.status} />
-              </li>)}
-          </ul>
-        </Card>
-      </div>
-
-      <section className="panel content-panel relative overflow-hidden">
-        <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4"><h3>Quick Access</h3></div>
-        <div className="quick-link-grid">
-          {[{
-          label: 'User Management',
-          to: '/operating-manager/admin/users',
-          icon: 'account'
-        }, {
-          label: 'Branch Management',
-          to: '/operating-manager/admin/branches',
-          icon: 'home'
-        }, {
-          label: 'Inventory Management',
-          to: '/operating-manager/admin/inventory',
-          icon: 'inventory'
-        }, {
-          label: 'System Reports',
-          to: '/operating-manager/admin/reports',
-          icon: 'reports'
-        }, {
-          label: 'Audit Logs',
-          to: '/operating-manager/admin/audit-logs',
-          icon: 'log'
-        }].map(item => <button key={item.to} className="quick-link-card" type="button" onClick={() => navigate(item.to)} style={{
-          textAlign: 'left',
-          border: 'none',
-          background: 'none',
-          padding: 0,
-          cursor: 'pointer'
-        }}>
-              <span className="quick-link-icon"><NavIcon name={item.icon} /></span>
-              <span className="quick-link-copy"><strong>{item.label}</strong><span className="text-ink/70">Open</span></span>
-              <span className="quick-link-arrow">→</span>
-            </button>)}
-        </div>
-      </section>
-    </div>;
 }
 
 // ── Inventory Management ──────────────────────────────────────────────────────
@@ -1474,8 +1344,6 @@ export function AdminPageBody({
     adminBase
   };
   switch (page.pageType) {
-    case 'dashboard':
-      return <DashboardPage {...p} />;
     case 'userList':
       return <UserListPage {...p} />;
     case 'userForm':

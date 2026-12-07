@@ -148,7 +148,16 @@ export function resolveOperatingManagerPage(pathname) {
       ...resolved,
       module: 'admin',
       title: ADMIN_TITLES[resolved.pageType] ?? resolved.title ?? 'Operating Manager',
-      breadcrumbs: rewriteBreadcrumbs(resolved.breadcrumbs, '/admin', '/operating-manager/admin'),
+      // The admin "Dashboard" crumb was the retired admin dashboard; it now means the Operating Dashboard.
+      breadcrumbs: rewriteBreadcrumbs(
+        resolved.breadcrumbs.map((crumb) => (
+          crumb.to === '/admin/dashboard'
+            ? { label: 'Operating Dashboard', to: '/operating-manager/dashboard' }
+            : crumb
+        )),
+        '/admin',
+        '/operating-manager/admin',
+      ),
       badge: 'Operating manager',
     };
   }

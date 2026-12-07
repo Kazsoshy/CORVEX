@@ -10,6 +10,15 @@ export const OM_LEGACY_REDIRECTS = {
     // The retired page opened on Escalated. Add it when the old URL has no status.
     defaultStatus: 'Escalated',
   },
+  // Retired Administration dashboard -> the one Operating Dashboard (bookmarks keep working).
+  '/operating-manager/admin/dashboard': {
+    to: '/operating-manager/dashboard',
+    title: 'Operating Dashboard',
+  },
+  '/admin/dashboard': {
+    to: '/operating-manager/dashboard',
+    title: 'Operating Dashboard',
+  },
 };
 
 function stripTrailingSlash(pathname) {
