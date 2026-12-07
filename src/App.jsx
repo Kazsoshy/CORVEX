@@ -503,7 +503,16 @@ function PrototypeShell() {
                           </Link>
                         )}
                         {otherSections.map((section) => (
-                          <details key={section.title} className="nav-group" open={isSidebarCollapsed ? true : undefined}>
+                          <details
+                            key={section.title}
+                            className="nav-group"
+                            open={
+                              isSidebarCollapsed
+                              || (isOperatingManager && section.items.some((link) => isNavItemActive(link.to)))
+                                ? true
+                                : undefined
+                            }
+                          >
                             <summary
                               className="nav-group-summary"
                               onClick={(e) => {

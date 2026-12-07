@@ -168,8 +168,8 @@ test('every OM route that is not a ledger route still resolves for OM (nothing o
 test('embedded mode is opt-in: shared pages default to embedded=false (BM / Sales / Collector unchanged)', () => {
   const credit = readFileSync(new URL('../../src/components/shared/CreditHistoryPages.jsx', import.meta.url), 'utf8');
   const sales = readFileSync(new URL('../../src/components/sales/SalesPageBody.jsx', import.meta.url), 'utf8');
-  assert.match(credit, /embedded = false,\n\s+syncPath = null,/);
-  assert.match(sales, /embedded = false,\n\}\) \{/);
+  assert.match(credit, /embedded = false,\r?\n\s+syncPath = null,/);
+  assert.match(sales, /embedded = false,\r?\n\}\) \{/);
   // Non-OM callers never pass the embedded props.
   const bm = readFileSync(new URL('../../src/components/branchManager/BranchManagerPageBody.jsx', import.meta.url), 'utf8');
   assert.doesNotMatch(bm, /syncPath=|<CreditHistoryListPage[^>]*\bembedded\b/);
