@@ -42,6 +42,8 @@ export const ROLE_SETS = {
   inventory: ['super_admin', 'operating_manager', 'branch_manager', 'inventory_staff'],
   branchOps: ['super_admin', 'operating_manager', 'branch_manager'],
   receipts: ['super_admin', 'operating_manager', 'branch_manager'],
+  /** Reversing a confirmed collection is restricted; confirm/reject stay on branchOps. */
+  collectionReverse: ['super_admin'],
   audit: ['super_admin', 'operating_manager'],
   branches: ['super_admin', 'operating_manager', 'branch_manager'],
   dashboardOrg: ['super_admin'],

@@ -68,12 +68,18 @@ router.get('/', async (req, res) => {
          cp.amount AS collection_amount,
          cp.status AS payment_status,
          cp.branch_id,
+         cp.customer_id,
+         cp.review_note,
+         cp.reviewed_at,
+         cp.reviewed_by,
+         COALESCE(NULLIF(TRIM(rv.full_name), ''), NULLIF(TRIM(CONCAT_WS(' ', rv.first_name, rv.last_name)), '')) AS reviewed_by_name,
          b.name AS branch_name,
          pm.method_name AS payment_method,
          c.first_name || ' ' || c.last_name AS customer_name
        FROM digital_receipts dr
        LEFT JOIN users u ON u.id = dr.generated_by
        LEFT JOIN collection_payment cp ON cp.collectionpayment_id = dr.collection_id
+       LEFT JOIN users rv ON rv.id = cp.reviewed_by
        LEFT JOIN branches b ON b.id = cp.branch_id
        LEFT JOIN payment_methods pm ON pm.payment_method_id = cp.payment_method_id
        LEFT JOIN customers c ON c.customer_id = cp.customer_id

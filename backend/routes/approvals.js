@@ -857,6 +857,9 @@ router.patch('/collections/:id', async (req, res) => {
   if (!Number.isInteger(paymentId) || paymentId <= 0 || !action) {
     return res.status(400).json({ success: false, message: 'Confirm, reject, or reverse a valid collection.' });
   }
+  if (action === 'reverse' && !ROLE_SETS.collectionReverse.includes(user.roleSlug)) {
+    return res.status(403).json({ success: false, message: 'Only a Super Admin can reverse a collection.' });
+  }
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
