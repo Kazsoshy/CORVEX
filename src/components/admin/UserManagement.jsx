@@ -635,7 +635,7 @@ export function UserListPage({
         {loading && !users.length ? <LoadingState message="Loading users..." /> : totalRecords ? (
           <>
             <div className="corvex-table-wrapper" style={{ opacity: loading ? 0.6 : 1 }}>
-              <table className="corvex-table corvex-table-employees">
+              <table className="corvex-table corvex-table-users corvex-table-employees">
                 <thead>
                   <tr>
                     {SORTABLE.map((col) => <th key={col.key} className={col.className}>{sortHeader(col.key, col.label)}</th>)}

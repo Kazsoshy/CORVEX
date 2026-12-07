@@ -30,8 +30,6 @@ export function TopNavbar({
   isNotificationsPage = false,
   onSelectAccountItem,
   onLogout,
-  onOpenMobileSidebar,
-  isMobileSidebarOpen = false,
   pathname = '',
   search = '',
   navigate,
@@ -168,17 +166,6 @@ export function TopNavbar({
   return (
     <header className="top-navbar" role="banner">
       <div className="top-navbar__start">
-        <button
-          type="button"
-          className="top-navbar__menu-btn"
-          onClick={onOpenMobileSidebar}
-          aria-label={t('action.openNav')}
-          aria-expanded={isMobileSidebarOpen}
-          aria-controls="corvex-sidebar"
-        >
-          <NavIcon name="menu" />
-        </button>
-
         <div className="top-navbar__context">
           <h1 className="top-navbar__title">{displayTitle}</h1>
         </div>

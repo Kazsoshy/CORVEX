@@ -477,9 +477,9 @@ function InventoryPage({
                 <thead>
                   <tr>
                     <th className="cell-image">Image</th>
-                    <th>SKU</th>
+                    <th className="cell-sku">SKU</th>
                     <th>Name</th>
-                    <th>Category</th>
+                    <th className="cell-category">Category</th>
                     <th className="cell-price">Unit Price</th>
                     <th>On Hand</th>
                     <th>Stock Status</th>
@@ -500,9 +500,9 @@ function InventoryPage({
                         <td className="cell-image">
                           <ProductThumb src={product.image_url} alt={product.product_name || ''} />
                         </td>
-                        <td><span className="mono-cell">{product.sku || '—'}</span></td>
+                        <td className="cell-sku"><span className="mono-cell">{product.sku || '—'}</span></td>
                         <td className="cell-name"><strong>{product.product_name}</strong></td>
-                        <td>{product.category_name || '—'}</td>
+                        <td className="cell-category">{product.category_name || '—'}</td>
                         <td className="cell-price">{formatCurrency(product.unit_price)}</td>
                         <td style={{ fontWeight: 600 }}>
                           {neverStocked ? (
@@ -669,7 +669,7 @@ function ProductDetailPage({
               </div>
               {showAlertBadge ? <StatusBadge status={stockStatusLabel} /> : null}
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px 16px' }}>
+            <div className="form-grid form-grid--pair">
               <div>
                 <p className="text-ink/70" style={{ margin: 0, fontSize: '0.75rem' }}>Reorder level</p>
                 <p style={{ margin: '2px 0 0', fontWeight: 600 }}>{neverStocked ? '—' : (branchStock.reorder_level ?? '—')}</p>

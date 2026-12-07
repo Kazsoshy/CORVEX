@@ -26,6 +26,7 @@ import {
   receivedByLabel,
   receivedByRole,
 } from './paymentHistoryHelpers.js';
+import { NavIcon } from '../../navIcons';
 
 function dash(value) {
   return value == null || value === '' ? '—' : String(value);
@@ -450,6 +451,38 @@ export function CreditHistoryListPage({
 
   const sortHint = (key) => (sort === key ? (sortDir === 'asc' ? ' ▲' : ' ▼') : '');
 
+  const exportPaymentHistoryPdf = async () => {
+    const exportRes = await getCreditHistory({
+      customer_id: customerFilterId || undefined,
+      payment_status: statusFilter !== 'All' ? statusFilter : undefined,
+      date_from: dateFrom || undefined,
+      date_to: dateTo || undefined,
+      q: search.trim() || undefined,
+      payment_method: methodFilter !== 'All' ? methodFilter : undefined,
+      payment_source: sourceFilter !== 'All' ? sourceFilter : undefined,
+      received_by: receivedBy.trim() || undefined,
+      sort,
+      sort_dir: sortDir,
+      page: 1,
+      limit: 1000,
+    });
+    const rows = exportRes.success ? (exportRes.data || []) : records;
+    downloadPaymentHistoryListPdf(rows, showToast, {
+      title: isSales ? 'Payment History' : 'Branch Payment History',
+      subtitle: `Exports ${rows.length} filtered record${rows.length === 1 ? '' : 's'}`,
+    });
+  };
+
+  const [ledgerTabActionsEl, setLedgerTabActionsEl] = useState(null);
+  useEffect(() => {
+    if (!embedded) {
+      setLedgerTabActionsEl(null);
+      return undefined;
+    }
+    setLedgerTabActionsEl(document.getElementById('om-ledger-tab-actions'));
+    return undefined;
+  }, [embedded]);
+
   if (loading && !records.length && !error) return <LoadingState message="Loading payment history…" />;
   if (error && !records.length) {
     return (
@@ -462,11 +495,26 @@ export function CreditHistoryListPage({
     );
   }
 
+  const exportPdfButton = (
+    <button
+      className="button secondary"
+      type="button"
+      disabled={!summary.filtered_count}
+      onClick={exportPaymentHistoryPdf}
+    >
+      Export PDF
+    </button>
+  );
+
   return (
     <div className="page">
       <section className="panel content-panel relative overflow-hidden">
+        {embedded && ledgerTabActionsEl
+          ? createPortal(exportPdfButton, ledgerTabActionsEl)
+          : null}
+
         {!embedded || customerFilterId ? (
-          <div className="list-section-header">
+          <div className="list-section-header payment-history-panel-header">
             <div>
               {!embedded ? (
                 <>
@@ -492,29 +540,34 @@ export function CreditHistoryListPage({
                 </p>
               ) : null}
             </div>
+            {!embedded ? (
+              <div className="list-section-actions payment-history-panel-actions">
+                {exportPdfButton}
+              </div>
+            ) : null}
           </div>
         ) : null}
 
-        <div className="list-section-toolbar">
-          <div
-            className="list-section-controls payment-history-filters"
-            style={{ width: '100%', alignItems: 'flex-end' }}
-          >
-            <label className="filter-field">
-              <span className="muted">Search</span>
-              <input
-                className="filter-input search"
-                type="search"
-                placeholder="Customer, receipt, invoice, reference…"
-                value={searchDraft}
-                onChange={(e) => setSearchDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') setSearch(searchDraft);
-                }}
-              />
+        <div className="list-section-toolbar payment-history-toolbar">
+          <div className="list-section-controls payment-history-filters payment-history-filters--toolbar">
+            <label className="filter-field payment-filter-search payment-filter-field--icon">
+              <span className="sr-only">Search</span>
+              <span className="payment-filter-search-control">
+                <NavIcon name="search" className="nav-svg payment-filter-search-icon" />
+                <input
+                  className="filter-input search"
+                  type="search"
+                  placeholder="Customer, receipt, invoice, reference…"
+                  value={searchDraft}
+                  onChange={(e) => setSearchDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') setSearch(searchDraft);
+                  }}
+                />
+              </span>
             </label>
-            <label className="filter-field">
-              <span className="muted">Status</span>
+            <label className="filter-field payment-filter-status payment-filter-field--icon">
+              <span className="sr-only">Status</span>
               <select
                 className="filter-select"
                 value={statusFilter}
@@ -525,8 +578,8 @@ export function CreditHistoryListPage({
                 ))}
               </select>
             </label>
-            <label className="filter-field">
-              <span className="muted">Source</span>
+            <label className="filter-field payment-filter-source payment-filter-field--icon">
+              <span className="sr-only">Source</span>
               <select
                 className="filter-select"
                 value={sourceFilter}
@@ -538,17 +591,16 @@ export function CreditHistoryListPage({
                 <option value="field">Field collection</option>
               </select>
             </label>
-            <label className="filter-field">
-              <span className="muted">Received by</span>
+            <label className="filter-field payment-filter-received">
               <input
                 className="filter-input"
                 type="search"
-                placeholder="Name…"
+                placeholder="Received by…"
                 value={receivedByDraft}
                 onChange={(e) => setReceivedByDraft(e.target.value)}
               />
             </label>
-            <label className="filter-field">
+            <label className="filter-field payment-filter-from payment-filter-field--inline">
               <span className="muted">From</span>
               <input
                 className="filter-input"
@@ -557,7 +609,7 @@ export function CreditHistoryListPage({
                 onChange={(e) => setDateFrom(e.target.value)}
               />
             </label>
-            <label className="filter-field">
+            <label className="filter-field payment-filter-to payment-filter-field--inline">
               <span className="muted">To</span>
               <input
                 className="filter-input"
@@ -566,41 +618,14 @@ export function CreditHistoryListPage({
                 onChange={(e) => setDateTo(e.target.value)}
               />
             </label>
+            <div className="payment-history-filter-actions" role="group" aria-label="Filter actions">
               <button className="button secondary" type="button" onClick={() => setSearch(searchDraft)}>
                 Search
               </button>
-            <button className="button ghost" type="button" onClick={resetFilters}>
-              Reset filters
-            </button>
-            <button
-              className="button secondary"
-              type="button"
-              style={{ marginLeft: 'auto', whiteSpace: 'nowrap' }}
-              disabled={!summary.filtered_count}
-              onClick={async () => {
-                const exportRes = await getCreditHistory({
-                  customer_id: customerFilterId || undefined,
-                  payment_status: statusFilter !== 'All' ? statusFilter : undefined,
-                  date_from: dateFrom || undefined,
-                  date_to: dateTo || undefined,
-                  q: search.trim() || undefined,
-                  payment_method: methodFilter !== 'All' ? methodFilter : undefined,
-                  payment_source: sourceFilter !== 'All' ? sourceFilter : undefined,
-                  received_by: receivedBy.trim() || undefined,
-                  sort,
-                  sort_dir: sortDir,
-                  page: 1,
-                  limit: 1000,
-                });
-                const rows = exportRes.success ? (exportRes.data || []) : records;
-                downloadPaymentHistoryListPdf(rows, showToast, {
-                  title: isSales ? 'Payment History' : 'Branch Payment History',
-                  subtitle: `Exports ${rows.length} filtered record${rows.length === 1 ? '' : 's'}`,
-                });
-              }}
-            >
-              Export PDF
-            </button>
+              <button className="button secondary" type="button" onClick={resetFilters}>
+                Reset filters
+              </button>
+            </div>
           </div>
         </div>
 

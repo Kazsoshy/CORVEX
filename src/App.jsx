@@ -59,6 +59,69 @@ const ROLES = [collectorRole, salesRole, warehouseRole, operatingManagerRole, br
 const ROLE_BY_KEY = Object.fromEntries(ROLES.map((role) => [role.key, role]));
 const ROUTE_REGISTRY = Object.assign({}, ...ROLES.map((role) => role.routes));
 
+/** Primary bottom-nav shortcuts per role (path prefixes; first 4 matched links win). */
+const MOBILE_TAB_PATHS_BY_ROLE = {
+  collector: ['/collector/dashboard', '/collector/route', '/collector/history', '/collector/accounts'],
+  sales: ['/sales/dashboard', '/sales/schedule', '/sales/log-sale', '/sales/customers'],
+  warehouse: ['/warehouse/dashboard', '/warehouse/transfers', '/warehouse/branch-stock', '/warehouse/products'],
+  operatingManager: [
+    '/operating-manager/dashboard',
+    '/operating-manager/operations/approval-center',
+    '/operating-manager/reports',
+    '/operating-manager/admin/inventory',
+  ],
+  branchManager: [
+    '/branch-manager/dashboard',
+    '/branch-manager/approval-center',
+    '/branch-manager/field-operations/collectors',
+    '/branch-manager/customers',
+  ],
+  customer: [
+    '/customer/home',
+    '/customer/payment-schedule',
+    '/customer/payment-history',
+    '/customer/receipts',
+  ],
+  superAdmin: [
+    '/super-admin/dashboard',
+    '/super-admin/users',
+    '/super-admin/roles',
+    '/super-admin/audit-logs',
+  ],
+};
+
+function pathKey(to = '') {
+  return String(to).split('?')[0].replace(/\/$/, '') || '/';
+}
+
+function pickMobileTabItems(role, flatLinks = []) {
+  const priorities = MOBILE_TAB_PATHS_BY_ROLE[role?.key] || [];
+  if (!priorities.length) return flatLinks.slice(0, 4);
+  const picked = [];
+  const seen = new Set();
+  for (const priority of priorities) {
+    const want = pathKey(priority);
+    const match = flatLinks.find((link) => {
+      const key = pathKey(link.to);
+      return key === want || key.startsWith(`${want}/`);
+    });
+    if (!match) continue;
+    const key = pathKey(match.to);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    picked.push(match);
+    if (picked.length >= 4) return picked;
+  }
+  for (const link of flatLinks) {
+    const key = pathKey(link.to);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    picked.push(link);
+    if (picked.length >= 4) break;
+  }
+  return picked;
+}
+
 /** Profile, Settings, and Notifications stay in the global top navbar, not the main sidebar navigation. */
 function isSidebarUtilityNavLink(link) {
   if (!link) return false;
@@ -431,7 +494,7 @@ function PrototypeShell() {
     const flatLinks = sidebarSections.length
       ? sidebarSections.flatMap((section) => section.items || [])
       : topLinks;
-    return flatLinks.slice(0, 4);
+    return pickMobileTabItems(currentRole, flatLinks);
   }, [currentRole, isCustomerLogin, location.pathname, sidebarSections, topLinks]);
 
   const pageTitle = page?.title ?? (currentRole ? currentRole.label : 'CORVEX');
@@ -519,7 +582,7 @@ function PrototypeShell() {
                             key={section.title}
                             className="nav-group"
                             open={
-                              isSidebarCollapsed
+                              (isSidebarCollapsed && !isMobileSidebarOpen)
                               || (isOperatingManager && section.items.some((link) => isNavItemActive(link.to)))
                                 ? true
                                 : undefined
@@ -528,7 +591,8 @@ function PrototypeShell() {
                             <summary
                               className="nav-group-summary"
                               onClick={(e) => {
-                                if (isSidebarCollapsed) e.preventDefault();
+                                // Desktop icon rail keeps groups forced open; mobile drawer must allow toggle.
+                                if (isSidebarCollapsed && !isMobileSidebarOpen) e.preventDefault();
                               }}
                             >
                               <span>{tn(section.title)}</span>
@@ -623,8 +687,6 @@ function PrototypeShell() {
           isNotificationsPage={isNotificationsPage}
           onSelectAccountItem={handleAccountMenuSelect}
           onLogout={handleAccountMenuLogout}
-          onOpenMobileSidebar={openMobileSidebar}
-          isMobileSidebarOpen={isMobileSidebarOpen}
           pathname={location.pathname}
           search={location.search}
           navigate={navigate}

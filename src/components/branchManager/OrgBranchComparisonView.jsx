@@ -1,10 +1,10 @@
 import { useMemo, useState } from 'react';
 import { formatCurrency } from '../../utils/formatters.js';
-import { buildBranchComparisonNarrative } from '../../utils/descriptiveReportStats.js';
 import { stopsClosedDisplay, STOPS_CLOSED_TOOLTIP } from '../../utils/stopsClosed.js';
 import { EmptyState } from '../shared/EmptyState';
 import { InfoTip } from '../shared/InfoTip.jsx';
-import { DescriptiveCallout, ReportCard, SortTh, sortRows } from './ReportsShared.jsx';
+import { RowActionMenu } from '../shared/RowActionMenu';
+import { ReportCard, SortTh, sortRows } from './ReportsShared.jsx';
 
 const NO_DATA = 'No data';
 
@@ -34,6 +34,17 @@ function pctOrNoData(v) {
   return v == null ? NO_DATA : `${v}%`;
 }
 
+function MetricStack({ primary, secondary = null, strong = false, muted = false }) {
+  return (
+    <div className={`bm-reports-metric${muted ? ' is-empty' : ''}`} title={secondary || undefined}>
+      <span className={`bm-reports-metric__primary${strong ? ' is-strong' : ''}${muted ? ' muted' : ''}`}>
+        {primary}
+      </span>
+      {secondary ? <span className="muted bm-reports-metric__sub">{secondary}</span> : null}
+    </div>
+  );
+}
+
 /**
  * OM / Super Admin Branch Comparison: one sortable table from the shared loaders.
  * No rank, score, or invented thresholds. Empty branches show "No data".
@@ -43,7 +54,6 @@ export function OrgBranchComparisonView({ data, onViewBranch, loading, error, on
   const [sortDir, setSortDir] = useState('desc');
   const rows = data?.rows || [];
   const totals = data?.totals || {};
-  const issues = data?.issues || [];
 
   const toggleSort = (key) => {
     if (sortKey === key) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
@@ -72,39 +82,28 @@ export function OrgBranchComparisonView({ data, onViewBranch, loading, error, on
   }
 
   const cellMetric = (row, ready, readyValue) => {
-    if (!row.hasData) return NO_DATA;
-    return ready ? readyValue : NO_DATA;
+    if (!row.hasData || !ready) {
+      return <MetricStack primary={NO_DATA} muted />;
+    }
+    return readyValue;
   };
 
-  const narrative = buildBranchComparisonNarrative({ rows, totals });
+  const totalsStops = stopsClosedDisplay(totals);
 
   return (
-    <>
-      {issues.length ? (
-        <ReportCard title="Branches with no data">
-          <ul style={{ margin: 0, paddingLeft: '1.1rem' }}>
-            {issues.map((i) => (
-              <li key={i.branchId || i.branchName}>{i.branchName}</li>
-            ))}
-          </ul>
-        </ReportCard>
-      ) : null}
-      <ReportCard>
-        <DescriptiveCallout text={narrative} />
-      </ReportCard>
-      <ReportCard
-        title={(
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            Branch Comparison
-            <InfoTip label="About Branch Comparison" text={TIP.comparison} />
-          </span>
-        )}
-      >
-        {!sortedRows.length ? (
-          <EmptyState title="No branches" description="No branch rows are available for this range." />
-        ) : (
-          <div className="corvex-table-wrapper" role="region" aria-label="Branch comparison table" tabIndex={0}>
-            <table className="corvex-table">
+    <ReportCard
+      title={(
+        <span className="bm-reports-section-title">
+          Branch Comparison
+          <InfoTip label="About Branch Comparison" text={TIP.comparison} />
+        </span>
+      )}
+    >
+      {!sortedRows.length ? (
+        <EmptyState title="No branches" description="No branch rows are available for this range." />
+      ) : (
+        <div className="corvex-table-wrapper bm-reports-table-wrap" role="region" aria-label="Branch comparison table" tabIndex={0}>
+            <table className="corvex-table bm-reports-comparison-table">
               <thead>
                 <tr>
                   <SortTh label="Branch" active={sortKey === 'name'} dir={sortDir} onClick={() => toggleSort('name')} />
@@ -164,7 +163,7 @@ export function OrgBranchComparisonView({ data, onViewBranch, loading, error, on
                     onClick={() => toggleSort('sales')}
                     info={<InfoTip placement="end" label="About confirmed sales" text={TIP.sales} />}
                   />
-                  <th>Actions</th>
+                  <th className="table-actions" title="Actions" aria-label="Actions" />
                 </tr>
               </thead>
               <tbody>
@@ -173,85 +172,84 @@ export function OrgBranchComparisonView({ data, onViewBranch, loading, error, on
                   const key = r.isUnassigned ? 'unassigned' : r.branchId;
                   return (
                     <tr key={key}>
-                      <td><strong>{r.branchName}</strong></td>
-                      <td style={{ textAlign: 'right' }}>
+                      <td className="col-branch">
+                        <span className="bm-reports-branch-name">{r.branchName}</span>
+                      </td>
+                      <td className="is-numeric">
                         {cellMetric(
                           r,
                           r.expected > 0 || r.collected > 0,
                           (
-                            <>
-                              <div>{pctOrNoData(r.cashReceivedPct)}</div>
-                              <div className="muted" style={{ fontSize: '0.75rem' }}>
-                                {formatCurrency(r.collected)} of {formatCurrency(r.expected)} expected
-                              </div>
-                            </>
+                            <MetricStack
+                              primary={pctOrNoData(r.cashReceivedPct)}
+                              secondary={`${formatCurrency(r.collected)} of ${formatCurrency(r.expected)} expected`}
+                            />
                           ),
                         )}
                       </td>
-                      <td style={{ textAlign: 'right' }}>
+                      <td className="is-numeric">
                         {cellMetric(
                           r,
                           r.portfolio > 0 || r.overdueAmount > 0,
                           (
-                            <>
-                              <div>{formatCurrency(r.overdueAmount)}</div>
-                              <div className="muted" style={{ fontSize: '0.75rem' }}>
-                                {r.overdueAccounts} account{r.overdueAccounts === 1 ? '' : 's'}
-                              </div>
-                            </>
+                            <MetricStack
+                              primary={formatCurrency(r.overdueAmount)}
+                              secondary={`${r.overdueAccounts} account${r.overdueAccounts === 1 ? '' : 's'}`}
+                            />
                           ),
                         )}
                       </td>
-                      <td style={{ textAlign: 'right' }}>
+                      <td className="is-numeric">
                         {cellMetric(
                           r,
                           r.portfolio > 0,
                           (
-                            <>
-                              <div>{pctOrNoData(r.parPct)}</div>
-                              <div className="muted" style={{ fontSize: '0.75rem' }}>
-                                Portfolio {formatCurrency(r.portfolio)}
-                              </div>
-                            </>
+                            <MetricStack
+                              primary={pctOrNoData(r.parPct)}
+                              secondary={`Portfolio ${formatCurrency(r.portfolio)}`}
+                            />
                           ),
                         )}
                       </td>
-                      <td style={{ textAlign: 'right' }}>
-                        {cellMetric(r, true, String(r.activeAccounts || 0))}
+                      <td className="is-numeric">
+                        {cellMetric(r, true, <MetricStack primary={String(r.activeAccounts || 0)} />)}
                       </td>
-                      <td style={{ textAlign: 'right' }}>
+                      <td className="is-numeric">
                         {cellMetric(
                           r,
                           true,
-                          `${r.collectors || 0} / ${r.salesAgents || 0}`,
+                          <MetricStack primary={`${r.collectors || 0} / ${r.salesAgents || 0}`} />,
                         )}
                       </td>
-                      <td style={{ textAlign: 'right' }} title={r.stopsAssigned > 0 ? stops.sub : undefined}>
+                      <td className="is-numeric">
                         {cellMetric(
                           r,
                           r.stopsAssigned > 0,
-                          (
-                            <>
-                              <div>{stops.value}</div>
-                              <div className="muted" style={{ fontSize: '0.75rem' }}>{stops.sub}</div>
-                            </>
-                          ),
+                          <MetricStack primary={stops.value} secondary={stops.sub} />,
                         )}
                       </td>
-                      <td style={{ textAlign: 'right' }}>
-                        {cellMetric(r, r.confirmedSales > 0 || r.hasData, formatCurrency(r.confirmedSales || 0))}
+                      <td className="is-numeric">
+                        {cellMetric(
+                          r,
+                          r.confirmedSales > 0 || r.hasData,
+                          <MetricStack primary={formatCurrency(r.confirmedSales || 0)} />,
+                        )}
                       </td>
-                      <td>
+                      <td className="table-actions">
                         {!r.isUnassigned && r.branchId ? (
-                          <button
-                            type="button"
-                            className="button ghost"
-                            style={{ padding: 0, height: 'auto', fontSize: '0.85rem' }}
-                            onClick={() => onViewBranch?.(String(r.branchId))}
-                          >
-                            View branch →
-                          </button>
-                        ) : null}
+                          <RowActionMenu
+                            label={`Actions for ${r.branchName}`}
+                            items={[
+                              {
+                                key: 'view',
+                                label: 'View branch',
+                                onSelect: () => onViewBranch?.(String(r.branchId)),
+                              },
+                            ]}
+                          />
+                        ) : (
+                          <span className="muted">—</span>
+                        )}
                       </td>
                     </tr>
                   );
@@ -259,41 +257,48 @@ export function OrgBranchComparisonView({ data, onViewBranch, loading, error, on
               </tbody>
               <tfoot>
                 <tr>
-                  <td><strong>Total</strong></td>
-                  <td style={{ textAlign: 'right' }}>
-                    <div><strong>{pctOrNoData(totals.cashReceivedPct)}</strong></div>
-                    <div className="muted" style={{ fontSize: '0.75rem' }}>
-                      {formatCurrency(totals.collected || 0)} of {formatCurrency(totals.expected || 0)} expected
-                    </div>
+                  <td className="col-branch">
+                    <span className="bm-reports-branch-name is-strong">Total</span>
                   </td>
-                  <td style={{ textAlign: 'right' }}>
-                    <div><strong>{formatCurrency(totals.overdueAmount || 0)}</strong></div>
-                    <div className="muted" style={{ fontSize: '0.75rem' }}>
-                      {totals.overdueAccounts || 0} accounts
-                    </div>
+                  <td className="is-numeric">
+                    <MetricStack
+                      strong
+                      primary={pctOrNoData(totals.cashReceivedPct)}
+                      secondary={`${formatCurrency(totals.collected || 0)} of ${formatCurrency(totals.expected || 0)} expected`}
+                    />
                   </td>
-                  <td style={{ textAlign: 'right' }}>
-                    <div><strong>{pctOrNoData(totals.parPct)}</strong></div>
-                    <div className="muted" style={{ fontSize: '0.75rem' }}>
-                      Portfolio {formatCurrency(totals.portfolio || 0)}
-                    </div>
+                  <td className="is-numeric">
+                    <MetricStack
+                      strong
+                      primary={formatCurrency(totals.overdueAmount || 0)}
+                      secondary={`${totals.overdueAccounts || 0} accounts`}
+                    />
                   </td>
-                  <td style={{ textAlign: 'right' }}><strong>{totals.activeAccounts || 0}</strong></td>
-                  <td style={{ textAlign: 'right' }}>
-                    <strong>{totals.collectors || 0} / {totals.salesAgents || 0}</strong>
+                  <td className="is-numeric">
+                    <MetricStack
+                      strong
+                      primary={pctOrNoData(totals.parPct)}
+                      secondary={`Portfolio ${formatCurrency(totals.portfolio || 0)}`}
+                    />
                   </td>
-                  <td style={{ textAlign: 'right' }}>
-                    <div><strong>{stopsClosedDisplay(totals).value}</strong></div>
-                    <div className="muted" style={{ fontSize: '0.75rem' }}>{stopsClosedDisplay(totals).sub}</div>
+                  <td className="is-numeric">
+                    <MetricStack strong primary={String(totals.activeAccounts || 0)} />
                   </td>
-                  <td style={{ textAlign: 'right' }}><strong>{formatCurrency(totals.confirmedSales || 0)}</strong></td>
-                  <td />
+                  <td className="is-numeric">
+                    <MetricStack strong primary={`${totals.collectors || 0} / ${totals.salesAgents || 0}`} />
+                  </td>
+                  <td className="is-numeric">
+                    <MetricStack strong primary={totalsStops.value} secondary={totalsStops.sub} />
+                  </td>
+                  <td className="is-numeric">
+                    <MetricStack strong primary={formatCurrency(totals.confirmedSales || 0)} />
+                  </td>
+                  <td className="table-actions" />
                 </tr>
               </tfoot>
             </table>
           </div>
         )}
-      </ReportCard>
-    </>
+    </ReportCard>
   );
 }

@@ -151,20 +151,10 @@ export function OmStaffPerformancePage({ navigate, showToast, opsBase = '/operat
   const rangeLabel = data?.range?.label || `${from} – ${to}`;
 
   return (
-    <div className="page bm-reports-page">
-      <ReportCard className="bm-reports-card--header">
-        <div className="flex flex-col md:flex-row justify-between gap-3 items-start md:items-center">
-          <div>
-            <h3 className="bm-reports-card__title" style={{ fontSize: '1.05rem', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              Staff Performance
-              <InfoTip
-                label="About Staff Performance"
-                text="Read-only oversight of branch teams, factual exceptions, and a staff directory. There are no dispatch or assignment actions here."
-              />
-            </h3>
-            <p className="bm-reports-card__subtitle">Read-only oversight · {rangeLabel}</p>
-          </div>
-          <div className="flex flex-wrap gap-2" style={{ alignItems: 'center' }}>
+    <div className="page bm-reports-page om-staff-perf-page">
+      <ReportCard className="bm-reports-card--header om-staff-perf-card">
+        <div className="om-staff-perf-toolbar">
+          <div className="om-staff-perf-toolbar-filters">
             <ReportBranchSelect
               currentUser={getCurrentUser()}
               value={branchId}
@@ -189,36 +179,40 @@ export function OmStaffPerformancePage({ navigate, showToast, opsBase = '/operat
               }}
             />
           </div>
-        </div>
-        <div className="bm-reports-header-tabs" style={{ marginTop: 12 }}>
-          <div className="segmented-control" role="tablist" aria-label="Staff performance sections">
-            {TABS.map((t) => (
-              <button
-                key={t.key}
-                type="button"
-                role="tab"
-                aria-selected={tab === t.key}
-                className={tab === t.key ? 'segment active' : 'segment'}
-                onClick={() => {
-                  setTab(t.key);
-                  syncUrl({ tab: t.key, directoryRole, preset, from, to, branch: branchId });
-                }}
-              >
-                {t.label}
-              </button>
-            ))}
+
+          <div className="om-staff-perf-toolbar-right">
+           
+            <div className="segmented-control om-staff-perf-tabs" role="tablist" aria-label="Staff performance sections">
+              {TABS.map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === t.key}
+                  className={tab === t.key ? 'segment active' : 'segment'}
+                  onClick={() => {
+                    setTab(t.key);
+                    syncUrl({ tab: t.key, directoryRole, preset, from, to, branch: branchId });
+                  }}
+                >
+                  {t.label}
+                </button>
+              ))}
+               <InfoTip
+                label="About Staff Performance"
+                text="Read-only oversight of branch teams, factual exceptions, and a staff directory. There are no dispatch or assignment actions here."
+              />
+            </div>
           </div>
         </div>
-      </ReportCard>
 
-      {loading ? <LoadingState message="Loading staff performance…" /> : null}
-      {!loading && error ? (
-        <EmptyState title="Staff performance unavailable" description={error} />
-      ) : null}
+        {loading ? <LoadingState message="Loading staff performance…" /> : null}
+        {!loading && error ? (
+          <EmptyState title="Staff performance unavailable" description={error} />
+        ) : null}
 
-      {!loading && !error && tab === 'teams' ? (
-        <ReportCard title="Branch Teams and Managers">
-          {!teamsSorted.length ? (
+        {!loading && !error && tab === 'teams' ? (
+          !teamsSorted.length ? (
             <EmptyState title="No branches" description="No active branches for this scope." />
           ) : (
             <div className="corvex-table-wrapper" role="region" aria-label="Branch teams" tabIndex={0}>
@@ -299,145 +293,145 @@ export function OmStaffPerformancePage({ navigate, showToast, opsBase = '/operat
                 </tbody>
               </table>
             </div>
-          )}
-        </ReportCard>
-      ) : null}
+          )
+        ) : null}
 
-      {!loading && !error && tab === 'exceptions' ? (
-        <ReportCard title="Exceptions">
-          <p className="muted" style={{ marginTop: 0 }}>
-            Facts only for {rangeLabel}. Leave days and staff with no assignments are excluded.
-          </p>
-          {!(data?.exceptions || []).length ? (
-            <EmptyState title="No exceptions" description="No exception rows for this range and branch scope." />
-          ) : (
-            <div className="corvex-table-wrapper" role="region" aria-label="Exceptions" tabIndex={0}>
-              <table className="corvex-table">
-                <thead>
-                  <tr>
-                    <th>Staff</th>
-                    <th>Branch</th>
-                    <th>Exception</th>
-                    <th style={{ textAlign: 'right' }}>Count</th>
-                    <th>Range</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(data.exceptions || []).map((e) => (
-                    <tr key={`${e.kind}-${e.staffId}`}>
-                      <td><strong>{e.staffName}</strong></td>
-                      <td>{e.branchName}</td>
-                      <td>{e.detail}</td>
-                      <td style={{ textAlign: 'right' }}>{e.count}</td>
-                      <td>{e.rangeLabel}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </ReportCard>
-      ) : null}
-
-      {!loading && !error && tab === 'directory' ? (
-        <ReportCard title="Staff Directory">
-          <div className="segmented-control" role="tablist" aria-label="Directory role" style={{ marginBottom: 12 }}>
-            {['collectors', 'sales'].map((role) => (
-              <button
-                key={role}
-                type="button"
-                className={directoryRole === role ? 'segment active' : 'segment'}
-                onClick={() => {
-                  setDirectoryRole(role);
-                  setDirectoryPage(1);
-                  syncUrl({ tab: 'directory', directoryRole: role, preset, from, to, branch: branchId });
-                }}
-              >
-                {role === 'sales' ? 'Sales Agents' : 'Collectors'}
-              </button>
-            ))}
-          </div>
-          {!(data?.directory?.items || []).length ? (
-            <EmptyState title="No staff" description="No staff rows for this filter." />
-          ) : (
-            <>
-              <div className="corvex-table-wrapper" role="region" aria-label="Staff directory" tabIndex={0}>
+        {!loading && !error && tab === 'exceptions' ? (
+          <>
+            <p className="muted om-staff-perf-note">
+              Facts only for {rangeLabel}. Leave days and staff with no assignments are excluded.
+            </p>
+            {!(data?.exceptions || []).length ? (
+              <EmptyState title="No exceptions" description="No exception rows for this range and branch scope." />
+            ) : (
+              <div className="corvex-table-wrapper" role="region" aria-label="Exceptions" tabIndex={0}>
                 <table className="corvex-table">
                   <thead>
                     <tr>
-                      <th>Name</th>
+                      <th>Staff</th>
                       <th>Branch</th>
-                      {directoryRole === 'sales' ? (
-                        <>
-                          <th style={{ textAlign: 'right' }}>Confirmed revenue</th>
-                          <th style={{ textAlign: 'right' }}>Invoices</th>
-                        </>
-                      ) : (
-                        <>
-                          <th style={{ textAlign: 'right' }}>Collected</th>
-                          <th style={{ textAlign: 'right' }}>Stops closed</th>
-                          <th style={{ textAlign: 'right' }}>Missed</th>
-                        </>
-                      )}
-                      <th style={{ textAlign: 'right' }}>Actions</th>
+                      <th>Exception</th>
+                      <th style={{ textAlign: 'right' }}>Count</th>
+                      <th>Range</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {(data.directory.items || []).map((row) => (
-                      <tr key={row.id}>
-                        <td><strong>{row.name}</strong></td>
-                        <td>{row.branchName}</td>
-                        {directoryRole === 'sales' ? (
-                          <>
-                            <td style={{ textAlign: 'right' }}>{formatCurrency(row.revenue)}</td>
-                            <td style={{ textAlign: 'right' }}>{row.invoices}</td>
-                          </>
-                        ) : (
-                          <>
-                            <td style={{ textAlign: 'right' }}>{formatCurrency(row.collected)}</td>
-                            <td style={{ textAlign: 'right' }}>
-                              {stopsClosedDisplay({
-                                stopsClosed: row.stopsClosed,
-                                stopsAssigned: row.stopsAssigned,
-                              }).sub}
-                            </td>
-                            <td style={{ textAlign: 'right' }}>{row.missed}</td>
-                          </>
-                        )}
-                        <td className="table-actions" style={{ textAlign: 'right' }}>
-                          <RowActionMenu
-                            label={`Actions for ${row.name}`}
-                            items={[
-                              {
-                                key: 'scorecard',
-                                label: 'View scorecard',
-                                onSelect: () => openScorecard(
-                                  directoryRole === 'sales' ? 'sales' : 'collector',
-                                  row.id,
-                                  row.branchId,
-                                ),
-                              },
-                            ]}
-                          />
-                        </td>
+                    {(data.exceptions || []).map((e) => (
+                      <tr key={`${e.kind}-${e.staffId}`}>
+                        <td><strong>{e.staffName}</strong></td>
+                        <td>{e.branchName}</td>
+                        <td>{e.detail}</td>
+                        <td style={{ textAlign: 'right' }}>{e.count}</td>
+                        <td>{e.rangeLabel}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
-              <Pagination
-                currentPage={data.directory.pagination.page}
-                totalPages={data.directory.pagination.totalPages}
-                totalRecords={data.directory.pagination.total}
-                pageSize={data.directory.pagination.pageSize}
-                goToPage={setDirectoryPage}
-                nextPage={() => setDirectoryPage((p) => Math.min(data.directory.pagination.totalPages, p + 1))}
-                prevPage={() => setDirectoryPage((p) => Math.max(1, p - 1))}
-              />
-            </>
-          )}
-        </ReportCard>
-      ) : null}
+            )}
+          </>
+        ) : null}
+
+        {!loading && !error && tab === 'directory' ? (
+          <>
+            <div className="segmented-control om-staff-perf-role-tabs" role="tablist" aria-label="Directory role">
+              {['collectors', 'sales'].map((role) => (
+                <button
+                  key={role}
+                  type="button"
+                  className={directoryRole === role ? 'segment active' : 'segment'}
+                  onClick={() => {
+                    setDirectoryRole(role);
+                    setDirectoryPage(1);
+                    syncUrl({ tab: 'directory', directoryRole: role, preset, from, to, branch: branchId });
+                  }}
+                >
+                  {role === 'sales' ? 'Sales Agents' : 'Collectors'}
+                </button>
+              ))}
+            </div>
+            {!(data?.directory?.items || []).length ? (
+              <EmptyState title="No staff" description="No staff rows for this filter." />
+            ) : (
+              <>
+                <div className="corvex-table-wrapper" role="region" aria-label="Staff directory" tabIndex={0}>
+                  <table className="corvex-table">
+                    <thead>
+                      <tr>
+                        <th>Name</th>
+                        <th>Branch</th>
+                        {directoryRole === 'sales' ? (
+                          <>
+                            <th style={{ textAlign: 'right' }}>Confirmed revenue</th>
+                            <th style={{ textAlign: 'right' }}>Invoices</th>
+                          </>
+                        ) : (
+                          <>
+                            <th style={{ textAlign: 'right' }}>Collected</th>
+                            <th style={{ textAlign: 'right' }}>Stops closed</th>
+                            <th style={{ textAlign: 'right' }}>Missed</th>
+                          </>
+                        )}
+                        <th style={{ textAlign: 'right' }}>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(data.directory.items || []).map((row) => (
+                        <tr key={row.id}>
+                          <td><strong>{row.name}</strong></td>
+                          <td>{row.branchName}</td>
+                          {directoryRole === 'sales' ? (
+                            <>
+                              <td style={{ textAlign: 'right' }}>{formatCurrency(row.revenue)}</td>
+                              <td style={{ textAlign: 'right' }}>{row.invoices}</td>
+                            </>
+                          ) : (
+                            <>
+                              <td style={{ textAlign: 'right' }}>{formatCurrency(row.collected)}</td>
+                              <td style={{ textAlign: 'right' }}>
+                                {stopsClosedDisplay({
+                                  stopsClosed: row.stopsClosed,
+                                  stopsAssigned: row.stopsAssigned,
+                                }).sub}
+                              </td>
+                              <td style={{ textAlign: 'right' }}>{row.missed}</td>
+                            </>
+                          )}
+                          <td className="table-actions" style={{ textAlign: 'right' }}>
+                            <RowActionMenu
+                              label={`Actions for ${row.name}`}
+                              items={[
+                                {
+                                  key: 'scorecard',
+                                  label: 'View scorecard',
+                                  onSelect: () => openScorecard(
+                                    directoryRole === 'sales' ? 'sales' : 'collector',
+                                    row.id,
+                                    row.branchId,
+                                  ),
+                                },
+                              ]}
+                            />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <Pagination
+                  currentPage={data.directory.pagination.page}
+                  totalPages={data.directory.pagination.totalPages}
+                  totalRecords={data.directory.pagination.total}
+                  pageSize={data.directory.pagination.pageSize}
+                  goToPage={setDirectoryPage}
+                  nextPage={() => setDirectoryPage((p) => Math.min(data.directory.pagination.totalPages, p + 1))}
+                  prevPage={() => setDirectoryPage((p) => Math.max(1, p - 1))}
+                />
+              </>
+            )}
+          </>
+        ) : null}
+      </ReportCard>
     </div>
   );
 }

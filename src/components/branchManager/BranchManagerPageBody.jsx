@@ -574,24 +574,6 @@ function AlertsPage({
         <div className="list-section-header flex flex-col md:flex-row justify-between gap-3 items-start md:items-center">
           <div style={{ minWidth: 0, flex: '1 1 240px' }}>
             <h3 style={{ margin: 0 }}>Alerts & Exceptions</h3>
-            <p className="muted" style={{ margin: '4px 0 0' }}>
-              {isOperatingManager
-                ? (
-                  <>
-                    Organization-wide exception monitoring across branches — field incidents, inventory risks, and escalated cases.
-                    {' '}
-                    <button
-                      type="button"
-                      className="button ghost"
-                      style={{ padding: '0 4px', minHeight: 0, verticalAlign: 'baseline' }}
-                      onClick={() => navigate('/operating-manager/operations/settings?tab=governance')}
-                    >
-                      Alert aging in Org Policies →
-                    </button>
-                  </>
-                )
-                : 'Safety, location, stockouts, and ad-hoc incidents that need action here. Refused and dispute follow-ups are decided on Collector Dispatch.'}
-            </p>
             <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
               {isOperatingManager
                 ? (branchFilter === 'all' ? 'All Branches' : (branchOptions.find((b) => String(b.id) === String(branchFilter))?.name || 'Branch'))

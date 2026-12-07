@@ -728,8 +728,6 @@ const LABEL_ICON_KEY = {
   'System Configuration': 'form',
   'Org Policies': 'form',
   'Inventory Overview': 'package',
-  'Inventory Management': 'package',
-  Products: 'box',
   'Role & Permissions': 'accounts',
   'System Settings': 'form',
   'Backup & Restore': 'history',

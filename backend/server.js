@@ -40,6 +40,7 @@ import { startCatalogInactivitySweep } from './lib/catalogPolicies.js';
 import { startSalesAssignmentAutoClose } from './lib/jobs/salesAssignmentAutoClose.js';
 import { startSpotCashMissedPickupJob } from './lib/jobs/spotCashMissedPickupJob.js';
 import { startSawDailyRefreshJob } from './lib/jobs/sawDailyRefreshJob.js';
+import { startSystemBackupJob } from './lib/jobs/systemBackupJob.js';
 import { createSecurityRequestInspector } from './lib/security/requestInspector.js';
 import { isMailConfigured } from './lib/mail.js';
 
@@ -264,6 +265,7 @@ async function startServer() {
   startSalesAssignmentAutoClose(pool);
   startSpotCashMissedPickupJob(pool);
   startSawDailyRefreshJob(pool);
+  startSystemBackupJob(pool);
   startSecurityMonitor(pool).catch((err) => {
     console.error('[SecurityMonitor] failed to start:', err.message);
   });

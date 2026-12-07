@@ -1142,7 +1142,6 @@ function CustomerRecordsPage({
     <CustomerListShell
       title="Customers"
       count={filtered.length}
-      subtitle="Org-wide customer accounts across all branches."
       loading={loading}
       loadingMessage="Loading customer records..."
       hasRows={filtered.length > 0}

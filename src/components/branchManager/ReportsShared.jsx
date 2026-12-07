@@ -140,8 +140,7 @@ export function DescriptiveCallout({ text, empty = false }) {
   if (!text) return null;
   return (
     <div
-      className={`analysis-box ${empty ? 'analysis-box-amber' : 'analysis-box-blue'}`}
-      style={{ marginTop: 12 }}
+      className={`analysis-box bm-reports-callout ${empty ? 'analysis-box-amber' : 'analysis-box-blue'}`}
       role="note"
     >
       <p style={{ margin: 0 }}>{text}</p>
@@ -153,8 +152,8 @@ export function ReportCard({ children, className = '', title, headerRight, style
   return (
     <section className={`bm-reports-card ${className}`.trim()} style={style}>
       {(title || headerRight) ? (
-        <div className="flex justify-between gap-2 items-start" style={{ marginBottom: title ? 12 : 0 }}>
-          {title ? <h4 className="bm-reports-card__title" style={{ fontSize: '0.95rem' }}>{title}</h4> : <span />}
+        <div className={`bm-reports-card__head${title ? ' has-title' : ''}`}>
+          {title ? <h4 className="bm-reports-card__title">{title}</h4> : <span />}
           {headerRight || null}
         </div>
       ) : null}
@@ -250,13 +249,15 @@ export function sortRows(rows, key, dir, getters) {
 
 export function SortTh({ label, active, dir, onClick, align = 'left', info = null }) {
   return (
-    <th style={{ textAlign: align }} aria-sort={active ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
-      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, justifyContent: align === 'right' ? 'flex-end' : 'flex-start', width: '100%' }}>
+    <th
+      className={`bm-reports-sort-th${align === 'right' ? ' is-right' : ''}`}
+      aria-sort={active ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+    >
+      <span className="bm-reports-sort-th__inner">
         <button
           type="button"
-          className="button ghost"
+          className="button ghost bm-reports-sort-th__button"
           onClick={onClick}
-          style={{ padding: 0, height: 'auto', fontWeight: 600, textTransform: 'none', letterSpacing: 'normal' }}
         >
           {label}
           {active ? (dir === 'asc' ? ' ↑' : ' ↓') : ''}
@@ -310,8 +311,8 @@ export function DonutWithLegend({
   const total = rows.reduce((s, r) => s + r.value, 0);
   const percents = legendPercents(rows.map((r) => r.value));
   return (
-    <div className="flex flex-wrap gap-4" style={{ alignItems: 'center' }}>
-      <div style={{ position: 'relative', width: 160, height: 160, flex: '0 0 160px' }}>
+    <div className="bm-donut-legend flex flex-wrap gap-4" style={{ alignItems: 'center' }}>
+      <div className="bm-donut-legend__chart" style={{ position: 'relative', width: 160, height: 160, flex: '0 0 160px' }}>
         <ResponsiveContainer>
           <PieChart>
             <Pie data={rows} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={50} outerRadius={72} paddingAngle={rows.length > 1 ? 2 : 0}>

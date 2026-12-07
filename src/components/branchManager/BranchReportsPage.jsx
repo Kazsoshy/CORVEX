@@ -21,7 +21,6 @@ import {
   logReportExport,
 } from '../../api/reportsService.js';
 import { usePagination } from '../../hooks/usePagination.js';
-import { NavIcon } from '../../navIcons';
 import { getPresetDateRange } from '../../utils/analyticsDateRange.js';
 import { exportRows } from '../../utils/dataExport.js';
 import { orgBranchExportRows, orgExportBranchesText, orgExportHeader } from './orgReportExport.js';
@@ -957,22 +956,32 @@ export function BranchReportsPage({
   return (
     <div className="page bm-reports-page">
       <ReportCard className="bm-reports-card--header">
-        <div className="flex flex-col gap-3">
-          <div className="flex flex-col md:flex-row justify-between gap-3 items-start md:items-center">
-            <div>
-              <h3 className="bm-reports-card__title" style={{ fontSize: '1.05rem' }}>Reports & Analytics</h3>
-              <p className="bm-reports-card__subtitle">
-                {canPickBranch
-                  ? (selectedBranch ? selectedBranch.name : 'All branches')
-                  : (branchName === 'All Branches' ? 'Organization-wide view' : (branchName || 'Branch'))}
-              </p>
-              {canPickBranch && !branchId ? (
-                <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.8rem' }}>
-                  All branches includes history from deactivated branches.
-                </p>
-              ) : null}
+        <div className="bm-reports-header">
+          {!canPickBranch ? (
+            <p className="bm-reports-card__subtitle">
+              {branchName === 'All Branches' ? 'Organization-wide view' : (branchName || 'Branch')}
+            </p>
+          ) : null}
+          <div className="bm-reports-header__bar">
+            <div className="bm-reports-header-tabs">
+              <div className="segmented-control bm-reports-tabs" role="tablist" aria-label="Report sections" onKeyDown={onTabKeyDown}>
+                {tabs.map((t) => (
+                  <button
+                    key={t.key}
+                    id={`reports-tab-${t.key}`}
+                    role="tab"
+                    aria-selected={tab === t.key}
+                    tabIndex={tab === t.key ? 0 : -1}
+                    className={tab === t.key ? 'segment active' : 'segment'}
+                    type="button"
+                    onClick={() => selectTab(t.key)}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
             </div>
-            <div className="bm-reports-toolbar__actions flex flex-wrap gap-2" style={{ alignItems: 'center' }}>
+            <div className="bm-reports-toolbar__actions">
               <ReportBranchSelect
                 currentUser={currentUser}
                 value={branchId}
@@ -980,62 +989,33 @@ export function BranchReportsPage({
                 disabled={!branchesReady}
                 onChange={applyBranch}
               />
-            <DateRangePopover
-              buttonLabel={rangeButtonLabel}
-              preset={preset}
-              from={from}
-              to={to}
-              presets={REPORTS_RANGE_PRESETS}
-              open={rangeOpen}
-              onOpenChange={setRangeOpen}
-              onApply={applyReportsRange}
-            />
-            {tab === 'inventory' ? (
+              <DateRangePopover
+                buttonLabel={rangeButtonLabel}
+                preset={preset}
+                from={from}
+                to={to}
+                presets={REPORTS_RANGE_PRESETS}
+                open={rangeOpen}
+                onOpenChange={setRangeOpen}
+                onApply={applyReportsRange}
+              />
+              {tab === 'inventory' ? (
+                <button
+                  type="button"
+                  className="button secondary"
+                  onClick={() => navigate(canPickBranch ? '/operating-manager/admin/inventory' : `${opsBase}/branch-inventory`)}
+                >
+                  Open Inventory Overview →
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="button secondary"
-                onClick={() => navigate(canPickBranch ? '/operating-manager/admin/inventory' : `${opsBase}/branch-inventory`)}
+                disabled={exportBusy}
+                onClick={() => exportBranchReport('pdf')}
               >
-                Open Inventory Overview →
+                {exportBusy ? 'Preparing…' : 'Export PDF'}
               </button>
-            ) : null}
-            <RowActionMenu
-              label="Export report"
-              triggerClassName="button secondary"
-              triggerChildren={exportBusy ? 'Preparing…' : 'Export'}
-              disabled={exportBusy}
-              items={[
-                { key: 'pdf', label: 'Export PDF', onSelect: () => exportBranchReport('pdf') },
-                { key: 'excel', label: 'Export Excel / CSV', onSelect: () => exportBranchReport('excel') },
-              ]}
-            />
-            <button
-              className="icon-action-button"
-              type="button"
-              title="Refresh data"
-              aria-label="Refresh data"
-              onClick={() => reloadCore(rangeParams)}
-            >
-              <NavIcon name="refresh-cw" />
-            </button>
-            </div>
-          </div>
-          <div className="bm-reports-header-tabs">
-            <div className="segmented-control bm-reports-tabs" role="tablist" aria-label="Report sections" onKeyDown={onTabKeyDown}>
-              {tabs.map((t) => (
-                <button
-                  key={t.key}
-                  id={`reports-tab-${t.key}`}
-                  role="tab"
-                  aria-selected={tab === t.key}
-                  tabIndex={tab === t.key ? 0 : -1}
-                  className={tab === t.key ? 'segment active' : 'segment'}
-                  type="button"
-                  onClick={() => selectTab(t.key)}
-                >
-                  {t.label}
-                </button>
-              ))}
             </div>
           </div>
         </div>
