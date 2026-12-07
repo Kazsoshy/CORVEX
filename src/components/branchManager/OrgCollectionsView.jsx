@@ -14,6 +14,7 @@ import { KpiStrip } from '../shared/KpiStrip.jsx';
 import {
   ChartEmpty,
   GrowthCell,
+  OrgGoalLine,
   ReportCard,
   SortTh,
   TrendText,
@@ -97,6 +98,7 @@ export function OrgCollectionsView({ data, onViewBranch }) {
           { label: 'Stops closed', value: stopsText },
         ]}
         />
+        <OrgGoalLine goal={byBranch?.goal} noun="cash" />
       </ReportCard>
 
       <div className="bm-reports-chart-row">

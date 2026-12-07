@@ -14,6 +14,7 @@ import {
   ChartEmpty,
   DonutWithLegend,
   GrowthCell,
+  OrgGoalLine,
   ReportCard,
   SortTh,
   TrendText,
@@ -71,6 +72,7 @@ export function OrgSalesView({ data, onViewBranch, onViewInvoices }) {
           { label: 'Trend', value: <TrendText trend={summary.trend} /> },
         ]}
         />
+        <OrgGoalLine goal={data?.byBranch?.goal} noun="sales" />
       </ReportCard>
 
       <div className="bm-reports-chart-row">

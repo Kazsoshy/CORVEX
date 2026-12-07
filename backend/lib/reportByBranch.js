@@ -11,6 +11,7 @@
  */
 import { loadActiveAccountsByBranch, loadDelinquencyReport, sellThroughRate } from './branchReports.js';
 import { averageAmount, usualPeriodsForPreset } from './staffPerformanceHistory.js';
+import { loadStaffPerformanceTargets, resolveActiveBranchGoal } from './staffPerformanceTargets.js';
 import { STOCK_STATUS_CASE_SQL_BI } from './inventoryHealth.js';
 import { loadExpectedCollection, cashReceivedPct } from './expectedCollection.js';
 import {
@@ -47,6 +48,50 @@ async function loadCashByBranch(pool, start, end) {
     });
   }
   return map;
+}
+
+/**
+ * Read-only goal summary for the OM "All branches" view: the SUM of the active branches' goals for the range's
+ * bucket, next to what those same branches actually produced (like with like). Goals are set by each Branch Manager.
+ *  - only week-to-date, month-to-date and the last full month have goals; anything else is { applicable: false }
+ *  - a branch counts only when it has a goal for the exact bucket; a branch with only a monthly goal in a weekly view
+ *    is NOT added (a monthly amount never joins a weekly sum) and is reported in `fallbackBranches`
+ *  - never compared with a per-person figure; pure reads (nothing is written back)
+ *
+ * @param {{ metric: 'cashCollected'|'salesRevenue', actualKey: string }} opts  actualKey = the row field holding what the branch produced
+ */
+export async function loadGoalSummary(pool, { resolved, rows, metric, actualKey }) {
+  if (!resolved.targetsApplicable || !resolved.targetsBucket) {
+    return { applicable: false, note: resolved.targetsNote || 'Targets apply to week and month views' };
+  }
+  const bucket = resolved.targetsBucket;
+  const active = rows.filter((r) => !r.isUnassigned && r.status === 'Active');
+  let amount = 0;
+  let actual = 0;
+  let withGoal = 0;
+  let fallbackBranches = 0;
+  for (const r of active) {
+    // sequential on purpose: a single pooled client (and the test transaction) must not interleave queries
+    const targets = await loadStaffPerformanceTargets(pool, r.branchId, { persistLegacyClear: false });
+    const goal = resolveActiveBranchGoal(targets, { targetsBucket: bucket, metric });
+    if (goal.amount == null) continue;
+    if (goal.fallback) { fallbackBranches += 1; continue; }
+    amount += goal.amount;
+    actual += Number(r[actualKey]) || 0;
+    withGoal += 1;
+  }
+  const sum = withGoal > 0 ? money(amount) : null;
+  return {
+    applicable: true,
+    bucket,
+    label: bucket === 'month' ? 'monthly' : 'weekly',
+    amount: sum,
+    actual: money(actual),
+    progressPct: sum != null && sum > 0 ? Math.round((money(actual) / sum) * 1000) / 10 : null,
+    branchesWithGoal: withGoal,
+    branchesTotal: active.length,
+    fallbackBranches,
+  };
 }
 
 /**
@@ -232,8 +277,10 @@ export async function loadCollectionByBranch(pool, { resolved, orgExpected }) {
   }
 
   const sum = (key) => rows.reduce((s, r) => s + (Number(r[key]) || 0), 0);
+  const goal = await loadGoalSummary(pool, { resolved, rows, metric: 'cashCollected', actualKey: 'collected' });
   return {
     rows,
+    goal,
     totals: {
       collected: money(sum('collected')),
       expected: money(sum('expected')),
@@ -400,8 +447,10 @@ export async function loadSalesByBranch(pool, { resolved }) {
   const sum = (key) => rows.reduce((s, r) => s + (Number(r[key]) || 0), 0);
   const revenue = money(sum('revenue'));
   const invoices = sum('invoices');
+  const goal = await loadGoalSummary(pool, { resolved, rows, metric: 'salesRevenue', actualKey: 'revenue' });
   return {
     rows,
+    goal,
     totals: { revenue, invoices, avgInvoice: invoices > 0 ? money(revenue / invoices) : null },
   };
 }

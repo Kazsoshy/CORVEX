@@ -539,7 +539,7 @@ router.get('/staff-performance/targets', requireAuth, async (req, res) => {
   }
 });
 
-router.put('/staff-performance/targets', requireAuth, async (req, res) => {
+router.put('/staff-performance/targets', requireAuth, requireRole(ROLE_SETS.branchGoalWrite), async (req, res) => {
   try {
     const pool = req.app.locals.pool;
     const { branchScoped, bid } = scopeUser(req.currentUser);

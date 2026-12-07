@@ -90,6 +90,40 @@ export function UsualNote({ usual, format }) {
   );
 }
 
+/**
+ * Read-only branch goal line of the OM "All branches" views. It is a SUM of the branches' own goals (each set by that
+ * branch's manager), shown next to what those same branches produced. No edit control exists here.
+ * @param {{ goal: object|undefined, noun: string }} props  noun: 'cash' | 'sales'
+ */
+export function OrgGoalLine({ goal, noun }) {
+  if (!goal) return null;
+  const style = { margin: '8px 0 0', fontSize: '0.85rem' };
+  if (!goal.applicable) {
+    return <p className="muted" style={style}>{goal.note || 'Targets apply to week and month views'}</p>;
+  }
+  if (goal.amount == null) {
+    return (
+      <p className="muted" style={style}>
+        No branch {noun} goal is set for {goal.branchesTotal === 1 ? 'this branch' : 'any branch'} in this period.
+        Goals are set by each Branch Manager.
+      </p>
+    );
+  }
+  const where = `${goal.branchesWithGoal} of ${goal.branchesTotal} branch${goal.branchesTotal === 1 ? '' : 'es'}`;
+  return (
+    <p className="muted" style={style}>
+      Sum of branch {goal.label} {noun} goals: {formatCurrency(goal.amount)} ({where} have a goal)
+      {' · '}
+      {formatCurrency(goal.actual)} {noun === 'cash' ? 'collected' : 'sold'} by those branches
+      {goal.progressPct != null ? ` · ${goal.progressPct}%` : ''}
+      {goal.fallbackBranches > 0
+        ? ` · ${goal.fallbackBranches} with only a monthly goal not counted`
+        : ''}
+      . Read-only; goals are set by each Branch Manager.
+    </p>
+  );
+}
+
 /** Footnote explaining "Usual"; shown only when at least one row carries it. */
 export function usualFootnote(rows) {
   const kind = (rows || []).map((r) => r.usual?.kind).find(Boolean);

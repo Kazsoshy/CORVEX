@@ -93,9 +93,14 @@ function formatCollectionsKpiValue(data) {
   return formatCurrency(Number(data?.summary?.totalCollected) || 0);
 }
 
-function BranchGoalSub({ data, metric, onSetGoal }) {
+/** `readOnly` (Operating Manager / Super Admin): the goal is shown but there is no way to set it; only the Branch Manager sets goals. */
+function BranchGoalSub({ data, metric, onSetGoal, readOnly = false }) {
   if (!data?.targetsApplicable) {
-    return <span className="muted" style={{ fontSize: '0.8rem' }}>Branch goals apply to week and month views</span>;
+    return (
+      <span className="muted" style={{ fontSize: '0.8rem' }}>
+        {readOnly ? 'Targets apply to week and month views' : 'Branch goals apply to week and month views'}
+      </span>
+    );
   }
   const goal = data.periodTarget ?? data.branchGoal ?? data.summary?.totalTarget;
   const label = data.branchGoalLabel
@@ -106,15 +111,19 @@ function BranchGoalSub({ data, metric, onSetGoal }) {
     return (
       <span className="muted" style={{ fontSize: '0.8rem' }}>
         {emptyLabel}
-        {' · '}
-        <button
-          type="button"
-          className="button ghost"
-          style={{ padding: 0, height: 'auto', fontSize: '0.8rem', textDecoration: 'underline' }}
-          onClick={onSetGoal}
-        >
-          Set branch goal
-        </button>
+        {readOnly ? ' · set by the Branch Manager' : (
+          <>
+            {' · '}
+            <button
+              type="button"
+              className="button ghost"
+              style={{ padding: 0, height: 'auto', fontSize: '0.8rem', textDecoration: 'underline' }}
+              onClick={onSetGoal}
+            >
+              Set branch goal
+            </button>
+          </>
+        )}
       </span>
     );
   }
@@ -794,7 +803,7 @@ export function BranchReportsPage({
                   value: formatCollectionsKpiValue(collectionData),
                   sub: (
                     <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: '0 0.35rem', alignItems: 'baseline' }}>
-                      <BranchGoalSub data={collectionData} metric="cash" onSetGoal={() => setGoalsOpen(true)} />
+                      <BranchGoalSub data={collectionData} metric="cash" readOnly={canPickBranch} onSetGoal={() => setGoalsOpen(true)} />
                       <CollectionsExpectedSub data={collectionData} />
                       {canPickBranch ? (
                         <InfoTip label="About collected vs expected">
@@ -919,7 +928,7 @@ export function BranchReportsPage({
                 {
                   label: 'Confirmed sales',
                   value: formatCurrency(salesData?.summary?.totalActual || 0),
-                  sub: <BranchGoalSub data={salesData} metric="sales" onSetGoal={() => setGoalsOpen(true)} />,
+                  sub: <BranchGoalSub data={salesData} metric="sales" readOnly={canPickBranch} onSetGoal={() => setGoalsOpen(true)} />,
                 },
                 { label: 'Invoices', value: String(salesData?.summary?.totalInvoices || 0) },
                 { label: 'Avg invoice', value: formatCurrency(salesData?.summary?.avgInvoice || 0) },
@@ -1429,13 +1438,16 @@ export function BranchReportsPage({
         </div>
       ) : null}
 
-      <SetBranchGoalModal
-        open={goalsOpen}
-        onClose={() => setGoalsOpen(false)}
-        showToast={showToast}
-        initialPeriod={preset === 'this_month' || preset === 'last_month' || preset === 'month' ? 'month' : 'week'}
-        onSaved={() => { void reloadCore(rangeParams); }}
-      />
+      {/* Only the Branch Manager sets goals; the OM / Super Admin view is read-only (the API rejects their edits too). */}
+      {canPickBranch ? null : (
+        <SetBranchGoalModal
+          open={goalsOpen}
+          onClose={() => setGoalsOpen(false)}
+          showToast={showToast}
+          initialPeriod={preset === 'this_month' || preset === 'last_month' || preset === 'month' ? 'month' : 'week'}
+          onSaved={() => { void reloadCore(rangeParams); }}
+        />
+      )}
     </div>
   );
 }
