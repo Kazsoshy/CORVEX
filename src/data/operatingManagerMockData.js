@@ -166,8 +166,8 @@ export const ALERTS = [
 ];
 
 export const NOTIFICATIONS = [
-  { id: 'n1', type: 'Branch Alerts',              message: 'Davao Oriental delinquency alert escalated to Critical.',         read: false, relatedTo: '/operating-manager/alerts' },
-  { id: 'n2', type: 'Approval Escalations',        message: 'Inventory transfer approval pending executive review.',           read: false, relatedTo: '/operating-manager/alerts' },
+  { id: 'n1', type: 'Branch Alerts',              message: 'Davao Oriental delinquency alert escalated to Critical.',         read: false, relatedTo: '/operating-manager/operations/alerts' },
+  { id: 'n2', type: 'Approval Escalations',        message: 'Inventory transfer approval pending executive review.',           read: false, relatedTo: '/operating-manager/operations/alerts' },
   { id: 'n3', type: 'KPI Threshold Notifications', message: 'Davao Oriental inventory health below 70% target.',              read: true,  relatedTo: '/operating-manager/branch-performance/comparison' },
   { id: 'n4', type: 'Report Ready',               message: 'Executive Summary report for June 2026 ready for download.',      read: false, relatedTo: '/operating-manager/reports/executive-summary' },
 ];

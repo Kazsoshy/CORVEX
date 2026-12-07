@@ -394,7 +394,7 @@ export function resolveNotificationNavigation(row, {
     } else if (cat.includes('approval') && approvalBase) {
       path = approvalBase;
     } else if (cat.includes('alert')) {
-      if (isOm) path = `${orgBase}/alerts`;
+      if (isOm) path = '/operating-manager/operations/alerts';
       else if (isBm) path = `${opsBase}/alerts`;
     } else if (cat.includes('schedule') || cat.includes('route') || cat.includes('assignment')) {
       if (isCollector) path = '/collector/route';

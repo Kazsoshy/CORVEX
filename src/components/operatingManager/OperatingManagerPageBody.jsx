@@ -47,6 +47,7 @@ import { TerritoriesPage } from '../territories/TerritoriesPage';
 import { SalesHistoryPage } from '../sales/SalesPageBody';
 import { CreditHistoryListPage } from '../shared/CreditHistoryPages.jsx';
 import { OmLedgerPage, OmLedgerLegacyRedirect } from './OmLedgerPage.jsx';
+import { OmLegacyRedirect } from './OmLegacyRedirect.jsx';
 import { OM_LEDGER_PATH, buildLedgerUrl } from '../../utils/omLedgerRoutes.js';
 import { InvoiceDetailsPage } from '../sales/InvoiceDetailsPage';
 import { fetchDigitalReceipts } from '../../api/digitalReceiptsService';
@@ -1121,7 +1122,7 @@ function BranchDetailPage({
       variant: 'secondary'
     }, {
       label: 'View Alerts',
-      to: '/operating-manager/alerts',
+      to: '/operating-manager/operations/alerts',
       variant: 'secondary'
     }, {
       label: 'Back',
@@ -3390,8 +3391,8 @@ export function OperatingManagerPageBody({
     case 'reportDelinquency':
     case 'reportExecutive':
       return <LiveReportsPage {...props} />;
-    case 'alerts':
-      return <AlertsPage {...props} />;
+    case 'legacyRedirect':
+      return <OmLegacyRedirect navigate={navigate} />;
     case 'notifications':
       return <NotificationsPage {...props} />;
     case 'profile':

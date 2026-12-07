@@ -2,6 +2,7 @@ import { getBranchById as getOperatingBranchById } from '../data/operatingManage
 import { resolveAdminPage } from './adminRoutes';
 import { resolveBranchManagerPage } from './branchManagerRoutes';
 import { OM_LEDGER_PATH, getLedgerLegacyTab, buildLedgerUrl, isLedgerPath } from './omLedgerRoutes.js';
+import { getOmLegacyRedirectEntry } from './omLegacyRoutes.js';
 
 const ROUTE_DEFINITIONS = [
   { pattern: /^\/operating-manager\/dashboard$/, pageType: 'dashboard' },
@@ -21,7 +22,6 @@ const ROUTE_DEFINITIONS = [
   { pattern: /^\/operating-manager\/reports\/inventory$/, pageType: 'reportInventory' },
   { pattern: /^\/operating-manager\/reports\/delinquency$/, pageType: 'reportDelinquency' },
   { pattern: /^\/operating-manager\/reports\/executive-summary$/, pageType: 'reportExecutive' },
-  { pattern: /^\/operating-manager\/alerts$/, pageType: 'alerts' },
   { pattern: /^\/operating-manager\/notifications$/, pageType: 'notifications' },
   { pattern: /^\/operating-manager\/profile$/, pageType: 'profile' },
   { pattern: /^\/operating-manager\/customers$/, pageType: 'customers' },
@@ -89,8 +89,6 @@ export function buildOperatingManagerBreadcrumbs(pageType, params = {}) {
       return [...crumbs, ...reports, { label: 'Delinquency Reports', to: '/operating-manager/reports/delinquency' }];
     case 'reportExecutive':
       return [...crumbs, ...reports, { label: 'Executive Summary', to: '/operating-manager/reports/executive-summary' }];
-    case 'alerts':
-      return [...crumbs, { label: 'Alerts Center', to: '/operating-manager/alerts' }];
     case 'notifications':
       return [...crumbs, { label: 'Notifications', to: '/operating-manager/notifications' }];
     case 'profile':
@@ -129,6 +127,21 @@ export function resolveOperatingManagerPage(pathname) {
       params: { tab: legacyLedgerTab },
       breadcrumbs: buildOperatingManagerBreadcrumbs('ledgerRedirect'),
       title: 'Payments & Ledger',
+      badge: 'Operating manager',
+      module: 'operating',
+    };
+  }
+
+  const legacyEntry = getOmLegacyRedirectEntry(pathname);
+  if (legacyEntry) {
+    return {
+      pageType: 'legacyRedirect',
+      params: { to: legacyEntry.to },
+      breadcrumbs: [
+        { label: 'Operating Dashboard', to: '/operating-manager/dashboard' },
+        { label: legacyEntry.title, to: legacyEntry.to },
+      ],
+      title: legacyEntry.title,
       badge: 'Operating manager',
       module: 'operating',
     };
@@ -194,7 +207,6 @@ export function resolveOperatingManagerPage(pathname) {
     reportInventory: 'Inventory Reports',
     reportDelinquency: 'Delinquency Reports',
     reportExecutive: 'Executive Summary',
-    alerts: 'Alerts Center',
     notifications: 'Notifications',
     profile: 'Profile',
     customers: 'Customer Records',
@@ -236,7 +248,6 @@ export function isOperatingManagerNavActive(fullPath, navTo) {
   if (navTo === '/operating-manager/operations/field-activity-reports') {
     return pathname.startsWith('/operating-manager/operations/field-activity-reports');
   }
-  if (navTo === '/operating-manager/alerts') return pathname === '/operating-manager/alerts';
   if (navTo === '/operating-manager/notifications') return pathname === '/operating-manager/notifications';
   if (navTo === '/operating-manager/profile') return pathname === '/operating-manager/profile';
   if (navTo === '/operating-manager/customers') return pathname.startsWith('/operating-manager/customers');
