@@ -22,7 +22,11 @@ const {
   NETWORK_RISK_LEGEND,
   buildOrgNetworkMapView,
   defaultNetworkModeForPage,
+  formatParLabel,
+  parFillColor,
   sortNetworkTableRows,
+  uniqueHubLabels,
+  PAR_NO_DATA_COLOR,
 } = await import('../../src/utils/orgNetworkMap.js');
 
 const samplePayload = {
@@ -87,21 +91,77 @@ test('network map builds branch hubs and no customer pin ids', () => {
   assert.equal(view.markers.some((m) => String(m.id).startsWith('acct-')), false);
   assert.equal(view.branchSummary[0].territoryCount, 1);
   assert.ok(view.branchSummary[0].overdueExposure >= 1000);
+  assert.equal(view.tableRows.some((row) => /High Risk/i.test(String(row.parLabel || row.status || ''))), false);
 });
 
 test('breakdown rows sort by PAR', () => {
   const rows = [
-    { parPct: 5, branchName: 'A' },
-    { parPct: 20, branchName: 'B' },
+    { parPct: 5, branchName: 'A', hasPortfolio: true, portfolioBalance: 100 },
+    { parPct: 20, branchName: 'B', hasPortfolio: true, portfolioBalance: 100 },
   ];
   const sorted = sortNetworkTableRows(rows, 'parPct', 'desc');
   assert.equal(sorted[0].parPct, 20);
 });
 
-test('risk legend covers four non-overlapping PAR tiers', () => {
-  assert.equal(NETWORK_RISK_LEGEND.length, 4);
-  assert.match(NETWORK_RISK_LEGEND[0].label, /0% PAR/);
-  assert.match(NETWORK_RISK_LEGEND[1].label, /0\.1%/);
-  assert.match(NETWORK_RISK_LEGEND[2].label, /10%/);
-  assert.match(NETWORK_RISK_LEGEND[3].label, /20%\+/);
+test('named risk bands are removed; continuous PAR helpers work', () => {
+  assert.equal(NETWORK_RISK_LEGEND.length, 0);
+  assert.equal(formatParLabel(0, 0), 'No data');
+  assert.equal(formatParLabel(12.5, 1000), '12.5%');
+  assert.equal(parFillColor(0, 0, 20, false), PAR_NO_DATA_COLOR);
+  assert.match(parFillColor(20, 0, 20, true), /^#/);
+});
+
+test('hub labels are unique short codes', () => {
+  const labels = uniqueHubLabels([
+    { id: 1, name: 'Davao City Branch' },
+    { id: 2, name: 'Davao Oriental Branch' },
+    { id: 3, name: 'General Santos Branch' },
+  ]);
+  const codes = labels.map((row) => row.label);
+  assert.equal(new Set(codes).size, codes.length);
+  assert.ok(codes.every((code) => code.length >= 2));
+});
+
+test('aggregate-only territory payload builds map without account pins', () => {
+  const aggregatePayload = {
+    branches: [
+      {
+        id: 1,
+        name: 'Davao City Branch',
+        lat: 7.19,
+        lng: 125.45,
+        managerName: 'Ana',
+        activeAccounts: 2,
+        portfolioBalance: 1500,
+        overdueExposure: 1000,
+      },
+    ],
+    territories: [
+      {
+        id: 10,
+        name: 'Agdao',
+        branchId: 1,
+        branchName: 'Davao City Branch',
+        status: 'Active',
+        hasMapLocation: true,
+        lat: 7.2,
+        lng: 125.46,
+        radiusMeters: 600,
+        activeAccounts: 2,
+        portfolioBalance: 1500,
+        overdueExposure: 1000,
+        parPct: 66.7,
+      },
+    ],
+    accounts: [],
+  };
+  const view = buildOrgNetworkMapView({
+    payload: aggregatePayload,
+    mode: 'risk',
+    branchId: 'all',
+  });
+  assert.ok(view.markers.some((m) => String(m.id).startsWith('net-hub-')));
+  assert.ok(view.circles.length);
+  assert.equal(view.tableRows[0].parLabel, '66.7%');
+  assert.equal(JSON.stringify(view).includes('High Risk'), false);
 });

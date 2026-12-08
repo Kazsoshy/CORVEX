@@ -5829,6 +5829,7 @@ select {
   z-index: 0;
 }
 
+/* Legacy overlay legend kept for non-map call sites; map pages use footer legend. */
 .org-network-map-legend {
   position: absolute;
   left: 12px;
@@ -12805,5 +12806,202 @@ table td.table-actions > .button:not(:first-child) {
   }
   .org-policy-mode-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+/* Map polish: footer legend, interaction hint, tile seams, table sync */
+.leaflet-container {
+  background: #d7e0e8;
+  font: inherit;
+}
+
+.leaflet-container:focus,
+.leaflet-container:focus-visible,
+.custom-leaflet-marker:focus-visible,
+.leaflet-marker-icon:focus-visible,
+.leaflet-map-control-btn:focus-visible {
+  outline: 2px solid rgba(26, 65, 98, 0.55);
+  outline-offset: 2px;
+}
+
+.leaflet-tile-container img {
+  /* Reduce fractional-pixel white hairlines between OSM tiles */
+  width: 256.5px !important;
+  height: 256.5px !important;
+}
+
+.leaflet-map-interaction-hint {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 450;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(26, 65, 98, 0.14);
+  font-size: 0.75rem;
+  color: rgba(11, 30, 48, 0.7);
+  pointer-events: none;
+}
+
+.leaflet-map-empty-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 420;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  text-align: center;
+  background: rgba(247, 250, 252, 0.72);
+  color: rgba(11, 30, 48, 0.78);
+  font-size: 0.95rem;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.leaflet-map-pin-status {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 1000;
+  max-width: 70%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid var(--border, #e2e8f0);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  font-size: 0.85rem;
+  color: var(--text, #0B2133);
+}
+
+.map-card-footer-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  align-items: center;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(26, 65, 98, 0.1);
+  font-size: 0.8rem;
+  color: rgba(11, 30, 48, 0.72);
+}
+
+.map-card-footer-legend__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+}
+
+.map-card-footer-legend__swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  border: 2px solid #153450;
+  background: #153450;
+  flex: 0 0 auto;
+}
+
+.map-card-footer-legend__swatch.is-hub {
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.9);
+}
+
+.map-card-footer-legend__swatch.is-boundary {
+  border-radius: 2px;
+  background: transparent;
+  border-width: 2px;
+  height: 10px;
+  width: 18px;
+}
+
+.map-card-footer-legend__swatch.is-cluster {
+  width: 16px;
+  height: 16px;
+  background: #0e7490;
+  border-color: #0e7490;
+}
+
+.map-card-footer-legend__scale {
+  gap: 10px;
+}
+
+.map-par-scale {
+  display: inline-block;
+  width: 72px;
+  height: 8px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #fde68a 0%, #b91c1c 100%);
+}
+
+.map-inline-error {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(185, 28, 28, 0.25);
+  background: rgba(254, 226, 226, 0.55);
+  color: #7f1d1d;
+  font-size: 0.88rem;
+}
+
+.map-table-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.corvex-table th.is-numeric,
+.corvex-table td.is-numeric {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.corvex-table tr.is-highlighted td {
+  background: rgba(26, 98, 158, 0.08);
+}
+
+.map-table-total-row td {
+  font-weight: 700;
+  border-top: 2px solid rgba(26, 65, 98, 0.16);
+  background: rgba(247, 250, 252, 0.9);
+}
+
+.marker-cluster-small,
+.marker-cluster-medium,
+.marker-cluster-large {
+  background-color: rgba(26, 98, 158, 0.18);
+}
+
+.marker-cluster-small div,
+.marker-cluster-medium div,
+.marker-cluster-large div {
+  background-color: rgba(26, 98, 158, 0.82);
+  color: #fff;
+  font-weight: 700;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .leaflet-fade-anim .leaflet-tile,
+  .leaflet-fade-anim .leaflet-popup,
+  .leaflet-zoom-animated {
+    transition: none !important;
+  }
+}
+
+@media (max-width: 390px) {
+  .map-card-footer-legend {
+    gap: 8px 12px;
+  }
+
+  .map-toolbar-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .org-leaflet-map-shell .leaflet-map-root {
+    height: 360px !important;
   }
 }

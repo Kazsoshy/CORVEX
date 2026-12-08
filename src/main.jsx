@@ -6,6 +6,8 @@ import { OfflineProvider } from './offline/OfflineProvider.jsx';
 import { PreferencesProvider } from './settings/PreferencesProvider.jsx';
 import { I18nProvider } from './i18n/I18nProvider.jsx';
 import 'leaflet/dist/leaflet.css';
+import 'leaflet.markercluster/dist/MarkerCluster.css';
+import 'leaflet.markercluster/dist/MarkerCluster.Default.css';
 import './styles.css';
 import './modern-overrides.css';
 import './styles/accessibility.css';

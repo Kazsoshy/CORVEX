@@ -42,6 +42,9 @@ export function parseMapPageParams(searchParams, { role = 'bm' } = {}) {
     || searchParams.get('customer_id')
     || '';
   const missing = searchParams.get('missing') === '1' || searchParams.get('missing') === 'true';
+  const sort = searchParams.get('sort') || '';
+  const sortDirRaw = String(searchParams.get('sortDir') || searchParams.get('dir') || '').toLowerCase();
+  const sortDir = sortDirRaw === 'asc' || sortDirRaw === 'desc' ? sortDirRaw : '';
   return {
     view,
     staff: staff === '' ? 'all' : staff,
@@ -51,6 +54,8 @@ export function parseMapPageParams(searchParams, { role = 'bm' } = {}) {
     page,
     customer,
     missing,
+    sort,
+    sortDir,
   };
 }
 
@@ -68,6 +73,8 @@ export function buildMapPageSearchParams(current, next, { role = 'bm', defaultVi
     q: next.q,
     page: next.page,
     customer: next.customer,
+    sort: next.sort,
+    sortDir: next.sortDir,
   };
 
   const views = role === 'om' ? OM_VIEWS : BM_VIEWS;
@@ -120,6 +127,17 @@ export function buildMapPageSearchParams(current, next, { role = 'bm', defaultVi
   if (merged.missing !== undefined) {
     if (merged.missing) params.set('missing', '1');
     else params.delete('missing');
+  }
+
+  if (merged.sort !== undefined) {
+    if (!merged.sort) params.delete('sort');
+    else params.set('sort', String(merged.sort));
+  }
+
+  if (merged.sortDir !== undefined) {
+    if (!merged.sortDir || merged.sortDir === 'asc') params.delete('sortDir');
+    else params.set('sortDir', String(merged.sortDir));
+    params.delete('dir');
   }
 
   return params;

@@ -3,9 +3,11 @@ import { useSearchParams } from 'react-router-dom';
 import LeafletMap from '../common/LeafletMap';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
+import { Pagination } from '../shared/Pagination';
 import { StatusBadge } from '../StatusBadge';
 import { getBranchMap, getSawMapRoads } from '../../api/branchManagerService.js';
 import { getCurrentUser } from '../../api/authService.js';
+import { usePagination } from '../../hooks/usePagination';
 import { formatCurrency } from '../../utils/formatters.js';
 import { paymentStanding } from '../../utils/customerStanding.js';
 import {
@@ -32,57 +34,46 @@ function isSalesStaffId(staffId, staff) {
   return (staff?.salesAgents || []).some((a) => String(a.id) === String(staffId));
 }
 
-function FieldMapLegend({ mode, legend, legendVariant }) {
+function FieldMapFooterLegend({ mode, legend, legendVariant }) {
+  if (mode === 'customers') {
+    return (
+      <div className="map-card-footer-legend" aria-label="Map legend">
+        <span className="map-card-footer-legend__item">Standing filters above color the pins</span>
+      </div>
+    );
+  }
+
   if (legendVariant === 'routePins') {
     return (
-      <div className="org-network-map-legend" aria-label="Map legend">
-        <p className="org-network-map-legend-note">
-          Numbered pins follow visit order. Colors match visit outcomes. Lines are planned routes, not live GPS.
-        </p>
-        <ul className="org-network-map-legend-list">
-          {(legend || []).map((item) => (
-            <li key={item.key || item.label}>
-              <span
-                className="org-network-map-legend-swatch"
-                style={{ background: item.color, borderColor: item.color }}
-                aria-hidden="true"
-              />
-              <span>{item.label}</span>
-            </li>
-          ))}
-        </ul>
-      </div>
-    );
-  }
-
-  if (!legend?.length) {
-    const note = mode === 'coverage'
-      ? 'Coverage shapes are approximate from territory pins and customer clusters'
-      : 'Branch hub and mapped field locations';
-    return (
-      <div className="org-network-map-legend" aria-label="Map legend">
-        <p className="org-network-map-legend-note">{note}</p>
-      </div>
-    );
-  }
-
-  if (mode === 'customers') return null;
-
-  return (
-    <div className="org-network-map-legend" aria-label="Map legend">
-      <p className="org-network-map-legend-note">Territory boundaries and account clusters</p>
-      <ul className="org-network-map-legend-list">
-        {legend.map((item) => (
-          <li key={item.label}>
+      <div className="map-card-footer-legend" aria-label="Map legend">
+        {(legend || []).map((item) => (
+          <span key={item.key || item.label} className="map-card-footer-legend__item">
             <span
-              className="org-network-map-legend-swatch"
+              className="map-card-footer-legend__swatch"
               style={{ background: item.color, borderColor: item.color }}
               aria-hidden="true"
             />
-            <span>{item.label}</span>
-          </li>
+            {item.label}
+          </span>
         ))}
-      </ul>
+      </div>
+    );
+  }
+
+  return (
+    <div className="map-card-footer-legend" aria-label="Map legend">
+      <span className="map-card-footer-legend__item">
+        <span className="map-card-footer-legend__swatch is-hub" aria-hidden="true" />
+        Branch hub
+      </span>
+      <span className="map-card-footer-legend__item">
+        <span className="map-card-footer-legend__swatch is-boundary" aria-hidden="true" />
+        Territory boundary
+      </span>
+      <span className="map-card-footer-legend__item">
+        <span className="map-card-footer-legend__swatch is-cluster" aria-hidden="true" />
+        Account cluster
+      </span>
     </div>
   );
 }
@@ -122,6 +113,8 @@ export function BranchLeafletPage({
   const [focusCustomerId, setFocusCustomerId] = useState(parsed.customer || null);
   const [payload, setPayload] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [reloadKey, setReloadKey] = useState(0);
   const [plannedRoads, setPlannedRoads] = useState([]);
   const [fitRevision, setFitRevision] = useState(0);
 
@@ -175,12 +168,14 @@ export function BranchLeafletPage({
     let cancelled = false;
     async function load() {
       setLoading(true);
+      setLoadError('');
       const result = await getBranchMap({ period });
       if (cancelled) return;
       if (result.success) {
         setPayload(result.data);
       } else {
         setPayload(null);
+        setLoadError(result.message || 'Failed to load map data.');
         showToast?.(result.message || 'Failed to load map data.', 'error');
       }
       setLoading(false);
@@ -189,7 +184,7 @@ export function BranchLeafletPage({
     return () => {
       cancelled = true;
     };
-  }, [period, showToast]);
+  }, [period, showToast, reloadKey]);
 
   const staffPool = useMemo(() => (
     payload?.staff || { collectors: [], salesAgents: [] }
@@ -232,6 +227,13 @@ export function BranchLeafletPage({
     };
   }, [shouldLoadPlannedRoads, staffId, period, payload?.range?.end, staffPool, showToast]);
 
+  const selectAccount = (account) => {
+    if (!account?.id) return;
+    setFocusCustomerId(account.id);
+    setMissingOnly(false);
+    syncUrl({ customer: account.id, missing: false, view: 'customers' });
+  };
+
   const view = useMemo(
     () => buildBranchLeafletView({
       payload,
@@ -245,7 +247,10 @@ export function BranchLeafletPage({
       branchId: 'all',
       sawRoads: plannedRoads,
       focusCustomerId,
+      onAccountSelect: selectAccount,
     }),
+    // syncUrl intentionally omitted — selectAccount closes over latest URL helpers via render
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [payload, mode, staffId, staffType, standing, search, navigate, opsBase, plannedRoads, focusCustomerId]
   );
 
@@ -350,6 +355,45 @@ export function BranchLeafletPage({
   }, [payload, staffId, standing, search]);
 
   const customerTableRows = missingOnly ? missingRows : (view.tableRows || []);
+
+  const activeTableRows = mode === 'customers'
+    ? customerTableRows
+    : mode === 'routes'
+      ? routeStaffRows
+      : coverageRows;
+
+  const tablePagination = usePagination(activeTableRows, {
+    pageSize: 10,
+    resetKey: `${mode}-${staffId}-${standing}-${search}-${missingOnly}-${period}-${reloadKey}`,
+  });
+
+  useEffect(() => {
+    if (tablePagination.currentPage !== page) {
+      setPage(tablePagination.currentPage);
+      syncUrl({ page: tablePagination.currentPage });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tablePagination.currentPage]);
+
+  useEffect(() => {
+    if (page !== tablePagination.currentPage) {
+      tablePagination.goToPage(page);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page]);
+
+  useEffect(() => {
+    if (!focusCustomerId || mode !== 'customers' || missingOnly) return;
+    const index = customerTableRows.findIndex((row) => String(row.id) === String(focusCustomerId));
+    if (index < 0) return;
+    const targetPage = Math.floor(index / 10) + 1;
+    if (targetPage !== tablePagination.currentPage) {
+      tablePagination.goToPage(targetPage);
+      setPage(targetPage);
+      syncUrl({ page: targetPage });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusCustomerId, customerTableRows, mode, missingOnly]);
 
   const filtersActive = staffId !== 'all'
     || (mode === 'customers' && standing !== 'all')
@@ -589,6 +633,15 @@ export function BranchLeafletPage({
       </section>
 
       <section className="panel content-panel relative overflow-hidden">
+        {loadError ? (
+          <div className="map-inline-error" role="alert">
+            <span>{loadError}</span>
+            <button type="button" className="button secondary" onClick={() => setReloadKey((n) => n + 1)}>
+              Retry
+            </button>
+          </div>
+        ) : null}
+
         <div className="org-leaflet-map-shell org-network-map-shell">
           <LeafletMap
             center={focusCustomerId
@@ -597,7 +650,7 @@ export function BranchLeafletPage({
             zoom={focusCustomerId ? 15 : 12}
             height={520}
             fitBounds={!focusCustomerId && view.bounds.length ? view.bounds : null}
-            fitBoundsPadding={[48, 48]}
+            fitBoundsPadding={[40, 40]}
             fitRevision={fitRevision}
             showFullscreen
             showResetView
@@ -606,9 +659,11 @@ export function BranchLeafletPage({
             polylines={view.polylines}
             circles={view.circles}
             polygons={view.polygons}
+            clusterMarkers={mode === 'customers' || mode === 'coverage'}
+            clusterRadius={40}
+            emptyMessage={view.emptyMessage}
+            ariaLabel="Field map"
           />
-
-          <FieldMapLegend mode={mode} legend={view.legend} legendVariant={view.legendVariant} />
 
           {focusedAccount ? (
             <aside className="org-network-drawer" aria-label={`${focusedAccount.customerName} details`}>
@@ -658,11 +713,7 @@ export function BranchLeafletPage({
           ) : null}
         </div>
 
-        {view.emptyMessage ? (
-          <p className="text-ink/70" style={{ marginTop: 12, fontSize: '0.85rem' }}>
-            {view.emptyMessage}
-          </p>
-        ) : null}
+        <FieldMapFooterLegend mode={mode} legend={view.legend} legendVariant={view.legendVariant} />
       </section>
 
       <section className="panel content-panel relative overflow-hidden">
@@ -685,55 +736,82 @@ export function BranchLeafletPage({
 
         {mode === 'customers' ? (
           customerTableRows.length ? (
-            <div className="corvex-table-wrapper">
-              <table className="corvex-table">
-                <thead>
-                  <tr>
-                    <th>Customer</th>
-                    <th>Standing</th>
-                    <th>Balance</th>
-                    <th>Collector</th>
-                    <th>Sales agent</th>
-                    <th>
-                      <span className="sr-only">Actions</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {customerTableRows.slice(0, 50).map((row) => (
-                    <tr key={row.id}>
-                      <td>{row.customerName}</td>
-                      <td><StatusBadge status={row.paymentStatus || paymentStanding(row)} /></td>
-                      <td>{formatCurrency(row.balance || 0)}</td>
-                      <td>{row.collectorName || 'Unassigned'}</td>
-                      <td>{row.salesAgentName || 'Unassigned'}</td>
-                      <td>
-                        {missingOnly ? (
-                          <button
-                            type="button"
-                            className="button ghost"
-                            onClick={() => navigate(`${opsBase}/customers/${row.id}`)}
-                          >
-                            Open customer
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="button ghost"
-                            onClick={() => {
-                              setFocusCustomerId(row.id);
-                              syncUrl({ customer: row.id, missing: false });
-                            }}
-                          >
-                            Show on map
-                          </button>
-                        )}
-                      </td>
+            <>
+              <div className="corvex-table-wrapper map-table-scroll">
+                <table className="corvex-table">
+                  <thead>
+                    <tr>
+                      <th>Customer</th>
+                      <th>Standing</th>
+                      <th className="is-numeric">Balance</th>
+                      <th>Collector</th>
+                      <th>Sales agent</th>
+                      <th>
+                        <span className="sr-only">Actions</span>
+                      </th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {tablePagination.paginatedData.map((row) => (
+                      <tr
+                        key={row.id}
+                        className={String(focusCustomerId) === String(row.id) ? 'is-highlighted' : undefined}
+                        onClick={() => {
+                          if (missingOnly) return;
+                          selectAccount(row);
+                        }}
+                        style={{ cursor: missingOnly ? 'default' : 'pointer' }}
+                      >
+                        <td>{row.customerName}</td>
+                        <td><StatusBadge status={row.paymentStatus || paymentStanding(row)} /></td>
+                        <td className="is-numeric">{formatCurrency(row.balance || 0)}</td>
+                        <td>{row.collectorName || 'Unassigned'}</td>
+                        <td>{row.salesAgentName || 'Unassigned'}</td>
+                        <td onClick={(event) => event.stopPropagation()}>
+                          {missingOnly ? (
+                            <button
+                              type="button"
+                              className="button ghost"
+                              onClick={() => navigate(`${opsBase}/customers/${row.id}`)}
+                            >
+                              View customer
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="button ghost"
+                              onClick={() => selectAccount(row)}
+                            >
+                              Show on map
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <Pagination
+                {...tablePagination}
+                goToPage={(nextPage) => {
+                  tablePagination.goToPage(nextPage);
+                  setPage(nextPage);
+                  syncUrl({ page: nextPage });
+                }}
+                nextPage={() => {
+                  const nextPage = Math.min(tablePagination.totalPages, tablePagination.currentPage + 1);
+                  tablePagination.goToPage(nextPage);
+                  setPage(nextPage);
+                  syncUrl({ page: nextPage });
+                }}
+                prevPage={() => {
+                  const nextPage = Math.max(1, tablePagination.currentPage - 1);
+                  tablePagination.goToPage(nextPage);
+                  setPage(nextPage);
+                  syncUrl({ page: nextPage });
+                }}
+              />
+            </>
           ) : (
             <EmptyState
               title={missingOnly ? 'No customers missing a location in this filter' : 'No customers in this view'}
@@ -746,41 +824,63 @@ export function BranchLeafletPage({
 
         {mode === 'routes' ? (
           routeStaffRows.length ? (
-            <div className="corvex-table-wrapper">
-              <table className="corvex-table">
-                <thead>
-                  <tr>
-                    <th>Staff</th>
-                    <th>Role</th>
-                    <th>Planned stops</th>
-                    <th>
-                      <span className="sr-only">Actions</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {routeStaffRows.map((row) => (
-                    <tr key={row.id}>
-                      <td>{row.name}</td>
-                      <td>{row.role}</td>
-                      <td>{row.stops}</td>
-                      <td>
-                        <button
-                          type="button"
-                          className="button ghost"
-                          onClick={() => {
-                            changeMode('routes');
-                            changeStaff(row.id);
-                          }}
-                        >
-                          Focus route
-                        </button>
-                      </td>
+            <>
+              <div className="corvex-table-wrapper map-table-scroll">
+                <table className="corvex-table">
+                  <thead>
+                    <tr>
+                      <th>Staff</th>
+                      <th>Role</th>
+                      <th className="is-numeric">Planned stops</th>
+                      <th>
+                        <span className="sr-only">Actions</span>
+                      </th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {tablePagination.paginatedData.map((row) => (
+                      <tr key={row.id}>
+                        <td>{row.name}</td>
+                        <td>{row.role}</td>
+                        <td className="is-numeric">{row.stops}</td>
+                        <td>
+                          <button
+                            type="button"
+                            className="button ghost"
+                            onClick={() => {
+                              changeMode('routes');
+                              changeStaff(row.id);
+                            }}
+                          >
+                            Focus route
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <Pagination
+                {...tablePagination}
+                goToPage={(nextPage) => {
+                  tablePagination.goToPage(nextPage);
+                  setPage(nextPage);
+                  syncUrl({ page: nextPage });
+                }}
+                nextPage={() => {
+                  const nextPage = Math.min(tablePagination.totalPages, tablePagination.currentPage + 1);
+                  tablePagination.goToPage(nextPage);
+                  setPage(nextPage);
+                  syncUrl({ page: nextPage });
+                }}
+                prevPage={() => {
+                  const nextPage = Math.max(1, tablePagination.currentPage - 1);
+                  tablePagination.goToPage(nextPage);
+                  setPage(nextPage);
+                  syncUrl({ page: nextPage });
+                }}
+              />
+            </>
           ) : (
             <EmptyState
               title="No planned stops in this period"
@@ -791,28 +891,50 @@ export function BranchLeafletPage({
 
         {mode === 'coverage' ? (
           coverageRows.length ? (
-            <div className="corvex-table-wrapper">
-              <table className="corvex-table">
-                <thead>
-                  <tr>
-                    <th>Territory</th>
-                    <th>Barangay</th>
-                    <th>Customers</th>
-                    <th>Map pin</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {coverageRows.map((row) => (
-                    <tr key={row.id}>
-                      <td>{row.name}</td>
-                      <td>{row.barangayName || 'Not set'}</td>
-                      <td>{row.accounts}</td>
-                      <td>{row.hasPin ? 'Set' : 'Missing'}</td>
+            <>
+              <div className="corvex-table-wrapper map-table-scroll">
+                <table className="corvex-table">
+                  <thead>
+                    <tr>
+                      <th>Territory</th>
+                      <th>Barangay</th>
+                      <th className="is-numeric">Customers</th>
+                      <th>Map pin</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {tablePagination.paginatedData.map((row) => (
+                      <tr key={row.id}>
+                        <td>{row.name}</td>
+                        <td>{row.barangayName || 'Not set'}</td>
+                        <td className="is-numeric">{row.accounts}</td>
+                        <td>{row.hasPin ? 'Set' : 'Missing'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <Pagination
+                {...tablePagination}
+                goToPage={(nextPage) => {
+                  tablePagination.goToPage(nextPage);
+                  setPage(nextPage);
+                  syncUrl({ page: nextPage });
+                }}
+                nextPage={() => {
+                  const nextPage = Math.min(tablePagination.totalPages, tablePagination.currentPage + 1);
+                  tablePagination.goToPage(nextPage);
+                  setPage(nextPage);
+                  syncUrl({ page: nextPage });
+                }}
+                prevPage={() => {
+                  const nextPage = Math.max(1, tablePagination.currentPage - 1);
+                  tablePagination.goToPage(nextPage);
+                  setPage(nextPage);
+                  syncUrl({ page: nextPage });
+                }}
+              />
+            </>
           ) : (
             <EmptyState
               title="No territories for this branch"

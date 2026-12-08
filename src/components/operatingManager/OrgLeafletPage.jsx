@@ -4,18 +4,19 @@ import LeafletMap from '../common/LeafletMap';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { InfoTip } from '../shared/InfoTip.jsx';
+import { Pagination } from '../shared/Pagination';
 import { RowActionMenu } from '../shared/RowActionMenu';
-import { StatusBadge } from '../StatusBadge';
 import { ReportBranchSelect } from '../branchManager/ReportBranchSelect.jsx';
 import { getBranchMap } from '../../api/branchManagerService.js';
 import { getCurrentUser } from '../../api/authService.js';
+import { usePagination } from '../../hooks/usePagination';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
 import {
   NETWORK_COVERAGE_LEGEND,
   NETWORK_MAP_MODES,
-  NETWORK_RISK_LEGEND,
   buildOrgNetworkMapView,
   defaultNetworkModeForPage,
+  formatParLabel,
   sortNetworkTableRows,
 } from '../../utils/orgNetworkMap.js';
 import { hasCoords } from '../../utils/branchLeafletLayers.js';
@@ -29,7 +30,6 @@ const BREAKDOWN_TIPS = {
   portfolioBalance: 'Total unpaid principal across active accounts in this territory.',
   overdueExposure: 'Geocoded accounts only. Full balance of accounts with an overdue invoice. May differ from Reports & Analytics.',
   parPct: 'PAR: overdue amount divided by portfolio balance. Shows No data when the territory has no portfolio.',
-  status: 'Derived from PAR for this territory. Named risk bands will be removed in a later step.',
 };
 
 function managerLabel(name) {
@@ -37,10 +37,10 @@ function managerLabel(name) {
   return trimmed || 'No manager assigned';
 }
 
-function SortHeader({ label, sortKey, activeKey, direction, onSort, tip, tipLabel }) {
+function SortHeader({ label, sortKey, activeKey, direction, onSort, tip, tipLabel, align = 'left' }) {
   const active = activeKey === sortKey;
   return (
-    <th>
+    <th className={align === 'right' ? 'is-numeric' : undefined}>
       <span className="org-network-th">
         <button
           type="button"
@@ -59,30 +59,47 @@ function SortHeader({ label, sortKey, activeKey, direction, onSort, tip, tipLabe
   );
 }
 
-function NetworkMapLegend({ mode }) {
-  const isRisk = mode === 'risk';
-  const items = isRisk ? NETWORK_RISK_LEGEND : NETWORK_COVERAGE_LEGEND;
+function NetworkMapFooterLegend({ mode, legend, parScale }) {
+  if (mode === 'risk') {
+    return (
+      <div className="map-card-footer-legend" aria-label="Map legend">
+        <span className="map-card-footer-legend__item">
+          <span className="map-card-footer-legend__swatch is-hub" aria-hidden="true" />
+          Branch hub
+        </span>
+        <span className="map-card-footer-legend__item">
+          <span className="map-card-footer-legend__swatch is-cluster" aria-hidden="true" />
+          Account cluster
+        </span>
+        <span className="map-card-footer-legend__item">
+          <span className="map-card-footer-legend__swatch is-boundary" aria-hidden="true" />
+          Territory boundary
+        </span>
+        <span className="map-card-footer-legend__item map-card-footer-legend__scale">
+          PAR
+          {' '}
+          {parScale?.hasValues
+            ? `${Number(parScale.minPar).toFixed(1)}% → ${Number(parScale.maxPar).toFixed(1)}%`
+            : 'No data'}
+          <span className="map-par-scale" aria-hidden="true" />
+        </span>
+      </div>
+    );
+  }
+
+  const items = legend?.length ? legend : NETWORK_COVERAGE_LEGEND;
   return (
-    <div className="org-network-map-legend" aria-label="Map legend">
-      {isRisk ? (
-        <p className="org-network-map-legend-note">
-          Numbered circles show account count. Color follows territory PAR.
-        </p>
-      ) : (
-        <p className="org-network-map-legend-note">Branch hubs, territory boundaries, and account clusters</p>
-      )}
-      <ul className="org-network-map-legend-list">
-        {items.map((item) => (
-          <li key={item.label}>
-            <span
-              className={`org-network-map-legend-swatch${item.shape ? ` is-${item.shape}` : ''}`}
-              style={{ background: item.color, borderColor: item.color }}
-              aria-hidden="true"
-            />
-            <span>{item.label}</span>
-          </li>
-        ))}
-      </ul>
+    <div className="map-card-footer-legend" aria-label="Map legend">
+      {items.map((item) => (
+        <span key={item.label} className="map-card-footer-legend__item">
+          <span
+            className={`map-card-footer-legend__swatch${item.shape ? ` is-${item.shape}` : ''}`}
+            style={{ background: item.shape === 'boundary' ? 'transparent' : item.color, borderColor: item.color }}
+            aria-hidden="true"
+          />
+          {item.label}
+        </span>
+      ))}
     </div>
   );
 }
@@ -104,10 +121,13 @@ export function OrgLeafletPage({
   const [page, setPage] = useState(parsed.page);
   const [payload, setPayload] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [fitRevision, setFitRevision] = useState(0);
-  const [sortKey, setSortKey] = useState('branchName');
-  const [sortDir, setSortDir] = useState('asc');
+  const [sortKey, setSortKey] = useState(parsed.sort || 'branchName');
+  const [sortDir, setSortDir] = useState(parsed.sortDir || 'asc');
   const [highlightBranchId, setHighlightBranchId] = useState(null);
+  const [highlightRowId, setHighlightRowId] = useState(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   const syncUrl = useCallback((patch) => {
     const next = buildMapPageSearchParams(searchParams, {
@@ -118,9 +138,11 @@ export function OrgLeafletPage({
       q: patch.q ?? search,
       page: patch.page ?? page,
       customer: null,
+      sort: patch.sort ?? sortKey,
+      sortDir: patch.sortDir ?? sortDir,
     }, { role: 'om', defaultView });
     setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams, mode, branchId, search, page, defaultView]);
+  }, [searchParams, setSearchParams, mode, branchId, search, page, defaultView, sortKey, sortDir]);
 
   useEffect(() => {
     setMode(parsed.view || defaultNetworkModeForPage(pageType));
@@ -135,6 +157,8 @@ export function OrgLeafletPage({
     }
     if (next.page !== page) setPage(next.page);
     if (next.view && next.view !== mode) setMode(next.view);
+    if (next.sort && next.sort !== sortKey) setSortKey(next.sort);
+    if (next.sortDir && next.sortDir !== sortDir) setSortDir(next.sortDir);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
 
@@ -153,12 +177,14 @@ export function OrgLeafletPage({
     let cancelled = false;
     async function load() {
       setLoading(true);
+      setLoadError('');
       const result = await getBranchMap({ period: 'month' });
       if (cancelled) return;
       if (result.success) {
         setPayload(result.data);
       } else {
         setPayload(null);
+        setLoadError(result.message || 'Failed to load network map data.');
         showToast?.(result.message || 'Failed to load network map data.', 'error');
       }
       setLoading(false);
@@ -167,13 +193,14 @@ export function OrgLeafletPage({
     return () => {
       cancelled = true;
     };
-  }, [showToast]);
+  }, [showToast, reloadKey]);
 
-  const focusBranchOnMap = useCallback((branch) => {
+  const focusBranchOnMap = useCallback((branch, rowId = null) => {
     if (!branch?.id) return;
     const nextId = String(branch.id);
     setBranchId(nextId);
     setHighlightBranchId(nextId);
+    setHighlightRowId(rowId);
     setPage(1);
     setFitRevision((n) => n + 1);
     syncUrl({ branch: nextId, page: 1 });
@@ -185,7 +212,7 @@ export function OrgLeafletPage({
       mode,
       branchId,
       search,
-      onBranchSelect: focusBranchOnMap,
+      onBranchSelect: (branch) => focusBranchOnMap(branch),
       zoomedOut: branchId === 'all',
     }),
     [payload, mode, branchId, search, focusBranchOnMap]
@@ -205,6 +232,35 @@ export function OrgLeafletPage({
     () => sortNetworkTableRows(view.tableRows || [], sortKey, sortDir),
     [view.tableRows, sortKey, sortDir]
   );
+
+  const pagination = usePagination(sortedRows, {
+    pageSize: 10,
+    resetKey: `${branchId}-${search}-${mode}-${sortKey}-${sortDir}-${reloadKey}`,
+  });
+
+  useEffect(() => {
+    if (pagination.currentPage !== page) {
+      setPage(pagination.currentPage);
+      syncUrl({ page: pagination.currentPage });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pagination.currentPage]);
+
+  useEffect(() => {
+    if (page !== pagination.currentPage) {
+      pagination.goToPage(page);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page]);
+
+  const totals = useMemo(() => {
+    const rows = sortedRows;
+    return {
+      activeAccounts: rows.reduce((sum, row) => sum + (Number(row.activeAccounts) || 0), 0),
+      portfolioBalance: rows.reduce((sum, row) => sum + (Number(row.portfolioBalance) || 0), 0),
+      overdueExposure: rows.reduce((sum, row) => sum + (Number(row.overdueExposure) || 0), 0),
+    };
+  }, [sortedRows]);
 
   const branchOptions = useMemo(() => {
     const summaries = view.branchSummary || [];
@@ -236,25 +292,28 @@ export function OrgLeafletPage({
   }, [view.branchSummary, branchId, payload]);
 
   const asOfLabel = formatDisplayDate(payload?.summary?.asOf || payload?.range?.end);
-
   const overdueTip = `${BREAKDOWN_TIPS.overdueExposure} As of ${asOfLabel}.`;
 
   const handleSort = (key) => {
-    if (sortKey === key) {
-      setSortDir((dir) => (dir === 'asc' ? 'desc' : 'asc'));
-      return;
-    }
+    const nextDir = sortKey === key
+      ? (sortDir === 'asc' ? 'desc' : 'asc')
+      : (key === 'branchName' || key === 'territoryName' ? 'asc' : 'desc');
     setSortKey(key);
-    setSortDir(key === 'branchName' || key === 'territoryName' || key === 'status' ? 'asc' : 'desc');
+    setSortDir(nextDir);
+    setPage(1);
+    pagination.goToPage(1);
+    syncUrl({ sort: key, sortDir: nextDir, page: 1 });
   };
 
   const resetView = () => {
+    setHighlightRowId(null);
     setFitRevision((n) => n + 1);
   };
 
   const changeMode = (nextMode) => {
     setMode(nextMode);
     setPage(1);
+    pagination.goToPage(1);
     syncUrl({ view: nextMode, page: 1 });
   };
 
@@ -262,7 +321,9 @@ export function OrgLeafletPage({
     const next = !nextId ? 'all' : String(nextId);
     setBranchId(next);
     setHighlightBranchId(next === 'all' ? null : next);
+    setHighlightRowId(null);
     setPage(1);
+    pagination.goToPage(1);
     setFitRevision((n) => n + 1);
     syncUrl({ branch: next, page: 1 });
   };
@@ -332,6 +393,15 @@ export function OrgLeafletPage({
       </section>
 
       <section className="panel content-panel relative overflow-hidden">
+        {loadError ? (
+          <div className="map-inline-error" role="alert">
+            <span>{loadError}</span>
+            <button type="button" className="button secondary" onClick={() => setReloadKey((n) => n + 1)}>
+              Retry
+            </button>
+          </div>
+        ) : null}
+
         <div className="map-toolbar-row" style={{ marginBottom: 12 }}>
           <div className="map-toolbar-search">
             <label className="sr-only" htmlFor="om-network-map-search">Search branch or territory</label>
@@ -352,6 +422,7 @@ export function OrgLeafletPage({
                   setSearchInput('');
                   setSearch('');
                   setPage(1);
+                  pagination.goToPage(1);
                   syncUrl({ q: '', page: 1 });
                 }}
                 aria-label="Clear search"
@@ -367,9 +438,11 @@ export function OrgLeafletPage({
               onClick={() => {
                 setBranchId('all');
                 setHighlightBranchId(null);
+                setHighlightRowId(null);
                 setSearchInput('');
                 setSearch('');
                 setPage(1);
+                pagination.goToPage(1);
                 syncUrl({ branch: 'all', q: '', page: 1 });
               }}
             >
@@ -384,7 +457,7 @@ export function OrgLeafletPage({
             zoom={branchId === 'all' ? 10 : 12}
             height={520}
             fitBounds={view.bounds.length ? view.bounds : null}
-            fitBoundsPadding={[48, 48]}
+            fitBoundsPadding={[40, 40]}
             fitRevision={fitRevision}
             showFullscreen
             showResetView
@@ -393,16 +466,11 @@ export function OrgLeafletPage({
             polylines={view.polylines}
             circles={view.circles}
             polygons={view.polygons}
+            emptyMessage={view.emptyMessage}
+            ariaLabel="Network map"
           />
-
-          <NetworkMapLegend mode={mode} />
         </div>
-
-        {view.emptyMessage ? (
-          <p className="text-ink/70" style={{ marginTop: 12, fontSize: '0.85rem' }}>
-            {view.emptyMessage}
-          </p>
-        ) : null}
+        <NetworkMapFooterLegend mode={mode} legend={view.legend} parScale={view.parScale} />
       </section>
 
       <section className="panel content-panel relative overflow-hidden">
@@ -418,102 +486,146 @@ export function OrgLeafletPage({
         </div>
 
         {sortedRows.length ? (
-          <div className="corvex-table-wrapper">
-            <table className="corvex-table">
-              <thead>
-                <tr>
-                  <SortHeader label="Branch" sortKey="branchName" activeKey={sortKey} direction={sortDir} onSort={handleSort} />
-                  <SortHeader label="Territory" sortKey="territoryName" activeKey={sortKey} direction={sortDir} onSort={handleSort} />
-                  <SortHeader
-                    label="Accounts"
-                    sortKey="activeAccounts"
-                    activeKey={sortKey}
-                    direction={sortDir}
-                    onSort={handleSort}
-                    tip={BREAKDOWN_TIPS.activeAccounts}
-                    tipLabel="About Accounts"
-                  />
-                  <SortHeader
-                    label="Portfolio balance"
-                    sortKey="portfolioBalance"
-                    activeKey={sortKey}
-                    direction={sortDir}
-                    onSort={handleSort}
-                    tip={BREAKDOWN_TIPS.portfolioBalance}
-                    tipLabel="About Portfolio balance"
-                  />
-                  <SortHeader
-                    label="Overdue amount"
-                    sortKey="overdueExposure"
-                    activeKey={sortKey}
-                    direction={sortDir}
-                    onSort={handleSort}
-                    tip={overdueTip}
-                    tipLabel="About Overdue amount"
-                  />
-                  <SortHeader
-                    label="PAR %"
-                    sortKey="parPct"
-                    activeKey={sortKey}
-                    direction={sortDir}
-                    onSort={handleSort}
-                    tip={BREAKDOWN_TIPS.parPct}
-                    tipLabel="About PAR %"
-                  />
-                  <SortHeader
-                    label="Status"
-                    sortKey="status"
-                    activeKey={sortKey}
-                    direction={sortDir}
-                    onSort={handleSort}
-                    tip={BREAKDOWN_TIPS.status}
-                    tipLabel="About Status"
-                  />
-                  <th>
-                    <span className="sr-only">Actions</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {sortedRows.map((row) => (
-                  <tr
-                    key={row.id}
-                    className={highlightBranchId && String(row.branchId) === String(highlightBranchId) ? 'is-highlighted' : undefined}
-                  >
-                    <td>
-                      <div className="map-table-branch-cell">
-                        <strong>{row.branchName}</strong>
-                        <span className="map-table-branch-manager">{managerLabel(row.managerName)}</span>
-                      </div>
-                    </td>
-                    <td>{row.territoryName}</td>
-                    <td>{row.activeAccounts}</td>
-                    <td>{formatCurrency(row.portfolioBalance)}</td>
-                    <td>{formatCurrency(row.overdueExposure)}</td>
-                    <td>{`${Number(row.parPct || 0).toFixed(1)}%`}</td>
-                    <td><StatusBadge status={row.status} /></td>
-                    <td>
-                      <RowActionMenu
-                        label={`Actions for ${row.branchName} ${row.territoryName}`}
-                        items={[
-                          {
-                            key: 'view-on-map',
-                            label: 'View on map',
-                            onSelect: () => focusBranchOnMap({ id: row.branchId, name: row.branchName }),
-                          },
-                          {
-                            key: 'open-reports',
-                            label: 'Open in Reports & Analytics',
-                            onSelect: () => navigate(`/operating-manager/reports?tab=comparison&branch=${encodeURIComponent(row.branchId)}`),
-                          },
-                        ]}
-                      />
-                    </td>
+          <>
+            <div className="corvex-table-wrapper map-table-scroll">
+              <table className="corvex-table">
+                <thead>
+                  <tr>
+                    <SortHeader label="Branch" sortKey="branchName" activeKey={sortKey} direction={sortDir} onSort={handleSort} />
+                    <SortHeader label="Territory" sortKey="territoryName" activeKey={sortKey} direction={sortDir} onSort={handleSort} />
+                    <SortHeader
+                      label="Accounts"
+                      sortKey="activeAccounts"
+                      activeKey={sortKey}
+                      direction={sortDir}
+                      onSort={handleSort}
+                      tip={BREAKDOWN_TIPS.activeAccounts}
+                      tipLabel="About Accounts"
+                      align="right"
+                    />
+                    <SortHeader
+                      label="Portfolio balance"
+                      sortKey="portfolioBalance"
+                      activeKey={sortKey}
+                      direction={sortDir}
+                      onSort={handleSort}
+                      tip={BREAKDOWN_TIPS.portfolioBalance}
+                      tipLabel="About Portfolio balance"
+                      align="right"
+                    />
+                    <SortHeader
+                      label="Overdue amount"
+                      sortKey="overdueExposure"
+                      activeKey={sortKey}
+                      direction={sortDir}
+                      onSort={handleSort}
+                      tip={overdueTip}
+                      tipLabel="About Overdue amount"
+                      align="right"
+                    />
+                    <SortHeader
+                      label="PAR %"
+                      sortKey="parPct"
+                      activeKey={sortKey}
+                      direction={sortDir}
+                      onSort={handleSort}
+                      tip={BREAKDOWN_TIPS.parPct}
+                      tipLabel="About PAR %"
+                      align="right"
+                    />
+                    <th>
+                      <span className="sr-only">Actions</span>
+                    </th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {pagination.paginatedData.map((row) => (
+                    <tr
+                      key={row.id}
+                      className={
+                        (highlightBranchId && String(row.branchId) === String(highlightBranchId))
+                          || (highlightRowId && String(row.id) === String(highlightRowId))
+                          ? 'is-highlighted'
+                          : undefined
+                      }
+                      onClick={() => focusBranchOnMap({ id: row.branchId, name: row.branchName }, row.id)}
+                      style={{ cursor: 'pointer' }}
+                    >
+                      <td>
+                        <div className="map-table-branch-cell">
+                          <strong>{row.branchName}</strong>
+                          <span className="map-table-branch-manager">{managerLabel(row.managerName)}</span>
+                        </div>
+                      </td>
+                      <td>{row.territoryName}</td>
+                      <td className="is-numeric">{row.activeAccounts}</td>
+                      <td className="is-numeric">{formatCurrency(row.portfolioBalance)}</td>
+                      <td className="is-numeric">{formatCurrency(row.overdueExposure)}</td>
+                      <td className="is-numeric">
+                        {row.parLabel || formatParLabel(row.parPct, row.portfolioBalance)}
+                      </td>
+                      <td onClick={(event) => event.stopPropagation()}>
+                        <RowActionMenu
+                          label={`Actions for ${row.branchName} ${row.territoryName}`}
+                          items={[
+                            {
+                              key: 'view-on-map',
+                              label: 'View on map',
+                              onSelect: () => focusBranchOnMap({ id: row.branchId, name: row.branchName }, row.id),
+                            },
+                            {
+                              key: 'open-reports',
+                              label: 'Open in Reports & Analytics',
+                              onSelect: () => navigate(`/operating-manager/reports?tab=comparison&branch=${encodeURIComponent(row.branchId)}`),
+                            },
+                          ]}
+                        />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="map-table-total-row">
+                    <td colSpan={2}>
+                      {`Total (all ${sortedRows.length} rows)`}
+                    </td>
+                    <td className="is-numeric">{totals.activeAccounts}</td>
+                    <td className="is-numeric">{formatCurrency(totals.portfolioBalance)}</td>
+                    <td className="is-numeric">{formatCurrency(totals.overdueExposure)}</td>
+                    <td className="is-numeric">
+                      {formatParLabel(
+                        totals.portfolioBalance > 0
+                          ? (totals.overdueExposure / totals.portfolioBalance) * 100
+                          : 0,
+                        totals.portfolioBalance
+                      )}
+                    </td>
+                    <td />
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+            <Pagination
+              {...pagination}
+              goToPage={(nextPage) => {
+                pagination.goToPage(nextPage);
+                setPage(nextPage);
+                syncUrl({ page: nextPage });
+              }}
+              nextPage={() => {
+                const nextPage = Math.min(pagination.totalPages, pagination.currentPage + 1);
+                pagination.goToPage(nextPage);
+                setPage(nextPage);
+                syncUrl({ page: nextPage });
+              }}
+              prevPage={() => {
+                const nextPage = Math.max(1, pagination.currentPage - 1);
+                pagination.goToPage(nextPage);
+                setPage(nextPage);
+                syncUrl({ page: nextPage });
+              }}
+            />
+          </>
         ) : (
           <EmptyState
             title="No territories in this view"

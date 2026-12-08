@@ -1,6 +1,16 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { MapContainer, TileLayer, Marker, Popup, Polyline, Circle, Polygon, useMap, useMapEvents } from 'react-leaflet';
+import {
+  MapContainer,
+  TileLayer,
+  Marker,
+  Popup,
+  Polyline,
+  Circle,
+  Polygon,
+  useMap,
+  useMapEvents,
+} from 'react-leaflet';
 import L from 'leaflet';
 import markerIcon2x from 'leaflet/dist/images/marker-icon-2x.png';
 import markerIcon from 'leaflet/dist/images/marker-icon.png';
@@ -15,7 +25,9 @@ L.Icon.Default.mergeOptions({
   shadowUrl: markerShadow,
 });
 
-const DEFAULT_FIT_PADDING = [36, 36];
+const DEFAULT_FIT_PADDING = [40, 40];
+const DEFAULT_MAX_FIT_ZOOM = 15;
+const SINGLE_POINT_ZOOM = 14;
 
 function boundsSignature(bounds) {
   if (!Array.isArray(bounds) || !bounds.length) return '';
@@ -29,19 +41,35 @@ function boundsSignature(bounds) {
     .join('|');
 }
 
-function FitBounds({ bounds, padding = DEFAULT_FIT_PADDING, revision = 0 }) {
+function prefersReducedMotion() {
+  if (typeof window === 'undefined' || !window.matchMedia) return false;
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function FitBounds({
+  bounds,
+  padding = DEFAULT_FIT_PADDING,
+  revision = 0,
+  maxZoom = DEFAULT_MAX_FIT_ZOOM,
+}) {
   const map = useMap();
   const signature = boundsSignature(bounds);
   useEffect(() => {
     if (!bounds?.length || !signature) return;
     try {
-      map.fitBounds(bounds, { padding });
+      const animate = !prefersReducedMotion();
+      if (bounds.length === 1) {
+        const [lat, lng] = bounds[0];
+        map.setView([lat, lng], SINGLE_POINT_ZOOM, { animate });
+        return;
+      }
+      map.fitBounds(bounds, { padding, maxZoom, animate });
     } catch {
       /* ignore invalid bounds */
     }
     // signature + revision capture coordinate changes and explicit Reset View
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signature, revision, map]);
+  }, [signature, revision, map, maxZoom]);
   return null;
 }
 
@@ -54,7 +82,11 @@ function Recenter({ center, zoom, enabled = true }) {
     const lng = Number(center[1]);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
     try {
-      map.setView([lat, lng], Number.isFinite(Number(zoom)) ? Number(zoom) : map.getZoom(), { animate: false });
+      map.setView(
+        [lat, lng],
+        Number.isFinite(Number(zoom)) ? Number(zoom) : map.getZoom(),
+        { animate: !prefersReducedMotion() }
+      );
     } catch {
       /* map may be unmounted */
     }
@@ -103,6 +135,60 @@ function InvalidateSize({ revision = 0 }) {
   return null;
 }
 
+/** Wheel zooms only after the map has focus/click; one-finger pan stays off so page can scroll. */
+function InteractionGate({ hintId }) {
+  const map = useMap();
+  const [armed, setArmed] = useState(false);
+
+  useEffect(() => {
+    map.scrollWheelZoom.disable();
+    if (L.Browser.mobile || L.Browser.touch) {
+      map.dragging.disable();
+    }
+  }, [map]);
+
+  useEffect(() => {
+    const container = map.getContainer();
+    const arm = () => {
+      setArmed(true);
+      map.scrollWheelZoom.enable();
+      map.dragging.enable();
+      container.classList.add('is-map-armed');
+    };
+    const onFocus = () => arm();
+    const onBlur = () => {
+      setArmed(false);
+      map.scrollWheelZoom.disable();
+      if (L.Browser.mobile || L.Browser.touch) {
+        map.dragging.disable();
+      }
+      container.classList.remove('is-map-armed');
+    };
+    const onTouchStart = (event) => {
+      if (event.touches && event.touches.length >= 2) {
+        arm();
+      }
+    };
+    container.addEventListener('focus', onFocus);
+    container.addEventListener('blur', onBlur);
+    container.addEventListener('touchstart', onTouchStart, { passive: true });
+    container.addEventListener('click', arm);
+    return () => {
+      container.removeEventListener('focus', onFocus);
+      container.removeEventListener('blur', onBlur);
+      container.removeEventListener('touchstart', onTouchStart);
+      container.removeEventListener('click', arm);
+    };
+  }, [map]);
+
+  if (armed) return null;
+  return (
+    <div className="leaflet-map-interaction-hint" id={hintId} aria-hidden="true">
+      Click map to zoom · two fingers to pan
+    </div>
+  );
+}
+
 function OverlayPopup({ overlay }) {
   if (!overlay?.popupContent && !overlay?.popup) return null;
   return (
@@ -114,21 +200,177 @@ function OverlayPopup({ overlay }) {
   );
 }
 
+function resolveMarkerIcon(marker) {
+  if (marker.icon) return marker.icon;
+  if (marker.color) {
+    return createCustomIcon(marker.color, marker.label, {
+      selected: Boolean(marker.selected),
+      size: marker.iconSize,
+      overdue: Boolean(marker.overdue),
+      plainDot: Boolean(marker.plainDot),
+    });
+  }
+  return new L.Icon.Default();
+}
+
+function bindMarkerEvents(leafletMarker, marker) {
+  if (typeof marker.onDragEnd === 'function') {
+    leafletMarker.on('dragend', (event) => {
+      const next = event.target.getLatLng();
+      marker.onDragEnd({ lat: next.lat, lng: next.lng });
+    });
+  }
+  if (typeof marker.onClick === 'function') {
+    leafletMarker.on('click', () => marker.onClick(marker));
+  }
+}
+
+function MarkerClusterLayer({ markers, clusterRadius = 48 }) {
+  const map = useMap();
+  const groupRef = useRef(null);
+
+  const signature = useMemo(
+    () => markers.map((m) => `${m.id}:${m.position?.[0]}:${m.position?.[1]}:${m.label || ''}:${m.color || ''}:${m.selected ? 1 : 0}`).join('|'),
+    [markers]
+  );
+
+  useEffect(() => {
+    if (!map) return undefined;
+    let cancelled = false;
+    let group = null;
+
+    (async () => {
+      // Load only in the browser so Node unit tests that import LeafletMap stay clean.
+      await import('leaflet.markercluster');
+      if (cancelled || !L.markerClusterGroup) return;
+      group = L.markerClusterGroup({
+        maxClusterRadius: clusterRadius,
+        spiderfyOnMaxZoom: true,
+        showCoverageOnHover: false,
+        zoomToBoundsOnClick: true,
+        disableClusteringAtZoom: 18,
+        animate: !prefersReducedMotion(),
+      });
+      markers.forEach((marker) => {
+        if (!Array.isArray(marker.position) || marker.position.length < 2) return;
+        const leafletMarker = L.marker(marker.position, {
+          icon: resolveMarkerIcon(marker),
+          draggable: Boolean(marker.draggable),
+          keyboard: true,
+          title: marker.title || marker.ariaLabel || '',
+          zIndexOffset: Number(marker.zIndexOffset) || 0,
+        });
+        bindMarkerEvents(leafletMarker, marker);
+        if (marker.popupHtml || marker.popup || typeof marker.popupContent === 'string') {
+          const content = document.createElement('div');
+          content.style.padding = '4px';
+          content.style.minWidth = '160px';
+          if (marker.popupHtml) {
+            content.innerHTML = marker.popupHtml;
+          } else {
+            content.textContent = typeof marker.popupContent === 'string'
+              ? marker.popupContent
+              : (marker.popup || marker.title || '');
+          }
+          leafletMarker.bindPopup(content);
+        }
+        group.addLayer(leafletMarker);
+      });
+      map.addLayer(group);
+      groupRef.current = group;
+    })();
+
+    return () => {
+      cancelled = true;
+      if (groupRef.current) {
+        try {
+          map.removeLayer(groupRef.current);
+        } catch {
+          /* map gone */
+        }
+        groupRef.current = null;
+      } else if (group) {
+        try {
+          map.removeLayer(group);
+        } catch {
+          /* map gone */
+        }
+      }
+    };
+  }, [map, signature, clusterRadius, markers]);
+
+  return null;
+}
+
+function StandaloneMarkers({ markers }) {
+  return markers.map((marker) => (
+    <Marker
+      key={marker.id}
+      position={marker.position}
+      draggable={Boolean(marker.draggable)}
+      zIndexOffset={Number(marker.zIndexOffset) || 0}
+      keyboard
+      title={marker.title || marker.ariaLabel || ''}
+      eventHandlers={{
+        ...(typeof marker.onDragEnd === 'function'
+          ? {
+              dragend: (event) => {
+                const next = event.target.getLatLng();
+                marker.onDragEnd({ lat: next.lat, lng: next.lng });
+              },
+            }
+          : {}),
+        ...(typeof marker.onClick === 'function'
+          ? {
+              click: () => marker.onClick(marker),
+            }
+          : {}),
+      }}
+      icon={resolveMarkerIcon(marker)}
+    >
+      {(marker.popupContent || marker.popup) && (
+        <Popup>
+          <div style={{ padding: '4px', minWidth: 160 }}>
+            {marker.popupContent || marker.popup}
+          </div>
+        </Popup>
+      )}
+    </Marker>
+  ));
+}
+
 // A custom DivIcon creator for numbered / status markers
 export const createCustomIcon = (color = brand, label = '', options = {}) => {
   const selected = Boolean(options.selected);
-  const size = Number(options.size) || (selected ? 32 : (label ? 28 : 22));
-  const border = selected ? '3px solid #fbbf24' : '3px solid white';
+  const plainDot = Boolean(options.plainDot);
+  const overdue = Boolean(options.overdue);
+  const size = Number(options.size) || (plainDot ? 14 : (selected ? 32 : (label ? 28 : 22)));
+  const hit = Math.max(44, size + 16);
+  const border = plainDot
+    ? '2px solid #fff'
+    : (selected ? '3px solid #fbbf24' : '3px solid white');
   const fontSize = size >= 30 ? '12px' : '11px';
+  const ring = overdue
+    ? 'box-shadow: 0 0 0 3px rgba(220,38,38,0.55), 0 2px 6px rgba(0,0,0,0.35);'
+    : 'box-shadow: 0 2px 6px rgba(0,0,0,0.35);';
+  const glyph = overdue && plainDot
+    ? '<span style="display:block;width:4px;height:4px;border-radius:50%;background:#fff;"></span>'
+    : (label || '');
   return L.divIcon({
     className: 'custom-leaflet-marker',
     html: `<div style="
+      width: ${hit}px;
+      height: ${hit}px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    "><div style="
       background-color: ${color};
       width: ${size}px;
       height: ${size}px;
       border-radius: 50%;
       border: ${border};
-      box-shadow: 0 2px 6px rgba(0,0,0,0.35);
+      ${ring}
       display: flex;
       align-items: center;
       justify-content: center;
@@ -136,42 +378,52 @@ export const createCustomIcon = (color = brand, label = '', options = {}) => {
       font-size: ${fontSize};
       font-weight: 700;
       line-height: 1;
-    ">${label || ''}</div>`,
-    iconSize: [size, size],
-    iconAnchor: [size / 2, size / 2],
+    ">${glyph}</div></div>`,
+    iconSize: [hit, hit],
+    iconAnchor: [hit / 2, hit / 2],
     popupAnchor: [0, -size / 2],
   });
 };
 
 /**
  * Reusable LeafletMap Component
- * @param {Array} markers - Array of { id, position: [lat, lng], popup, icon, color, label }
- * @param {Array} polylines - Array of { id, positions: [[lat, lng], ...], color }
- * @param {Array} center - [lat, lng]
- * @param {Number} zoom - Zoom level
- * @param {String|Number} height - Map height
- * @param {Boolean} showFullscreen - Show fullscreen control (default true)
+ * @param {Array} markers - Array of { id, position, popup, icon, color, label, cluster?, zIndexOffset? }
  */
 export default function LeafletMap({
   markers = [],
   polylines = [],
   circles = [],
   polygons = [],
-  center = [12.8797, 121.7740], // Default center: Philippines
+  center = [12.8797, 121.7740],
   zoom = 5,
   height = 560,
   fitBounds = null,
   fitBoundsPadding = DEFAULT_FIT_PADDING,
   fitRevision = 0,
+  fitMaxZoom = DEFAULT_MAX_FIT_ZOOM,
   showFullscreen = true,
   showResetView = false,
   onResetView = null,
   onMapClick = null,
   pinStatusLabel = null,
+  clusterMarkers = false,
+  clusterRadius = 48,
+  emptyMessage = null,
+  ariaLabel = 'Map',
 }) {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [sizeRevision, setSizeRevision] = useState(0);
   const resolvedHeight = typeof height === 'number' ? `${height}px` : height;
+  const hintId = 'leaflet-map-interaction-hint';
+
+  const clustered = useMemo(
+    () => (clusterMarkers ? markers.filter((m) => m.cluster !== false) : []),
+    [markers, clusterMarkers]
+  );
+  const standalone = useMemo(
+    () => (clusterMarkers ? markers.filter((m) => m.cluster === false) : markers),
+    [markers, clusterMarkers]
+  );
 
   useEffect(() => {
     if (!isFullscreen) return undefined;
@@ -222,38 +474,53 @@ export default function LeafletMap({
       ) : null}
 
       {pinStatusLabel ? (
-        <div
-          className="leaflet-map-pin-status"
-          style={{
-            position: 'absolute',
-            left: 12,
-            bottom: 12,
-            zIndex: 1000,
-            maxWidth: '70%',
-            padding: '8px 10px',
-            borderRadius: 8,
-            background: 'rgba(255,255,255,0.94)',
-            border: '1px solid var(--border, #e2e8f0)',
-            boxShadow: '0 2px 8px rgba(0,0,0,0.12)',
-            fontSize: '0.85rem',
-            color: 'var(--text, #0B2133)',
-          }}
-        >
+        <div className="leaflet-map-pin-status" role="status">
           {pinStatusLabel}
         </div>
       ) : null}
 
-      <MapContainer center={center} zoom={zoom} style={{ height: '100%', width: '100%' }}>
+      {emptyMessage ? (
+        <div className="leaflet-map-empty-overlay" role="status">
+          {emptyMessage}
+        </div>
+      ) : null}
+
+      <MapContainer
+        center={center}
+        zoom={zoom}
+        style={{ height: '100%', width: '100%' }}
+        scrollWheelZoom={false}
+        attributionControl
+        keyboard
+        aria-label={ariaLabel}
+        aria-describedby={hintId}
+        whenReady={(event) => {
+          try {
+            const container = event.target.getContainer();
+            container.setAttribute('tabindex', '0');
+            container.setAttribute('role', 'application');
+            container.setAttribute('aria-label', ariaLabel);
+          } catch {
+            /* ignore */
+          }
+        }}
+      >
         <TileLayer
           attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+          className="leaflet-tile-pane-fix"
         />
         <InvalidateSize revision={sizeRevision} />
-        {/* When fitBounds is active, skip setView — fighting the two makes the road line flicker away. */}
+        <InteractionGate hintId={hintId} />
         <Recenter center={center} zoom={zoom} enabled={!fitBounds?.length} />
         {typeof onMapClick === 'function' ? <MapClickHandler onMapClick={onMapClick} /> : null}
         {fitBounds?.length ? (
-          <FitBounds bounds={fitBounds} padding={fitBoundsPadding} revision={fitRevision} />
+          <FitBounds
+            bounds={fitBounds}
+            padding={fitBoundsPadding}
+            revision={fitRevision}
+            maxZoom={fitMaxZoom}
+          />
         ) : null}
 
         {polygons.map((polygon) => (
@@ -290,42 +557,10 @@ export default function LeafletMap({
           </Circle>
         ))}
 
-        {markers.map((marker) => (
-          <Marker
-            key={marker.id}
-            position={marker.position}
-            draggable={Boolean(marker.draggable)}
-            eventHandlers={{
-              ...(typeof marker.onDragEnd === 'function'
-                ? {
-                    dragend: (event) => {
-                      const next = event.target.getLatLng();
-                      marker.onDragEnd({ lat: next.lat, lng: next.lng });
-                    },
-                  }
-                : {}),
-              ...(typeof marker.onClick === 'function'
-                ? {
-                    click: () => marker.onClick(marker),
-                  }
-                : {}),
-            }}
-            icon={marker.icon || (marker.color
-              ? createCustomIcon(marker.color, marker.label, {
-                selected: Boolean(marker.selected),
-                size: marker.iconSize,
-              })
-              : new L.Icon.Default())}
-          >
-            {(marker.popupContent || marker.popup) && (
-              <Popup>
-                <div style={{ padding: '4px', minWidth: 160 }}>
-                  {marker.popupContent || marker.popup}
-                </div>
-              </Popup>
-            )}
-          </Marker>
-        ))}
+        {clusterMarkers && clustered.length ? (
+          <MarkerClusterLayer markers={clustered} clusterRadius={clusterRadius} />
+        ) : null}
+        <StandaloneMarkers markers={standalone} />
 
         {polylines.map((line) => {
           const positions = Array.isArray(line.positions) ? line.positions.filter((point) => (
@@ -355,7 +590,6 @@ export default function LeafletMap({
     </>
   );
 
-  // Portal fullscreen shell to body so modal overflow/stacking cannot trap the exit control.
   const fullscreenShell = isFullscreen && typeof document !== 'undefined'
     ? createPortal(
       <div className="leaflet-map-shell is-fullscreen" role="dialog" aria-modal="true" aria-label="Map full screen">
@@ -369,6 +603,8 @@ export default function LeafletMap({
     <div
       className={`leaflet-map-root${isFullscreen ? ' is-fullscreen-active' : ''}`}
       style={{ height: resolvedHeight, width: '100%' }}
+      role="region"
+      aria-label={ariaLabel}
     >
       {!isFullscreen ? (
         <div
