@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import LeafletMap from '../common/LeafletMap';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { InfoTip } from '../shared/InfoTip.jsx';
+import { MapFilterSearch } from '../shared/MapFilterSearch';
 import { Pagination } from '../shared/Pagination';
 import { RowActionMenu } from '../shared/RowActionMenu';
 import { ReportBranchSelect } from '../branchManager/ReportBranchSelect.jsx';
@@ -128,6 +129,11 @@ export function OrgLeafletPage({
   const [highlightBranchId, setHighlightBranchId] = useState(null);
   const [highlightRowId, setHighlightRowId] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const mapSectionRef = useRef(null);
+
+  const scrollToMap = () => {
+    mapSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   const syncUrl = useCallback((patch) => {
     const next = buildMapPageSearchParams(searchParams, {
@@ -195,7 +201,7 @@ export function OrgLeafletPage({
     };
   }, [showToast, reloadKey]);
 
-  const focusBranchOnMap = useCallback((branch, rowId = null) => {
+  const focusBranchOnMap = useCallback((branch, rowId = null, { scroll = false } = {}) => {
     if (!branch?.id) return;
     const nextId = String(branch.id);
     setBranchId(nextId);
@@ -204,6 +210,9 @@ export function OrgLeafletPage({
     setPage(1);
     setFitRevision((n) => n + 1);
     syncUrl({ branch: nextId, page: 1 });
+    if (scroll) {
+      window.requestAnimationFrame(() => scrollToMap());
+    }
   }, [syncUrl]);
 
   const view = useMemo(
@@ -410,34 +419,83 @@ export function OrgLeafletPage({
         ) : null}
 
         <div className="map-toolbar-row" style={{ marginBottom: 12 }}>
-          <div className="map-toolbar-search">
-            <label className="sr-only" htmlFor="om-network-map-search">Search branch or territory</label>
-            <input
-              id="om-network-map-search"
-              className="filter-input"
-              type="search"
-              value={searchInput}
-              placeholder="Search branch or territory"
-              onChange={(e) => setSearchInput(e.target.value)}
-              aria-label="Search branch or territory"
-            />
-            {searchInput ? (
-              <button
-                type="button"
-                className="map-toolbar-search-clear"
-                onClick={() => {
-                  setSearchInput('');
-                  setSearch('');
-                  setPage(1);
-                  pagination.goToPage(1);
-                  syncUrl({ q: '', page: 1 });
-                }}
-                aria-label="Clear search"
-              >
-                Clear
-              </button>
-            ) : null}
-          </div>
+          <MapFilterSearch
+            id="om-network-map-search"
+            value={searchInput}
+            onChange={(next) => {
+              setSearchInput(next);
+              setPage(1);
+              pagination.goToPage(1);
+            }}
+            placeholder="Search branch or territory"
+            ariaLabel="Search branch or territory"
+            groups={(() => {
+              const q = searchInput.trim().toLowerCase();
+              const branchItems = (payload?.branches || [])
+                .filter((branch) => !q || String(branch.name || '').toLowerCase().includes(q))
+                .slice(0, 8)
+                .map((branch) => ({
+                  id: String(branch.id),
+                  label: branch.name,
+                  meta: 'Branch',
+                  onSelect: () => {
+                    setSearchInput('');
+                    setSearch('');
+                    focusBranchOnMap(branch, null, { scroll: true });
+                    syncUrl({ branch: String(branch.id), q: '', page: 1 });
+                  },
+                }));
+              const territoryItems = (view.tableRows || [])
+                .filter((row) => {
+                  if (!q) return false;
+                  return [row.territoryName, row.branchName]
+                    .some((value) => String(value || '').toLowerCase().includes(q));
+                })
+                .slice(0, 8)
+                .map((row) => ({
+                  id: String(row.id),
+                  label: row.territoryName,
+                  meta: row.branchName,
+                  onSelect: () => {
+                    setSearchInput(row.territoryName || '');
+                    setSearch(row.territoryName || '');
+                    focusBranchOnMap(
+                      { id: row.branchId, name: row.branchName },
+                      row.id,
+                      { scroll: true }
+                    );
+                    syncUrl({
+                      branch: String(row.branchId),
+                      q: row.territoryName || '',
+                      page: 1,
+                    });
+                  },
+                }));
+              const groups = [];
+              if (branchItems.length) groups.push({ key: 'branches', label: 'Branches', items: branchItems });
+              if (territoryItems.length) groups.push({ key: 'territories', label: 'Territories', items: territoryItems });
+              if (branchId !== 'all') {
+                groups.unshift({
+                  key: 'branch-all',
+                  label: 'Branch filter',
+                  items: [{
+                    id: 'all',
+                    label: 'All branches',
+                    meta: 'Clear branch filter',
+                    onSelect: () => {
+                      setBranchId('all');
+                      setHighlightBranchId(null);
+                      setSearchInput('');
+                      setSearch('');
+                      syncUrl({ branch: 'all', q: '', page: 1 });
+                    },
+                  }],
+                });
+              }
+              return groups;
+            })()}
+            emptyMessage="No branches or territories match"
+          />
           {filtersActive ? (
             <button
               type="button"
@@ -458,7 +516,11 @@ export function OrgLeafletPage({
           ) : null}
         </div>
 
-        <div className="org-leaflet-map-shell org-network-map-shell">
+        <div
+          ref={mapSectionRef}
+          className="org-leaflet-map-shell org-network-map-shell"
+          id="om-network-map-panel"
+        >
           <LeafletMap
             center={mapCenter}
             zoom={branchId === 'all' ? 10 : 12}
@@ -555,7 +617,7 @@ export function OrgLeafletPage({
                           ? 'is-highlighted'
                           : undefined
                       }
-                      onClick={() => focusBranchOnMap({ id: row.branchId, name: row.branchName }, row.id)}
+                      onClick={() => focusBranchOnMap({ id: row.branchId, name: row.branchName }, row.id, { scroll: true })}
                       style={{ cursor: 'pointer' }}
                     >
                       <td>
@@ -578,15 +640,19 @@ export function OrgLeafletPage({
                             {
                               key: 'view-on-map',
                               label: 'View on map',
-                              onSelect: () => focusBranchOnMap({ id: row.branchId, name: row.branchName }, row.id),
-                            },
-                            {
-                              key: 'open-reports',
-                              label: 'Open in Reports & Analytics',
-                              onSelect: () => navigate(`/operating-manager/reports?tab=comparison&branch=${encodeURIComponent(row.branchId)}`),
-                            },
-                          ]}
-                        />
+                            onSelect: () => focusBranchOnMap(
+                              { id: row.branchId, name: row.branchName },
+                              row.id,
+                              { scroll: true }
+                            ),
+                          },
+                          {
+                            key: 'open-reports',
+                            label: 'Open in Reports & Analytics',
+                            onSelect: () => navigate(`/operating-manager/reports?tab=comparison&branch=${encodeURIComponent(row.branchId)}`),
+                          },
+                        ]}
+                      />
                       </td>
                     </tr>
                   ))}

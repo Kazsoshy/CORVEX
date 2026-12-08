@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import LeafletMap from '../common/LeafletMap';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { InfoTip } from '../shared/InfoTip.jsx';
+import { MapFilterSearch } from '../shared/MapFilterSearch';
 import { Pagination } from '../shared/Pagination';
+import { RowActionMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
 import { getBranchMap, getSawMapRoads } from '../../api/branchManagerService.js';
 import { getCurrentUser } from '../../api/authService.js';
@@ -118,6 +120,11 @@ export function BranchLeafletPage({
   const [reloadKey, setReloadKey] = useState(0);
   const [plannedRoads, setPlannedRoads] = useState([]);
   const [fitRevision, setFitRevision] = useState(0);
+  const mapSectionRef = useRef(null);
+
+  const scrollToMap = () => {
+    mapSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   const syncUrl = (patch) => {
     const next = buildMapPageSearchParams(searchParams, {
@@ -228,12 +235,25 @@ export function BranchLeafletPage({
     };
   }, [shouldLoadPlannedRoads, staffId, period, payload?.range?.end, staffPool, showToast]);
 
-  const selectAccount = (account) => {
+  const selectAccount = (account, { scroll = false } = {}) => {
     if (!account?.id) return;
+    setMode('customers');
     setFocusCustomerId(account.id);
     setMissingOnly(false);
     syncUrl({ customer: account.id, missing: false, view: 'customers' });
+    if (scroll) {
+      window.requestAnimationFrame(() => scrollToMap());
+    }
   };
+
+  const selectedStaffLabel = useMemo(() => {
+    if (!staffId || staffId === 'all') return null;
+    const collector = staffPool.collectors.find((row) => String(row.id) === String(staffId));
+    if (collector) return `Staff: ${collector.name}`;
+    const agent = staffPool.salesAgents.find((row) => String(row.id) === String(staffId));
+    if (agent) return `Staff: ${agent.name}`;
+    return `Staff #${staffId}`;
+  }, [staffId, staffPool]);
 
   const view = useMemo(
     () => buildBranchLeafletView({
@@ -259,12 +279,6 @@ export function BranchLeafletPage({
   const mapCenter = selectedBranch && hasCoords(selectedBranch.lat, selectedBranch.lng)
     ? [selectedBranch.lat, selectedBranch.lng]
     : (view.bounds[0] || [7.0731, 125.6128]);
-
-  const searchMatches = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q || mode !== 'customers') return [];
-    return (view.tableRows || []).slice(0, 8);
-  }, [search, mode, view.tableRows]);
 
   const focusedAccount = useMemo(() => {
     if (!focusCustomerId) return null;
@@ -426,6 +440,78 @@ export function BranchLeafletPage({
     syncUrl({ staff: next, page: 1 });
   };
 
+  const searchGroups = useMemo(() => {
+    const q = searchInput.trim().toLowerCase();
+    const groups = [];
+
+    if (mode === 'customers' || mode === 'routes') {
+      const collectors = (staffPool.collectors || [])
+        .filter((row) => !q || String(row.name || '').toLowerCase().includes(q))
+        .map((row) => ({
+          id: String(row.id),
+          label: row.name,
+          meta: 'Collector',
+          onSelect: () => {
+            changeStaff(String(row.id));
+            setSearchInput('');
+            setSearch('');
+            syncUrl({ staff: String(row.id), q: '', page: 1, customer: null });
+          },
+        }));
+      const agents = (staffPool.salesAgents || [])
+        .filter((row) => !q || String(row.name || '').toLowerCase().includes(q))
+        .map((row) => ({
+          id: String(row.id),
+          label: row.name,
+          meta: 'Sales agent',
+          onSelect: () => {
+            changeStaff(String(row.id));
+            setSearchInput('');
+            setSearch('');
+            syncUrl({ staff: String(row.id), q: '', page: 1, customer: null });
+          },
+        }));
+      if (!q || staffId !== 'all') {
+        groups.push({
+          key: 'staff-all',
+          label: 'Staff filter',
+          items: [{
+            id: 'all',
+            label: 'All staff',
+            meta: 'Clear staff filter',
+            onSelect: () => changeStaff('all'),
+          }],
+        });
+      }
+      if (collectors.length) groups.push({ key: 'collectors', label: 'Collectors', items: collectors });
+      if (agents.length) groups.push({ key: 'sales', label: 'Sales agents', items: agents });
+    }
+
+    if (mode === 'customers' && q) {
+      const customers = (customerTableRows || [])
+        .filter((row) => {
+          const hay = [row.customerName, row.customerCode, row.collectorName, row.salesAgentName]
+            .some((value) => String(value || '').toLowerCase().includes(q));
+          return hay;
+        })
+        .slice(0, 8)
+        .map((row) => ({
+          id: String(row.id),
+          label: row.customerName,
+          meta: row.customerCode || 'Customer',
+          onSelect: () => {
+            setSearchInput('');
+            setSearch('');
+            selectAccount(row, { scroll: true });
+          },
+        }));
+      if (customers.length) groups.push({ key: 'customers', label: 'Customers', items: customers });
+    }
+
+    return groups;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchInput, mode, staffPool, staffId, customerTableRows]);
+
   const changeStanding = (next) => {
     setStanding(next);
     setFocusCustomerId(null);
@@ -505,57 +591,25 @@ export function BranchLeafletPage({
 
       <section className="panel content-panel map-toolbar-card relative overflow-hidden" aria-label="Field map filters">
         <div className="map-toolbar-row">
-          <div className="map-toolbar-search">
-            <label className="sr-only" htmlFor="bm-field-map-search">Search customer</label>
-            <input
-              id="bm-field-map-search"
-              className="filter-input"
-              type="search"
-              value={searchInput}
-              placeholder="Search customer"
-              disabled={mode !== 'customers'}
-              onChange={(e) => setSearchInput(e.target.value)}
-              aria-label="Search customer"
-            />
-            {searchInput ? (
-              <button
-                type="button"
-                className="map-toolbar-search-clear"
-                onClick={() => {
-                  setSearchInput('');
-                  setSearch('');
-                  setPage(1);
-                  syncUrl({ q: '', page: 1, customer: null });
-                }}
-                aria-label="Clear search"
-              >
-                Clear
-              </button>
-            ) : null}
-          </div>
-
-          <select
-            className="filter-select map-toolbar-staff"
-            aria-label="Staff"
-            value={staffId}
-            onChange={(e) => changeStaff(e.target.value)}
-          >
-            <option value="all">All staff</option>
-            <optgroup label="Collectors">
-              {staffPool.collectors.map((collector) => (
-                <option key={`collector-${collector.id}`} value={collector.id}>
-                  {collector.name}
-                </option>
-              ))}
-            </optgroup>
-            <optgroup label="Sales agents">
-              {staffPool.salesAgents.map((agent) => (
-                <option key={`sales-${agent.id}`} value={agent.id}>
-                  {agent.name}
-                </option>
-              ))}
-            </optgroup>
-          </select>
+          <MapFilterSearch
+            id="bm-field-map-search"
+            value={searchInput}
+            onChange={(next) => {
+              setSearchInput(next);
+              setPage(1);
+            }}
+            placeholder={mode === 'customers' ? 'Search customer or staff' : 'Search staff'}
+            ariaLabel={mode === 'customers' ? 'Search customer or staff' : 'Search staff'}
+            disabled={mode === 'coverage'}
+            groups={searchGroups}
+            selectedChip={selectedStaffLabel
+              ? {
+                label: selectedStaffLabel,
+                onClear: () => changeStaff('all'),
+              }
+              : null}
+            emptyMessage="No customers or staff match"
+          />
 
           {mode === 'customers' ? (
             <div className="map-standing-chips" role="group" aria-label="Standing filters">
@@ -630,27 +684,13 @@ export function BranchLeafletPage({
           ) : null}
         </p>
 
-        {mode === 'customers' && searchMatches.length > 0 && search.trim() && !missingOnly ? (
-          <div className="org-leaflet-branch-chips branch-field-map-search-hits" role="list" aria-label="Matching customers">
-            {searchMatches.map((account) => (
-              <button
-                key={`search-${account.id}`}
-                type="button"
-                role="listitem"
-                className={`org-leaflet-chip${String(focusCustomerId) === String(account.id) ? ' active' : ''}`}
-                onClick={() => {
-                  setFocusCustomerId(account.id);
-                  syncUrl({ customer: account.id });
-                }}
-              >
-                {account.customerName}
-              </button>
-            ))}
-          </div>
-        ) : null}
       </section>
 
-      <section className="panel content-panel relative overflow-hidden">
+      <section
+        ref={mapSectionRef}
+        className="panel content-panel relative overflow-hidden"
+        id="bm-field-map-panel"
+      >
         {loadError ? (
           <div className="map-inline-error" role="alert">
             <span>{loadError}</span>
@@ -774,35 +814,30 @@ export function BranchLeafletPage({
                       <tr
                         key={row.id}
                         className={String(focusCustomerId) === String(row.id) ? 'is-highlighted' : undefined}
-                        onClick={() => {
-                          if (missingOnly) return;
-                          selectAccount(row);
-                        }}
-                        style={{ cursor: missingOnly ? 'default' : 'pointer' }}
                       >
                         <td>{row.customerName}</td>
                         <td><StatusBadge status={row.paymentStatus || paymentStanding(row)} /></td>
                         <td className="is-numeric">{formatCurrency(row.balance || 0)}</td>
                         <td>{row.collectorName || 'Unassigned'}</td>
                         <td>{row.salesAgentName || 'Unassigned'}</td>
-                        <td onClick={(event) => event.stopPropagation()}>
-                          {missingOnly ? (
-                            <button
-                              type="button"
-                              className="button ghost"
-                              onClick={() => navigate(`${opsBase}/customers/${row.id}`)}
-                            >
-                              View customer
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              className="button ghost"
-                              onClick={() => selectAccount(row)}
-                            >
-                              Show on map
-                            </button>
-                          )}
+                        <td>
+                          <RowActionMenu
+                            label={`Actions for ${row.customerName}`}
+                            items={[
+                              missingOnly
+                                ? null
+                                : {
+                                  key: 'show-on-map',
+                                  label: 'Show on map',
+                                  onSelect: () => selectAccount(row, { scroll: true }),
+                                },
+                              {
+                                key: 'view-customer',
+                                label: 'View customer',
+                                onSelect: () => navigate(`${opsBase}/customers/${row.id}`),
+                              },
+                            ]}
+                          />
                         </td>
                       </tr>
                     ))}
@@ -862,16 +897,20 @@ export function BranchLeafletPage({
                         <td>{row.role}</td>
                         <td className="is-numeric">{row.stops}</td>
                         <td>
-                          <button
-                            type="button"
-                            className="button ghost"
-                            onClick={() => {
-                              changeMode('routes');
-                              changeStaff(row.id);
-                            }}
-                          >
-                            Focus route
-                          </button>
+                          <RowActionMenu
+                            label={`Actions for ${row.name}`}
+                            items={[
+                              {
+                                key: 'focus-route',
+                                label: 'Focus route',
+                                onSelect: () => {
+                                  changeMode('routes');
+                                  changeStaff(row.id);
+                                  scrollToMap();
+                                },
+                              },
+                            ]}
+                          />
                         </td>
                       </tr>
                     ))}
