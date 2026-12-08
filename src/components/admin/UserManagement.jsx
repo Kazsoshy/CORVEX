@@ -32,6 +32,9 @@ function roleId(role) {
 }
 
 function roleName(role) {
+  const slug = role?.slug;
+  // App shell and manuscript UI use Warehouse Staff; older DBs may still say Inventory Staff.
+  if (slug === 'inventory_staff') return 'Warehouse Staff';
   return role?.name ?? role?.role_name;
 }
 
@@ -54,7 +57,7 @@ function buildUserDetailRows(user) {
     { key: 'name', label: 'Full Name', value: fullName(user) },
     { key: 'email', label: 'Email', value: user.email || '—' },
     { key: 'phone', label: 'Contact Number', value: formatPhone(user.contact_number || user.phone) },
-    { key: 'role', label: 'Role', value: user.role?.name || '—' },
+    { key: 'role', label: 'Role', value: roleName(user.role) || '—' },
     { key: 'branch', label: 'Branch', value: user.branch?.name || '—' },
     { key: 'status', label: 'Status', value: <StatusBadge status={user.status} /> },
   ];
@@ -146,7 +149,7 @@ function DependencyPanel({
                 value={reassignTo}
                 onChange={(e) => onReassignTo(e.target.value)}
               >
-                <option value="">Select a {user?.role?.name || 'replacement'} in {branchLabel}</option>
+                <option value="">Select a {roleName(user?.role) || 'replacement'} in {branchLabel}</option>
                 {candidates.map((c) => (
                   <option key={c.id} value={c.id}>{c.name}{c.employeeId ? ` (${c.employeeId})` : ''}</option>
                 ))}
@@ -154,7 +157,7 @@ function DependencyPanel({
             </div>
           ) : (
             <p className="form-error" style={{ marginBottom: 0 }}>
-              No other active {user?.role?.name || 'employee'} works in {branchLabel}. Create or enable one first, then come back.
+              No other active {roleName(user?.role) || 'employee'} works in {branchLabel}. Create or enable one first, then come back.
             </p>
           )}
         </div>
@@ -197,7 +200,7 @@ function UserIdentityHeader({ user }) {
         <span>{user.employee_id || '—'}</span>
       </div>
       <div>
-        <span>{user.role?.name || '—'}</span>
+        <span>{roleName(user.role) || '—'}</span>
         <span>{user.branch?.name || 'No branch'}</span>
       </div>
     </div>
@@ -655,7 +658,7 @@ export function UserListPage({
                           <strong>{name}</strong>
                           <span className="user-meta-id" title={u.email}>{u.email}</span>
                         </td>
-                        <td className="cell-role">{u.role?.name || '—'}</td>
+                        <td className="cell-role">{roleName(u.role) || '—'}</td>
                         <td className="cell-branch">{u.branch?.name || '—'}</td>
                         <td className="cell-status">
                           <StatusBadge status={isActive ? 'Active' : 'Inactive'} />

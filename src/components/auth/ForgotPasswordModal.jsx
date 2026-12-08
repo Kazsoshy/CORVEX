@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { requestPasswordReset } from '../../api/authService.js';
 import { useDialogA11y } from '../../hooks/useDialogA11y.js';
+import { TurnstileWidget, isTurnstileRequired } from './TurnstileWidget.jsx';
 
 /**
  * Forgot-password dialog on the login screen.
@@ -16,6 +17,8 @@ export function ForgotPasswordModal({ open, onClose }) {
   const [error, setError] = useState('');
   const [submitted, setSubmitted] = useState(false);
   const [successMessage, setSuccessMessage] = useState('');
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
 
   useDialogA11y({
     active: open,
@@ -33,6 +36,8 @@ export function ForgotPasswordModal({ open, onClose }) {
     setError('');
     setSubmitted(false);
     setSuccessMessage('');
+    setTurnstileToken('');
+    setTurnstileResetKey((k) => k + 1);
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
@@ -47,12 +52,18 @@ export function ForgotPasswordModal({ open, onClose }) {
       setError('Enter your username, email, or employee ID.');
       return;
     }
+    const needsTurnstile = await isTurnstileRequired();
+    if (needsTurnstile && !turnstileToken) {
+      setError('Complete the security check before continuing.');
+      return;
+    }
     setError('');
     setLoading(true);
     try {
       const result = await requestPasswordReset({
         identifier: value,
         contactNote: contactNote.trim() || undefined,
+        turnstileToken: turnstileToken || undefined,
       });
       setSuccessMessage(
         result?.message
@@ -64,6 +75,8 @@ export function ForgotPasswordModal({ open, onClose }) {
         err?.response?.data?.message
         || (!err?.response ? 'Cannot connect to the server.' : 'Unable to submit password reset request.'),
       );
+      setTurnstileToken('');
+      setTurnstileResetKey((k) => k + 1);
     } finally {
       setLoading(false);
     }
@@ -153,6 +166,11 @@ export function ForgotPasswordModal({ open, onClose }) {
                   placeholder="Phone number or branch contact note"
                 />
               </div>
+              <TurnstileWidget
+                resetKey={turnstileResetKey}
+                onToken={setTurnstileToken}
+                onExpire={() => setTurnstileToken('')}
+              />
               {error ? (
                 <p className="form-error" role="alert">{error}</p>
               ) : null}

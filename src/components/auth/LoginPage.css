@@ -620,22 +620,17 @@ html[data-theme="dark"] .login-visual {
   line-height: 1.4;
 }
 
-/* ── Security Note ───────────────────────────────────────────── */
-.login-secure-note {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  margin: 32px 0 0;
-  font-size: 0.8125rem;
-  color: var(--cvx-steel-gray);
-  line-height: 1.4;
+/* ── Cloudflare Turnstile ────────────────────────────────────── */
+.login-turnstile {
+  margin: 4px 0 16px;
 }
 
-.login-secure-note svg {
-  flex-shrink: 0;
-  color: var(--cvx-steel-gray);
-  opacity: 0.85;
+.login-turnstile__host {
+  min-height: 65px;
+}
+
+.login-turnstile .login-error-message {
+  margin-top: 8px;
 }
 
 /* ── Responsive Adaptations ──────────────────────────────────── */

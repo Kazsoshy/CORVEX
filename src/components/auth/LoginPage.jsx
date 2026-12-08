@@ -15,6 +15,7 @@ import { useI18n } from '../../i18n/I18nProvider.jsx';
 import whiteLogo from '../../assets/corvex-logo.png';
 import bgImage from '../../assets/corvex-bg.png';
 import { ForgotPasswordModal } from './ForgotPasswordModal.jsx';
+import { TurnstileWidget, isTurnstileRequired } from './TurnstileWidget.jsx';
 import './LoginPage.css';
 
 const fieldIconProps = {
@@ -32,6 +33,8 @@ export function LoginPage() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [forgotOpen, setForgotOpen] = useState(() => searchParams.get('forgot') === '1');
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
 
   const [errors, setErrors] = useState({});
   const [apiError, setApiError] = useState('');
@@ -124,12 +127,18 @@ export function LoginPage() {
       return;
     }
 
+    const needsTurnstile = await isTurnstileRequired();
+    if (needsTurnstile && !turnstileToken) {
+      setApiError('Complete the security check before signing in.');
+      return;
+    }
+
     setErrors({});
     setApiError('');
     setLoading(true);
 
     try {
-      const data = await apiLogin(email.trim(), password);
+      const data = await apiLogin(email.trim(), password, { turnstileToken: turnstileToken || undefined });
       if (data.success && data.user && data.token && data.user.mustChangePassword) {
         setCurrentPassword(password);
         setPassword('');
@@ -139,6 +148,8 @@ export function LoginPage() {
         navigate(entryPath);
       } else {
         setApiError(data.message || t('login.error.failed'));
+        setTurnstileToken('');
+        setTurnstileResetKey((k) => k + 1);
       }
     } catch (err) {
       const msg = err?.response?.data?.message;
@@ -149,10 +160,12 @@ export function LoginPage() {
       } else {
         setApiError(msg || t('login.error.generic'));
       }
+      setTurnstileToken('');
+      setTurnstileResetKey((k) => k + 1);
     } finally {
       setLoading(false);
     }
-  }, [email, password, navigate, t]);
+  }, [email, password, turnstileToken, navigate, t]);
 
   const headline = t('login.headline').split('\n');
 
@@ -358,6 +371,12 @@ export function LoginPage() {
                 </div>
               </div>
 
+              <TurnstileWidget
+                resetKey={turnstileResetKey}
+                onToken={setTurnstileToken}
+                onExpire={() => setTurnstileToken('')}
+              />
+
               <button
                 type="submit"
                 className="login-submit-button"
@@ -374,11 +393,6 @@ export function LoginPage() {
               </button>
             </form>
             )}
-
-            <p className="login-secure-note">
-              <Lock size={13} strokeWidth={2} aria-hidden="true" />
-              <span>{t('login.secure')}</span>
-            </p>
           </motion.div>
         </div>
       </div>

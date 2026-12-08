@@ -17,8 +17,27 @@ import {
   createPasswordResetRequest,
   PASSWORD_RESET_SUCCESS_MESSAGE,
 } from '../lib/passwordResetRequests.js';
+import {
+  isTurnstileEnabled,
+  getTurnstileSiteKey,
+  verifyTurnstileToken,
+} from '../lib/turnstile.js';
 
 const router = express.Router();
+
+// GET /api/auth/public-config — non-secret flags for the login screen (Turnstile site key).
+router.get('/public-config', (_req, res) => {
+  const enabled = isTurnstileEnabled();
+  return res.status(200).json({
+    success: true,
+    data: {
+      turnstile: {
+        enabled,
+        siteKey: enabled ? getTurnstileSiteKey() : null,
+      },
+    },
+  });
+});
 
 /** Unknown-email attempts still tracked in-memory by IP+email */
 const loginAttempts = new Map();
@@ -152,6 +171,14 @@ router.post('/password-reset-request', async (req, res) => {
     recent.push(now);
     passwordResetAttempts.set(ip, recent);
 
+    const turnstile = await verifyTurnstileToken(
+      req.body?.turnstileToken ?? req.body?.turnstile_token,
+      ip,
+    );
+    if (!turnstile.ok) {
+      return res.status(400).json({ success: false, message: turnstile.message });
+    }
+
     const identifier = req.body?.identifier ?? req.body?.email ?? req.body?.username;
     const contactNote = req.body?.contactNote ?? req.body?.contact_note ?? null;
     const outcome = await createPasswordResetRequest(pool, { identifier, contactNote });
@@ -193,6 +220,7 @@ router.post('/password-reset-request', async (req, res) => {
 // POST /api/auth/login
 router.post('/login', async (req, res) => {
   const { email, password } = req.body;
+  const turnstileToken = req.body?.turnstileToken ?? req.body?.turnstile_token;
 
   if (!email || !password) {
     return res.status(400).json({
@@ -206,6 +234,11 @@ router.post('/login', async (req, res) => {
 
   try {
     const pool = req.app.locals.pool;
+
+    const turnstile = await verifyTurnstileToken(turnstileToken, ip);
+    if (!turnstile.ok) {
+      return res.status(400).json({ success: false, message: turnstile.message });
+    }
 
     // Fetch user with role info + lockout fields
     const result = await pool.query(
