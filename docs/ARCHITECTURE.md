@@ -52,6 +52,13 @@ Code aliases: `branch_manager`, `sales_staff`, `inventory_staff`; extra shell: S
 - SAW weights: 40% balance / 30% overdue / 30% distance (`backend/lib` SAW modules).
 - Collector staffing triangle: `territory_assignments` (zones covered) + `customers.account_manager_id` (Primary) + `field_visits` (daily). See [`docs/SAW_HYBRID_SCOPE_DECISIONS.md`](SAW_HYBRID_SCOPE_DECISIONS.md).
 
+### Map tile provider (go-live checklist)
+
+- **URL used in code:** `https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png` (`src/components/common/LeafletMap.jsx`).
+- **Provider:** OpenStreetMap standard tile servers.
+- **Attribution shown on the map:** `© OpenStreetMap contributors` with link to https://www.openstreetmap.org/copyright
+- **Usage terms to review before go-live:** OpenStreetMap Foundation Tile Usage Policy — https://operations.osmfoundation.org/policies/tiles/ (fair use; heavy production traffic may require your own tile CDN or a commercial tile host). Do not switch providers in code without an explicit product decision.
+
 ## Offline
 
 - Client queue under `src/offline/`; server sync via `backend/routes/sync.js` + `backend/lib/offlineSync.js`.
