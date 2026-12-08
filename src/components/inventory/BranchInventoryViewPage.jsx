@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import apiClient from '../../api/apiClient.js';
 import { fetchBranchInventory } from '../../api/inventoryService.js';
 import { getCurrentUser } from '../../api/authService.js';
+import { formatSupplierCode } from '../../utils/catalogCodes.js';
 import { usePagination } from '../../hooks/usePagination';
 import { Pagination } from '../shared/Pagination';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
+import { RowActionMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
 import { NavIcon } from '../../navIcons';
 
@@ -28,20 +30,18 @@ function isAttention(status) {
 
 /**
  * Branch-scoped inventory list.
- * - Branch Manager: view-only triage desk
- * - Warehouse: on-hand desk + Restock / Transfer / Stock Count launchers
- * KPI strip removed — triage chips replace dashboard-style stats.
+ * - Branch Manager: full branch stock desk (supplier, triage chips) — view only
+ * - Warehouse: same desk + Restock / Transfer / Stock Count launchers
  */
 export function BranchInventoryViewPage({
   showToast,
   branchName,
   navigate,
-  opsBase = '/branch-manager',
+  opsBase,
   mode = 'readonly',
   initialStockFilter = 'All',
 }) {
   const isWarehouse = mode === 'warehouse';
-  const isOversight = !isWarehouse;
   const user = getCurrentUser();
   const [records, setRecords] = useState([]);
   const [catalogExtras, setCatalogExtras] = useState([]);
@@ -50,7 +50,10 @@ export function BranchInventoryViewPage({
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState(initialStockFilter || 'All');
   const [categoryFilter, setCategoryFilter] = useState('All');
-  const [includeNeverStocked, setIncludeNeverStocked] = useState(initialStockFilter === 'Never Stocked');
+  const [supplierFilter, setSupplierFilter] = useState('All');
+  const [includeNeverStocked, setIncludeNeverStocked] = useState(
+    initialStockFilter === 'Never Stocked',
+  );
 
   useEffect(() => {
     if (!initialStockFilter) return;
@@ -61,20 +64,17 @@ export function BranchInventoryViewPage({
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
+    const branchId = user?.branch?.id ?? user?.branchId;
     try {
       const [invRes, prodRes] = await Promise.all([
         fetchBranchInventory(),
-        isWarehouse
-          ? apiClient.get('/products', {
-            params: {
-              product_status: 'Active',
-              limit: 500,
-              ...((user?.branch?.id ?? user?.branchId) != null
-                ? { branch_id: user?.branch?.id ?? user?.branchId }
-                : {}),
-            },
-          }).catch(() => null)
-          : Promise.resolve(null),
+        apiClient.get('/products', {
+          params: {
+            product_status: 'Active',
+            limit: 500,
+            ...(branchId != null ? { branch_id: branchId } : {}),
+          },
+        }).catch(() => null),
       ]);
 
       if (!invRes.success) {
@@ -99,6 +99,8 @@ export function BranchInventoryViewPage({
             product_name: p.product_name || p.name,
             sku: p.sku,
             category_name: p.category_name,
+            supplier_id: p.supplier_id ?? null,
+            supplier_name: p.supplier_name || null,
             available_stock: 0,
             reorder_level: p.reorder_point ?? null,
             pending_outbound: 0,
@@ -116,16 +118,16 @@ export function BranchInventoryViewPage({
       showToast?.(err.message || 'Failed to load branch inventory.', 'error');
     }
     setLoading(false);
-  }, [showToast, isWarehouse, user?.branch?.id, user?.branchId]);
+  }, [showToast, user?.branch?.id, user?.branchId]);
 
   useEffect(() => {
     load();
   }, [load]);
 
   const sourceRows = useMemo(() => {
-    if (!includeNeverStocked || !isWarehouse) return records;
+    if (!includeNeverStocked) return records;
     return [...records, ...catalogExtras];
-  }, [records, catalogExtras, includeNeverStocked, isWarehouse]);
+  }, [records, catalogExtras, includeNeverStocked]);
 
   const categories = useMemo(() => {
     const names = [...new Set(sourceRows.map((r) => r.category_name).filter(Boolean))];
@@ -133,19 +135,29 @@ export function BranchInventoryViewPage({
     return names;
   }, [sourceRows]);
 
-  const summary = useMemo(() => {
-    const attention = records.filter((r) => isAttention(statusOf(r))).length;
-    const out = records.filter((r) => statusOf(r) === 'Out of Stock' || Number(r.available_stock) <= 0).length;
-    const pendingRows = records.filter((r) => Number(r.pending_outbound) > 0).length;
-    const never = catalogExtras.length;
-    return {
-      all: records.length,
-      attention,
-      out,
-      pendingRows,
-      never,
+  const suppliers = useMemo(() => {
+    const names = [...new Set(sourceRows.map((r) => r.supplier_name).filter(Boolean))];
+    names.sort((a, b) => a.localeCompare(b));
+    return names;
+  }, [sourceRows]);
+
+  const triageCounts = useMemo(() => {
+    const counts = {
+      attention: 0,
+      out: 0,
+      low: 0,
+      pending: 0,
+      never: catalogExtras.length,
     };
-  }, [records, catalogExtras]);
+    for (const row of records) {
+      const status = statusOf(row);
+      if (isAttention(status)) counts.attention += 1;
+      if (status === 'Out of Stock') counts.out += 1;
+      if (status === 'Low Stock' || status === 'Critical Stock') counts.low += 1;
+      if (Number(row.pending_outbound) > 0) counts.pending += 1;
+    }
+    return counts;
+  }, [records, catalogExtras.length]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -153,16 +165,23 @@ export function BranchInventoryViewPage({
       const matchSearch = !q
         || (row.product_name || '').toLowerCase().includes(q)
         || (row.sku || '').toLowerCase().includes(q)
-        || (row.category_name || '').toLowerCase().includes(q);
+        || (row.category_name || '').toLowerCase().includes(q)
+        || (row.supplier_name || '').toLowerCase().includes(q);
       if (!matchSearch) return false;
 
       if (categoryFilter !== 'All' && String(row.category_name || '') !== categoryFilter) {
+        return false;
+      }
+      if (supplierFilter !== 'All' && String(row.supplier_name || '') !== supplierFilter) {
         return false;
       }
 
       const status = statusOf(row);
       if (statusFilter === 'All') return true;
       if (statusFilter === 'Attention') return isAttention(status);
+      if (statusFilter === 'LowOrCritical') {
+        return status === 'Low Stock' || status === 'Critical Stock';
+      }
       if (statusFilter === 'Pending') return Number(row.pending_outbound) > 0;
       if (statusFilter === 'Never Stocked') return Boolean(row.never_stocked);
       return status === statusFilter;
@@ -175,10 +194,10 @@ export function BranchInventoryViewPage({
       return String(a.product_name || '').localeCompare(String(b.product_name || ''));
     });
     return rows;
-  }, [sourceRows, search, statusFilter, categoryFilter]);
+  }, [sourceRows, search, statusFilter, categoryFilter, supplierFilter]);
 
   const pagination = usePagination(filtered, {
-    resetKey: `${search}|${statusFilter}|${categoryFilter}|${includeNeverStocked}`,
+    resetKey: `${search}|${statusFilter}|${categoryFilter}|${supplierFilter}|${includeNeverStocked}`,
   });
   const rows = pagination.paginatedData;
 
@@ -199,9 +218,22 @@ export function BranchInventoryViewPage({
     setSearch('');
     setStatusFilter('All');
     setCategoryFilter('All');
+    setSupplierFilter('All');
   };
 
-  const filtersActive = search || statusFilter !== 'All' || categoryFilter !== 'All';
+  const applyTriage = (nextStatus) => {
+    if (nextStatus === 'Never Stocked') setIncludeNeverStocked(true);
+    setStatusFilter((prev) => (prev === nextStatus ? 'All' : nextStatus));
+  };
+
+  const filtersActive = search
+    || statusFilter !== 'All'
+    || categoryFilter !== 'All'
+    || supplierFilter !== 'All';
+
+  const reportPath = opsBase
+    ? `${opsBase}/reports/inventory`
+    : (isWarehouse ? '/warehouse/reports' : '/branch-manager/reports/inventory');
 
   if (loading) return <LoadingState message="Loading branch stock…" />;
   if (error && !records.length) {
@@ -217,73 +249,73 @@ export function BranchInventoryViewPage({
 
   return (
     <div className="page">
-      {isOversight ? (
-        <section className="panel content-panel relative overflow-hidden">
-          <div className="list-section-header">
-            <div className="flex flex-wrap gap-2 items-center">
-              <StatusBadge status="View only" />
-              {navigate ? (
-                <>
-                  <button
-                    className="button secondary"
-                    type="button"
-                    onClick={() => navigate(`${opsBase}/approval-center?tab=transfers`)}
-                  >
-                    Transfer Approvals
-                  </button>
-                  <button
-                    className="button"
-                    type="button"
-                    onClick={() => navigate(`${opsBase}/approval-center?tab=restocks`)}
-                  >
-                    Restock Approvals
-                  </button>
-                  <button
-                    className="button ghost"
-                    type="button"
-                    onClick={() => navigate(`${opsBase}/approval-center?tab=stock-counts`)}
-                  >
-                    Stock Count Approvals
-                  </button>
-                </>
-              ) : null}
-            </div>
-          </div>
-
-          <div className="pos-chips" role="group" aria-label="Stock triage" style={{ marginTop: 12 }}>
-            <button
-              type="button"
-              className={statusFilter === 'All' ? 'pos-chip active' : 'pos-chip'}
-              onClick={() => setStatusFilter('All')}
-            >
-              All tracked · {summary.all}
-            </button>
-            <button
-              type="button"
-              className={statusFilter === 'Attention' ? 'pos-chip active' : 'pos-chip'}
-              onClick={() => setStatusFilter('Attention')}
-            >
-              Needs attention · {summary.attention}
-            </button>
-            <button
-              type="button"
-              className={statusFilter === 'Out of Stock' ? 'pos-chip active' : 'pos-chip'}
-              onClick={() => setStatusFilter('Out of Stock')}
-            >
-              Out · {summary.out}
-            </button>
-            <button
-              type="button"
-              className={statusFilter === 'Pending' ? 'pos-chip active' : 'pos-chip'}
-              onClick={() => setStatusFilter('Pending')}
-            >
-              Pending outbound · {summary.pendingRows}
-            </button>
-          </div>
-        </section>
-      ) : null}
-
       <section className="panel content-panel relative overflow-hidden">
+        <div className="list-section-header" style={{ marginBottom: 12 }}>
+          <div>
+            <h3 style={{ margin: 0 }}>Branch stock</h3>
+            <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
+              {resolvedBranch}
+              {' · '}
+              {records.length}
+              {' '}
+              on hand
+              {catalogExtras.length ? ` · ${catalogExtras.length} never stocked in catalog` : ''}
+            </p>
+          </div>
+          {navigate ? (
+            <button
+              type="button"
+              className="button secondary"
+              onClick={() => navigate(reportPath)}
+            >
+              Inventory report
+            </button>
+          ) : null}
+        </div>
+
+        <div className="map-standing-chips" role="group" aria-label="Stock triage" style={{ marginBottom: 12 }}>
+          <button
+            type="button"
+            className={`map-standing-chip${statusFilter === 'Attention' ? ' is-active' : ''}`}
+            onClick={() => applyTriage('Attention')}
+          >
+            Needs attention
+            <em>{triageCounts.attention}</em>
+          </button>
+          <button
+            type="button"
+            className={`map-standing-chip${statusFilter === 'Out of Stock' ? ' is-active' : ''}`}
+            onClick={() => applyTriage('Out of Stock')}
+          >
+            Out of stock
+            <em>{triageCounts.out}</em>
+          </button>
+          <button
+            type="button"
+            className={`map-standing-chip${statusFilter === 'LowOrCritical' ? ' is-active' : ''}`}
+            onClick={() => applyTriage('LowOrCritical')}
+          >
+            Low / critical
+            <em>{triageCounts.low}</em>
+          </button>
+          <button
+            type="button"
+            className={`map-standing-chip${statusFilter === 'Pending' ? ' is-active' : ''}`}
+            onClick={() => applyTriage('Pending')}
+          >
+            Pending out
+            <em>{triageCounts.pending}</em>
+          </button>
+          <button
+            type="button"
+            className={`map-standing-chip${statusFilter === 'Never Stocked' ? ' is-active' : ''}`}
+            onClick={() => applyTriage('Never Stocked')}
+          >
+            Never stocked
+            <em>{triageCounts.never}</em>
+          </button>
+        </div>
+
         <div className="list-section-toolbar branch-stock-toolbar">
           <div className="list-section-controls branch-stock-filter-controls">
             <div className="search-bar">
@@ -291,7 +323,7 @@ export function BranchInventoryViewPage({
               <input
                 className="search-input"
                 type="search"
-                placeholder="Search product, SKU, or category…"
+                placeholder="Search product, SKU, category, or supplier…"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 aria-label="Search branch stock"
@@ -310,22 +342,14 @@ export function BranchInventoryViewPage({
             </select>
             <select
               className="filter-select"
-              value={statusFilter}
-              onChange={(e) => {
-                const next = e.target.value;
-                if (next === 'Never Stocked') setIncludeNeverStocked(true);
-                setStatusFilter(next);
-              }}
-              aria-label="Filter by stock status"
+              value={supplierFilter}
+              onChange={(e) => setSupplierFilter(e.target.value)}
+              aria-label="Filter by supplier"
             >
-              <option value="All">All statuses</option>
-              <option value="Attention">Needs attention</option>
-              <option value="Low Stock">Low Stock</option>
-              <option value="Critical Stock">Critical Stock</option>
-              <option value="Out of Stock">Out of Stock</option>
-              <option value="Pending">Pending outbound</option>
-              <option value="Sufficient">Sufficient</option>
-              {isWarehouse ? <option value="Never Stocked">Never Stocked</option> : null}
+              <option value="All">All suppliers</option>
+              {suppliers.map((name) => (
+                <option key={name} value={name}>{name}</option>
+              ))}
             </select>
             {filtersActive ? (
               <button className="button ghost" type="button" onClick={clearFilters}>
@@ -362,18 +386,19 @@ export function BranchInventoryViewPage({
 
         {filtered.length ? (
           <>
-            <div className="corvex-table-wrapper">
+            <div className="corvex-table-wrapper" role="region" aria-label="Branch stock table" tabIndex={0}>
               <table className="corvex-table">
                 <thead>
                   <tr>
                     <th>Product</th>
                     <th>SKU</th>
                     <th>Category</th>
-                    <th>On hand</th>
-                    <th>Reorder</th>
-                    <th>Pending out</th>
+                    <th>Supplier</th>
+                    <th style={{ textAlign: 'right' }}>On hand</th>
+                    <th style={{ textAlign: 'right' }}>Reorder</th>
+                    <th style={{ textAlign: 'right' }}>Pending out</th>
                     <th>Alert</th>
-                    {isWarehouse ? <th className="cell-actions">Actions</th> : null}
+                    <th className="cell-actions">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -388,24 +413,45 @@ export function BranchInventoryViewPage({
                       <td><strong>{row.product_name || '—'}</strong></td>
                       <td><span className="mono-cell">{row.sku || '—'}</span></td>
                       <td>{row.category_name || '—'}</td>
-                      <td style={{ fontWeight: 600 }}>
+                      <td>
+                        {row.supplier_name || '—'}
+                        {row.supplier_id ? (
+                          <div className="muted" style={{ fontSize: '0.75rem' }}>
+                            {formatSupplierCode(row.supplier_id)}
+                          </div>
+                        ) : null}
+                      </td>
+                      <td style={{ fontWeight: 600, textAlign: 'right' }}>
                         {row.never_stocked ? '—' : (row.available_stock ?? 0)}
                       </td>
-                      <td>{row.reorder_level != null ? row.reorder_level : '—'}</td>
-                      <td>{row.never_stocked ? '—' : (Number(row.pending_outbound) || 0)}</td>
+                      <td style={{ textAlign: 'right' }}>
+                        {row.reorder_level != null ? row.reorder_level : '—'}
+                      </td>
+                      <td style={{ textAlign: 'right' }}>
+                        {row.never_stocked ? '—' : (Number(row.pending_outbound) || 0)}
+                      </td>
                       <td>{alertBadge(row)}</td>
-                      {isWarehouse && navigate ? (
-                        <td className="cell-actions" onClick={(e) => e.stopPropagation()}>
-                          <button
-                            className="icon-action-button"
-                            type="button"
-                            title="View product"
-                            onClick={() => navigate(`/warehouse/product/${row.product_id}`)}
-                          >
-                            <NavIcon name="view" />
-                          </button>
-                        </td>
-                      ) : null}
+                      <td className="table-actions cell-actions" onClick={(e) => e.stopPropagation()}>
+                        <RowActionMenu
+                          label={`Actions for ${row.product_name || 'product'}`}
+                          items={[
+                            isWarehouse && navigate
+                              ? {
+                                key: 'view',
+                                label: 'View product',
+                                onSelect: () => navigate(`/warehouse/product/${row.product_id}`),
+                              }
+                              : null,
+                            navigate
+                              ? {
+                                key: 'report',
+                                label: 'Open inventory report',
+                                onSelect: () => navigate(reportPath),
+                              }
+                              : null,
+                          ].filter(Boolean)}
+                        />
+                      </td>
                     </tr>
                   ))}
                 </tbody>

@@ -13,6 +13,7 @@ import { recordPermissionChangeEvent } from '../lib/security/detectors.js';
 import { insertUserNotification } from '../lib/creditInvestigationNotifications.js';
 import { notifyOmBranchUserChange } from '../lib/operationalNotifications.js';
 import { generateTemporaryPassword } from '../lib/initialCredentials.js';
+import { fulfillPasswordResetRequestsForUser } from '../lib/passwordResetRequests.js';
 import {
   BRANCH_ROLE_SLUGS,
   NON_EMPLOYEE_ROLE_SLUGS,
@@ -1218,6 +1219,10 @@ router.post('/:id/temporary-password', requireUsersEdit, async (req, res) => {
       status: AUDIT_STATUS.PASSWORD_RESET,
       affectedRecord: `user:${target.user_id}`,
       branchId: target.branch_id,
+    });
+    await fulfillPasswordResetRequestsForUser(pool, {
+      userId: target.user_id,
+      fulfilledBy: actor.id,
     });
     await notifyOmIfBmActor(pool, actor, {
       actionLabel: 'issued a temporary password for',

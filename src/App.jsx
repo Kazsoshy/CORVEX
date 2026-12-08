@@ -17,6 +17,7 @@ import {
 } from './utils/permissions.js';
 import logo from './assets/corvex-logo.png';
 import { LoginPage } from './components/auth/LoginPage';
+import { PasswordResetPage } from './components/auth/PasswordResetPage';
 import { LandingPage } from './components/landing/LandingPage';
 import { ActivatePortalPage } from './components/auth/ActivatePortalPage';
 import { NavIcon } from './navIcons';
@@ -45,6 +46,7 @@ import { ShortcutDialog } from './components/shared/ShortcutDialog';
 import { TopNavbar } from './components/shared/TopNavbar';
 import { useMyAvatar } from './components/shared/ProfilePhoto.jsx';
 import { fetchNotifications } from './api/notificationService.js';
+import { useI18n } from './i18n/I18nProvider.jsx';
 
 /** Roles that have a dedicated personal settings page (not system/ops settings). */
 const PERSONAL_SETTINGS_PREFIXES = new Set([
@@ -58,6 +60,69 @@ const PERSONAL_SETTINGS_PREFIXES = new Set([
 const ROLES = [collectorRole, salesRole, warehouseRole, operatingManagerRole, branchManagerRole, customerRole, superAdminRole];
 const ROLE_BY_KEY = Object.fromEntries(ROLES.map((role) => [role.key, role]));
 const ROUTE_REGISTRY = Object.assign({}, ...ROLES.map((role) => role.routes));
+
+/** Primary bottom-nav shortcuts per role (path prefixes; first 4 matched links win). */
+const MOBILE_TAB_PATHS_BY_ROLE = {
+  collector: ['/collector/dashboard', '/collector/route', '/collector/history', '/collector/accounts'],
+  sales: ['/sales/dashboard', '/sales/schedule', '/sales/log-sale', '/sales/customers'],
+  warehouse: ['/warehouse/dashboard', '/warehouse/transfers', '/warehouse/branch-stock', '/warehouse/products'],
+  operatingManager: [
+    '/operating-manager/dashboard',
+    '/operating-manager/operations/approval-center',
+    '/operating-manager/reports',
+    '/operating-manager/admin/inventory',
+  ],
+  branchManager: [
+    '/branch-manager/dashboard',
+    '/branch-manager/approval-center',
+    '/branch-manager/field-operations/collectors',
+    '/branch-manager/customers',
+  ],
+  customer: [
+    '/customer/home',
+    '/customer/payment-schedule',
+    '/customer/payment-history',
+    '/customer/receipts',
+  ],
+  superAdmin: [
+    '/super-admin/dashboard',
+    '/super-admin/users',
+    '/super-admin/roles',
+    '/super-admin/audit-logs',
+  ],
+};
+
+function pathKey(to = '') {
+  return String(to).split('?')[0].replace(/\/$/, '') || '/';
+}
+
+function pickMobileTabItems(role, flatLinks = []) {
+  const priorities = MOBILE_TAB_PATHS_BY_ROLE[role?.key] || [];
+  if (!priorities.length) return flatLinks.slice(0, 4);
+  const picked = [];
+  const seen = new Set();
+  for (const priority of priorities) {
+    const want = pathKey(priority);
+    const match = flatLinks.find((link) => {
+      const key = pathKey(link.to);
+      return key === want || key.startsWith(`${want}/`);
+    });
+    if (!match) continue;
+    const key = pathKey(match.to);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    picked.push(match);
+    if (picked.length >= 4) return picked;
+  }
+  for (const link of flatLinks) {
+    const key = pathKey(link.to);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    picked.push(link);
+    if (picked.length >= 4) break;
+  }
+  return picked;
+}
 
 /** Profile, Settings, and Notifications stay in the global top navbar, not the main sidebar navigation. */
 function isSidebarUtilityNavLink(link, { keepNotifications = false } = {}) {
@@ -176,6 +241,7 @@ function App() {
 function PrototypeShell() {
   const location = useLocation();
   const navigate = useNavigate();
+  const { t, tn } = useI18n();
   const currentRole = roleFromPath(location.pathname);
   const isCollector = currentRole?.key === 'collector';
   const isSales = currentRole?.key === 'sales';
@@ -187,6 +253,16 @@ function PrototypeShell() {
   const currentUser = getCurrentUser();
   const avatarSrc = useMyAvatar(Boolean(currentUser));
   const userAssignedLocation = getUserAssignedLocation(currentUser);
+  const displayedBranch = useMemo(() => {
+    if (userAssignedLocation && userAssignedLocation !== 'No Branch Assigned') {
+      return userAssignedLocation;
+    }
+    const roleKey = currentRole?.key || '';
+    if (roleKey === 'operatingManager' || roleKey === 'superAdmin') {
+      return t('shell.allBranches');
+    }
+    return userAssignedLocation || t('shell.noBranch');
+  }, [userAssignedLocation, currentRole, t]);
   const isRoleModule = isCollector || isSales || isWarehouse || isOperatingManager || isBranchManager || isCustomer || isSuperAdmin;
   const isCustomerLogin = isCustomerAuthPath(location.pathname);
   const fullPath = location.pathname + location.search;
@@ -378,7 +454,7 @@ function PrototypeShell() {
     if (isAuthPath(location.pathname) || !currentRole) {
       return [
         { label: 'Login', to: '/login' },
-        { label: 'Reset password', to: '/password-reset' },
+        { label: 'Reset password', to: '/login?forgot=1' },
       ];
     }
 
@@ -462,7 +538,7 @@ function PrototypeShell() {
     const flatLinks = sidebarSections.length
       ? sidebarSections.flatMap((section) => section.items || [])
       : topLinks;
-    return flatLinks.slice(0, 4);
+    return pickMobileTabItems(currentRole, flatLinks);
   }, [currentRole, isCustomerLogin, location.pathname, sidebarSections, topLinks]);
 
   const pageTitle = page?.title ?? (currentRole ? currentRole.label : 'CORVEX');
@@ -474,7 +550,7 @@ function PrototypeShell() {
 
   return (
     <div className={`app-shell ${isSidebarCollapsed ? 'collapsed' : ''} ${isMobileSidebarOpen ? 'mobile-open' : ''} ${isCustomer && !isCustomerLogin ? 'customer-portal' : ''}`}>
-      <a className="skip-link" href="#corvex-main">Skip to content</a>
+      <a className="skip-link" href="#corvex-main">{t('action.skipToContent')}</a>
       <div className="sr-only" role="status" aria-live="polite">{announce}</div>
       <ShortcutDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
       <LogoutConfirmDialog
@@ -490,7 +566,7 @@ function PrototypeShell() {
           className="sidebar-toggle-btn"
           type="button"
           onClick={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
-          aria-label={isSidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+          aria-label={isSidebarCollapsed ? t('action.expandSidebar') : t('action.collapseSidebar')}
         >
           <NavIcon name={isSidebarCollapsed ? 'chevronRight' : 'chevronLeft'} />
         </button>
@@ -498,7 +574,7 @@ function PrototypeShell() {
           className="sidebar-mobile-close"
           type="button"
           onClick={closeMobileSidebar}
-          aria-label="Close navigation menu"
+          aria-label={t('action.closeNav')}
         >
           <NavIcon name="close" />
         </button>
@@ -554,12 +630,12 @@ function PrototypeShell() {
                             onClick={closeMobileSidebar}
                             className={isNavItemActive(dashboardLink.to) ? 'nav-link active' : 'nav-link'}
                             aria-current={isNavItemActive(dashboardLink.to) ? 'page' : undefined}
-                            data-tooltip={dashboardLink.label || 'Dashboard'}
+                            data-tooltip={tn(dashboardLink.label || 'Dashboard')}
                           >
                             <span className="nav-link-icon">
                               <NavIcon label={dashboardLink.label || 'Dashboard'} />
                             </span>
-                            <span className="nav-link-text">{dashboardLink.label || 'Dashboard'}</span>
+                            <span className="nav-link-text">{tn(dashboardLink.label || 'Dashboard')}</span>
                           </Link>
                         )}
                         {!isCustomer && otherSections.map((section) => (
@@ -567,7 +643,7 @@ function PrototypeShell() {
                             key={section.title}
                             className="nav-group"
                             open={
-                              isSidebarCollapsed
+                              (isSidebarCollapsed && !isMobileSidebarOpen)
                               || (isOperatingManager && section.items.some((link) => isNavItemActive(link.to)))
                                 ? true
                                 : undefined
@@ -576,10 +652,11 @@ function PrototypeShell() {
                             <summary
                               className="nav-group-summary"
                               onClick={(e) => {
-                                if (isSidebarCollapsed) e.preventDefault();
+                                // Desktop icon rail keeps groups forced open; mobile drawer must allow toggle.
+                                if (isSidebarCollapsed && !isMobileSidebarOpen) e.preventDefault();
                               }}
                             >
-                              <span>{section.title}</span>
+                              <span>{tn(section.title)}</span>
                               <span className="nav-group-chevron" aria-hidden="true">
                                 <NavIcon name="chevronRight" />
                               </span>
@@ -592,12 +669,12 @@ function PrototypeShell() {
                                   onClick={closeMobileSidebar}
                                   className={isNavItemActive(link.to) ? 'nav-link active' : 'nav-link'}
                                   aria-current={isNavItemActive(link.to) ? 'page' : undefined}
-                                  data-tooltip={link.label}
+                                  data-tooltip={tn(link.label)}
                                 >
                                   <span className="nav-link-icon">
                                     <NavIcon label={link.label} />
                                   </span>
-                                  <span className="nav-link-text">{link.label}</span>
+                                  <span className="nav-link-text">{tn(link.label)}</span>
                                   {isCustomer && link.label === 'Notifications' && customerUnread > 0 ? (
                                     <span className="cp-nav-badge">{customerUnread > 9 ? '9+' : customerUnread}</span>
                                   ) : null}
@@ -617,12 +694,12 @@ function PrototypeShell() {
                       onClick={closeMobileSidebar}
                       className={isNavItemActive(link.to) ? 'nav-link active' : 'nav-link'}
                       aria-current={isNavItemActive(link.to) ? 'page' : undefined}
-                      data-tooltip={link.label}
+                      data-tooltip={tn(link.label)}
                     >
                       <span className="nav-link-icon">
                         <NavIcon label={link.label} />
                       </span>
-                      <span className="nav-link-text">{link.label}</span>
+                      <span className="nav-link-text">{tn(link.label)}</span>
                     </Link>
                   ))
                 )}
@@ -636,17 +713,28 @@ function PrototypeShell() {
                   to={link.to}
                   onClick={closeMobileSidebar}
                   className={location.pathname === link.to ? 'nav-link active' : 'nav-link'}
-                  data-tooltip={link.label}
+                  data-tooltip={tn(link.label)}
                 >
                   <span className="nav-link-icon">
                     <NavIcon label={link.label} />
                   </span>
-                  <span className="nav-link-text">{link.label}</span>
+                  <span className="nav-link-text">{tn(link.label)}</span>
                 </Link>
               ))}
             </nav>
           )}
         </div>
+        {currentRole && !isAuthPath(location.pathname) && !isCustomerLogin && (
+          <div className="sidebar-footer">
+            <div
+              className="sidebar-branch-card"
+              data-tooltip={`${t('shell.branch')}: ${displayedBranch}`}
+              title={displayedBranch}
+            >
+               <div className="sidebar-branch-name">{displayedBranch}</div>
+            </div>
+          </div>
+        )}
       </aside>
 
       {showTopNavbar ? (
@@ -663,8 +751,6 @@ function PrototypeShell() {
           isNotificationsPage={isNotificationsPage}
           onSelectAccountItem={handleAccountMenuSelect}
           onLogout={handleAccountMenuLogout}
-          onOpenMobileSidebar={openMobileSidebar}
-          isMobileSidebarOpen={isMobileSidebarOpen}
           pathname={location.pathname}
           search={location.search}
           navigate={navigate}
@@ -676,7 +762,7 @@ function PrototypeShell() {
         <div className="content-ambient" aria-hidden="true" />
 
         <Routes>
-          <Route path="/password-reset" element={<PasswordResetNotice navigate={navigate} />} />
+          <Route path="/password-reset" element={<PasswordResetPage />} />
           <Route
             path="*"
             element={
@@ -746,7 +832,7 @@ function PrototypeShell() {
                   <span className="mobile-bottom-nav__icon" aria-hidden="true">
                     <NavIcon label={link.label} />
                   </span>
-                  <span className="mobile-bottom-nav__label">{link.label}</span>
+                  <span className="mobile-bottom-nav__label">{tn(link.label)}</span>
                 </Link>
               );
             })}
@@ -754,13 +840,13 @@ function PrototypeShell() {
               type="button"
               className={isMobileSidebarOpen ? 'mobile-bottom-nav__item active' : 'mobile-bottom-nav__item'}
               onClick={openMobileSidebar}
-              aria-label="More navigation options"
+              aria-label={t('action.moreNav')}
               aria-expanded={isMobileSidebarOpen}
             >
               <span className="mobile-bottom-nav__icon" aria-hidden="true">
                 <NavIcon name="menu" />
               </span>
-              <span className="mobile-bottom-nav__label">More</span>
+              <span className="mobile-bottom-nav__label">{t('action.moreNav')}</span>
             </button>
           </nav>
         ) : null}
@@ -817,16 +903,6 @@ function PageActions({ actions, navigate, className }) {
 
 
 
-
-function PasswordResetNotice({ navigate }) {
-  return (
-    <section className="panel form-panel narrow">
-      <h3>Password reset</h3>
-      <p className="text-ink/70">An administrator resets account passwords. Return to sign in after they update yours.</p>
-      <button className="button" type="button" onClick={() => navigate('/login')}>Back to sign in</button>
-    </section>
-  );
-}
 
 function PageBody({ showMap, setShowMap, filter, setFilter, page, currentRole, navigate }) {
   const location = useLocation();
@@ -904,7 +980,7 @@ function PageBody({ showMap, setShowMap, filter, setFilter, page, currentRole, n
                 zoom={12}
                 height={500}
                 markers={[
-                  { id: '1', position: [7.1907, 125.4553], label: 'A', color: '#0B2133', popup: 'Marker A' },
+                  { id: '1', position: [7.1907, 125.4553], label: 'A', color: 'var(--text)', popup: 'Marker A' },
                   { id: '2', position: [7.2000, 125.4500], label: 'B', color: '#153450', popup: 'Marker B' }
                 ]}
               />
@@ -945,7 +1021,7 @@ function PageBody({ showMap, setShowMap, filter, setFilter, page, currentRole, n
                 zoom={12}
                 height={500}
                 markers={[
-                  { id: '1', position: [7.1907, 125.4553], label: 'P1', color: '#0B2133', popup: 'Location 1' },
+                  { id: '1', position: [7.1907, 125.4553], label: 'P1', color: 'var(--text)', popup: 'Location 1' },
                   { id: '2', position: [7.2000, 125.4500], label: 'P2', color: '#153450', popup: 'Location 2' }
                 ]}
               />

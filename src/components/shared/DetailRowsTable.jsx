@@ -25,7 +25,7 @@ export function DetailRowsTable({
         <tbody>
           {rows.map((row) => (
             <tr key={row.key || row.label}>
-              <td style={{ fontWeight: 600, color: '#5F7385', ...(cellPad ? { padding: cellPad } : {}) }}>{row.label}</td>
+              <td style={{ fontWeight: 600, color: 'var(--text-secondary)', ...(cellPad ? { padding: cellPad } : {}) }}>{row.label}</td>
               <td style={cellPad ? { padding: cellPad } : undefined}>{row.value ?? '—'}</td>
             </tr>
           ))}

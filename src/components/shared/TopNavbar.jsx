@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { ChevronDown } from 'lucide-react';
 import { NavIcon } from '../../navIcons.jsx';
 import {
@@ -16,6 +15,7 @@ import { navigateWithHighlight } from '../../utils/notificationHighlight.js';
 import { AccountMenuPopover } from './AccountMenuPopover.jsx';
 import { NotificationsPopover } from './NotificationsPopover.jsx';
 import { initialsFrom } from './profileParts.jsx';
+import { useI18n } from '../../i18n/I18nProvider.jsx';
 
 export function TopNavbar({
   currentRole,
@@ -30,13 +30,12 @@ export function TopNavbar({
   isNotificationsPage = false,
   onSelectAccountItem,
   onLogout,
-  onOpenMobileSidebar,
-  isMobileSidebarOpen = false,
   pathname = '',
   search = '',
   navigate,
   showToast,
 }) {
+  const { t, tn, tr } = useI18n();
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
@@ -47,7 +46,8 @@ export function TopNavbar({
   const bellAnchorRef = useRef(null);
 
   const userName = currentUser?.fullName || currentUser?.name || 'User';
-  const userRole = currentRole?.label || currentUser?.role?.name || 'Staff';
+  const userRole = tr(currentRole?.label || currentUser?.role?.name || 'Staff');
+  const displayTitle = tn(pageTitle) || pageTitle || userRole || 'CORVEX';
   const userEmail = currentUser?.email || '';
   const userInitials = useMemo(() => initialsFrom(userName), [userName]);
 
@@ -163,49 +163,11 @@ export function TopNavbar({
     }
   }, [navigate, notificationsPath]);
 
-  const showBreadcrumbs = Array.isArray(breadcrumbs) && breadcrumbs.length > 1;
-
   return (
     <header className="top-navbar" role="banner">
       <div className="top-navbar__start">
-        <button
-          type="button"
-          className="top-navbar__menu-btn"
-          onClick={onOpenMobileSidebar}
-          aria-label="Open navigation menu"
-          aria-expanded={isMobileSidebarOpen}
-          aria-controls="corvex-sidebar"
-        >
-          <NavIcon name="menu" />
-        </button>
-
         <div className="top-navbar__context">
-          {showBreadcrumbs ? (
-            <nav className="top-navbar__breadcrumbs" aria-label="Breadcrumb">
-              {breadcrumbs.slice(0, -1).map((crumb, idx) => (
-                <span key={`${crumb.to || crumb.label}-${idx}`} className="top-navbar__crumb-item">
-                  {crumb.to ? (
-                    <Link to={crumb.to} className="top-navbar__crumb-link">
-                      {crumb.label}
-                    </Link>
-                  ) : (
-                    <span>{crumb.label}</span>
-                  )}
-                  <span className="top-navbar__crumb-sep" aria-hidden="true">/</span>
-                </span>
-              ))}
-            </nav>
-          ) : (
-            <div className="top-navbar__meta">
-              {userAssignedLocation && userAssignedLocation !== 'No Branch Assigned' ? (
-                <>
-                  <span className="top-navbar__meta-dot" aria-hidden="true">·</span>
-                  <span className="top-navbar__location">{userAssignedLocation}</span>
-                </>
-              ) : null}
-            </div>
-          )}
-          <h1 className="top-navbar__title">{pageTitle || userRole || 'CORVEX'}</h1>
+          <h1 className="top-navbar__title">{displayTitle}</h1>
         </div>
       </div>
 
@@ -217,14 +179,14 @@ export function TopNavbar({
           onClick={toggleNotifications}
           aria-label={
             urgentUnreadCount > 0
-              ? `Notifications (${urgentUnreadCount} urgent, ${unreadCount} unread)`
+              ? `${t('action.notifications')} (${urgentUnreadCount} urgent, ${unreadCount} unread)`
               : unreadCount > 0
-                ? `Notifications (${unreadCount} unread)`
-                : 'Notifications'
+                ? `${t('action.notifications')} (${unreadCount} unread)`
+                : t('action.notifications')
           }
           aria-haspopup="dialog"
           aria-expanded={notificationsOpen}
-          title="Notifications"
+          title={t('action.notifications')}
         >
           <NavIcon name="bell" />
           {unreadCount > 0 ? (
@@ -244,10 +206,10 @@ export function TopNavbar({
           type="button"
           className={`top-navbar__profile-btn${accountMenuOpen || isProfileActive ? ' is-active' : ''}`}
           onClick={toggleAccountMenu}
-          aria-label="Open account menu"
+          aria-label={t('account.menu.open')}
           aria-haspopup="menu"
           aria-expanded={accountMenuOpen}
-          title={`${userName} · Account menu`}
+          title={`${userName} · ${t('account.menu.account')}`}
         >
           <span className="top-navbar__avatar">
             {avatarSrc ? (

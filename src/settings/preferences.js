@@ -2,6 +2,7 @@ import { getCurrentUser } from '../api/authService.js';
 import { fetchMyPreferences, saveMyPreferences } from '../api/preferencesService.js';
 
 export const PREFERENCES_KEY = 'corvex_user_preferences';
+export const DEVICE_LANGUAGE_KEY = 'corvex_display_language';
 export const PREF_EVENT = 'corvex-preferences-changed';
 export const SIDEBAR_EVENT = 'corvex-sidebar-preference';
 
@@ -10,6 +11,7 @@ export const TEXT_SCALES = [100, 112, 125, 150];
 export const DEFAULT_PREFERENCES = {
   theme: 'light',
   density: 'comfortable',
+  language: 'en',
   textScale: 100,
   lineSpacing: 'default',
   letterSpacing: 'default',
@@ -68,6 +70,7 @@ export const PREFERENCE_GROUPS = {
     'longerToasts',
   ],
   appearance: ['theme', 'density', 'sidebarCollapsed'],
+  language: ['language'],
   notifications: ['toastSound', 'desktopNotifications'],
   workspace: [
     'salesOffline',
@@ -172,6 +175,14 @@ function normalize(prefs) {
   next.textScale = TEXT_SCALES.includes(scale) ? scale : 100;
   if (!['system', 'light', 'dark'].includes(next.theme)) next.theme = 'system';
   if (!['comfortable', 'compact'].includes(next.density)) next.density = 'comfortable';
+  if (!['en', 'fil', 'ceb'].includes(String(next.language || '').toLowerCase())) {
+    const lang = String(next.language || '').toLowerCase();
+    if (lang === 'tl' || lang === 'tagalog' || lang === 'filipino') next.language = 'fil';
+    else if (lang === 'bisaya' || lang === 'binisaya' || lang === 'cebuano') next.language = 'ceb';
+    else next.language = 'en';
+  } else {
+    next.language = String(next.language).toLowerCase();
+  }
   if (!['default', 'relaxed', 'loose'].includes(next.lineSpacing)) next.lineSpacing = 'default';
   if (!['default', 'wide'].includes(next.letterSpacing)) next.letterSpacing = 'default';
   if (!['system', 'on', 'off'].includes(next.reduceMotion)) next.reduceMotion = 'system';
@@ -192,11 +203,26 @@ function readSharedLegacyBlob(store) {
   }
 }
 
+function readDeviceLanguage() {
+  const store = storage();
+  if (!store) return DEFAULT_PREFERENCES.language;
+  const raw = store.getItem(DEVICE_LANGUAGE_KEY);
+  if (!raw) return DEFAULT_PREFERENCES.language;
+  return normalize({ language: raw }).language;
+}
+
+function writeDeviceLanguage(language) {
+  const store = storage();
+  if (!store) return;
+  store.setItem(DEVICE_LANGUAGE_KEY, normalize({ language }).language);
+}
+
 function writeLocalPreferences(userId, prefs) {
   const store = storage();
   const key = preferencesStorageKey(userId);
   if (!store || !key) return;
   store.setItem(key, JSON.stringify(prefs));
+  writeDeviceLanguage(prefs.language);
   const sideKey = sidebarStorageKey(userId);
   if (sideKey) store.setItem(sideKey, prefs.sidebarCollapsed ? 'true' : 'false');
 }
@@ -255,7 +281,12 @@ function scheduleServerPersist(userId, prefs) {
 
 export function getPreferences() {
   const userId = currentUserId();
-  if (!userId) return { ...DEFAULT_PREFERENCES };
+  if (!userId) {
+    return normalize({
+      ...DEFAULT_PREFERENCES,
+      language: readDeviceLanguage(),
+    });
+  }
   return readLocalPreferences(userId);
 }
 
@@ -294,6 +325,8 @@ export function applyPreferences(prefs = getPreferences()) {
   const root = document.documentElement;
   const theme = resolveTheme(prefs);
   root.dataset.theme = theme;
+  root.dataset.language = prefs.language || 'en';
+  root.lang = prefs.language === 'fil' ? 'fil' : prefs.language === 'ceb' ? 'ceb' : 'en';
   root.dataset.textScale = String(prefs.textScale);
   root.dataset.line = prefs.lineSpacing;
   root.dataset.tracking = prefs.letterSpacing;
@@ -315,6 +348,7 @@ export function updatePreferences(patch) {
   const userId = currentUserId();
   const previous = getPreferences();
   const next = normalize({ ...previous, ...patch });
+  writeDeviceLanguage(next.language);
   if (userId) {
     writeLocalPreferences(userId, next);
     scheduleServerPersist(userId, next);
@@ -370,7 +404,11 @@ export function clearActivePreferences() {
     persistTimer = null;
   }
   pendingPersistPrefs = null;
-  return publishPreferences({ ...DEFAULT_PREFERENCES });
+  // Keep device language so login / guest UI stays in the user's chosen language.
+  return publishPreferences(normalize({
+    ...DEFAULT_PREFERENCES,
+    language: readDeviceLanguage(),
+  }));
 }
 
 export function isSalesGpsEnabled() {

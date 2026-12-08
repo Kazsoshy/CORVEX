@@ -179,6 +179,7 @@ async function ensureCustomer(client, {
   branchId,
   territoryId,
   salesAgentId,
+  collectorId,
   first,
   last,
   address,
@@ -210,19 +211,20 @@ async function ensureCustomer(client, {
            contact_person_phone = $4,
            territory_id = $7,
            assigned_sales_agent_id = $8,
+           account_manager_id = COALESCE(account_manager_id, $10),
            status = 'Active'
        WHERE customer_id = $9`,
-      [address, lat, lon, phone, first, last, territoryId, salesAgentId, customerId]
+      [address, lat, lon, phone, first, last, territoryId, salesAgentId, customerId, collectorId]
     );
   } else {
     const inserted = await client.query(
       `INSERT INTO customers (
          branch_id, first_name, last_name, address, latitude, longitude,
          contact_phone, contact_person_fname, contact_person_lname, contact_person_phone,
-         territory_id, assigned_sales_agent_id, status
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$7,$10,$11,'Active')
+         territory_id, assigned_sales_agent_id, account_manager_id, status
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$7,$10,$11,$12,'Active')
        RETURNING customer_id`,
-      [branchId, first, last, address, lat, lon, phone, first, last, territoryId, salesAgentId]
+      [branchId, first, last, address, lat, lon, phone, first, last, territoryId, salesAgentId, collectorId]
     );
     customerId = inserted.rows[0].customer_id;
   }
@@ -439,6 +441,7 @@ async function seedOneBranch(client, seed) {
       branchId: branch.id,
       territoryId: territoryIds[i % territoryIds.length],
       salesAgentId: userIds.sales_staff,
+      collectorId: userIds.collector,
       phoneSuffix: branch.id * 100 + i + 1,
       ...c,
     });

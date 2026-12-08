@@ -348,81 +348,64 @@ export function OmDashboardPage({ navigate, showToast }) {
   return (
     <div className="page bm-dashboard om-dashboard">
       <section className="panel bm-dashboard-header">
-        <div className="bm-dashboard-header__main">
-          <p className="bm-dashboard-eyebrow">Organization overview</p>
-          <h2 style={{ margin: '2px 0' }}>Operating Manager Dashboard</h2>
-          <p className="muted" style={{ margin: 0 }}>
-            {periodLabel}
-            {data.scope ? ` · ${data.scope}` : ''}
-          </p>
-          {data.generatedAt ? (
-            <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.78rem' }}>
-              Last updated {formatDisplayDateTime(data.generatedAt)}
-            </p>
-          ) : null}
-          {pulse ? <p className="bm-dashboard-pulse">{pulse}</p> : null}
-        </div>
-
-        <div className="bm-dashboard-header__actions om-dashboard-filters">
-          <label className="table-filter-field om-dashboard-branch-filter">
-            <select
-              className="filter-select"
-              value={filters.branchId}
-              onChange={(e) => setFilters((current) => ({ ...current, branchId: e.target.value }))}
-              aria-label="Branch filter"
+        <div className="bm-quick-actions" aria-label="Dashboard toolbar">
+          <div className="bm-quick-actions__list">
+            <button
+              type="button"
+              className="bm-quick-action"
+              onClick={() => navigate('/operating-manager/operations/approval-center?tab=ci')}
             >
-              <option value="all">All Branches</option>
-              {branchOptions.map((branch) => (
-                <option key={branch.branchId} value={String(branch.branchId)}>{branch.branchName}</option>
-              ))}
-            </select>
-          </label>
-          <DateRangePopover
-            buttonLabel={buttonLabel}
-            preset={filters.preset}
-            from={filters.from}
-            to={filters.to}
-            presets={REPORTS_RANGE_PRESETS}
-            onApply={applyRange}
-            align="right"
-          />
-          <button className="button ghost" type="button" onClick={loadAnalytics}>
-            Refresh
-          </button>
-        </div>
-
-        <div className="bm-quick-actions" aria-label="Quick actions">
-          <button
-            type="button"
-            className="bm-quick-action"
-            onClick={() => navigate('/operating-manager/operations/approval-center?tab=ci')}
-          >
-            Review Escalations
-            {queueCounts.escalatedCi > 0 ? <span className="bm-count-pill">{queueCounts.escalatedCi}</span> : null}
-          </button>
-          <button
-            type="button"
-            className="bm-quick-action"
-            onClick={() => navigate('/operating-manager/operations/alerts')}
-          >
-            Open Alerts
-            {queueCounts.openAlerts > 0 ? <span className="bm-count-pill">{queueCounts.openAlerts}</span> : null}
-          </button>
-          <button
-            type="button"
-            className="bm-quick-action"
-            onClick={() => navigate('/operating-manager/leaflet')}
-          >
-            Network Map
-          </button>
-          <button
-            type="button"
-            className="bm-quick-action"
-            onClick={() => navigate('/operating-manager/reports')}
-          >
-            Reports & Analytics
-            {alertsBadge > 0 ? <span className="bm-count-pill">{alertsBadge}</span> : null}
-          </button>
+              Review Escalations
+              {queueCounts.escalatedCi > 0 ? <span className="bm-count-pill">{queueCounts.escalatedCi}</span> : null}
+            </button>
+            <button
+              type="button"
+              className="bm-quick-action"
+              onClick={() => navigate('/operating-manager/operations/alerts')}
+            >
+              Open Alerts
+              {queueCounts.openAlerts > 0 ? <span className="bm-count-pill">{queueCounts.openAlerts}</span> : null}
+            </button>
+            <button
+              type="button"
+              className="bm-quick-action"
+              onClick={() => navigate('/operating-manager/leaflet')}
+            >
+              Network Map
+            </button>
+            <button
+              type="button"
+              className="bm-quick-action"
+              onClick={() => navigate('/operating-manager/reports')}
+            >
+              Reports & Analytics
+              {alertsBadge > 0 ? <span className="bm-count-pill">{alertsBadge}</span> : null}
+            </button>
+          </div>
+          <div className="bm-dashboard-header__actions om-dashboard-filters">
+            <label className="table-filter-field om-dashboard-branch-filter">
+              <select
+                className="filter-select"
+                value={filters.branchId}
+                onChange={(e) => setFilters((current) => ({ ...current, branchId: e.target.value }))}
+                aria-label="Branch filter"
+              >
+                <option value="all">All Branches</option>
+                {branchOptions.map((branch) => (
+                  <option key={branch.branchId} value={String(branch.branchId)}>{branch.branchName}</option>
+                ))}
+              </select>
+            </label>
+            <DateRangePopover
+              buttonLabel={buttonLabel}
+              preset={filters.preset}
+              from={filters.from}
+              to={filters.to}
+              presets={REPORTS_RANGE_PRESETS}
+              onApply={applyRange}
+              align="right"
+            />
+          </div>
         </div>
       </section>
 
@@ -680,15 +663,28 @@ export function OmDashboardPage({ navigate, showToast }) {
                     <th>Stops</th>
                     <th>Stock health</th>
                     <th>Score</th>
-                    <th />
                   </tr>
                 </thead>
                 <tbody>
                   {branchOptions.map((branch) => {
                     const branchScore = Number(branch.performanceScore) || 0;
                     const branchStops = stopsClosedDisplay(branch);
+                    const branchPath = `/operating-manager/branch-performance/branch/${branch.branchId}`;
                     return (
-                      <tr key={branch.branchId}>
+                      <tr
+                        key={branch.branchId}
+                        className="clickable-row"
+                        tabIndex={0}
+                        role="link"
+                        aria-label={`Open ${branch.branchName} details`}
+                        onClick={() => navigate(branchPath)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            navigate(branchPath);
+                          }
+                        }}
+                      >
                         <td>
                           <strong>{branch.branchName}</strong>
                           <div className="muted" style={{ fontSize: '0.75rem' }}>
@@ -711,15 +707,6 @@ export function OmDashboardPage({ navigate, showToast }) {
                             label={`${branchScore}/100`}
                             tone={scoreTone(branchScore) === 'green' ? 'green' : scoreTone(branchScore) === 'amber' ? 'amber' : 'red'}
                           />
-                        </td>
-                        <td>
-                          <button
-                            type="button"
-                            className="button ghost"
-                            onClick={() => navigate(`/operating-manager/branch-performance/branch/${branch.branchId}`)}
-                          >
-                            View Branch →
-                          </button>
                         </td>
                       </tr>
                     );

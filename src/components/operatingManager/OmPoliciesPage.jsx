@@ -6,6 +6,10 @@ import { BranchPoliciesPanel } from './BranchPoliciesPanel';
 import { CreditPoliciesPanel } from './CreditPoliciesPanel';
 import { AlertsGovernancePanel } from './AlertsGovernancePanel';
 import { CatalogPoliciesPanel } from './CatalogPoliciesPanel';
+import { InfoTip } from '../shared/InfoTip.jsx';
+
+const ORG_POLICIES_TIP =
+  'Organization rules for territories, accounts, branches, catalog review, credit escalations, and alert aging. Branch Managers cannot edit these policies.';
 
 export const ORG_POLICY_TABS = [
   { id: 'territories', label: 'Territories' },
@@ -27,7 +31,7 @@ export function resolveOrgPolicyTab(search = '') {
 }
 
 /**
- * OM Org Policies — organization governance hub (not Super Admin technical settings).
+ * OM Org Policies: organization governance hub (not Super Admin technical settings).
  */
 export function OmPoliciesPage({ showToast, navigate }) {
   const location = useLocation();
@@ -55,35 +59,29 @@ export function OmPoliciesPage({ showToast, navigate }) {
   }, [activeTab, showToast, navigate]);
 
   return (
-    <div className="page settings-system org-policies-page">
-      <header className="settings-hero">
-        <div>
-          <p className="settings-kicker">Operating Manager</p>
-          <h2>Org Policies</h2>
-          <p className="muted">
-            Organization rules for territories, accounts, branches, catalog review, credit escalations, and alert aging.
-            Branch Managers cannot edit these policies.
-          </p>
+    <div className="page org-policies-page">
+      <section className="org-policy-shell">
+        <div className="org-policies-tabs-row">
+          <div className="org-policy-tabs" role="tablist" aria-label="Org policy domains">
+            {ORG_POLICY_TABS.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                className={activeTab === tab.id ? 'org-policy-tab is-active' : 'org-policy-tab'}
+                aria-selected={activeTab === tab.id}
+                onClick={() => selectTab(tab.id)}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+          <InfoTip placement="end" label="About Org Policies" text={ORG_POLICIES_TIP} />
         </div>
-      </header>
 
-      <div className="settings-tabs" role="tablist" aria-label="Org policy domains">
-        {ORG_POLICY_TABS.map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            role="tab"
-            className={activeTab === tab.id ? 'settings-tab active' : 'settings-tab'}
-            aria-selected={activeTab === tab.id}
-            onClick={() => selectTab(tab.id)}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </div>
-
-      <section className="panel form-panel content-panel org-policy-panel">
-        {panel}
+        <div className="org-policy-panel" role="tabpanel">
+          {panel}
+        </div>
       </section>
     </div>
   );

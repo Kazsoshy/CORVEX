@@ -9,13 +9,14 @@ import {
   formatCompactGoalMoney,
   goalProgressPct,
 } from '../../utils/dashboardKpiTips.js';
-import { stopsClosedDisplay, STOPS_CLOSED_TOOLTIP } from '../../utils/stopsClosed.js';
+import { STOPS_CLOSED_TOOLTIP } from '../../utils/stopsClosed.js';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { DateRangePopover, REPORTS_RANGE_PRESETS } from '../shared/DateRangePopover.jsx';
 import { getCurrentUser } from '../../api/authService.js';
 import { getBranchAnalytics } from '../../api/branchManagerService.js';
 import { SetBranchGoalModal } from './SetBranchGoalModal.jsx';
+import { useI18n } from '../../i18n/I18nProvider.jsx';
 
 const MAX_RANGE_DAYS = 366;
 
@@ -56,19 +57,20 @@ function parseDashboardQuery() {
   }
 }
 
-function validateRange(from, to) {
-  if (!from || !to) return 'Choose a start and end date.';
-  if (from > to) return 'From must be on or before To.';
+function validateRange(from, to, t) {
+  if (!from || !to) return t('bm.dash.range.chooseDates');
+  if (from > to) return t('bm.dash.range.fromBeforeTo');
   if (inclusiveDays(from, to) > MAX_RANGE_DAYS) {
-    return `Date range cannot exceed ${MAX_RANGE_DAYS} days.`;
+    return t('bm.dash.range.maxDays', { max: MAX_RANGE_DAYS });
   }
   return null;
 }
 
 function TrendText({ trend }) {
+  const { t } = useI18n();
   if (!trend?.label) return null;
   if (trend.direction == null || trend.label === 'No prior data') {
-    return <span className="muted" style={{ fontSize: '0.85rem' }}>No prior data</span>;
+    return <span className="muted" style={{ fontSize: '0.85rem' }}>{t('bm.dash.noPriorData')}</span>;
   }
   const color = trend.direction === 'up'
     ? '#047857'
@@ -81,7 +83,7 @@ function TrendText({ trend }) {
       {arrow}
       {' '}
       {Math.abs(Number(trend.pct) || 0)}
-      % vs prior period
+      % {t('bm.dash.vsPriorPeriod')}
     </span>
   );
 }
@@ -91,11 +93,12 @@ function StatusPill({ label, tone = 'neutral' }) {
 }
 
 function SectionError({ message, onRetry }) {
+  const { t } = useI18n();
   return (
     <EmptyState
-      title="Unable to load"
-      description={message || 'This section is unavailable.'}
-      actionLabel="Retry"
+      title={t('bm.dash.unableToLoad')}
+      description={message || t('bm.dash.sectionUnavailable')}
+      actionLabel={t('action.retry')}
       onAction={onRetry}
     />
   );
@@ -254,6 +257,7 @@ export function BranchManagerDashboardPage({
   opsBase,
   showToast,
 }) {
+  const { t } = useI18n();
   const currentUser = getCurrentUser();
   const userName = currentUser?.fullName || 'User';
   const userBranch = currentUser?.branch?.name || branchName || 'Branch';
@@ -262,7 +266,7 @@ export function BranchManagerDashboardPage({
   const [preset, setPreset] = useState(initial.preset);
   const [from, setFrom] = useState(initial.from);
   const [to, setTo] = useState(initial.to);
-  const [rangeError, setRangeError] = useState(() => validateRange(initial.from, initial.to));
+  const [rangeError, setRangeError] = useState(null);
 
   const [loading, setLoading] = useState(true);
   const [payload, setPayload] = useState(null);
@@ -279,7 +283,7 @@ export function BranchManagerDashboardPage({
   };
 
   const applyRange = ({ preset: nextPreset, from: nextFrom, to: nextTo }) => {
-    setRangeError(validateRange(nextFrom, nextTo));
+    setRangeError(validateRange(nextFrom, nextTo, t));
     setPreset(nextPreset);
     setFrom(nextFrom);
     setTo(nextTo);
@@ -287,7 +291,7 @@ export function BranchManagerDashboardPage({
   };
 
   async function refresh(range = { from, to, preset }) {
-    const err = validateRange(range.from, range.to);
+    const err = validateRange(range.from, range.to, t);
     if (err) {
       setRangeError(err);
       setLoading(false);
@@ -308,8 +312,8 @@ export function BranchManagerDashboardPage({
       setLastUpdated(res.data?.generatedAt || new Date().toISOString());
     } else {
       setPayload(null);
-      setLoadError(res.message || 'Analytics unavailable.');
-      showToast?.(res.message || 'Analytics unavailable.', 'error');
+      setLoadError(res.message || t('bm.dash.analyticsUnavailable'));
+      showToast?.(res.message || t('bm.dash.analyticsUnavailable'), 'error');
     }
     setLoading(false);
   }
@@ -334,11 +338,15 @@ export function BranchManagerDashboardPage({
       setPreset(q.preset);
       setFrom(q.from);
       setTo(q.to);
-      setRangeError(validateRange(q.from, q.to));
+      setRangeError(validateRange(q.from, q.to, t));
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
-  }, []);
+  }, [t]);
+
+  useEffect(() => {
+    setRangeError(validateRange(from, to, t));
+  }, [from, to, t]);
 
   const go = (suffix) => navigate(`${opsBase}/${String(suffix || '').replace(/^\//, '')}`);
   const openScorecard = (role, id) => {
@@ -352,7 +360,7 @@ export function BranchManagerDashboardPage({
   const retry = () => refresh({ from, to, preset });
 
   if (loading && !payload) {
-    return <LoadingState variant="dashboard" message="Loading dashboard..." />;
+    return <LoadingState variant="dashboard" message={t('bm.dash.loading')} />;
   }
 
   const sections = payload?.sections || {};
@@ -368,76 +376,66 @@ export function BranchManagerDashboardPage({
   const queueCounts = actionQueue?.counts || {};
 
   const buttonLabel = period?.displayRange
-    || (from && to ? `${formatDisplayDate(from)} – ${formatDisplayDate(to)}` : 'Date range');
+    || (from && to ? `${formatDisplayDate(from)} – ${formatDisplayDate(to)}` : t('bm.dash.dateRange'));
 
-  const stops = stopsClosedDisplay(health);
+  const stopsValue = health
+    ? ((Number(health.stopsAssigned) || 0) === 0
+      ? 'No stops in this period'
+      : `${health.stopsClosed} of ${health.stopsAssigned} stops closed`)
+    : '—';
 
   return (
     <div className="page bm-dashboard">
       {/* 1. Header */}
       <section className="panel bm-dashboard-header">
-        <div className="bm-dashboard-header__main">
-          <p className="bm-dashboard-eyebrow">Branch overview</p>
-          <h2 style={{ margin: '2px 0' }}>{userBranch}</h2>
-          <p className="muted" style={{ margin: 0 }}>
-            {userName}
-            {period?.label ? ` · ${period.label}` : null}
-          </p>
-          {lastUpdated ? (
-            <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.78rem' }}>
-              Last updated {formatDisplayDateTime(lastUpdated)}
-            </p>
-          ) : null}
-          {payload?.executiveSummary ? (
-            <p className="bm-dashboard-pulse">{payload.executiveSummary}</p>
-          ) : null}
-        </div>
-        <div className="bm-dashboard-header__actions">
-          <DateRangePopover
-            buttonLabel={buttonLabel}
-            preset={preset}
-            from={from}
-            to={to}
-            presets={REPORTS_RANGE_PRESETS}
-            onApply={applyRange}
-            align="right"
-          />
-          <button className="button ghost" type="button" onClick={() => refresh({ from, to, preset })}>
-            Refresh
-          </button>
-        </div>
+      
+       
 
         <div className="bm-quick-actions" aria-label="Quick actions">
-          <button type="button" className="bm-quick-action" onClick={() => go('field-operations/collectors')}>
-            Review BM Decisions
-            {(queueCounts.bmDecisions || 0) > 0 ? (
-              <span className="bm-count-pill">{queueCounts.bmDecisions}</span>
-            ) : null}
-          </button>
-          <button type="button" className="bm-quick-action" onClick={() => go('field-activity-reports')}>
-            Acknowledge Outcomes
-            {(queueCounts.unacknowledged || 0) > 0 ? (
-              <span className="bm-count-pill">{queueCounts.unacknowledged}</span>
-            ) : null}
-          </button>
-          <button type="button" className="bm-quick-action" onClick={() => go('field-operations/performance')}>
-            Dispatch Routes
-          </button>
-          <button type="button" className="bm-quick-action" onClick={() => setGoalsOpen(true)}>
-            Set branch goal
-          </button>
+          <div className="bm-quick-actions__list">
+            <button type="button" className="bm-quick-action" onClick={() => go('field-operations/collectors')}>
+              Review BM Decisions
+              {(queueCounts.bmDecisions || 0) > 0 ? (
+                <span className="bm-count-pill">{queueCounts.bmDecisions}</span>
+              ) : null}
+            </button>
+            <button type="button" className="bm-quick-action" onClick={() => go('field-activity-reports')}>
+              Acknowledge Outcomes
+              {(queueCounts.unacknowledged || 0) > 0 ? (
+                <span className="bm-count-pill">{queueCounts.unacknowledged}</span>
+              ) : null}
+            </button>
+            <button type="button" className="bm-quick-action" onClick={() => go('field-operations/performance')}>
+              Dispatch Routes
+            </button>
+            <button type="button" className="bm-quick-action" onClick={() => setGoalsOpen(true)}>
+              Set branch goal
+            </button>
+          </div>
+          <div className="bm-dashboard-header__actions">
+            <DateRangePopover
+              buttonLabel={buttonLabel}
+              preset={preset}
+              from={from}
+              to={to}
+              presets={REPORTS_RANGE_PRESETS}
+              onApply={applyRange}
+              align="right"
+            />
+          </div>
         </div>
+
       </section>
 
       {rangeError ? (
-        <EmptyState title="Invalid date range" description={rangeError} />
+        <EmptyState title={t('bm.dash.invalidDateRange')} description={rangeError} />
       ) : null}
 
       {loadError && !payload ? (
         <EmptyState
-          title="Branch overview unavailable"
+          title={t('bm.dash.branchOverviewUnavailable')}
           description={loadError}
-          actionLabel="Retry"
+          actionLabel={t('action.retry')}
           onAction={retry}
         />
       ) : null}
@@ -445,12 +443,12 @@ export function BranchManagerDashboardPage({
       {!rangeError && payload ? (
         <>
           {/* 2. Headline KPI scorecards */}
-          <section className="bm-kpi-row" aria-label="Headline KPIs">
+          <section className="bm-kpi-row" aria-label={t('bm.dash.headlineKpis')}>
             {sections.collections?.status === 'error' ? (
               <div className="bm-kpi-card"><SectionError message={sections.collections.error} onRetry={retry} /></div>
             ) : collections ? (
               <KpiScorecard
-                label={<KpiLabel tip={DASHBOARD_KPI_TIPS.collections}>Collections</KpiLabel>}
+                label={t('bm.dash.kpi.collections')}
                 value={money(collections.totalCollected)}
                 delta={<TrendText trend={collections.trend} />}
                 meta={(
@@ -472,7 +470,7 @@ export function BranchManagerDashboardPage({
               <div className="bm-kpi-card"><SectionError message={sections.sales.error} onRetry={retry} /></div>
             ) : sales ? (
               <KpiScorecard
-                label={<KpiLabel tip={DASHBOARD_KPI_TIPS.sales}>Sales</KpiLabel>}
+                label={t('bm.dash.kpi.salesPipeline')}
                 value={money(sales.totalActual)}
                 delta={<TrendText trend={sales.trend} />}
                 meta={<SalesMetaLine sales={sales} />}
@@ -487,7 +485,7 @@ export function BranchManagerDashboardPage({
               <div className="bm-kpi-card"><SectionError message={sections.health.error} onRetry={retry} /></div>
             ) : health ? (
               <KpiScorecard
-                label={<KpiLabel tip={DASHBOARD_KPI_TIPS.overdue}>Overdue exposure</KpiLabel>}
+                label={t('bm.dash.kpi.overdueExposure')}
                 value={money(health.overdueAmount)}
                 delta={(
                   <span className="bm-kpi-card__goal-line">
@@ -509,12 +507,19 @@ export function BranchManagerDashboardPage({
 
             {health ? (
               <KpiScorecard
-                label={<KpiLabel tip={DASHBOARD_KPI_TIPS.stopsClosed}>Stops closed</KpiLabel>}
-                value={stops.value}
-                delta={<span className="bm-kpi-card__goal-line">{stops.sub}</span>}
-                meta={(
-                  <span className="bm-kpi-card__goal-line">
-                    {health.stopsPastDueOpen || 0} past-due open
+                label={t('bm.dash.kpi.fieldExecution')}
+                value={stopsValue}
+                meta={(Number(health.stopsAssigned) || 0) > 0
+                  ? (
+                    <span>
+                      <span className={`bm-status-dot bm-status-dot--${(health.stopsPastDueOpen || 0) > 0 ? 'amber' : 'green'}`} />
+                      {health.stopsPastDueOpen} past-due open
+                    </span>
+                  )
+                  : health.stopsFootnote}
+                footer={(
+                  <span className="muted" style={{ fontSize: '0.72rem' }}>
+                    {health.stopsFootnote}
                   </span>
                 )}
                 band={(health.stopsPastDueOpen || 0) > 0 ? 'amber' : 'green'}
@@ -526,9 +531,16 @@ export function BranchManagerDashboardPage({
             {branchHealth ? (
               <KpiScorecard
                 label={(
-                  <KpiLabel tip={branchHealth.tooltip || DASHBOARD_KPI_TIPS.branchHealth}>
-                    Branch health
-                  </KpiLabel>
+                  <span className="bm-kpi-card__label-row">
+                    {t('bm.dash.kpi.branchHealth')}
+                    <span
+                      className="bm-info-tip"
+                      title={branchHealth.tooltip}
+                      aria-label={branchHealth.tooltip}
+                    >
+                      ?
+                    </span>
+                  </span>
                 )}
                 value={branchHealth.score}
                 delta={(
@@ -549,8 +561,8 @@ export function BranchManagerDashboardPage({
           {/* 3. Trends */}
           <div className="bm-dashboard-row bm-dashboard-row--2">
             <section className="panel content-panel bm-dashboard-card">
-              <h3 style={{ margin: '0 0 4px' }}>Collections trend</h3>
-              <p className="muted" style={{ margin: '0 0 12px', fontSize: '0.82rem' }}>Current vs previous period</p>
+              <h3 style={{ margin: '0 0 4px' }}>{t('bm.dash.section.collectionsTrend')}</h3>
+              <p className="muted" style={{ margin: '0 0 12px', fontSize: '0.82rem' }}>{t('bm.dash.currentVsPrevious')}</p>
               {sections.trends?.status === 'error' ? (
                 <SectionError message={sections.trends.error} onRetry={retry} />
               ) : trends?.collections ? (
@@ -567,8 +579,8 @@ export function BranchManagerDashboardPage({
                       />
                       <Tooltip formatter={(v) => formatCurrency(v)} labelFormatter={(l) => formatDisplayDate(l)} />
                       <Legend />
-                      <Line type="linear" dataKey="amount" name="Current" stroke="#153450" strokeWidth={2} dot={false} />
-                      <Line type="linear" dataKey="previous" name="Previous" stroke="#94a3b8" strokeWidth={2} strokeDasharray="5 5" dot={false} />
+                      <Line type="linear" dataKey="amount" name={t('bm.dash.chart.current')} stroke="#153450" strokeWidth={2} dot={false} />
+                      <Line type="linear" dataKey="previous" name={t('bm.dash.chart.previous')} stroke="#94a3b8" strokeWidth={2} strokeDasharray="5 5" dot={false} />
                     </LineChart>
                   </ResponsiveContainer>
                   {!trends.collections.callout?.empty ? (
@@ -585,8 +597,8 @@ export function BranchManagerDashboardPage({
             </section>
 
             <section className="panel content-panel bm-dashboard-card">
-              <h3 style={{ margin: '0 0 4px' }}>Sales trend</h3>
-              <p className="muted" style={{ margin: '0 0 12px', fontSize: '0.82rem' }}>Current vs previous period</p>
+              <h3 style={{ margin: '0 0 4px' }}>{t('bm.dash.section.salesTrend')}</h3>
+              <p className="muted" style={{ margin: '0 0 12px', fontSize: '0.82rem' }}>{t('bm.dash.currentVsPrevious')}</p>
               {sections.trends?.status === 'error' ? (
                 <SectionError message={sections.trends.error} onRetry={retry} />
               ) : trends?.sales ? (
@@ -603,8 +615,8 @@ export function BranchManagerDashboardPage({
                       />
                       <Tooltip formatter={(v) => formatCurrency(v)} labelFormatter={(l) => formatDisplayDate(l)} />
                       <Legend />
-                      <Line type="linear" dataKey="amount" name="Current" stroke="#153450" strokeWidth={2} dot={false} />
-                      <Line type="linear" dataKey="previous" name="Previous" stroke="#94a3b8" strokeWidth={2} strokeDasharray="5 5" dot={false} />
+                      <Line type="linear" dataKey="amount" name={t('bm.dash.chart.current')} stroke="#153450" strokeWidth={2} dot={false} />
+                      <Line type="linear" dataKey="previous" name={t('bm.dash.chart.previous')} stroke="#94a3b8" strokeWidth={2} strokeDasharray="5 5" dot={false} />
                     </LineChart>
                   </ResponsiveContainer>
                   {!trends.sales.callout?.empty ? (
@@ -624,8 +636,8 @@ export function BranchManagerDashboardPage({
           {/* 4. Breakdowns & Action Queue */}
           <div className="bm-dashboard-row bm-dashboard-row--3">
             <BreakdownCard
-              title="Team"
-              sub="Collectors and sales agents"
+              title={t('bm.dash.section.team')}
+              sub={t('bm.dash.section.teamSub')}
               action={(
                 <button className="button ghost" type="button" onClick={() => go('staff-performance')}>
                   Staff Performance →
@@ -684,8 +696,8 @@ export function BranchManagerDashboardPage({
             </BreakdownCard>
 
             <BreakdownCard
-              title="Overdue focus"
-              sub="Highest days overdue · as of today"
+              title={t('bm.dash.section.overdueFocus')}
+              sub={t('bm.dash.section.overdueFocusSub')}
               action={(
                 <button className="button ghost" type="button" onClick={() => go('reports/delinquency')}>
                   Delinquency →
@@ -729,8 +741,8 @@ export function BranchManagerDashboardPage({
             </BreakdownCard>
 
             <BreakdownCard
-              title="Action queue"
-              sub="Branch-scoped items needing attention"
+              title={t('bm.dash.section.actionQueue')}
+              sub={t('bm.dash.section.actionQueueSub')}
             >
               {sections.actionQueue?.status === 'error' ? (
                 <SectionError message={sections.actionQueue.error} onRetry={retry} />

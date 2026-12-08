@@ -246,15 +246,7 @@ export function CollectionHistoryPage({ navigate, showToast }) {
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
           <div>
-            <h3>
-              Collection History
-              <span className="text-ink/70">
-                {' '}
-                (
-                {filtered.length}
-                )
-              </span>
-            </h3>
+           
             <p className="muted" style={{ margin: '4px 0 0' }}>
               Payments you recorded in the field for your branch in {getUserAssignedLocation(currentUser)} — open any record to view, print, or send its digital receipt.
             </p>
@@ -374,11 +366,11 @@ export function CollectionHistoryPage({ navigate, showToast }) {
                         <td><StatusBadge status={p.status} /></td>
                         <td className="table-actions" onClick={(e) => e.stopPropagation()}>
                           <RowActionMenu
-                            label={`Actions for ${p.receipt_number || 'collection'}`}
+                            label={`Actions for ${p.receipt_number || p.collectionpayment_id || 'collection'}`}
                             items={[
                               {
                                 key: 'view',
-                                label: 'View',
+                                label: 'View Details',
                                 onSelect: () => navigate(detailPath),
                               },
                               p.receipts_id ? {
@@ -677,10 +669,10 @@ export function DigitalReceiptPage({ receiptId, navigate, showToast }) {
         <div
           className="receipt-slip"
           style={{
-            border: '1px solid #E2E8F0',
+            border: '1px solid var(--border)',
             borderRadius: 12,
             padding: 20,
-            background: '#fff',
+            background: 'var(--surface)',
           }}
         >
           <div style={{ marginBottom: 16 }}>

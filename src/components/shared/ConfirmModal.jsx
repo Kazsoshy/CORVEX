@@ -1,5 +1,6 @@
 import { createPortal } from 'react-dom';
 import { useEffect, useId } from 'react';
+import { useI18n } from '../../i18n/I18nProvider.jsx';
 
 /**
  * Shared confirmation dialog using CORVEX modal-overlay patterns.
@@ -11,17 +12,23 @@ export function ConfirmModal({
   description,
   details = [],
   children = null,
-  confirmLabel = 'Confirm',
-  cancelLabel = 'Cancel',
+  confirmLabel,
+  cancelLabel,
   /** When false, only the confirm action is shown (plus the header ×). */
   showCancel = true,
   confirmTone = 'primary',
   busy = false,
-  busyLabel = 'Submitting…',
+  busyLabel,
   onConfirm,
   onCancel,
 }) {
+  const { t, tu } = useI18n();
   const titleId = useId();
+  const resolvedConfirm = confirmLabel || t('action.confirm');
+  const resolvedCancel = cancelLabel || t('action.cancel');
+  const resolvedBusy = busyLabel || t('confirm.busy');
+  const displayTitle = tu(title);
+  const displayDescription = description ? tu(description) : null;
 
   useEffect(() => {
     if (!open) return undefined;
@@ -58,11 +65,11 @@ export function ConfirmModal({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header" style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start' }}>
-          <h3 id={titleId} style={{ margin: 0 }}>{title}</h3>
+          <h3 id={titleId} style={{ margin: 0 }}>{displayTitle}</h3>
           <button
             type="button"
             className="button ghost"
-            aria-label="Close"
+            aria-label={t('action.close')}
             disabled={busy}
             onClick={onCancel}
             style={{
@@ -78,8 +85,8 @@ export function ConfirmModal({
             ×
           </button>
         </div>
-        {description ? (
-          <p className="muted modal-confirm-copy">{description}</p>
+        {displayDescription ? (
+          <p className="muted modal-confirm-copy">{displayDescription}</p>
         ) : null}
         {details.length ? (
           <dl className="confirm-modal-details">
@@ -98,11 +105,11 @@ export function ConfirmModal({
         <div className={`modal-actions${showCancel ? '' : ' modal-actions--single'}`}>
           {showCancel ? (
             <button className="button secondary" type="button" disabled={busy} onClick={onCancel}>
-              {cancelLabel}
+              {resolvedCancel}
             </button>
           ) : null}
           <button className={confirmClass} type="button" disabled={busy} onClick={onConfirm}>
-            {busy ? busyLabel : confirmLabel}
+            {busy ? resolvedBusy : resolvedConfirm}
           </button>
         </div>
       </div>

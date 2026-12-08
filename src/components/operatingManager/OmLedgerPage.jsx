@@ -43,21 +43,32 @@ export function OmLedgerPage({ navigate, panels, ledgerPath = OM_LEDGER_PATH }) 
 
   return (
     <div className="om-ledger">
-      <div className="segmented-control" role="tablist" aria-label="Payments and ledger" style={{ marginBottom: 12 }}>
-        {LEDGER_TABS.map((item) => (
-          <button
-            key={item.key}
-            type="button"
-            role="tab"
-            id={`om-ledger-tab-${item.key}`}
-            aria-selected={tab === item.key}
-            aria-controls={`om-ledger-panel-${item.key}`}
-            className={tab === item.key ? 'segment active' : 'segment'}
-            onClick={() => selectTab(item.key)}
-          >
-            {item.label}
-          </button>
-        ))}
+      <div className="om-ledger-topbar">
+        <div
+          className="segmented-control om-ledger-tabs"
+          role="tablist"
+          aria-label="Payments and ledger"
+        >
+          {LEDGER_TABS.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              role="tab"
+              id={`om-ledger-tab-${item.key}`}
+              aria-selected={tab === item.key}
+              aria-controls={`om-ledger-panel-${item.key}`}
+              className={tab === item.key ? 'segment active' : 'segment'}
+              onClick={() => selectTab(item.key)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+        <div
+          id="om-ledger-tab-actions"
+          className="om-ledger-tab-actions"
+          hidden={tab !== 'payments'}
+        />
       </div>
 
       {tab === 'payments' ? (

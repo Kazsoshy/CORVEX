@@ -1,14 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { useLocation } from 'react-router-dom';
 import { Pagination } from '../shared/Pagination';
-import { StatsGrid, Stats } from '../shared/StatsGrid';
 import { usePagination, useServerPagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePagination';
-import { ChartDrilldownModal } from '../shared/ChartDrilldownModal.jsx';
-import { useChartDrilldown } from '../../hooks/useChartDrilldown.js';
-import { formatCurrency as formatMoney } from '../../utils/formatters.js';
 import {
-  fetchCustomerById,
   fetchFieldVisits,
   fetchFieldVisitById,
   fetchInvoices,
@@ -48,10 +42,13 @@ import {
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
+import { RowActionMenu } from '../shared/RowActionMenu';
+import { StatsGrid } from '../shared/StatsGrid';
 import { StatusBadge } from '../StatusBadge';
-import { NavIcon } from '../../navIcons';
 import LeafletMap from '../common/LeafletMap';
 import { CreditHistoryListPage, CreditHistoryDetailPage } from '../shared/CreditHistoryPages';
+import { useI18n } from '../../i18n/I18nProvider.jsx';
+
 function OfflineBanner() {
   return null;
 }
@@ -64,19 +61,19 @@ function manilaTodayIso() {
   }).format(new Date());
 }
 
-function greetingForNow() {
+function salesGreetingKey() {
   const hour = Number(new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Manila',
     hour: 'numeric',
     hour12: false,
   }).format(new Date()));
-  if (hour < 12) return 'Good morning';
-  if (hour < 18) return 'Good afternoon';
-  return 'Good evening';
+  if (hour < 12) return 'sales.greeting.morning';
+  if (hour < 18) return 'sales.greeting.afternoon';
+  return 'sales.greeting.evening';
 }
 
 /** Lightweight CSS ring — no chart library cost on the fold. */
-function AreaProgressRing({ completed = 0, total = 0 }) {
+function AreaProgressRing({ completed = 0, total = 0, ariaLabel }) {
   const safeTotal = Number(total) || 0;
   const safeDone = Number(completed) || 0;
   const pct = safeTotal > 0 ? Math.min(100, Math.round((safeDone / safeTotal) * 100)) : 0;
@@ -85,7 +82,7 @@ function AreaProgressRing({ completed = 0, total = 0 }) {
       className="sa-area-ring"
       style={{ '--sa-ring-pct': `${pct}` }}
       role="img"
-      aria-label={`${safeDone} of ${safeTotal} areas completed (${pct}%)`}
+      aria-label={ariaLabel}
     >
       <div className="sa-area-ring-inner">
         <strong>{safeDone}/{safeTotal || 0}</strong>
@@ -97,26 +94,27 @@ function AreaProgressRing({ completed = 0, total = 0 }) {
 
 function DashboardPage({
   navigate,
-  showToast,
 }) {
+  const { t, tn, tu } = useI18n();
+  const greeting = t(salesGreetingKey());
   const currentUser = getCurrentUser();
   const todayIso = manilaTodayIso();
   const todayLabel = formatDisplayDate(todayIso);
-  const { drilldown, closeDrilldown, openApiDrilldown } = useChartDrilldown({ showToast });
   const [dashboard, setDashboard] = useState(null);
-  const [unreadCount, setUnreadCount] = useState(0);
+  const [notifications, setNotifications] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [showPerformance, setShowPerformance] = useState(false);
 
   useEffect(() => {
     async function load() {
       setLoading(true);
-      // Same two calls as before — no extra endpoints.
       const [dashRes, notifRes] = await Promise.all([fetchSalesDashboard(), fetchNotifications()]);
       if (dashRes.success) setDashboard(dashRes.data);
       if (notifRes.success) {
-        const rows = notifRes.data || [];
-        setUnreadCount(rows.filter((n) => n.status !== 'Read' && !n.read).length);
+        setNotifications((notifRes.data || []).map((row) => mapNotificationRow(row, {
+          opsBase: '/sales',
+          orgBase: '/sales',
+          roleKey: 'sales',
+        })));
       }
       setLoading(false);
     }
@@ -126,30 +124,48 @@ function DashboardPage({
   const summary = dashboard?.summary || {};
   const analytics = dashboard?.analytics || {};
   const assignments = dashboard?.todayAssignments || [];
-  const lowStockItems = dashboard?.lowStockItems || [];
   const creditAttention = dashboard?.creditReviewsNeedingAttention || [];
-  const recentSales = (dashboard?.recentSales || []).slice(0, 5);
+  const recentSales = (dashboard?.recentSales || []).slice(0, 6);
   const areasAssigned = summary.areasAssignedToday ?? summary.accountsToVisit ?? 0;
   const areasCompleted = summary.areasCompletedToday ?? summary.completedVisits ?? 0;
   const pendingCredits = summary.creditInvestigationsPending ?? 0;
   const salesLogged = summary.salesLogged ?? 0;
   const dailyRevenue = Number(analytics.dailyRevenue || 0);
+  const weeklyRevenue = Number(analytics.weeklyRevenue || 0);
+  const monthlyRevenue = Number(analytics.monthlyRevenue || 0);
   const agentName = currentUser?.fullName || 'Sales Agent';
   const historyTodayPath = `/sales/history?start_date=${todayIso}&end_date=${todayIso}`;
   const firstCredit = creditAttention[0] || null;
+  const unreadNotifications = notifications
+    .filter((n) => n.status !== 'Read' && !n.read)
+    .slice(0, 5);
+  const unreadCount = unreadNotifications.length;
 
-  if (loading) return <LoadingState message="Loading dashboard…" />;
+  const transactionLabel = t(
+    salesLogged === 1 ? 'sales.kpi.transactionOne' : 'sales.kpi.transactionMany',
+    { count: salesLogged },
+  );
+  const salePeriodLabel = (count) => t(
+    count === 1 ? 'sales.period.saleOne' : 'sales.period.saleMany',
+    { count },
+  );
+  const areaProgressAria = t('sales.aria.areaProgress', {
+    done: areasCompleted,
+    total: areasAssigned,
+    percent: areasAssigned > 0 ? Math.min(100, Math.round((areasCompleted / areasAssigned) * 100)) : 0,
+  });
+
+  if (loading) return <LoadingState message={tu('Loading dashboard…')} />;
 
   return (
     <div className="page sa-dashboard">
       <OfflineBanner />
 
-      {/* GLANCE */}
       <section className="panel dashboard-greeting">
         <div className="dashboard-greeting-main">
-          <p className="dashboard-eyebrow">{greetingForNow()}</p>
+          <p className="dashboard-eyebrow">{greeting}</p>
           <h2>{agentName}</h2>
-          <p className="muted">{todayLabel}</p>
+          <p className="muted">{todayLabel} · {t('sales.workspaceSubtitle')}</p>
         </div>
       </section>
 
@@ -160,45 +176,33 @@ function DashboardPage({
           onClick={() => navigate(`/sales/credit-investigations/${firstCredit.id}`)}
         >
           <span className="sa-alert-banner-copy">
-            <strong>Credit review needs attention</strong>
+            <strong>{t('sales.creditBanner.title')}</strong>
             <span className="muted">
               {firstCredit.customerName}
               {firstCredit.reason ? ` · ${firstCredit.reason}` : ''}
-              {creditAttention.length > 1 ? ` · +${creditAttention.length - 1} more` : ''}
+              {creditAttention.length > 1 ? ` · ${t('sales.creditBanner.more', { count: creditAttention.length - 1 })}` : ''}
             </span>
           </span>
           <StatusBadge status={firstCredit.status === 'Revision Requested' ? 'Needs BM' : firstCredit.status} />
         </button>
       ) : null}
 
-      {lowStockItems.length ? (
-        <button
-          type="button"
-          className="sa-alert-banner sa-alert-banner--stock"
-          onClick={() => navigate('/sales/inventory')}
-        >
-          <span className="sa-alert-banner-copy">
-            <strong>{lowStockItems.length} product{lowStockItems.length === 1 ? '' : 's'} low or out</strong>
-            <span className="muted">
-              {lowStockItems.slice(0, 2).map((item) => item.name).join(' · ')}
-              {lowStockItems.length > 2 ? ` · +${lowStockItems.length - 2} more` : ''}
-            </span>
-          </span>
-          <span className="sa-alert-banner-cta">Inventory</span>
-        </button>
-      ) : null}
-
-      <div className="sa-glance-kpis">
+      <div className="sa-glance-kpis sa-glance-kpis--four">
         <button
           type="button"
           className="sa-kpi-card sa-kpi-card--areas"
           onClick={() => navigate('/sales/schedule')}
-          title="Open today’s schedule"
+          title={t('sales.title.openSchedule')}
         >
-          <AreaProgressRing completed={areasCompleted} total={areasAssigned} />
+          <AreaProgressRing completed={areasCompleted} total={areasAssigned} ariaLabel={areaProgressAria} />
           <div className="sa-kpi-copy">
-            <span className="sa-kpi-label">Areas today</span>
-            <strong className="sa-kpi-value">{areasCompleted} done · {Math.max(0, areasAssigned - areasCompleted)} left</strong>
+            <span className="sa-kpi-label">{t('sales.kpi.areasToday')}</span>
+            <strong className="sa-kpi-value">
+              {t('sales.kpi.areasDoneLeft', {
+                done: areasCompleted,
+                left: Math.max(0, areasAssigned - areasCompleted),
+              })}
+            </strong>
           </div>
         </button>
 
@@ -206,11 +210,11 @@ function DashboardPage({
           type="button"
           className="sa-kpi-card"
           onClick={() => navigate(historyTodayPath)}
-          title="Open today’s sales history"
+          title={t('sales.title.openTodaysHistory')}
         >
           <div className="sa-kpi-copy">
-            <span className="sa-kpi-label">Sales today</span>
-            <strong className="sa-kpi-value">{salesLogged} logged</strong>
+            <span className="sa-kpi-label">{t('sales.kpi.todaysSales')}</span>
+            <strong className="sa-kpi-value">{transactionLabel}</strong>
             <span className="sa-kpi-sub">{formatCurrency(dailyRevenue)}</span>
           </div>
         </button>
@@ -218,41 +222,80 @@ function DashboardPage({
         <button
           type="button"
           className="sa-kpi-card"
-          onClick={() => navigate('/sales/credit-investigations?filter=Needs%20BM')}
-          title="Credit reviews waiting on Branch Manager"
+          onClick={() => navigate('/sales/history')}
+          title={t('sales.title.openHistory')}
         >
           <div className="sa-kpi-copy">
-            <span className="sa-kpi-label">Pending credit reviews</span>
+            <span className="sa-kpi-label">{t('sales.kpi.thisWeek')}</span>
+            <strong className="sa-kpi-value">{formatCurrency(weeklyRevenue)}</strong>
+            <span className="sa-kpi-sub">{t('sales.kpi.monthToDate', { amount: formatCurrency(monthlyRevenue) })}</span>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          className="sa-kpi-card"
+          onClick={() => navigate('/sales/credit-investigations')}
+          title={t('sales.title.creditReviews')}
+        >
+          <div className="sa-kpi-copy">
+            <span className="sa-kpi-label">{t('sales.kpi.creditReviews')}</span>
             <strong className="sa-kpi-value">{pendingCredits}</strong>
-            <span className="sa-kpi-sub">Needs BM</span>
+            <span className="sa-kpi-sub">
+              {creditAttention.length
+                ? t('sales.kpi.needAttention', { count: creditAttention.length })
+                : t('sales.kpi.pendingBm')}
+            </span>
           </div>
         </button>
       </div>
 
-      {/* ACT */}
+      <section className="panel content-panel sa-period-panel">
+        <div className="panel-section-header">
+          <div>
+            <h3>{t('sales.performance.title')}</h3>
+            <p className="list-section-subtitle">{t('sales.performance.subtitle')}</p>
+          </div>
+        </div>
+        <div className="sa-period-grid">
+          <button type="button" className="sa-period-card" onClick={() => navigate(historyTodayPath)}>
+            <span className="muted">{t('sales.period.today')}</span>
+            <strong>{formatCurrency(dailyRevenue)}</strong>
+            <span className="sa-kpi-sub">{salePeriodLabel(salesLogged)}</span>
+          </button>
+          <button type="button" className="sa-period-card" onClick={() => navigate('/sales/history')}>
+            <span className="muted">{t('sales.period.last7')}</span>
+            <strong>{formatCurrency(weeklyRevenue)}</strong>
+            <span className="sa-kpi-sub">{t('sales.period.includingToday')}</span>
+          </button>
+          <button type="button" className="sa-period-card" onClick={() => navigate('/sales/history')}>
+            <span className="muted">{t('sales.period.thisMonth')}</span>
+            <strong>{formatCurrency(monthlyRevenue)}</strong>
+            <span className="sa-kpi-sub">{t('sales.period.monthToDate')}</span>
+          </button>
+        </div>
+      </section>
+
       <section className="panel content-panel sa-act-panel">
         <div className="panel-section-header sa-act-header">
           <div>
-            <h3>Today&apos;s Assignments</h3>
-            <p className="list-section-subtitle">Your area canvass for today.</p>
+            <h3>{t('sales.assignments.title')}</h3>
+            <p className="list-section-subtitle">{t('sales.assignments.subtitle')}</p>
           </div>
           <div className="dashboard-actions sa-act-actions">
             <button className="button" type="button" onClick={() => navigate('/sales/log-sale')}>
-              Log a Sale
+              {tn('Log a Sale')}
             </button>
             <button className="button secondary" type="button" onClick={() => navigate('/sales/schedule')}>
-              Schedule
+              {t('sales.cta.schedule')}
             </button>
             <button
               className="button ghost"
               type="button"
               onClick={() => navigate('/sales/customers')}
-              title="Open a customer, then request a credit review"
+              title={tn('Customers')}
             >
-              Credit Review
-            </button>
-            <button className="button ghost" type="button" onClick={() => navigate('/sales/inventory')}>
-              Inventory
+              {tn('Customers')}
             </button>
           </div>
         </div>
@@ -275,7 +318,7 @@ function DashboardPage({
                     type="button"
                     onClick={() => navigate(`/sales/schedule/${assignment.assignmentId}`)}
                   >
-                    Open Area
+                    {t('sales.assignments.openArea')}
                   </button>
                 </div>
               </li>
@@ -283,181 +326,113 @@ function DashboardPage({
           </ul>
         ) : (
           <EmptyState
-            title="No area assigned for today"
-            description="No area assigned for today — ask your Branch Head."
+            title={tu('No area assigned for today')}
+            description={tu('Ask your Branch Head to assign today’s schedule.')}
           />
         )}
       </section>
 
-      {/* REVIEW — recent sales always visible; charts mount only when expanded */}
-      <section className="panel content-panel sa-review-panel">
-          <div className="panel-section-header">
-          <div>
-            <h3>Performance</h3>
-            <p className="list-section-subtitle">Recent activity and optional analytics.</p>
-          </div>
-          <button
-            className="button ghost"
-            type="button"
-            onClick={() => setShowPerformance((open) => !open)}
-            aria-expanded={showPerformance}
-          >
-            {showPerformance ? 'Hide charts' : 'Show charts'}
-          </button>
-        </div>
-
-        <div className="sa-review-grid">
-          <section className="panel dashboard-panel-compact sa-review-feed">
-            <div className="dashboard-panel-heading">
-              <h4>Recent Sales</h4>
-              <button className="button secondary" type="button" onClick={() => navigate('/sales/history')}>
-                History
-              </button>
+      <div className="sa-review-grid sa-review-grid--practical">
+        <section className="panel content-panel sa-review-feed">
+          <div className="dashboard-panel-heading">
+            <div>
+              <h3>{t('sales.recent.title')}</h3>
+              <p className="list-section-subtitle">{t('sales.recent.subtitle')}</p>
             </div>
-            {recentSales.length ? (
-          <ul className="widget-list">
-                {recentSales.map((sale) => (
+            <button className="button secondary" type="button" onClick={() => navigate('/sales/history')}>
+              {tn('Sales History')}
+            </button>
+          </div>
+          {recentSales.length ? (
+            <ul className="widget-list">
+              {recentSales.map((sale) => (
+                <li
+                  key={sale.id || sale.invoiceNumber}
+                  className="clickable-row"
+                  style={{ cursor: 'pointer' }}
+                  onClick={() => {
+                    if (!sale.invoiceNumber) return;
+                    navigate(`/sales/invoices/${encodeURIComponent(sale.invoiceNumber)}`);
+                  }}
+                >
+                  <div>
+                    <strong>{sale.customerName}</strong>
+                    <span className="muted">
+                      {sale.invoiceNumber || 'Invoice'} · {formatDisplayDate(sale.date)}
+                    </span>
+                  </div>
+                  <div className="sa-recent-sale-meta">
+                    <StatusBadge status={sale.status} />
+                    <strong>{formatCurrency(sale.totalAmount)}</strong>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <EmptyState
+              title={t('sales.empty.noRecentSales')}
+              description={t('sales.empty.logSaleHint')}
+              actionLabel={tn('Log a Sale')}
+              onAction={() => navigate('/sales/log-sale')}
+            />
+          )}
+        </section>
+
+        <section className="panel content-panel">
+          <div className="dashboard-panel-heading">
+            <div>
+              <h3>{tn('Notifications')}</h3>
+              <p className="list-section-subtitle">
+                {unreadCount
+                  ? t('sales.notifications.subtitleUnread', { count: unreadCount })
+                  : t('sales.notifications.subtitleDefault')}
+              </p>
+            </div>
+            <button className="button ghost" type="button" onClick={() => navigate('/sales/notifications')}>
+              {t('sales.viewAll')}
+            </button>
+          </div>
+          {unreadNotifications.length ? (
+            <ul className="widget-list">
+              {unreadNotifications.map((item) => {
+                const id = item.notification_id ?? item.id;
+                return (
                   <li
-                    key={sale.id || sale.invoiceNumber}
+                    key={id}
                     className="clickable-row"
                     style={{ cursor: 'pointer' }}
                     onClick={() => {
-                      if (!sale.invoiceNumber) return;
-                      navigate(`/sales/invoices/${encodeURIComponent(sale.invoiceNumber)}`);
+                      const resolved = resolveNotificationNavForRole(item, 'sales');
+                      if (id) markNotificationRead(id);
+                      if (resolved?.path) {
+                        navigateWithHighlight(navigate, resolved.path, {
+                          id: resolved.id,
+                          notificationId: id,
+                        });
+                        return;
+                      }
+                      navigate('/sales/notifications');
                     }}
                   >
-                <div>
-                      <strong>{sale.customerName}</strong>
+                    <div>
+                      <strong>{item.title || item.category || 'Notification'}</strong>
                       <span className="muted">
-                        {sale.invoiceNumber || 'Invoice'} · {formatDisplayDate(sale.date)}
+                        {(item.message || '').slice(0, 90)}
+                        {(item.message || '').length > 90 ? '…' : ''}
                       </span>
-                </div>
-                    <span>{formatCurrency(sale.totalAmount)}</span>
+                    </div>
                   </li>
-                ))}
-          </ul>
-            ) : (
-              <p className="dashboard-empty muted">No recent sales yet.</p>
-            )}
-          </section>
-
-          {showPerformance ? (
-            <div className="sa-review-charts">
-              <section className="panel dashboard-panel-compact">
-            <div className="panel-section-header">
-                  <h4>Revenue by Period</h4>
-                  <p className="muted" style={{ margin: 0, fontSize: '0.82rem' }}>Click a bar for invoices</p>
-            </div>
-                <ResponsiveContainer width="100%" height={180}>
-              <BarChart
-                data={[
-                      { period: 'Today', amount: dailyRevenue, key: 'daily' },
-                  { period: 'Weekly', amount: Number(analytics.weeklyRevenue || 0), key: 'weekly' },
-                  { period: 'Monthly', amount: Number(analytics.monthlyRevenue || 0), key: 'monthly' },
-                ]}
-                style={{ cursor: 'pointer' }}
-                onClick={(state) => {
-                  const label = state?.activeLabel;
-                  const point = state?.activePayload?.[0]?.payload;
-                  if (!point?.key) return;
-                  openApiDrilldown(
-                    { type: 'sales_period', period: point.key },
-                    {
-                      title: 'Sales invoices',
-                      category: label || point.period,
-                      dateRange: point.key,
-                      columnSet: 'sales',
-                      legend: [{ label: 'Revenue', value: formatMoney(point.amount || 0) }],
-                      filenameBase: `sales-${point.key}`,
-                    }
-                  );
-                }}
-              >
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                <XAxis dataKey="period" tick={{ fontSize: 12 }} />
-                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`} />
-                <Tooltip formatter={(v) => formatCurrency(v)} />
-                    <Bar dataKey="amount" name="Revenue" fill="#153450" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </section>
-
-              <section className="panel dashboard-panel-compact">
-            <div className="panel-section-header">
-                  <h4>Top Products</h4>
-                  <p className="muted" style={{ margin: 0, fontSize: '0.82rem' }}>Last 30 days</p>
-            </div>
-                <ResponsiveContainer width="100%" height={180}>
-              <BarChart
-                data={analytics.topProducts || []}
-                style={{ cursor: 'pointer' }}
-                onClick={(state) => {
-                  const name = state?.activeLabel || state?.activePayload?.[0]?.payload?.name;
-                  if (!name) return;
-                  openApiDrilldown(
-                    { type: 'sales_product', name },
-                    {
-                      title: 'Invoices for product',
-                      category: name,
-                      dateRange: 'Last 30 days',
-                      columnSet: 'sales',
-                      filenameBase: `product-${String(name).slice(0, 24)}`,
-                    }
-                  );
-                }}
-              >
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                    <XAxis dataKey="name" tick={{ fontSize: 11 }} interval={0} angle={-15} textAnchor="end" height={50} />
-                <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
-                <Tooltip />
-                    <Bar dataKey="units" name="Units" fill="#153450" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </section>
-
-              <section className="panel dashboard-panel-compact">
-        <div className="panel-section-header">
-                  <h4>Top Customers</h4>
-                  <p className="muted" style={{ margin: 0, fontSize: '0.82rem' }}>Last 90 days</p>
-        </div>
-                <ResponsiveContainer width="100%" height={180}>
-          <BarChart
-            data={analytics.topCustomers || []}
-            style={{ cursor: 'pointer' }}
-            onClick={(state) => {
-              const name = state?.activeLabel || state?.activePayload?.[0]?.payload?.name;
-              if (!name) return;
-              openApiDrilldown(
-                { type: 'sales_customer', name },
-                {
-                  title: 'Invoices for customer',
-                  category: name,
-                  dateRange: 'Last 90 days',
-                  columnSet: 'sales',
-                  filenameBase: `customer-${String(name).slice(0, 24)}`,
-                }
-              );
-            }}
-          >
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                    <XAxis dataKey="name" tick={{ fontSize: 11 }} interval={0} angle={-15} textAnchor="end" height={50} />
-            <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`} />
-            <Tooltip formatter={(v) => formatCurrency(v)} />
-                    <Bar dataKey="revenue" name="Revenue" fill="#153450" radius={[4, 4, 0, 0]} />
-          </BarChart>
-        </ResponsiveContainer>
-      </section>
-        </div>
+                );
+              })}
+            </ul>
           ) : (
-            <p className="dashboard-empty muted sa-review-hint">
-              Charts stay hidden until you need them — tap Show charts to load analytics.
+            <p className="dashboard-empty muted" style={{ margin: 0 }}>
+              {t('sales.notifications.empty')}
             </p>
           )}
-        </div>
-      </section>
-
-      <ChartDrilldownModal {...drilldown} onClose={closeDrilldown} showToast={showToast} />
-          </div>
+        </section>
+      </div>
+    </div>
   );
 }
 function VisitLogPage({
@@ -717,7 +692,6 @@ function InventoryPage({
     <div className="page">
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
-          <h3>Inventory</h3>
           <p className="list-section-subtitle">Products and stock at your branch — view only. Warehouse handles restock.</p>
         </div>
         <div className="list-section-toolbar suppliers-toolbar audit-logs-toolbar">
@@ -799,18 +773,19 @@ function InventoryPage({
                     <td>{formatCurrency(product.unit_price)}</td>
                         <td style={{ fontWeight: 600 }}>{qty}</td>
                         <td><StatusBadge status={status} /></td>
-                        <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                          <button
-                            className="icon-action-button"
-                            type="button"
-                            title="View"
-                            aria-label={`View ${product.product_name}`}
-                            onClick={() => navigate(`/sales/inventory/${product.product_id}`)}
-                          >
-                        <NavIcon name="view" />
-                      </button>
-                    </td>
-                      </tr>
+                          <td className="table-actions" onClick={(e) => e.stopPropagation()}>
+                            <RowActionMenu
+                              label={`Actions for ${product.product_name}`}
+                              items={[
+                                {
+                                  key: 'view',
+                                  label: 'View',
+                                  onSelect: () => navigate(`/sales/inventory/${product.product_id}`),
+                                },
+                              ]}
+                            />
+                          </td>
+                        </tr>
                     );
                   })}
               </tbody>
@@ -989,17 +964,19 @@ export function SalesHistoryPage({
   embedded = false,
 }) {
   const location = useLocation();
-  const initialDates = useMemo(() => {
+  const initialFilters = useMemo(() => {
     const params = new URLSearchParams(location.search || '');
+    const status = params.get('status') || 'All';
     return {
       from: params.get('start_date') || params.get('dateFrom') || '',
       to: params.get('end_date') || params.get('dateTo') || '',
+      status: ['All', 'Confirmed', 'Pending Review', 'Draft', 'Cancelled'].includes(status) ? status : 'All',
     };
   }, [location.search]);
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('All');
-  const [dateFrom, setDateFrom] = useState(initialDates.from);
-  const [dateTo, setDateTo] = useState(initialDates.to);
+  const [statusFilter, setStatusFilter] = useState(initialFilters.status);
+  const [dateFrom, setDateFrom] = useState(initialFilters.from);
+  const [dateTo, setDateTo] = useState(initialFilters.to);
   const [invoices, setInvoices] = useState([]);
   const [serverTotal, setServerTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -1013,9 +990,10 @@ export function SalesHistoryPage({
   });
 
   useEffect(() => {
-    setDateFrom(initialDates.from);
-    setDateTo(initialDates.to);
-  }, [initialDates.from, initialDates.to]);
+    setDateFrom(initialFilters.from);
+    setDateTo(initialFilters.to);
+    setStatusFilter(initialFilters.status);
+  }, [initialFilters.from, initialFilters.to, initialFilters.status]);
 
   useEffect(() => {
     let active = true;
@@ -1111,9 +1089,27 @@ export function SalesHistoryPage({
                     <td>{formatDisplayDate(item.invoices_date)}</td>
                     <td><StatusBadge status={item.status} /></td>
                     <td className="table-actions" onClick={e => e.stopPropagation()}>
-                      <button className="icon-action-button" type="button" title="View" onClick={() => navigate(getInvoiceDetailPath(item.invoice_number))}>
-                        <NavIcon name="view" />
-                      </button>
+                      <RowActionMenu
+                        label={`Actions for ${item.invoice_number}`}
+                        items={[
+                          {
+                            key: 'view',
+                            label: 'View Details',
+                            onSelect: () => navigate(getInvoiceDetailPath(item.invoice_number)),
+                          },
+                          item.payment_receipt_number ? {
+                            key: 'receipt',
+                            label: 'View Receipt',
+                            onSelect: () => navigate(getInvoiceDetailPath(item.invoice_number)),
+                            title: `Receipt ${item.payment_receipt_number}`,
+                          } : null,
+                          item.customer_id ? {
+                            key: 'customer',
+                            label: 'Open Customer',
+                            onSelect: () => navigate(`/sales/customers/${item.customer_id}?from=history`),
+                          } : null,
+                        ]}
+                      />
                     </td>
                   </tr>)}
               </tbody>
@@ -1284,7 +1280,7 @@ function RouteTrackingPage({
     popup: `${v.customer_name} — ${v.status}`,
   }));
   const polyline = markers.length >= 2
-    ? [{ id: 'route', positions: markers.map(m => m.position), color: '#0B2133' }]
+    ? [{ id: 'route', positions: markers.map(m => m.position), color: 'var(--text)' }]
     : [];
   const coverage = visits.length ? Math.round((completed.length / visits.length) * 100) : 0;
   if (loading) return <LoadingState message="Loading route..." />;

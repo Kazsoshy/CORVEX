@@ -101,4 +101,32 @@ apiClient.interceptors.response.use(
   }
 );
 
+/**
+ * Map axios / network failures to a user-facing message.
+ * Prefer server `message` when present; distinguish network vs timeout vs HTTP errors.
+ */
+export function getApiErrorMessage(error, fallback = 'Request failed.') {
+  const serverMessage = error?.response?.data?.message;
+  if (typeof serverMessage === 'string' && serverMessage.trim()) {
+    return serverMessage.trim();
+  }
+
+  const status = error?.response?.status;
+  if (status === 401) return 'Your session expired. Sign in again.';
+  if (status === 403) return 'You do not have permission to access this data.';
+  if (status === 404) return 'The requested record was not found.';
+  if (status >= 500) return 'The server could not load this data. Try again shortly.';
+
+  if (error?.code === 'ECONNABORTED') {
+    return 'The server took too long to respond. Try again.';
+  }
+  if (error?.code === 'ERR_NETWORK' || error?.message === 'Network Error') {
+    return 'Cannot reach the API server. Confirm the backend is running on port 5000.';
+  }
+  if (typeof error?.message === 'string' && error.message && error.message !== 'Network Error') {
+    return error.message;
+  }
+  return fallback;
+}
+
 export default apiClient;

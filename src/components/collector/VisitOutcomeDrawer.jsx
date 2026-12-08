@@ -4,8 +4,14 @@ import {
   submitFieldActivityReport,
   submitFieldVisitOutcome,
 } from '../../api/collectorService';
-import { formatCurrency } from '../../utils/formatters.js';
-import { completedStopOutcomeChip, publishedAsLabel } from '../../utils/visitStopChips.js';
+import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
+import {
+  customerDaysOverdue,
+  customerDeadlineDate,
+  overdueTone,
+} from '../../utils/customerDetailModel.js';
+import { completedStopOutcomeChip, displayVisitReasonChips, publishedAsLabel } from '../../utils/visitStopChips.js';
+import { extractBmDecisionNote } from '../../utils/fieldActivityReports.js';
 
 /** Temporary until branch setting ptp_max_days_ahead (Step 3). */
 const PTP_MAX_DAYS_AHEAD = 7;
@@ -100,7 +106,31 @@ export function VisitOutcomeDrawer({ stop, onClose, onSaved, showToast }) {
     : 0;
   /** PTP amount = monthly installment only (never treat overdue full-balance as “monthly”). */
   const promisedAmount = monthlyAmount > 0 ? monthlyAmount : 0;
-  const daysOverdue = Number(stop?.daysOverdue) || 0;
+  const deadline = customerDeadlineDate(stop)
+    || stop?.dueDate
+    || stop?.due_date
+    || stop?.earliestDueDate
+    || null;
+  const daysOverdue = customerDaysOverdue({
+    ...stop,
+    earliestDueDate: deadline,
+    daysOverdue: stop?.daysOverdue,
+    paymentStanding: stop?.delinquencyStatus
+      || stop?.paymentStanding
+      || (Number(stop?.daysOverdue) > 0 ? 'Overdue' : 'Has Balance'),
+    outstandingBalance: outstanding,
+  });
+  const tone = overdueTone(daysOverdue);
+  const pendingReasonChips = !stopAlreadyClosed
+    ? displayVisitReasonChips({
+      status: 'Pending',
+      visitReasons: stop?.visitReasons,
+      visit_reasons: stop?.visit_reasons,
+    })
+    : [];
+  const bmNote = extractBmDecisionNote(
+    stop?.followupRemark || stop?.followup_remark || stop?.visitRemarks || ''
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -294,6 +324,31 @@ export function VisitOutcomeDrawer({ stop, onClose, onSaved, showToast }) {
 
         {!stopAlreadyClosed ? (
           <>
+            {(pendingReasonChips.length || bmNote) ? (
+              <div
+                style={{
+                  marginBottom: 12,
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  border: '1px solid var(--border, #E2E8F0)',
+                  background: 'var(--sky-08, #eef4fa)',
+                }}
+              >
+                {pendingReasonChips.length ? (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: bmNote ? 8 : 0 }}>
+                    {pendingReasonChips.map((chip) => (
+                      <span key={chip} className="chip-button" style={{ cursor: 'default' }}>{chip}</span>
+                    ))}
+                  </div>
+                ) : null}
+                {bmNote ? (
+                  <p style={{ margin: 0, whiteSpace: 'pre-wrap', fontSize: '0.88rem' }}>
+                    <strong>BM note · </strong>
+                    {bmNote.replace(/^BM decision:\s*/i, '')}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
             <dl className="customer-detail-profile-grid" style={{ marginBottom: 12 }}>
               <div className="customer-detail-profile-grid__item">
                 <dt>Customer</dt>
@@ -310,8 +365,15 @@ export function VisitOutcomeDrawer({ stop, onClose, onSaved, showToast }) {
                 </div>
               ) : null}
               <div className="customer-detail-profile-grid__item">
-                <dt>Days overdue</dt>
-                <dd>{daysOverdue > 0 ? `${daysOverdue}` : 'On time'}</dd>
+                <dt>Deadline date</dt>
+                <dd>
+                  {deadline ? formatDisplayDate(deadline) : '—'}
+                  {daysOverdue > 0 ? (
+                    <div className="muted" style={{ fontSize: '0.75rem', color: tone.color }}>
+                      {tone.label}
+                    </div>
+                  ) : null}
+                </dd>
               </div>
               {!spotCash ? (
                 <>

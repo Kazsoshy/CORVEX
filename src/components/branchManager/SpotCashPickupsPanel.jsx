@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+﻿import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
   assignSpotCashPickup,
@@ -6,9 +6,8 @@ import {
   getSpotCashPickups,
 } from '../../api/branchManagerService';
 import { formatCurrency } from '../../utils/formatters.js';
-import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
-import { CollapsibleCard } from '../shared/CollapsibleCard';
+import { useI18n } from '../../i18n/I18nProvider.jsx';
 
 function collectorOptionId(c) {
   return Number(c.id || c.user_id);
@@ -28,6 +27,7 @@ function collectorWorkloadLabel(c) {
 const hintStyle = { fontSize: '0.82rem', color: 'var(--text-secondary)' };
 
 export function SpotCashPickupsPanel({ showToast, navigate, opsBase, dispatchDate, onChanged }) {
+  const { t } = useI18n();
   const location = useLocation();
   const focusInvoiceId = useMemo(() => {
     try {
@@ -42,7 +42,6 @@ export function SpotCashPickupsPanel({ showToast, navigate, opsBase, dispatchDat
   const [collectors, setCollectors] = useState([]);
   const [assigningId, setAssigningId] = useState(null);
   const [selectedCollector, setSelectedCollector] = useState({});
-  const [cardOpen, setCardOpen] = useState(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -128,43 +127,61 @@ export function SpotCashPickupsPanel({ showToast, navigate, opsBase, dispatchDat
   }
 
   if (loading && !rows.length && !collectors.length) {
-    return <LoadingState message="Loading Spot Cash pickups…" />;
+    return (
+      <section className="panel content-panel collector-dispatch-panel relative overflow-hidden">
+        <LoadingState message="Loading Spot Cash pickups…" />
+      </section>
+    );
   }
 
-  // Default open when there is pending work (or a pickup was just acknowledged and deep-linked).
-  const cardIsOpen = cardOpen ?? (openCount > 0 || Boolean(focusInvoiceId));
-  const countText = rows.length === openCount
-    ? `${openCount} awaiting assignment`
-    : `${openCount} awaiting assignment · ${rows.length} total (${rows.length - openCount} assigned)`;
+  const assignedCount = rows.length - openCount;
 
   return (
-    <CollapsibleCard
-      title="Spot Cash pickups (today)"
-      subtitle={(
-        <>
-          Only BM-acknowledged Spot Cash invoices appear here (one assignment per invoice).
-          Suggested collectors come from today&apos;s SAW Collection stops nearest the customer.
-        </>
-      )}
-      summary={<span style={{ fontSize: '0.9rem' }}><strong>{countText}</strong></span>}
-      open={cardIsOpen}
-      onToggle={() => setCardOpen(!cardIsOpen)}
-    >
+    <section className="panel content-panel relative overflow-hidden" aria-busy={loading}>
+      <div className="dispatch-section-header">
+        <div className="dispatch-section-heading">
+          <h3>{t('dispatch.spotCash.title')}</h3>
+          <p className="dispatch-section-subtitle">
+            Only BM-acknowledged Spot Cash invoices appear here (one assignment per invoice).
+            Suggested collectors come from today&apos;s SAW Collection stops nearest the customer.
+          </p>
+        </div>
+        <div className="dispatch-section-actions">
+          <div className="dispatch-summary-pills">
+            <span className={`dispatch-summary-pill${openCount > 0 ? ' dispatch-summary-pill--warn' : ''}`}>
+              <strong>{openCount}</strong>
+              awaiting assignment
+            </span>
+            {assignedCount > 0 ? (
+              <span className="dispatch-summary-pill">
+                <strong>{assignedCount}</strong>
+                assigned
+              </span>
+            ) : null}
+          </div>
+          <button className="button secondary" type="button" disabled={loading} onClick={load}>
+            Refresh
+          </button>
+        </div>
+      </div>
+
       {!rows.length ? (
-        <EmptyState
-          title="No Spot Cash pickups waiting"
-          description="Acknowledged Spot Cash invoices appear here after Approval Center. Pending Review sales are not assignable yet."
-        />
+        <div className="dispatch-empty-inline">
+          <p className="dispatch-empty-inline__title">No Spot Cash pickups waiting</p>
+          <p className="dispatch-empty-inline__desc">
+            Acknowledged Spot Cash invoices appear here after Approval Center. Pending Review sales are not assignable yet.
+          </p>
+        </div>
       ) : (
-        <div className="corvex-table-wrapper" style={{ marginTop: 4 }}>
-          <table className="corvex-table">
+        <div className="corvex-table-wrapper dispatch-table-flush">
+          <table className="corvex-table spot-cash-table">
             <thead>
               <tr>
                 <th>Invoice</th>
                 <th>Customer</th>
-                <th>Amount</th>
+                <th className="col-amount">Amount</th>
                 <th>Agent</th>
-                <th>Assignment</th>
+                <th className="col-assignment">Assignment</th>
               </tr>
             </thead>
             <tbody>
@@ -200,17 +217,17 @@ export function SpotCashPickupsPanel({ showToast, navigate, opsBase, dispatchDat
                         {[row.customer_code, row.contact_phone].filter(Boolean).join(' · ') || '—'}
                       </div>
                     </td>
-                    <td>{formatCurrency(row.final_obligation || row.amount_due)}</td>
+                    <td className="col-amount">{formatCurrency(row.final_obligation || row.amount_due)}</td>
                     <td>{row.sales_agent_name || '—'}</td>
-                    <td>
+                    <td className="col-assignment">
                       {assigned ? (
                         <div className="flex flex-wrap gap-2 items-center" style={{ justifyContent: 'space-between' }}>
                           <span>
-                            {row.assigned_collector_name || 'Collector'}
+                            <strong>{row.assigned_collector_name || 'Collector'}</strong>
                             <div style={hintStyle}>{row.visit_status || 'Pending'}</div>
                           </span>
                           <button
-                            className="button ghost"
+                            className="button secondary"
                             type="button"
                             onClick={() => navigate?.(
                               `${opsBase}/field-operations/collectors/${row.assigned_collector_id}`
@@ -220,7 +237,7 @@ export function SpotCashPickupsPanel({ showToast, navigate, opsBase, dispatchDat
                           </button>
                         </div>
                       ) : (
-                        <div style={{ minWidth: 280 }}>
+                        <div>
                           <div className="flex gap-2 items-center">
                             <select
                               className="filter-select"
@@ -258,7 +275,7 @@ export function SpotCashPickupsPanel({ showToast, navigate, opsBase, dispatchDat
                             </button>
                           </div>
                           {suggestion && suggestedId != null && collectors.some((c) => collectorOptionId(c) === suggestedId && !c.unavailable) ? (
-                            <div style={{ ...hintStyle, marginTop: 6, lineHeight: 1.35, maxWidth: 360 }}>
+                            <div style={{ ...hintStyle, marginTop: 6, lineHeight: 1.35, maxWidth: 380 }}>
                               {usingSuggestion ? 'Suggested: ' : 'SAW suggestion: '}
                               <strong>{suggestion.collector_name}</strong>
                               {suggestion.nearest_stop_km != null
@@ -287,6 +304,6 @@ export function SpotCashPickupsPanel({ showToast, navigate, opsBase, dispatchDat
           </table>
         </div>
       )}
-    </CollapsibleCard>
+    </section>
   );
 }

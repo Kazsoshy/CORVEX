@@ -4,6 +4,7 @@ import {
   CUSTOMER_DETAIL_ROLES,
   customerCode,
   customerDisplayName,
+  customerPaymentStanding,
   customerPrimaryContact,
   customerSecondaryContact,
   isTerritoryExceptionHold,
@@ -39,11 +40,18 @@ export function OverviewPanel({
   const secondary = customerSecondaryContact(customer);
   const hold = isTerritoryExceptionHold(customer);
   const showVisit = role === CUSTOMER_DETAIL_ROLES.collector && todayVisit;
-  const showPortal = role === CUSTOMER_DETAIL_ROLES.sales && portalContent;
+  const showPortal = Boolean(portalContent) && (
+    role === CUSTOMER_DETAIL_ROLES.sales
+    || role === CUSTOMER_DETAIL_ROLES.branch_manager
+    || role === CUSTOMER_DETAIL_ROLES.operating_manager
+  );
   const showHold = role === CUSTOMER_DETAIL_ROLES.branch_manager && (hold || territoryHoldContent);
   const showFlag = role === CUSTOMER_DETAIL_ROLES.collector && flagContent;
   const isBm = role === CUSTOMER_DETAIL_ROLES.branch_manager;
+  const isOm = role === CUSTOMER_DETAIL_ROLES.operating_manager;
   const isSales = role === CUSTOMER_DETAIL_ROLES.sales;
+  const isCollector = role === CUSTOMER_DETAIL_ROLES.collector;
+  const standing = customerPaymentStanding(customer);
 
   const phone = customer.contact_phone || customer.phone || '';
   const altContact = primary !== '—'
@@ -59,13 +67,19 @@ export function OverviewPanel({
 
   const profileRows = [
     { label: 'Full name', value: name },
-    { label: 'Account', value: <span className="customer-detail-mono">{code}</span> },
+    { label: 'Customer ID', value: <span className="customer-detail-mono">{code}</span> },
     phone ? { label: 'Phone', value: formatPhone(phone) || phone } : null,
-    isBm && customer.portal_email ? { label: 'Portal email', value: customer.portal_email } : null,
+    (isBm || isOm) && customer.portal_email ? { label: 'Portal email', value: customer.portal_email } : null,
+    (isBm || isOm) && customer.portal_status
+      ? { label: 'Portal status', value: <StatusBadge status={customer.portal_status} /> }
+      : null,
     altContact ? { label: 'Alternate contact', value: altContact } : null,
     secondaryContact ? { label: 'Secondary contact', value: secondaryContact } : null,
     customer.address ? { label: 'Address', value: customer.address } : null,
-    { label: 'Status', value: <StatusBadge status={customer.status || 'Active'} /> },
+    { label: 'Account status', value: <StatusBadge status={customer.status || 'Active'} /> },
+    isCollector
+      ? { label: 'Payment standing', value: <StatusBadge status={standing} /> }
+      : null,
     (isBm || isSales) && customer.id_verification_status
       ? { label: 'ID / KYC', value: <StatusBadge status={customer.id_verification_status || 'Unverified'} /> }
       : null,
@@ -123,7 +137,9 @@ export function OverviewPanel({
       ) : null}
 
       <section className="panel content-panel customer-detail-section">
-        <h3 className="customer-detail-section__title">Profile</h3>
+        <h3 className="customer-detail-section__title">
+          {isCollector ? 'Customer overview' : 'Profile'}
+        </h3>
         <ProfileGrid rows={profileRows} />
       </section>
 

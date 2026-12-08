@@ -16,6 +16,8 @@ const SCHEDULE_REASON_LABELS = new Set([
   'Broken promise',
   'Needs BM decision',
   'Dispute hold',
+  'Return visit',
+  'Assigned by BM',
 ]);
 
 /**

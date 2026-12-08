@@ -47,16 +47,19 @@ export function ProductPickerModal({
           <h3 id="log-sale-product-picker-title">Add product</h3>
         </div>
         <div className="form-group">
-          <label htmlFor="log-sale-product-search">Search</label>
+          <label htmlFor="log-sale-product-search">Search products</label>
           <input
             id="log-sale-product-search"
             className="filter-input search"
             type="search"
             autoFocus
-            placeholder="Name or SKU…"
+            placeholder="Search by name or SKU…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
+          <p className="muted" style={{ margin: '6px 0 0', fontSize: '0.8rem' }}>
+            Available branch stock is shown. Out-of-stock items cannot be added.
+          </p>
         </div>
         <div className="log-sale-picker-table-wrap">
           <table className="corvex-table log-sale-picker-table">

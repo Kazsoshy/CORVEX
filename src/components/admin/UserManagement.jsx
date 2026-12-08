@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import apiClient from '../../api/apiClient';
 import { Pagination } from '../shared/Pagination';
@@ -6,6 +6,7 @@ import { useServerPagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePaginatio
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
+import { RowActionsMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
 import { formatDisplayDate, formatDisplayDateTime, formatPhone } from '../../utils/formatters.js';
 import { fetchTerritories } from '../../api/territoriesService';
@@ -80,85 +81,6 @@ function ModalOverlay({ onDismiss, children }) {
   return createPortal(
     <div className="modal-overlay" onClick={onDismiss}>{children}</div>,
     document.body
-  );
-}
-
-// ── Row actions menu (fixed-position so table scrolling never clips it) ───────
-
-function RowActionsMenu({ label, items }) {
-  const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState(null);
-  const buttonRef = useRef(null);
-  const menuRef = useRef(null);
-
-  useLayoutEffect(() => {
-    if (!open || !buttonRef.current) return;
-    const rect = buttonRef.current.getBoundingClientRect();
-    const menuHeight = menuRef.current?.offsetHeight || 0;
-    const fitsBelow = rect.bottom + menuHeight + 8 < window.innerHeight;
-    setPos({
-      top: fitsBelow ? rect.bottom + 4 : Math.max(8, rect.top - menuHeight - 4),
-      right: Math.max(8, window.innerWidth - rect.right),
-    });
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    const close = (event) => {
-      if (menuRef.current?.contains(event.target) || buttonRef.current?.contains(event.target)) return;
-      setOpen(false);
-    };
-    const onKey = (event) => { if (event.key === 'Escape') setOpen(false); };
-    const onScroll = () => setOpen(false);
-    document.addEventListener('mousedown', close);
-    document.addEventListener('keydown', onKey);
-    window.addEventListener('scroll', onScroll, true);
-    window.addEventListener('resize', onScroll);
-    return () => {
-      document.removeEventListener('mousedown', close);
-      document.removeEventListener('keydown', onKey);
-      window.removeEventListener('scroll', onScroll, true);
-      window.removeEventListener('resize', onScroll);
-    };
-  }, [open]);
-
-  const visible = items.filter(Boolean);
-  return (
-    <>
-      <button
-        ref={buttonRef}
-        type="button"
-        className="button ghost user-row-menu-trigger"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label={label}
-        onClick={(event) => { event.stopPropagation(); setOpen((v) => !v); }}
-      >
-        ⋮
-      </button>
-      {open ? createPortal(
-        <div
-          ref={menuRef}
-          role="menu"
-          className="panel user-row-menu"
-          style={{ top: pos?.top ?? -9999, right: pos?.right ?? 0 }}
-          onClick={(event) => event.stopPropagation()}
-        >
-          {visible.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              role="menuitem"
-              className={`button ghost user-row-menu-item${item.danger ? ' danger-text' : ''}`}
-              onClick={() => { setOpen(false); item.onSelect(); }}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>,
-        document.body
-      ) : null}
-    </>
   );
 }
 
@@ -669,47 +591,51 @@ export function UserListPage({
             <h3 style={{ margin: 0 }}>
               Employees <span className="text-ink/70" style={{ fontWeight: 400, fontSize: '0.88rem' }}>({totalRecords})</span>
             </h3>
-            <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
-              {branchLocked
-                ? 'Staff accounts for your branch only (Collectors, Sales Agents, Warehouse). Changes are audited and notify Operating Managers.'
-                : 'Branch staff accounts across all branches. Operating Manager and Super Admin accounts are managed separately.'}
-            </p>
           </div>
-          <button className="button" style={{ flex: '0 0 auto', whiteSpace: 'nowrap' }} type="button" onClick={() => setShowAddUserModal(true)}>
-            + Add User
-          </button>
         </div>
 
-        <div className="list-section-controls" style={{ marginBottom: 16, flexWrap: 'wrap' }}>
-          <input
-            className="filter-input search"
-            type="search"
-            placeholder="Search name, email, or Employee ID…"
-            value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
-            aria-label="Search employees"
-          />
-          <select className="filter-select" value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)} aria-label="Role filter">
-            <option value="All">All Roles</option>
-            {roles.map((r) => <option key={roleId(r)} value={r.slug}>{roleName(r)}</option>)}
-          </select>
-          {!branchLocked ? (
-          <select className="filter-select" value={branchFilter} onChange={(e) => setBranchFilter(e.target.value)} aria-label="Branch filter">
-            <option value="All">All Branches</option>
-            {branches.map((b) => <option key={branchId(b)} value={branchId(b)}>{branchName(b)}</option>)}
-          </select>
-          ) : null}
-          <select className="filter-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="Status filter">
-            <option value="All">All Statuses</option>
-            <option value="Active">Active</option>
-            <option value="Inactive">Disabled</option>
-          </select>
+        <div className="list-section-toolbar suppliers-toolbar" style={{ marginBottom: 16 }}>
+          <div className="list-section-controls" style={{ flexWrap: 'wrap' }}>
+            <input
+              className="filter-input search"
+              type="search"
+              placeholder="Search name, email, or Employee ID…"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              aria-label="Search employees"
+            />
+            <select className="filter-select" value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)} aria-label="Role filter">
+              <option value="All">All Roles</option>
+              {roles.map((r) => <option key={roleId(r)} value={r.slug}>{roleName(r)}</option>)}
+            </select>
+            {!branchLocked ? (
+              <select className="filter-select" value={branchFilter} onChange={(e) => setBranchFilter(e.target.value)} aria-label="Branch filter">
+                <option value="All">All Branches</option>
+                {branches.map((b) => <option key={branchId(b)} value={branchId(b)}>{branchName(b)}</option>)}
+              </select>
+            ) : null}
+            <select className="filter-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="Status filter">
+              <option value="All">All Statuses</option>
+              <option value="Active">Active</option>
+              <option value="Inactive">Disabled</option>
+            </select>
+          </div>
+          <div className="suppliers-toolbar-actions">
+            <button
+              className="button"
+              style={{ height: 38, minHeight: 38 }}
+              type="button"
+              onClick={() => setShowAddUserModal(true)}
+            >
+              + Add User
+            </button>
+          </div>
         </div>
 
         {loading && !users.length ? <LoadingState message="Loading users..." /> : totalRecords ? (
           <>
             <div className="corvex-table-wrapper" style={{ opacity: loading ? 0.6 : 1 }}>
-              <table className="corvex-table corvex-table-employees">
+              <table className="corvex-table corvex-table-users corvex-table-employees">
                 <thead>
                   <tr>
                     {SORTABLE.map((col) => <th key={col.key} className={col.className}>{sortHeader(col.key, col.label)}</th>)}

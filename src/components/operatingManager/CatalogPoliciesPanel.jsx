@@ -4,8 +4,12 @@ import { formatDisplayDateTime } from '../../utils/formatters.js';
 import {
   OrgPolicyCheckRow,
   OrgPolicyField,
+  OrgPolicyGroup,
   OrgPolicyLayout,
+  OrgPolicyLoading,
   OrgPolicyModeCards,
+  OrgPolicyPreviewList,
+  OrgPolicyUnavailable,
 } from './OrgPolicyLayout.jsx';
 
 const MODE_OPTIONS = [
@@ -96,8 +100,15 @@ export function CatalogPoliciesPanel({ showToast, navigate }) {
     }
   }
 
-  if (loading) return <p className="muted" style={{ padding: 20 }}>Loading catalog policies…</p>;
-  if (!policy) return <p className="muted" style={{ padding: 20 }}>Catalog policies unavailable.</p>;
+  if (loading) return <OrgPolicyLoading message="Loading catalog policies…" />;
+  if (!policy) {
+    return (
+      <OrgPolicyUnavailable
+        title="Catalog policies unavailable"
+        description="Could not load catalog inactivity rules. Try again in a moment."
+      />
+    );
+  }
 
   const set = (patch) => setPolicy((prev) => ({ ...prev, ...patch }));
   const matchCount = preview
@@ -112,7 +123,7 @@ export function CatalogPoliciesPanel({ showToast, navigate }) {
       impact={(
         <>
           <p className="org-policy-metric">
-            {!daysValid ? '—' : previewLoading ? '…' : (matchCount ?? 0)}
+            {!daysValid ? '-' : previewLoading ? '…' : (matchCount ?? 0)}
           </p>
           <p className="org-policy-metric-note">
             {!daysValid
@@ -124,7 +135,7 @@ export function CatalogPoliciesPanel({ showToast, navigate }) {
                   : 'No catalog items currently exceed this threshold.'}
           </p>
           {preview && matchCount ? (
-            <ul className="org-policy-escalation-list" style={{ marginTop: 8 }}>
+            <OrgPolicyPreviewList>
               {(preview.products || []).slice(0, 2).map((row) => (
                 <li key={`p-${row.id}`}>
                   Product {row.name}
@@ -138,7 +149,7 @@ export function CatalogPoliciesPanel({ showToast, navigate }) {
                 <li key={`c-${row.id}`}>Category {row.name}</li>
               ))}
               {matchCount > 4 ? <li>+{matchCount - 4} more</li> : null}
-            </ul>
+            </OrgPolicyPreviewList>
           ) : null}
         </>
       )}
@@ -167,44 +178,49 @@ export function CatalogPoliciesPanel({ showToast, navigate }) {
         </div>
       )}
     >
-      <OrgPolicyField
-        id="cp-days"
-        label="Days without stock or catalog activity"
-        suffix="days"
-        hint="Choose 14–730 days. Zero-stock idle rows are flagged Review Needed."
-      >
-        <input
+      <OrgPolicyGroup title="Threshold">
+        <OrgPolicyField
           id="cp-days"
-          type="number"
-          min={14}
-          max={730}
-          className="filter-input"
-          placeholder="e.g. 90"
-          value={policy.inactivityDays ?? ''}
-          onChange={(e) => set({ inactivityDays: e.target.value === '' ? null : Number(e.target.value) })}
-        />
-      </OrgPolicyField>
+          label="Days without stock or catalog activity"
+          suffix="days"
+          hint="Choose 14–730 days. Zero-stock idle rows are flagged Review Needed."
+        >
+          <input
+            id="cp-days"
+            type="number"
+            min={14}
+            max={730}
+            className="filter-input"
+            placeholder="e.g. 90"
+            value={policy.inactivityDays ?? ''}
+            onChange={(e) => set({ inactivityDays: e.target.value === '' ? null : Number(e.target.value) })}
+          />
+        </OrgPolicyField>
+      </OrgPolicyGroup>
 
-      <p className="org-policy-group-title">Policy mode</p>
-      <OrgPolicyModeCards
-        name="catalog-policy-mode"
-        value={policy.mode}
-        options={MODE_OPTIONS}
-        onChange={(mode) => set({ mode })}
-      />
-
-      <div className="org-policy-check-stack">
-        <OrgPolicyCheckRow
-          id="cp-notify"
-          label="Notify Operating Managers"
-          hint="In-app notification after each daily check that finds matches."
-          checked={Boolean(policy.notifyOperatingManagers)}
-          onChange={(e) => set({ notifyOperatingManagers: e.target.checked })}
+      <OrgPolicyGroup title="Policy mode">
+        <OrgPolicyModeCards
+          name="catalog-policy-mode"
+          value={policy.mode}
+          options={MODE_OPTIONS}
+          onChange={(mode) => set({ mode })}
         />
-      </div>
-      <p className="muted" style={{ marginTop: 12, fontSize: '0.85rem' }}>
-        Historical records are always preserved. This policy only flags Review Needed; it never deletes catalog rows.
-      </p>
+      </OrgPolicyGroup>
+
+      <OrgPolicyGroup
+        title="Options"
+        note="Historical records are always preserved. This policy only flags Review Needed; it never deletes catalog rows."
+      >
+        <div className="org-policy-check-stack">
+          <OrgPolicyCheckRow
+            id="cp-notify"
+            label="Notify Operating Managers"
+            hint="In-app notification after each daily check that finds matches."
+            checked={Boolean(policy.notifyOperatingManagers)}
+            onChange={(e) => set({ notifyOperatingManagers: e.target.checked })}
+          />
+        </div>
+      </OrgPolicyGroup>
     </OrgPolicyLayout>
   );
 }

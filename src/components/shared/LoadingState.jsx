@@ -1,3 +1,5 @@
+import { useI18n } from '../../i18n/I18nProvider.jsx';
+
 function SkeletonBlock({ className = '', style }) {
   return <div className={`skeleton-block ${className}`.trim()} style={style} aria-hidden="true" />;
 }
@@ -256,11 +258,13 @@ export function LoadingState({
   rows,
   cols,
 }) {
+  const { tu } = useI18n();
+  const displayMessage = tu(message);
   const resolved = inferSkeletonVariant(message, { compact }) || 'table';
   const layout = variant || resolved;
 
   if (layout === 'compact') {
-    return <CompactLoading message={message} />;
+    return <CompactLoading message={displayMessage} />;
   }
 
   return (
@@ -268,9 +272,9 @@ export function LoadingState({
       className={`loading-state loading-skeleton loading-skeleton-${layout}`}
       aria-live="polite"
       aria-busy="true"
-      aria-label={message}
+      aria-label={displayMessage}
     >
-      <p className="loading-skeleton-label">{message}</p>
+      <p className="loading-skeleton-label">{displayMessage}</p>
       {renderVariant(layout, { rows, cols })}
     </section>
   );

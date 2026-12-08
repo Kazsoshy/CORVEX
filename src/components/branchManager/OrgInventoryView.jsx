@@ -11,7 +11,9 @@ import {
 } from 'recharts';
 import { formatCurrency } from '../../utils/formatters.js';
 import {
+  buildInventoryCategoryChartNarrative,
   buildInventoryNarrative,
+  buildStockByBranchChartNarrative,
   sharePercents,
 } from '../../utils/descriptiveReportStats.js';
 import { EmptyState } from '../shared/EmptyState';
@@ -155,6 +157,10 @@ export function OrgInventoryView({ data, onViewBranch }) {
               </ResponsiveContainer>
             </div>
           )}
+          <DescriptiveCallout
+            text={buildStockByBranchChartNarrative({ branchRows: valueChart })}
+            empty={!valueChart.length}
+          />
         </ReportCard>
         <ReportCard title="Stock value by category">
           <DonutWithLegend
@@ -163,6 +169,10 @@ export function OrgInventoryView({ data, onViewBranch }) {
             nameKey="name"
             valueFormatter={formatCurrency}
             centerLabel="Stock"
+          />
+          <DescriptiveCallout
+            text={buildInventoryCategoryChartNarrative({ byCategory: categories })}
+            empty={!categories.some((r) => (Number(r.amount) || 0) > 0)}
           />
         </ReportCard>
       </div>

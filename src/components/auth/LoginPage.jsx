@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useEffect } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Mail, Lock, Eye, EyeOff, AlertCircle, ArrowRight } from 'lucide-react';
 import {
@@ -10,8 +10,11 @@ import {
   logout as clearSession,
 } from '../../api/authService.js';
 import { consumeAuthNotice } from '../../api/sessionActivity.js';
+import { LANGUAGE_OPTIONS } from '../../i18n/languages.js';
+import { useI18n } from '../../i18n/I18nProvider.jsx';
 import whiteLogo from '../../assets/corvex-logo.png';
 import bgImage from '../../assets/corvex-bg.png';
+import { ForgotPasswordModal } from './ForgotPasswordModal.jsx';
 import './LoginPage.css';
 
 const fieldIconProps = {
@@ -23,9 +26,12 @@ const fieldIconProps = {
 
 export function LoginPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { t, language, setLanguage } = useI18n();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [forgotOpen, setForgotOpen] = useState(() => searchParams.get('forgot') === '1');
 
   const [errors, setErrors] = useState({});
   const [apiError, setApiError] = useState('');
@@ -44,13 +50,35 @@ export function LoginPage() {
     if (notice) setApiError(notice);
   }, []);
 
+  useEffect(() => {
+    if (searchParams.get('forgot') === '1') setForgotOpen(true);
+  }, [searchParams]);
+
+  const openForgotPassword = () => {
+    setForgotOpen(true);
+    if (searchParams.get('forgot') !== '1') {
+      const next = new URLSearchParams(searchParams);
+      next.set('forgot', '1');
+      setSearchParams(next, { replace: true });
+    }
+  };
+
+  const closeForgotPassword = () => {
+    setForgotOpen(false);
+    if (searchParams.has('forgot')) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('forgot');
+      setSearchParams(next, { replace: true });
+    }
+  };
+
   const handlePasswordChange = useCallback(async (e) => {
     e?.preventDefault();
     const next = {};
-    if (!currentPassword) next.currentPassword = 'Enter the temporary password you were given';
-    if (newPassword.length < 8) next.newPassword = 'Use at least 8 characters';
-    else if (newPassword === currentPassword) next.newPassword = 'Choose a password different from the temporary one';
-    if (confirmPassword !== newPassword) next.confirmPassword = 'Passwords do not match';
+    if (!currentPassword) next.currentPassword = t('login.error.tempRequired');
+    if (newPassword.length < 8) next.newPassword = t('login.error.minLength');
+    else if (newPassword === currentPassword) next.newPassword = t('login.error.different');
+    if (confirmPassword !== newPassword) next.confirmPassword = t('login.error.mismatch');
     setErrors(next);
     if (Object.keys(next).length) return;
 
@@ -63,17 +91,17 @@ export function LoginPage() {
       setConfirmPassword('');
       navigate(getEntryPathForRole(getCurrentUser()?.role?.slug));
     } catch (err) {
-      if (!err?.response) setApiError('Cannot connect to the server.');
+      if (!err?.response) setApiError(t('login.error.server'));
       else if (err.response.status === 401 && !localStorage.getItem('corvex_token')) {
         setMustChange(false);
-        setApiError(err.response.data?.message || 'Your session ended. Sign in again with your temporary password.');
+        setApiError(err.response.data?.message || t('login.error.sessionEnded'));
       } else {
-        setApiError(err.response.data?.message || 'Could not update your password.');
+        setApiError(err.response.data?.message || t('login.error.updatePassword'));
       }
     } finally {
       setLoading(false);
     }
-  }, [currentPassword, newPassword, confirmPassword, navigate]);
+  }, [currentPassword, newPassword, confirmPassword, navigate, t]);
 
   const cancelPasswordChange = () => {
     clearSession();
@@ -88,8 +116,8 @@ export function LoginPage() {
   const handleLogin = useCallback(async (e) => {
     e?.preventDefault();
     const newErrors = {};
-    if (!email.trim()) newErrors.email = 'Email is required';
-    if (!password.trim()) newErrors.password = 'Password is required';
+    if (!email.trim()) newErrors.email = t('login.error.emailRequired');
+    if (!password.trim()) newErrors.password = t('login.error.passwordRequired');
 
     if (Object.keys(newErrors).length > 0) {
       setErrors(newErrors);
@@ -110,21 +138,23 @@ export function LoginPage() {
         const entryPath = getEntryPathForRole(data.user.role?.slug);
         navigate(entryPath);
       } else {
-        setApiError(data.message || 'Login failed. Please try again.');
+        setApiError(data.message || t('login.error.failed'));
       }
     } catch (err) {
       const msg = err?.response?.data?.message;
       if (err?.response?.status === 401 || err?.response?.status === 403) {
-        setApiError(msg || 'Invalid email or password.');
+        setApiError(msg || t('login.error.invalid'));
       } else if (!err?.response) {
-        setApiError('Cannot connect to the server.');
+        setApiError(t('login.error.server'));
       } else {
-        setApiError(msg || 'An error occurred. Please try again.');
+        setApiError(msg || t('login.error.generic'));
       }
     } finally {
       setLoading(false);
     }
-  }, [email, password, navigate]);
+  }, [email, password, navigate, t]);
+
+  const headline = t('login.headline').split('\n');
 
   return (
     <div className="login-page login-page--split">
@@ -148,17 +178,34 @@ export function LoginPage() {
 
           <div className="login-visual-copy">
             <h2 className="login-visual-headline">
-              Smarter Operations.
+              {headline[0]}
               <br />
-              Stronger Supply Chains.
+              {headline[1] || ''}
             </h2>
             <p className="login-visual-sub">
-              CORVEX helps you manage inventory, track field operations, and keep your business moving forward.
+              {t('login.visualSub')}
             </p>
           </div>
         </aside>
 
         <div className="login-form-panel">
+          <div className="login-language-bar" role="group" aria-label={t('login.language')}>
+            {LANGUAGE_OPTIONS.map((option) => {
+              const selected = language === option.code;
+              return (
+                <button
+                  key={option.code}
+                  type="button"
+                  className={selected ? 'login-language-btn is-selected' : 'login-language-btn'}
+                  aria-pressed={selected}
+                  onClick={() => setLanguage(option.code)}
+                >
+                  {option.shortLabel}
+                </button>
+              );
+            })}
+          </div>
+
           <motion.div
             className="login-form-inner"
             initial={{ opacity: 0, y: 16 }}
@@ -166,11 +213,11 @@ export function LoginPage() {
             transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
           >
             <div className="login-form-header">
-              <h1 className="login-heading">{mustChange ? 'Set your password' : 'Welcome back'}</h1>
+              <h1 className="login-heading">{mustChange ? t('login.setPassword') : t('login.welcome')}</h1>
               <p className="login-subtitle">
                 {mustChange
-                  ? 'You signed in with a temporary password. Choose your own password to continue.'
-                  : 'Sign in to continue to your Corvex account.'}
+                  ? t('login.setPassword.subtitle')
+                  : t('login.subtitle')}
               </p>
             </div>
 
@@ -192,9 +239,9 @@ export function LoginPage() {
             {mustChange ? (
               <form onSubmit={handlePasswordChange} noValidate className="login-form-wrapper">
                 {[
-                  { id: 'currentPassword', label: 'Temporary password', value: currentPassword, set: setCurrentPassword, auto: 'current-password' },
-                  { id: 'newPassword', label: 'New password', value: newPassword, set: setNewPassword, auto: 'new-password' },
-                  { id: 'confirmPassword', label: 'Confirm new password', value: confirmPassword, set: setConfirmPassword, auto: 'new-password' },
+                  { id: 'currentPassword', label: t('login.tempPassword'), value: currentPassword, set: setCurrentPassword, auto: 'current-password' },
+                  { id: 'newPassword', label: t('login.newPassword'), value: newPassword, set: setNewPassword, auto: 'new-password' },
+                  { id: 'confirmPassword', label: t('login.confirmPassword'), value: confirmPassword, set: setConfirmPassword, auto: 'new-password' },
                 ].map((field) => (
                   <div className="login-input-group" key={field.id}>
                     <label htmlFor={`pw-${field.id}`} className="login-label">{field.label}</label>
@@ -217,7 +264,7 @@ export function LoginPage() {
                           type="button"
                           className="password-toggle"
                           onClick={() => setShowPassword(!showPassword)}
-                          aria-label={showPassword ? 'Hide passwords' : 'Show passwords'}
+                          aria-label={showPassword ? t('login.hidePasswords') : t('login.showPasswords')}
                         >
                           {showPassword ? <EyeOff {...fieldIconProps} /> : <Eye {...fieldIconProps} />}
                         </button>
@@ -231,19 +278,19 @@ export function LoginPage() {
                 <button type="submit" className="login-submit-button" disabled={loading}>
                   {loading ? <span className="login-spinner" aria-hidden="true" /> : (
                     <>
-                      <span>Save password and continue</span>
+                      <span>{t('login.savePassword')}</span>
                       <ArrowRight size={18} strokeWidth={2} aria-hidden="true" />
                     </>
                   )}
                 </button>
                 <button type="button" className="login-link" onClick={cancelPasswordChange} disabled={loading}>
-                  Back to sign in
+                  {t('login.backToSignIn')}
                 </button>
               </form>
             ) : (
             <form onSubmit={handleLogin} noValidate className="login-form-wrapper">
               <div className="login-input-group">
-                <label htmlFor="login-email" className="login-label">Email</label>
+                <label htmlFor="login-email" className="login-label">{t('login.email')}</label>
                 <div className="login-input-control group">
                   <span className="login-input-icon">
                     <Mail {...fieldIconProps} />
@@ -253,7 +300,7 @@ export function LoginPage() {
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="Enter your email address"
+                    placeholder={t('login.email.placeholder')}
                     className={`login-input ${errors.email ? 'has-error' : ''}`}
                     autoComplete="username"
                     disabled={loading}
@@ -269,7 +316,7 @@ export function LoginPage() {
               </div>
 
               <div className="login-input-group">
-                <label htmlFor="login-password" className="login-label">Password</label>
+                <label htmlFor="login-password" className="login-label">{t('login.password')}</label>
                 <div className="login-input-control group">
                   <span className="login-input-icon">
                     <Lock {...fieldIconProps} />
@@ -279,7 +326,7 @@ export function LoginPage() {
                     type={showPassword ? 'text' : 'password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter your password"
+                    placeholder={t('login.password.placeholder')}
                     className={`login-input login-input-password ${errors.password ? 'has-error' : ''}`}
                     autoComplete="current-password"
                     disabled={loading}
@@ -290,7 +337,7 @@ export function LoginPage() {
                     type="button"
                     className="password-toggle"
                     onClick={() => setShowPassword(!showPassword)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    aria-label={showPassword ? t('login.hidePassword') : t('login.showPassword')}
                   >
                     {showPassword ? <EyeOff {...fieldIconProps} /> : <Eye {...fieldIconProps} />}
                   </button>
@@ -304,9 +351,9 @@ export function LoginPage() {
                   <button
                     type="button"
                     className="login-link login-forgot"
-                    onClick={() => navigate('/password-reset')}
+                    onClick={openForgotPassword}
                   >
-                    Forgot password?
+                    {t('login.forgot')}
                   </button>
                 </div>
               </div>
@@ -320,7 +367,7 @@ export function LoginPage() {
                   <span className="login-spinner" aria-hidden="true" />
                 ) : (
                   <>
-                    <span>Sign In</span>
+                    <span>{t('login.signIn')}</span>
                     <ArrowRight size={18} strokeWidth={2} aria-hidden="true" />
                   </>
                 )}
@@ -330,11 +377,13 @@ export function LoginPage() {
 
             <p className="login-secure-note">
               <Lock size={13} strokeWidth={2} aria-hidden="true" />
-              <span>Your account is secure and protected.</span>
+              <span>{t('login.secure')}</span>
             </p>
           </motion.div>
         </div>
       </div>
+
+      <ForgotPasswordModal open={forgotOpen} onClose={closeForgotPassword} />
     </div>
   );
 }

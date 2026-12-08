@@ -33,6 +33,7 @@ import {
   MoneyPanel,
   ActivityPanel,
   LocationPanel,
+  TemporaryPortalPasswordModal,
 } from '../shared/customerDetail';
 import { CUSTOMER_DETAIL_ROLES } from '../../utils/customerDetailModel.js';
 import { ChartDrilldownModal } from '../shared/ChartDrilldownModal.jsx';
@@ -47,6 +48,7 @@ import { OmLegacyRedirect } from './OmLegacyRedirect.jsx';
 import { OmDashboardPage } from './OmDashboardPage.jsx';
 import { OM_LEDGER_PATH, buildLedgerUrl } from '../../utils/omLedgerRoutes.js';
 import { InvoiceDetailsPage } from '../sales/InvoiceDetailsPage';
+import { useI18n } from '../../i18n/I18nProvider.jsx';
 import { DigitalReceiptsPage } from './DigitalReceiptsPage.jsx';
 const COLORS = ['#153450', '#0B2133', '#ef4444', '#f59e0b'];
 function actionButtonClass(v) {
@@ -93,6 +95,7 @@ function ChartCard({
 function DashboardPage({
   navigate
 }) {
+  const { t } = useI18n();
   const currentUser = getCurrentUser();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -127,7 +130,7 @@ function DashboardPage({
           salesDaily: String(result.data.targets?.salesDaily ?? ''),
         });
       } else {
-        setError('Failed to load dashboard data.');
+        setError(t('om.dash.loadError'));
       }
       if (notifRes.success) {
         const mapped = (notifRes.data || []).map((row) => mapNotificationRow(row, {
@@ -157,7 +160,7 @@ function DashboardPage({
     setReloadKey((value) => value + 1);
   }
 
-  if (loading) return <LoadingState message="Loading Executive Dashboard…" />;
+  if (loading) return <LoadingState message={t('om.dash.loading')} />;
   if (error || !data) {
     return <div className="page">
         <section className="panel content-panel" style={{
@@ -166,10 +169,13 @@ function DashboardPage({
       }}>
           <p style={{
           color: '#dc2626'
-        }}>{error || 'No data available.'}</p>
+        }}>{error || t('om.dash.noData')}</p>
         </section>
       </div>;
   }
+
+  const periodLabel = data.filters?.label || t('om.dash.selectedPeriod');
+  const compareLabel = data.filters?.compareLabel || t('om.dash.previousPeriod');
 
   // ── Growth rate badge helper ────────────────────────────────────────────────
   function GrowthBadge({
@@ -178,7 +184,7 @@ function DashboardPage({
   }) {
     if (rate === null || rate === undefined) return <span className="muted" style={{
       fontSize: '0.8rem'
-    }}>No prior data</span>;
+    }}>{t('om.dash.noPriorData')}</span>;
     const up = rate >= 0;
     return <span style={{
       display: 'inline-flex',
@@ -203,12 +209,12 @@ function DashboardPage({
         setFilters={setFilters}
         branchOptions={data.branches || data.branchSummary || []}
         showInlineCustomDateRange
-        note="Sales, collections, and visits follow the selected dates and branch. Outstanding balance, overdue accounts, and credit stay the current snapshot."
+        note={t('om.dash.filterNote')}
       />
       {/* ── Greeting ── */}
       <section className="panel dashboard-greeting">
         <div className="dashboard-greeting-main">
-          <p className="dashboard-eyebrow">Executive Dashboard</p>
+          <p className="dashboard-eyebrow">{t('om.dash.executiveDashboard')}</p>
           <h2>{currentUser?.fullName || 'Operating Manager'}</h2>
           <p className="muted">{formatDisplayDate(new Date())}</p>
         </div>
@@ -218,13 +224,13 @@ function DashboardPage({
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
           <div>
-            <h3 style={{ margin: 0 }}>Operational Updates</h3>
+            <h3 style={{ margin: 0 }}>{t('om.dash.operationalUpdates')}</h3>
             <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
-              Overdue accounts, approvals, and other org alerts
+              {t('om.dash.operationalUpdatesSub')}
             </p>
           </div>
           <button className="button secondary" type="button" onClick={() => navigate('/operating-manager/notifications')}>
-            Open inbox
+            {t('om.dash.openInbox')}
           </button>
         </div>
         {recentNotifications.length ? (
@@ -252,14 +258,14 @@ function DashboardPage({
                 </div>
                 <div className="notification-actions" onClick={(event) => event.stopPropagation()}>
                   {n.relatedTo ? (
-                    <button className="button ghost" type="button" onClick={() => navigate(n.relatedTo)}>Open</button>
+                    <button className="button ghost" type="button" onClick={() => navigate(n.relatedTo)}>{t('om.dash.open')}</button>
                   ) : null}
                 </div>
               </li>
             ))}
           </ul>
         ) : (
-          <EmptyState title="No operational updates" description="Overdue and schedule digests appear here when they are generated." />
+          <EmptyState title={t('om.dash.noOperationalUpdates.title')} description={t('om.dash.noOperationalUpdates.desc')} />
         )}
       </section>
 
@@ -273,46 +279,46 @@ function DashboardPage({
           Stock Alerts       — COUNT(*) available_stock <= reorder_level
        */}
       <StatsGrid stats={[{
-      label: 'Total Collections',
+      label: t('om.dash.kpi.totalCollections'),
       value: formatCurrency(data.totalCollections),
-      title: `${data.filters?.label || 'Selected period'}. Outstanding balance and credit stay the current snapshot.`
+      title: `${periodLabel}. Outstanding balance and credit stay the current snapshot.`
     }, {
-      label: 'Total Sales',
+      label: t('om.dash.kpi.totalSales'),
       value: formatCurrency(data.totalSales),
-      title: `${data.filters?.label || 'Selected period'}. Draft and cancelled invoices are left out.`
+      title: `${periodLabel}. Draft and cancelled invoices are left out.`
     }, {
-      label: 'Total Outstanding Balance',
+      label: t('om.dash.kpi.totalOutstanding'),
       value: formatCurrency(data.totalOutstandingBalance)
     }, {
-      label: 'Credit Limit',
+      label: t('om.dash.kpi.creditLimit'),
       value: formatCurrency(data.totalCreditLimit),
       title: 'Total credit limit on customer accounts.'
     }, {
-      label: 'Credit Used',
+      label: t('om.dash.kpi.creditUsed'),
       value: formatCurrency(data.creditUsed),
       title: 'Outstanding balance counted against those limits.'
     }, {
-      label: 'Credit Remaining',
+      label: t('om.dash.kpi.creditRemaining'),
       value: formatCurrency(data.creditRemaining),
       title: 'Credit limit minus the outstanding balance.'
     }, {
-      label: 'Overdue Accounts',
+      label: t('om.dash.kpi.overdueAccounts'),
       value: String(data.overdueCount),
       title: 'Customers with an invoice past its due date.'
     }, {
-      label: 'Route Compliance',
+      label: t('om.dash.kpi.routeCompliance'),
       value: `${data.routeCompliance}%`
     }, {
-      label: 'Stock Alerts',
+      label: t('om.dash.kpi.stockAlerts'),
       value: String(data.stockAlerts)
     }]} />
 
       <section className="panel content-panel">
         <div className="panel-section-header">
           <div>
-            <h3>Daily targets</h3>
+            <h3>{t('om.dash.dailyTargets')}</h3>
             <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.85rem' }}>
-              Collection rate and sales efficiency divide by these stored amounts.
+              {t('om.dash.dailyTargetsSub')}
             </p>
           </div>
         </div>
@@ -334,12 +340,12 @@ function DashboardPage({
       <section className="panel content-panel">
         <div className="panel-section-header">
           <div>
-            <h3>Period-over-Period Analysis</h3>
+            <h3>{t('om.dash.periodOverPeriod')}</h3>
             <p className="muted" style={{
             margin: '2px 0 0',
             fontSize: '0.85rem'
           }}>
-              {data.filters?.label || 'Selected period'} vs {data.filters?.compareLabel || 'the previous period'}
+              {t('om.dash.periodCompare', { current: periodLabel, previous: compareLabel })}
             </p>
           </div>
         </div>
@@ -363,7 +369,7 @@ function DashboardPage({
             textTransform: 'uppercase',
             letterSpacing: '0.06em'
           }}>
-              Sales Growth Rate (SGR)
+              {t('om.dash.salesGrowthRate')}
             </span>
             <div style={{
             fontSize: '1.6rem',
@@ -373,7 +379,7 @@ function DashboardPage({
           }}>
               {data.salesGrowthRate !== null ? `${data.salesGrowthRate >= 0 ? '+' : ''}${data.salesGrowthRate}%` : '—'}
             </div>
-            <GrowthBadge rate={data.salesGrowthRate} label="vs previous period" />
+            <GrowthBadge rate={data.salesGrowthRate} label={t('om.dash.vsPreviousPeriod')} />
             <p className="muted" style={{
             fontSize: '0.75rem',
             marginTop: 6
@@ -395,7 +401,7 @@ function DashboardPage({
             textTransform: 'uppercase',
             letterSpacing: '0.06em'
           }}>
-              Collection Growth
+              {t('om.dash.collectionGrowth')}
             </span>
             <div style={{
             fontSize: '1.6rem',
@@ -405,7 +411,7 @@ function DashboardPage({
           }}>
               {data.collectionGrowthRate !== null ? `${data.collectionGrowthRate >= 0 ? '+' : ''}${data.collectionGrowthRate}%` : '—'}
             </div>
-            <GrowthBadge rate={data.collectionGrowthRate} label="vs previous period" />
+            <GrowthBadge rate={data.collectionGrowthRate} label={t('om.dash.vsPreviousPeriod')} />
             <p className="muted" style={{
             fontSize: '0.75rem',
             marginTop: 6
@@ -427,7 +433,7 @@ function DashboardPage({
             textTransform: 'uppercase',
             letterSpacing: '0.06em'
           }}>
-              Total Customers
+              {t('om.dash.totalCustomers')}
             </span>
             <div style={{
             fontSize: '1.6rem',
@@ -463,7 +469,7 @@ function DashboardPage({
             textTransform: 'uppercase',
             letterSpacing: '0.06em'
           }}>
-              Inventory Health
+              {t('om.dash.inventoryHealth')}
             </span>
             <div style={{
             fontSize: '1.6rem',
@@ -490,7 +496,7 @@ function DashboardPage({
 
       {/* ── Collection trend + Sales trend (daily 7-day) ── */}
       <div className="grid two-up">
-        <ChartCard title={`Collection Trend (${data.filters?.label || 'Selected period'})`} subtitle="TC = SUM(Ci) — Source: collection_payment">
+        <ChartCard title={t('om.dash.collectionTrend', { period: periodLabel })} subtitle={t('om.dash.collectionTrendSub')}>
           <ResponsiveContainer width="100%" height={220}>
             <AreaChart data={data.collectionTrend}>
               <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
@@ -502,13 +508,13 @@ function DashboardPage({
             }} tickFormatter={v => `${(v / 1000).toFixed(0)}k`} />
               <Tooltip formatter={v => formatCurrency(v)} />
               <Legend />
-              <Area type="monotone" dataKey="target" name="Target" stroke="#E2E8F0" fill="#E2E8F0" strokeWidth={2} strokeDasharray="5 5" />
-              <Area type="monotone" dataKey="amount" name="Collected" stroke="#153450" fill="#153450" fillOpacity={0.12} strokeWidth={2} />
+              <Area type="monotone" dataKey="target" name={t('om.dash.chart.target')} stroke="#E2E8F0" fill="#E2E8F0" strokeWidth={2} strokeDasharray="5 5" />
+              <Area type="monotone" dataKey="amount" name={t('om.dash.chart.collected')} stroke="#153450" fill="#153450" fillOpacity={0.12} strokeWidth={2} />
             </AreaChart>
           </ResponsiveContainer>
         </ChartCard>
 
-        <ChartCard title={`Sales Trend (${data.filters?.label || 'Selected period'})`} subtitle="TS = SUM(Si) — Source: sales_invoices">
+        <ChartCard title={t('om.dash.salesTrend', { period: periodLabel })} subtitle={t('om.dash.salesTrendSub')}>
           <ResponsiveContainer width="100%" height={220}>
             <AreaChart data={data.salesTrend}>
               <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
@@ -520,15 +526,15 @@ function DashboardPage({
             }} tickFormatter={v => `${(v / 1000).toFixed(0)}k`} />
               <Tooltip formatter={v => formatCurrency(v)} />
               <Legend />
-              <Area type="monotone" dataKey="target" name="Target" stroke="#E2E8F0" fill="#E2E8F0" strokeWidth={2} strokeDasharray="5 5" />
-              <Area type="monotone" dataKey="amount" name="Sales" stroke="#0B2133" fill="#0B2133" fillOpacity={0.12} strokeWidth={2} />
+              <Area type="monotone" dataKey="target" name={t('om.dash.chart.target')} stroke="#E2E8F0" fill="#E2E8F0" strokeWidth={2} strokeDasharray="5 5" />
+              <Area type="monotone" dataKey="amount" name={t('om.dash.chart.sales')} stroke="#0B2133" fill="#0B2133" fillOpacity={0.12} strokeWidth={2} />
             </AreaChart>
           </ResponsiveContainer>
         </ChartCard>
       </div>
 
       {/* ── Branch comparison bar chart ── */}
-      {data.branchSummary.length > 1 && <ChartCard title="Branch-Level Descriptive Comparison" subtitle="Collections, Sales, Outstanding Balance — Source: collection_payment, sales_invoices, customer_activity grouped by branch">
+      {data.branchSummary.length > 1 && <ChartCard title={t('om.dash.branchComparison')} subtitle={t('om.dash.branchComparisonSub')}>
           <ResponsiveContainer width="100%" height={260}>
             <BarChart data={data.branchSummary.map(b => ({
           name: b.branchName.replace(' Branch', ''),
@@ -545,9 +551,9 @@ function DashboardPage({
           }} tickFormatter={v => `${(v / 1000).toFixed(0)}k`} />
               <Tooltip formatter={v => formatCurrency(v)} />
               <Legend />
-              <Bar dataKey="Collections" fill="#153450" radius={[4, 4, 0, 0]} />
-              <Bar dataKey="Sales" fill="#0B2133" radius={[4, 4, 0, 0]} />
-              <Bar dataKey="Outstanding" fill="#ef4444" radius={[4, 4, 0, 0]} />
+              <Bar dataKey="Collections" name={t('om.dash.chart.collections')} fill="#153450" radius={[4, 4, 0, 0]} />
+              <Bar dataKey="Sales" name={t('om.dash.chart.sales')} fill="#0B2133" radius={[4, 4, 0, 0]} />
+              <Bar dataKey="Outstanding" name={t('om.dash.chart.outstanding')} fill="#ef4444" radius={[4, 4, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </ChartCard>}
@@ -556,7 +562,7 @@ function DashboardPage({
       <section className="panel content-panel">
         <div className="panel-section-header">
           <div>
-            <h3>Branch Descriptive Summary</h3>
+            <h3>{t('om.dash.branchSummary')}</h3>
             <p className="muted" style={{
             margin: '2px 0 0',
             fontSize: '0.85rem'
@@ -1137,7 +1143,6 @@ function CustomerRecordsPage({
     <CustomerListShell
       title="Customers"
       count={filtered.length}
-      subtitle="Org-wide customer accounts across all branches."
       loading={loading}
       loadingMessage="Loading customer records..."
       hasRows={filtered.length > 0}
@@ -1227,10 +1232,12 @@ function CustomerRecordsPage({
 }
 function CustomerDetailPage({
   customerId,
-  navigate
+  navigate,
+  showToast,
 }) {
   const [customer, setCustomer] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [portalPasswordOpen, setPortalPasswordOpen] = useState(false);
   useEffect(() => {
     async function load() {
       setLoading(true);
@@ -1255,22 +1262,51 @@ function CustomerDetailPage({
     );
   }
 
+  const portalActive = String(customer.portal_status || '').toLowerCase() === 'active';
+  const portalRecoveryContent = portalActive ? (
+    <div>
+      <h3 className="customer-detail-section__title" style={{ marginTop: 0 }}>Portal password recovery</h3>
+      <p className="muted" style={{ marginTop: 4 }}>
+        If this customer forgot their portal password, issue a temporary password and hand it over securely
+        (phone or in person). They must change it on next sign-in.
+      </p>
+      <button
+        className="button secondary"
+        type="button"
+        style={{ minHeight: 44, marginTop: 12 }}
+        onClick={() => setPortalPasswordOpen(true)}
+      >
+        Issue temporary portal password
+      </button>
+    </div>
+  ) : null;
+
   return (
-    <CustomerDetailShell
-      role={CUSTOMER_DETAIL_ROLES.operating_manager}
-      customer={customer}
-      backLabel="Back to Customer Records"
-      onBack={() => navigate('/operating-manager/customers')}
-      overview={(
-        <OverviewPanel
-          role={CUSTOMER_DETAIL_ROLES.operating_manager}
+    <>
+      <CustomerDetailShell
+        role={CUSTOMER_DETAIL_ROLES.operating_manager}
+        customer={customer}
+        backLabel="Back to Customer Records"
+        onBack={() => navigate('/operating-manager/customers')}
+        overview={(
+          <OverviewPanel
+            role={CUSTOMER_DETAIL_ROLES.operating_manager}
+            customer={customer}
+            portalContent={portalRecoveryContent}
+          />
+        )}
+        money={<MoneyPanel role={CUSTOMER_DETAIL_ROLES.operating_manager} customer={customer} />}
+        activity={<ActivityPanel role={CUSTOMER_DETAIL_ROLES.operating_manager} customer={customer} />}
+        location={<LocationPanel role={CUSTOMER_DETAIL_ROLES.operating_manager} customer={customer} />}
+      />
+      {portalPasswordOpen ? (
+        <TemporaryPortalPasswordModal
           customer={customer}
+          showToast={showToast}
+          onClose={() => setPortalPasswordOpen(false)}
         />
-      )}
-      money={<MoneyPanel role={CUSTOMER_DETAIL_ROLES.operating_manager} customer={customer} />}
-      activity={<ActivityPanel role={CUSTOMER_DETAIL_ROLES.operating_manager} customer={customer} />}
-      location={<LocationPanel role={CUSTOMER_DETAIL_ROLES.operating_manager} customer={customer} />}
-    />
+      ) : null}
+    </>
   );
 }
 function ProfilePage({

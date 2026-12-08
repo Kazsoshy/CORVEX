@@ -25,6 +25,7 @@ async function getLinkedCustomer(pool, userId) {
             COALESCE(ca.outstanding_balance, 0) AS outstanding_balance,
             COALESCE(ca.purchase_volume, 0) AS purchase_volume,
             COALESCE(cci.credit_limit, 0) AS credit_limit,
+            cci.payment_due_day,
             ca.last_collection_date,
             ca.last_sales_visit
      FROM customers c
@@ -40,6 +41,198 @@ async function getLinkedCustomer(pool, userId) {
   return result.rows[0] || null;
 }
 
+function manilaTodayIso() {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Manila',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
+function daysBetweenIso(fromIso, toIso) {
+  if (!fromIso || !toIso) return null;
+  const diff = Math.floor(
+    (new Date(`${String(toIso).slice(0, 10)}T12:00:00`)
+      - new Date(`${String(fromIso).slice(0, 10)}T12:00:00`)) / 86400000
+  );
+  return Number.isFinite(diff) ? diff : null;
+}
+
+const CUSTOMER_INVOICE_SELECT = `
+  si.sales_invoices_id,
+  si.invoice_number,
+  si.total_amount,
+  si.status,
+  si.invoices_date::text AS invoices_date,
+  si.due_date::text AS due_date,
+  si.pay_type,
+  si.payment_arrangement,
+  si.term_months,
+  si.monthly_amount,
+  si.first_due_date::text AS first_due_date,
+  si.discount_rate,
+  si.discount_amount,
+  si.original_total_amount,
+  si.final_obligation,
+  si.purchase_bracket,
+  si.original_maturity_date::text AS original_maturity_date,
+  GREATEST(
+    0,
+    COALESCE(si.final_obligation, si.total_amount) - COALESCE(ip.paid, 0)
+  )::float AS balance,
+  EXISTS (
+    SELECT 1
+    FROM sales_invoice_adjustments sia
+    WHERE sia.invoice_id = si.sales_invoices_id
+      AND sia.adjustment_type ILIKE 'early_settlement%'
+  ) AS early_settled,
+  COALESCE(
+    (
+      SELECT json_agg(
+        json_build_object(
+          'installment_number', inst.installment_number,
+          'due_date', inst.due_date::text,
+          'scheduled_amount', inst.scheduled_amount,
+          'paid_amount', inst.paid_amount,
+          'status', inst.status,
+          'remaining_amount', GREATEST(0, COALESCE(inst.scheduled_amount, 0) - COALESCE(inst.paid_amount, 0))
+        )
+        ORDER BY inst.installment_number
+      )
+      FROM sales_invoice_installments inst
+      WHERE inst.invoice_id = si.sales_invoices_id
+    ),
+    '[]'::json
+  ) AS installment_schedule,
+  COALESCE(
+    (
+      SELECT json_agg(
+        json_build_object(
+          'product_id', p.id,
+          'product_name', p.name,
+          'image_url', p.image_url,
+          'quantity', sii.quantity,
+          'unit_price', sii.unit_price,
+          'line_total', sii.line_total
+        )
+        ORDER BY sii.sales_invoices_items_id
+      )
+      FROM sales_invoice_items sii
+      JOIN products p ON p.id = sii.product_id
+      WHERE sii.invoices_id = si.sales_invoices_id
+    ),
+    '[]'::json
+  ) AS items
+`;
+
+async function loadCustomerInvoices(pool, customerId, { invoiceId = null } = {}) {
+  const params = [customerId];
+  let filter = `si.customer_id = $1 AND si.status IN ('Pending Review', 'Confirmed')`;
+  if (invoiceId != null) {
+    params.push(invoiceId);
+    filter += ` AND si.sales_invoices_id = $2`;
+  }
+  const result = await pool.query(
+    `SELECT ${CUSTOMER_INVOICE_SELECT}
+     FROM sales_invoices si
+     LEFT JOIN (
+       SELECT sales_id, COALESCE(SUM(payment_amount), 0) AS paid
+       FROM credit_history WHERE sales_id IS NOT NULL GROUP BY sales_id
+     ) ip ON ip.sales_id = si.sales_invoices_id
+     WHERE ${filter}
+     ORDER BY si.invoices_date DESC, si.sales_invoices_id DESC`,
+    params
+  );
+  return result.rows;
+}
+
+async function loadPaymentDeadlineSummary(pool, customer) {
+  const customerId = customer.customer_id;
+  const outstanding = Number(customer.outstanding_balance || 0);
+  const [overdueRes, earliestDueRes, monthlyRes] = await Promise.all([
+    pool.query(
+      `SELECT EXISTS (
+         SELECT 1
+         FROM sales_invoices si
+         LEFT JOIN (
+           SELECT sales_id, SUM(payment_amount) AS paid
+           FROM credit_history
+           WHERE sales_id IS NOT NULL
+           GROUP BY sales_id
+         ) paid ON paid.sales_id = si.sales_invoices_id
+         WHERE si.customer_id = $1
+           AND si.status IN ('Confirmed', 'Pending Review')
+           AND si.due_date IS NOT NULL
+           AND si.due_date < (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date
+           AND COALESCE(paid.paid, 0) < COALESCE(si.final_obligation, si.total_amount)
+       ) AS has_overdue`,
+      [customerId]
+    ),
+    pool.query(
+      `SELECT TO_CHAR(MIN(si.due_date), 'YYYY-MM-DD') AS earliest_due_date
+       FROM sales_invoices si
+       LEFT JOIN (
+         SELECT sales_id, COALESCE(SUM(payment_amount), 0) AS paid
+         FROM credit_history WHERE sales_id IS NOT NULL GROUP BY sales_id
+       ) ip ON ip.sales_id = si.sales_invoices_id
+       WHERE si.customer_id = $1
+         AND si.status IN ('Pending Review', 'Confirmed')
+         AND si.due_date IS NOT NULL
+         AND COALESCE(ip.paid, 0) < COALESCE(si.final_obligation, si.total_amount)`,
+      [customerId]
+    ),
+    pool.query(
+      `SELECT COALESCE(SUM(si.monthly_amount), 0)::float AS monthly_amount,
+              COUNT(*)::int AS open_installment_invoices
+       FROM sales_invoices si
+       LEFT JOIN (
+         SELECT sales_id, COALESCE(SUM(payment_amount), 0) AS paid
+         FROM credit_history WHERE sales_id IS NOT NULL GROUP BY sales_id
+       ) ip ON ip.sales_id = si.sales_invoices_id
+       WHERE si.customer_id = $1
+         AND si.status IN ('Pending Review', 'Confirmed')
+         AND LOWER(COALESCE(si.pay_type, '')) IN ('installment', 'monthly')
+         AND COALESCE(ip.paid, 0) < COALESCE(si.final_obligation, si.total_amount)`,
+      [customerId]
+    ),
+  ]);
+
+  const hasOverdueInvoice = Boolean(overdueRes.rows[0]?.has_overdue);
+  const earliestDueDate = earliestDueRes.rows[0]?.earliest_due_date || null;
+  const today = manilaTodayIso();
+  let daysOverdue = 0;
+  let daysUntilDue = null;
+  if (earliestDueDate) {
+    const delta = daysBetweenIso(today, earliestDueDate);
+    if (delta == null) {
+      daysUntilDue = null;
+    } else if (delta < 0) {
+      daysOverdue = hasOverdueInvoice ? Math.abs(delta) : 0;
+      daysUntilDue = delta;
+    } else {
+      daysUntilDue = delta;
+    }
+  }
+
+  let paymentStatus = 'Fully Paid';
+  if (outstanding > 0.009) {
+    if (hasOverdueInvoice) paymentStatus = 'Overdue';
+    else if (daysUntilDue === 0) paymentStatus = 'Due Today';
+    else paymentStatus = 'Upcoming';
+  }
+
+  return {
+    earliest_due_date: earliestDueDate,
+    has_overdue_invoice: hasOverdueInvoice,
+    days_overdue: daysOverdue,
+    days_until_due: daysUntilDue,
+    payment_status: paymentStatus,
+    monthly_amount: Number(monthlyRes.rows[0]?.monthly_amount || 0),
+    open_installment_invoices: Number(monthlyRes.rows[0]?.open_installment_invoices || 0),
+  };
+}
+
 router.get('/me', async (req, res) => {
   try {
     const pool = req.app.locals.pool;
@@ -47,9 +240,14 @@ router.get('/me', async (req, res) => {
     if (!customer) {
       return res.status(404).json({ success: false, message: 'No customer record is linked to this account.' });
     }
+    const deadline = await loadPaymentDeadlineSummary(pool, customer);
     return res.status(200).json({
       success: true,
-      data: { ...customer, complete_address: formatCompleteAddress(customer) },
+      data: {
+        ...customer,
+        ...deadline,
+        complete_address: formatCompleteAddress(customer),
+      },
     });
   } catch (err) {
     console.error('[CustomerPortal] GET /me error:', err.message);
@@ -329,21 +527,29 @@ const PAYMENT_SELECT = `
   cp.status,
   cp.notes,
   cp.receipt_number AS collection_receipt_number,
+  cp.early_settlement_discount,
+  cp.early_settlement_invoice_id,
   pm.method_name AS payment_method,
   COALESCE(NULLIF(CONCAT_WS(' ', col.first_name, col.last_name), ''), 'Collector') AS collector_name,
   dr.receipts_id,
   COALESCE(dr.receipt_number, cp.receipt_number) AS receipt_number,
   dr.receipt_date,
+  ch.previous_balance,
+  ch.remaining_balance,
+  ch.payment_status AS ledger_status,
+  ch.sales_id,
+  si.invoice_number,
+  es.invoice_number AS early_settlement_invoice_number,
   (
     SELECT COALESCE(json_agg(json_build_object(
       'sales_invoices_id', linked.sales_invoices_id,
       'invoice_number', linked.invoice_number
     ) ORDER BY linked.invoice_number), '[]'::json)
     FROM (
-      SELECT DISTINCT si.sales_invoices_id, si.invoice_number
-      FROM credit_history ch
-      JOIN sales_invoices si ON si.sales_invoices_id = ch.sales_id
-      WHERE ch.collection_id = cp.collectionpayment_id
+      SELECT DISTINCT si2.sales_invoices_id, si2.invoice_number
+      FROM credit_history ch2
+      JOIN sales_invoices si2 ON si2.sales_invoices_id = ch2.sales_id
+      WHERE ch2.collection_id = cp.collectionpayment_id
     ) linked
   ) AS invoices
 `;
@@ -380,6 +586,15 @@ router.get('/payments', async (req, res) => {
        LEFT JOIN payment_methods pm ON pm.payment_method_id = cp.payment_method_id
        LEFT JOIN users col ON col.id = cp.collector_id
        LEFT JOIN digital_receipts dr ON dr.collection_id = cp.collectionpayment_id
+       LEFT JOIN LATERAL (
+         SELECT ch.previous_balance, ch.remaining_balance, ch.payment_status, ch.sales_id
+         FROM credit_history ch
+         WHERE ch.collection_id = cp.collectionpayment_id
+         ORDER BY ch.credit_id DESC
+         LIMIT 1
+       ) ch ON TRUE
+       LEFT JOIN sales_invoices si ON si.sales_invoices_id = ch.sales_id
+       LEFT JOIN sales_invoices es ON es.sales_invoices_id = cp.early_settlement_invoice_id
        WHERE ${conditions.join(' AND ')}
        ORDER BY cp.payment_date DESC, cp.payment_time DESC NULLS LAST, cp.collectionpayment_id DESC`,
       params
@@ -389,6 +604,93 @@ router.get('/payments', async (req, res) => {
   } catch (err) {
     console.error('[CustomerPortal] GET /payments error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to load payment history.' });
+  }
+});
+
+router.get('/invoices', async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const customer = await getLinkedCustomer(pool, req.currentUser.id);
+    if (!customer) {
+      return res.status(404).json({ success: false, message: 'Customer record not found.' });
+    }
+    const invoices = await loadCustomerInvoices(pool, customer.customer_id);
+    return res.status(200).json({ success: true, data: invoices, count: invoices.length });
+  } catch (err) {
+    console.error('[CustomerPortal] GET /invoices error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load invoices.' });
+  }
+});
+
+router.get('/invoices/:id', async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const customer = await getLinkedCustomer(pool, req.currentUser.id);
+    if (!customer) {
+      return res.status(404).json({ success: false, message: 'Customer record not found.' });
+    }
+    const invoiceId = Number(req.params.id);
+    if (!Number.isFinite(invoiceId)) {
+      return res.status(400).json({ success: false, message: 'Invalid invoice ID.' });
+    }
+    const invoices = await loadCustomerInvoices(pool, customer.customer_id, { invoiceId });
+    if (!invoices.length) {
+      return res.status(404).json({ success: false, message: 'Invoice not found.' });
+    }
+    return res.status(200).json({ success: true, data: invoices[0] });
+  } catch (err) {
+    console.error('[CustomerPortal] GET /invoices/:id error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load invoice.' });
+  }
+});
+
+router.get('/ledger', async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const customer = await getLinkedCustomer(pool, req.currentUser.id);
+    if (!customer) {
+      return res.status(404).json({ success: false, message: 'Customer record not found.' });
+    }
+
+    const result = await pool.query(
+      `SELECT ch.credit_id,
+              ch.transaction_date::text AS transaction_date,
+              ch.previous_balance,
+              ch.payment_amount,
+              ch.remaining_balance,
+              ch.payment_status,
+              ch.sales_id,
+              ch.collection_id,
+              si.invoice_number,
+              cp.payment_date::text AS payment_date,
+              cp.payment_time::text AS payment_time,
+              cp.receipt_number,
+              cp.status AS collection_status,
+              cp.early_settlement_discount,
+              pm.method_name AS payment_method,
+              COALESCE(dr.receipt_number, cp.receipt_number) AS display_receipt_number,
+              dr.receipts_id,
+              CASE
+                WHEN ch.remaining_balance <= 0 THEN 'Paid'
+                WHEN cp.status = 'Cancelled' THEN 'Void'
+                WHEN ch.payment_status IS NOT NULL THEN ch.payment_status
+                ELSE 'Partial'
+              END AS display_status
+       FROM credit_history ch
+       LEFT JOIN sales_invoices si ON si.sales_invoices_id = ch.sales_id
+       LEFT JOIN collection_payment cp ON cp.collectionpayment_id = ch.collection_id
+       LEFT JOIN payment_methods pm ON pm.payment_method_id = cp.payment_method_id
+       LEFT JOIN digital_receipts dr ON dr.collection_id = cp.collectionpayment_id
+       WHERE ch.customer_id = $1
+       ORDER BY COALESCE(cp.payment_date, ch.transaction_date) DESC,
+                ch.credit_id DESC`,
+      [customer.customer_id]
+    );
+
+    return res.status(200).json({ success: true, data: result.rows, count: result.rows.length });
+  } catch (err) {
+    console.error('[CustomerPortal] GET /ledger error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load payment ledger.' });
   }
 });
 
@@ -406,6 +708,15 @@ router.get('/receipts', async (req, res) => {
        JOIN collection_payment cp ON cp.collectionpayment_id = dr.collection_id
        LEFT JOIN payment_methods pm ON pm.payment_method_id = cp.payment_method_id
        LEFT JOIN users col ON col.id = cp.collector_id
+       LEFT JOIN LATERAL (
+         SELECT ch.previous_balance, ch.remaining_balance, ch.payment_status, ch.sales_id
+         FROM credit_history ch
+         WHERE ch.collection_id = cp.collectionpayment_id
+         ORDER BY ch.credit_id DESC
+         LIMIT 1
+       ) ch ON TRUE
+       LEFT JOIN sales_invoices si ON si.sales_invoices_id = ch.sales_id
+       LEFT JOIN sales_invoices es ON es.sales_invoices_id = cp.early_settlement_invoice_id
        WHERE cp.customer_id = $1
        ORDER BY dr.receipt_date DESC, dr.receipts_id DESC`,
       [customer.customer_id]
@@ -443,6 +754,15 @@ router.get('/receipts/:id', async (req, res) => {
        JOIN branches b ON b.id = cp.branch_id
        LEFT JOIN payment_methods pm ON pm.payment_method_id = cp.payment_method_id
        LEFT JOIN users col ON col.id = cp.collector_id
+       LEFT JOIN LATERAL (
+         SELECT ch.previous_balance, ch.remaining_balance, ch.payment_status, ch.sales_id
+         FROM credit_history ch
+         WHERE ch.collection_id = cp.collectionpayment_id
+         ORDER BY ch.credit_id DESC
+         LIMIT 1
+       ) ch ON TRUE
+       LEFT JOIN sales_invoices si ON si.sales_invoices_id = ch.sales_id
+       LEFT JOIN sales_invoices es ON es.sales_invoices_id = cp.early_settlement_invoice_id
        WHERE dr.receipts_id = $1 AND cp.customer_id = $2`,
       [receiptId, customer.customer_id]
     );

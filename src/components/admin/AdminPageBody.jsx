@@ -459,8 +459,9 @@ function ProductCategoriesPage({
                     <td><StatusPill status={c.status} /></td>
                     <td>{Number(c.product_count) || 0}</td>
                     <td>{formatDisplayDateTime(c.updated_at || c.created_at)}</td>
-                    <td className="table-actions">
+                    <td className="table-actions" onClick={(e) => e.stopPropagation()}>
                       <RowActionMenu
+                        label={`Actions for ${c.category_name}`}
                         items={[
                           { key: 'edit', label: 'Edit', onSelect: () => handleEdit(c) },
                           String(c.status || '').toLowerCase() === 'inactive'
@@ -698,8 +699,9 @@ function SuppliersAdminPage({
                     <td>{s.email || '—'}</td>
                     <td>{s.address?.trim() ? s.address : '—'}</td>
                     <td><StatusPill status={s.status || 'Active'} /></td>
-                    <td className="table-actions">
+                    <td className="table-actions" onClick={(e) => e.stopPropagation()}>
                       <RowActionMenu
+                        label={`Actions for ${s.supplier_name}`}
                         items={[
                           { key: 'edit', label: 'Edit', onSelect: () => openForm(s) },
                           String(s.status || 'Active').toLowerCase() === 'inactive'

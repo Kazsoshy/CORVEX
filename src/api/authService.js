@@ -71,6 +71,18 @@ export async function completeRequiredPasswordChange(currentPassword, newPasswor
 }
 
 /**
+ * Public forgot-password request. Notifies OM/BM in-app when an account matches.
+ * Always returns a generic success payload from the API (no account-existence leak).
+ */
+export async function requestPasswordReset({ identifier, contactNote } = {}) {
+  const response = await apiClient.post('/auth/password-reset-request', {
+    identifier,
+    contactNote: contactNote || undefined,
+  });
+  return response.data;
+}
+
+/**
  * Clear the current session from localStorage.
  * `notice` is shown on the next login screen.
  * `broadcastEnd` redirects every open view of this app to the login page.
@@ -107,7 +119,7 @@ export function getCurrentUser() {
 export function getUserAssignedLocation(user) {
   if (!user) return 'No Branch Assigned';
 
-  const primaryName = String(user.branch?.name || user.branchName || '').trim();
+  const primaryName = String(user.branch?.name || user.branchName || user.branch_name || '').trim();
   if (primaryName) return primaryName;
 
   const extra = Array.isArray(user.branches)

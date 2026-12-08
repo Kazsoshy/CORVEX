@@ -119,6 +119,8 @@ const MIGRATIONS = [
   { file: '105_field_visit_dispatch_snapshot.sql', label: '105_field_visit_dispatch_snapshot.sql' },
   { file: '106_resolve_non_urgent_operational_alerts.sql', label: '106_resolve_non_urgent_operational_alerts.sql' },
   { file: '107_alerts_refused_dispatch_only.sql', label: '107_alerts_refused_dispatch_only.sql' },
+  { file: '108_collection_case_workflow.sql', label: '108_collection_case_workflow.sql' },
+  { file: '109_password_reset_requests.sql', label: '109_password_reset_requests.sql' },
 ];
 
 async function ensureMigrationsTable() {

@@ -1,11 +1,11 @@
-import apiClient from './apiClient.js';
+import apiClient, { getApiErrorMessage } from './apiClient.js';
 
 export async function fetchCustomers(params = {}) {
   try {
     const response = await apiClient.get('/customers', { params });
     return response.data;
   } catch (error) {
-    const message = error?.response?.data?.message || error?.message || 'Unknown error';
+    const message = getApiErrorMessage(error, 'Failed to load customers.');
     const detail = error?.response?.data?.error || '';
     console.error('Failed to fetch customers:', message, detail);
     return { success: false, data: [], pagination: { total: 0, page: 1, limit: 20, totalPages: 0 }, message, detail };
@@ -18,7 +18,11 @@ export async function fetchCustomerById(id) {
     return response.data;
   } catch (error) {
     console.error('Failed to fetch customer:', error);
-    return { success: false, data: null };
+    return {
+      success: false,
+      data: null,
+      message: getApiErrorMessage(error, 'Failed to load customer.'),
+    };
   }
 }
 
@@ -28,7 +32,11 @@ export async function fetchSalesPurchaseRequests() {
     return response.data;
   } catch (error) {
     console.error('Failed to fetch purchase requests:', error);
-    return { success: false, data: [] };
+    return {
+      success: false,
+      data: [],
+      message: getApiErrorMessage(error, 'Failed to load purchase requests.'),
+    };
   }
 }
 
@@ -270,6 +278,22 @@ export async function updateCustomer(customerId, payload) {
   }
 }
 
+/** OM/BM: issue a one-time temporary password for an active customer portal login. */
+export async function issueTemporaryPortalPassword(customerId, reason) {
+  try {
+    const response = await apiClient.post(`/customers/${customerId}/temporary-portal-password`, {
+      reason: String(reason || '').trim(),
+    });
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: getApiErrorMessage(error, 'Failed to issue a temporary portal password.'),
+      status: error?.response?.status,
+    };
+  }
+}
+
 /** Sales Agent maker-checker path for protected customer master-data fields. */
 export async function submitCustomerChangeRequest(customerId, payload) {
   try {
@@ -438,7 +462,11 @@ export async function fetchSalesCreditInvestigations(params = {}) {
     return response.data;
   } catch (error) {
     console.error('Failed to fetch sales credit investigations:', error);
-    return { success: false, data: [] };
+    return {
+      success: false,
+      data: [],
+      message: getApiErrorMessage(error, 'Failed to load credit reviews.'),
+    };
   }
 }
 
@@ -448,7 +476,11 @@ export async function fetchSalesCreditInvestigationById(id) {
     return response.data;
   } catch (error) {
     console.error('Failed to fetch sales credit investigation:', error);
-    return { success: false, data: null };
+    return {
+      success: false,
+      data: null,
+      message: getApiErrorMessage(error, 'Failed to load credit review.'),
+    };
   }
 }
 
@@ -462,7 +494,7 @@ export async function patchSalesCreditInvestigationPreferredDueDay(id, paymentDu
     console.error('Failed to set preferred due day:', error);
     return {
       success: false,
-      message: error.response?.data?.message || 'Failed to set preferred due day.',
+      message: getApiErrorMessage(error, 'Failed to set preferred due day.'),
     };
   }
 }
@@ -473,7 +505,11 @@ export async function fetchSalesCreditRecommendations(params = {}) {
     return response.data;
   } catch (error) {
     console.error('Failed to fetch sales credit recommendations:', error);
-    return { success: false, data: [] };
+    return {
+      success: false,
+      data: [],
+      message: getApiErrorMessage(error, 'Failed to load credit recommendations.'),
+    };
   }
 }
 
@@ -496,7 +532,12 @@ export async function fetchSalesFieldReports() {
     return response.data;
   } catch (error) {
     console.error('Failed to fetch sales field reports:', error);
-    return { success: false, data: [], count: 0 };
+    return {
+      success: false,
+      data: [],
+      count: 0,
+      message: getApiErrorMessage(error, 'Failed to load field activity reports.'),
+    };
   }
 }
 
@@ -507,7 +548,7 @@ export async function fetchSalesFieldReportById(id) {
   } catch (error) {
     return {
       success: false,
-      message: error?.response?.data?.message || 'Failed to fetch field activity report.',
+      message: getApiErrorMessage(error, 'Failed to fetch field activity report.'),
       data: null,
     };
   }

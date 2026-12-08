@@ -162,6 +162,27 @@ export async function fetchCustomerPortalReceiptById(receiptId) {
   }
 }
 
+export async function fetchCustomerStatementSummary() {
+  try {
+    const response = await apiClient.get('/customer-portal/statements/summary');
+    return response.data;
+  } catch (error) {
+    return { success: false, data: null };
+  }
+}
+
+export async function fetchCustomerPortalInvoiceById(invoiceId) {
+  return fetchCustomerPortalInvoice(invoiceId);
+}
+
+export async function fetchCustomerPortalLedger() {
+  try {
+    const response = await apiClient.get('/customer-portal/ledger');
+    return response.data;
+  } catch (error) {
+    return { success: false, data: [] };
+  }
+}
 export async function resendCustomerPortalInvitation(customerId, portalEmail) {
   try {
     const response = await apiClient.post(`/customers/${customerId}/portal/resend`, { portal_email: portalEmail });

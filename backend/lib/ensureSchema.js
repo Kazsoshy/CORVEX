@@ -725,6 +725,7 @@ export async function ensureSchema(client) {
     await client.query(`ALTER TABLE branches ADD COLUMN IF NOT EXISTS collection_max_not_available INTEGER NOT NULL DEFAULT 3`);
     await client.query(`ALTER TABLE branches ADD COLUMN IF NOT EXISTS collection_ptp_grace_days INTEGER NOT NULL DEFAULT 1`);
     await client.query(`ALTER TABLE branches ADD COLUMN IF NOT EXISTS collection_ptp_max_days_ahead INTEGER NOT NULL DEFAULT 7`);
+    await client.query(`ALTER TABLE branches ADD COLUMN IF NOT EXISTS collection_bm_response_days INTEGER NOT NULL DEFAULT 2`);
     await client.query(`CREATE SEQUENCE IF NOT EXISTS branches_code_seq START 1`);
     await client.query(`
       DO $$
@@ -886,6 +887,11 @@ export async function ensureSchema(client) {
     ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS sales_invoice_id INTEGER;
     ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS acknowledged_by INTEGER;
     ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS acknowledged_at TIMESTAMPTZ;
+    ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS assignee_collector_id INTEGER;
+    ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS excluded_collector_id INTEGER;
+    ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS review_by DATE;
+    ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS balance_checked BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE field_activity_reports ADD COLUMN IF NOT EXISTS closing_reason VARCHAR(60);
 
     ALTER TABLE field_visits ADD COLUMN IF NOT EXISTS visit_outcome VARCHAR(40);
     ALTER TABLE field_visits ADD COLUMN IF NOT EXISTS visit_remarks TEXT;

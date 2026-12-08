@@ -305,7 +305,7 @@ export function CreditReviewRequestModal({
         {showCreditProfile ? (
           <div className="form-panel" style={{ marginTop: 8, padding: 12 }}>
             <h4 style={{ margin: '0 0 10px', fontSize: 14 }}>Personal</h4>
-            <div className="form-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <div className="form-grid form-grid--pair">
               <div className="form-group">
                 <label htmlFor="cr-civil">Civil status *</label>
                 <select
@@ -330,7 +330,7 @@ export function CreditReviewRequestModal({
             </div>
 
             <h4 style={{ margin: '14px 0 10px', fontSize: 14 }}>Alternate contact</h4>
-            <div className="form-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <div className="form-grid form-grid--pair">
               <div className="form-group">
                 <label htmlFor="cr-alt-name">Contact name *</label>
                 <input
@@ -361,7 +361,7 @@ export function CreditReviewRequestModal({
             </div>
 
             <h4 style={{ margin: '14px 0 10px', fontSize: 14 }}>Employment</h4>
-            <div className="form-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <div className="form-grid form-grid--pair">
               <div className="form-group">
                 <label htmlFor="cr-emp">Employment status *</label>
                 <select
@@ -397,7 +397,7 @@ export function CreditReviewRequestModal({
             </div>
 
             <h4 style={{ margin: '14px 0 10px', fontSize: 14 }}>Government ID</h4>
-            <div className="form-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <div className="form-grid form-grid--pair">
               <div className="form-group">
                 <label htmlFor="cr-id-type">ID type *</label>
                 <select

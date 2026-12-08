@@ -4,7 +4,11 @@ import { formatCurrency } from '../../utils/formatters.js';
 import {
   OrgPolicyCheckRow,
   OrgPolicyField,
+  OrgPolicyFieldGrid,
+  OrgPolicyGroup,
   OrgPolicyLayout,
+  OrgPolicyLoading,
+  OrgPolicyUnavailable,
 } from './OrgPolicyLayout.jsx';
 
 export function CreditPoliciesPanel({ showToast, navigate }) {
@@ -44,8 +48,15 @@ export function CreditPoliciesPanel({ showToast, navigate }) {
     }
   };
 
-  if (loading) return <p className="muted" style={{ padding: 20 }}>Loading credit policies…</p>;
-  if (!policy) return <p className="muted" style={{ padding: 20 }}>Credit policies unavailable.</p>;
+  if (loading) return <OrgPolicyLoading message="Loading credit policies…" />;
+  if (!policy) {
+    return (
+      <OrgPolicyUnavailable
+        title="Credit policies unavailable"
+        description="Could not load credit and escalation rules. Try again in a moment."
+      />
+    );
+  }
 
   const ceiling = Number(policy.max_first_limit) || 0;
 
@@ -84,109 +95,115 @@ export function CreditPoliciesPanel({ showToast, navigate }) {
         </div>
       )}
     >
-      <OrgPolicyField
-        id="cp-ceiling"
-        label="Branch Manager Credit Approval Ceiling"
-        prefix="₱"
-        hint="Applications above this ceiling automatically escalate to the Operating Manager Approval Center."
-      >
-        <input
+      <OrgPolicyGroup title="Branch Manager ceiling">
+        <OrgPolicyField
           id="cp-ceiling"
-          type="number"
-          min={1}
-          className="filter-input"
-          value={policy.max_first_limit}
-          onChange={(e) => set({ max_first_limit: Number(e.target.value) })}
-        />
-      </OrgPolicyField>
-
-      <div className="account-detail-grid two-up">
-        <OrgPolicyField
-          id="cp-min"
-          label="Min first limit"
+          label="Credit approval ceiling"
           prefix="₱"
+          hint="Applications above this ceiling automatically escalate to the Operating Manager Approval Center."
         >
           <input
-            id="cp-min"
-            type="number"
-            min={0}
-            className="filter-input"
-            value={policy.min_first_limit}
-            onChange={(e) => set({ min_first_limit: Number(e.target.value) })}
-          />
-        </OrgPolicyField>
-        <OrgPolicyField
-          id="cp-rev"
-          label="Revenue fraction"
-          hint="Business Owner first-credit: fraction × monthly revenue − obligations."
-        >
-          <input
-            id="cp-rev"
-            type="number"
-            step="0.01"
-            min="0.01"
-            max="1"
-            className="filter-input"
-            value={policy.revenue_fraction}
-            onChange={(e) => set({ revenue_fraction: Number(e.target.value) })}
-          />
-        </OrgPolicyField>
-        <OrgPolicyField
-          id="cp-inc"
-          label="Income fraction"
-          hint="Employed Individual first-credit: fraction × monthly income − obligations."
-        >
-          <input
-            id="cp-inc"
-            type="number"
-            step="0.01"
-            min="0.01"
-            max="1"
-            className="filter-input"
-            value={policy.income_fraction ?? policy.revenue_fraction}
-            onChange={(e) => set({ income_fraction: Number(e.target.value) })}
-          />
-        </OrgPolicyField>
-        <OrgPolicyField
-          id="cp-buffer"
-          label="Territory buffer"
-          suffix="m"
-        >
-          <input
-            id="cp-buffer"
-            type="number"
-            min={0}
-            max={5000}
-            className="filter-input"
-            value={policy.territory_buffer_meters}
-            onChange={(e) => set({ territory_buffer_meters: Number(e.target.value) })}
-          />
-        </OrgPolicyField>
-        <OrgPolicyField
-          id="cp-offline"
-          label="Offline credit cache max age"
-          suffix="hours"
-        >
-          <input
-            id="cp-offline"
+            id="cp-ceiling"
             type="number"
             min={1}
-            max={168}
             className="filter-input"
-            value={policy.offline_credit_max_age_hours}
-            onChange={(e) => set({ offline_credit_max_age_hours: Number(e.target.value) })}
+            value={policy.max_first_limit}
+            onChange={(e) => set({ max_first_limit: Number(e.target.value) })}
           />
         </OrgPolicyField>
-      </div>
+      </OrgPolicyGroup>
 
-      <div className="org-policy-check-stack">
-        <OrgPolicyCheckRow
-          id="cp-evidence"
-          label="Require supporting evidence before numeric suggestion"
-          checked={Boolean(policy.require_evidence_for_suggestion)}
-          onChange={(e) => set({ require_evidence_for_suggestion: e.target.checked })}
-        />
-      </div>
+      <OrgPolicyGroup title="First-credit suggestion">
+        <OrgPolicyFieldGrid>
+          <OrgPolicyField
+            id="cp-min"
+            label="Min first limit"
+            prefix="₱"
+          >
+            <input
+              id="cp-min"
+              type="number"
+              min={0}
+              className="filter-input"
+              value={policy.min_first_limit}
+              onChange={(e) => set({ min_first_limit: Number(e.target.value) })}
+            />
+          </OrgPolicyField>
+          <OrgPolicyField
+            id="cp-rev"
+            label="Revenue fraction"
+            hint="Business Owner first-credit: fraction × monthly revenue − obligations."
+          >
+            <input
+              id="cp-rev"
+              type="number"
+              step="0.01"
+              min="0.01"
+              max="1"
+              className="filter-input"
+              value={policy.revenue_fraction}
+              onChange={(e) => set({ revenue_fraction: Number(e.target.value) })}
+            />
+          </OrgPolicyField>
+          <OrgPolicyField
+            id="cp-inc"
+            label="Income fraction"
+            hint="Employed Individual first-credit: fraction × monthly income − obligations."
+          >
+            <input
+              id="cp-inc"
+              type="number"
+              step="0.01"
+              min="0.01"
+              max="1"
+              className="filter-input"
+              value={policy.income_fraction ?? policy.revenue_fraction}
+              onChange={(e) => set({ income_fraction: Number(e.target.value) })}
+            />
+          </OrgPolicyField>
+          <OrgPolicyField
+            id="cp-buffer"
+            label="Territory buffer"
+            suffix="m"
+          >
+            <input
+              id="cp-buffer"
+              type="number"
+              min={0}
+              max={5000}
+              className="filter-input"
+              value={policy.territory_buffer_meters}
+              onChange={(e) => set({ territory_buffer_meters: Number(e.target.value) })}
+            />
+          </OrgPolicyField>
+          <OrgPolicyField
+            id="cp-offline"
+            label="Offline credit cache max age"
+            suffix="hours"
+          >
+            <input
+              id="cp-offline"
+              type="number"
+              min={1}
+              max={168}
+              className="filter-input"
+              value={policy.offline_credit_max_age_hours}
+              onChange={(e) => set({ offline_credit_max_age_hours: Number(e.target.value) })}
+            />
+          </OrgPolicyField>
+        </OrgPolicyFieldGrid>
+      </OrgPolicyGroup>
+
+      <OrgPolicyGroup title="Evidence">
+        <div className="org-policy-check-stack">
+          <OrgPolicyCheckRow
+            id="cp-evidence"
+            label="Require supporting evidence before numeric suggestion"
+            checked={Boolean(policy.require_evidence_for_suggestion)}
+            onChange={(e) => set({ require_evidence_for_suggestion: e.target.checked })}
+          />
+        </div>
+      </OrgPolicyGroup>
     </OrgPolicyLayout>
   );
 }

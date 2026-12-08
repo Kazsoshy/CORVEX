@@ -4,8 +4,12 @@ import { formatDisplayDate } from '../../utils/formatters.js';
 import {
   OrgPolicyCheckRow,
   OrgPolicyField,
+  OrgPolicyGroup,
   OrgPolicyLayout,
+  OrgPolicyLoading,
   OrgPolicyModeCards,
+  OrgPolicyPreviewList,
+  OrgPolicyUnavailable,
 } from './OrgPolicyLayout.jsx';
 
 const MODE_OPTIONS = [
@@ -81,8 +85,15 @@ export function UserPoliciesPanel({ showToast, navigate }) {
     }
   }
 
-  if (loading) return <p className="muted" style={{ padding: 20 }}>Loading user policies…</p>;
-  if (!policy) return <p className="muted" style={{ padding: 20 }}>User policies unavailable.</p>;
+  if (loading) return <OrgPolicyLoading message="Loading user policies…" />;
+  if (!policy) {
+    return (
+      <OrgPolicyUnavailable
+        title="User policies unavailable"
+        description="Could not load account inactivity rules. Try again in a moment."
+      />
+    );
+  }
 
   const set = (patch) => setPolicy((prev) => ({ ...prev, ...patch }));
   const matchCount = preview?.length ?? null;
@@ -95,7 +106,7 @@ export function UserPoliciesPanel({ showToast, navigate }) {
       impact={(
         <>
           <p className="org-policy-metric">
-            {!daysValid ? '—' : previewLoading ? '…' : (matchCount ?? 0)}
+            {!daysValid ? '-' : previewLoading ? '…' : (matchCount ?? 0)}
           </p>
           <p className="org-policy-metric-note">
             {!daysValid
@@ -107,7 +118,7 @@ export function UserPoliciesPanel({ showToast, navigate }) {
                   : 'No branch staff account has been inactive that long.'}
           </p>
           {preview?.length ? (
-            <ul className="org-policy-escalation-list" style={{ marginTop: 8 }}>
+            <OrgPolicyPreviewList>
               {preview.slice(0, 4).map((row) => (
                 <li key={row.id}>
                   {row.name} · {row.daysInactive}d
@@ -115,7 +126,7 @@ export function UserPoliciesPanel({ showToast, navigate }) {
                 </li>
               ))}
               {preview.length > 4 ? <li>+{preview.length - 4} more</li> : null}
-            </ul>
+            </OrgPolicyPreviewList>
           ) : null}
         </>
       )}
@@ -139,48 +150,53 @@ export function UserPoliciesPanel({ showToast, navigate }) {
         </div>
       )}
     >
-      <OrgPolicyField
-        id="up-days"
-        label="Days without sign-in"
-        suffix="days"
-        hint="Choose 14–730 days. No default is assumed."
-      >
-        <input
+      <OrgPolicyGroup title="Threshold">
+        <OrgPolicyField
           id="up-days"
-          type="number"
-          min={14}
-          max={730}
-          className="filter-input"
-          placeholder="e.g. 90"
-          value={policy.inactivityDays ?? ''}
-          onChange={(e) => set({ inactivityDays: e.target.value === '' ? null : Number(e.target.value) })}
-        />
-      </OrgPolicyField>
+          label="Days without sign-in"
+          suffix="days"
+          hint="Choose 14–730 days. No default is assumed."
+        >
+          <input
+            id="up-days"
+            type="number"
+            min={14}
+            max={730}
+            className="filter-input"
+            placeholder="e.g. 90"
+            value={policy.inactivityDays ?? ''}
+            onChange={(e) => set({ inactivityDays: e.target.value === '' ? null : Number(e.target.value) })}
+          />
+        </OrgPolicyField>
+      </OrgPolicyGroup>
 
-      <p className="org-policy-group-title">Policy mode</p>
-      <OrgPolicyModeCards
-        name="user-policy-mode"
-        value={policy.mode}
-        options={MODE_OPTIONS}
-        onChange={(mode) => set({ mode })}
-      />
+      <OrgPolicyGroup title="Policy mode">
+        <OrgPolicyModeCards
+          name="user-policy-mode"
+          value={policy.mode}
+          options={MODE_OPTIONS}
+          onChange={(mode) => set({ mode })}
+        />
+      </OrgPolicyGroup>
 
-      <div className="org-policy-check-stack">
-        <OrgPolicyCheckRow
-          id="up-never"
-          label="Include accounts that never signed in"
-          hint="Counts days from account creation when there is no sign-in yet."
-          checked={Boolean(policy.includeNeverSignedIn)}
-          onChange={(e) => set({ includeNeverSignedIn: e.target.checked })}
-        />
-        <OrgPolicyCheckRow
-          id="up-notify"
-          label="Notify Operating Managers"
-          hint="In-app notification after each daily check that finds inactive accounts."
-          checked={Boolean(policy.notifyOperatingManagers)}
-          onChange={(e) => set({ notifyOperatingManagers: e.target.checked })}
-        />
-      </div>
+      <OrgPolicyGroup title="Options">
+        <div className="org-policy-check-stack">
+          <OrgPolicyCheckRow
+            id="up-never"
+            label="Include accounts that never signed in"
+            hint="Counts days from account creation when there is no sign-in yet."
+            checked={Boolean(policy.includeNeverSignedIn)}
+            onChange={(e) => set({ includeNeverSignedIn: e.target.checked })}
+          />
+          <OrgPolicyCheckRow
+            id="up-notify"
+            label="Notify Operating Managers"
+            hint="In-app notification after each daily check that finds inactive accounts."
+            checked={Boolean(policy.notifyOperatingManagers)}
+            onChange={(e) => set({ notifyOperatingManagers: e.target.checked })}
+          />
+        </div>
+      </OrgPolicyGroup>
     </OrgPolicyLayout>
   );
 }

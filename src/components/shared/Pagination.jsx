@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import { useI18n } from '../../i18n/I18nProvider.jsx';
 
 function buildPageList(currentPage, totalPages) {
   if (totalPages <= 7) {
@@ -27,6 +28,7 @@ export function Pagination({
   prevPage,
   goToPage,
 }) {
+  const { t } = useI18n();
   const pages = useMemo(
     () => buildPageList(currentPage || 1, totalPages || 1),
     [currentPage, totalPages]
@@ -46,7 +48,7 @@ export function Pagination({
           className="button secondary"
           type="button"
         >
-          Previous
+          {t('pagination.previous')}
         </button>
         <span className="pagination-summary-compact">
           {currentPage} / {totalPages}
@@ -57,23 +59,22 @@ export function Pagination({
           className="button secondary"
           type="button"
         >
-          Next
+          {t('pagination.next')}
         </button>
       </div>
 
       <div className="pagination-bar-desktop">
         <p className="pagination-summary">
-          Showing <strong>{start}</strong>–<strong>{end}</strong> of{' '}
-          <strong>{totalRecords}</strong> records
+          {t('pagination.showing', { start, end, total: totalRecords })}
         </p>
-        <nav className="pagination-nav" aria-label="Pagination">
+        <nav className="pagination-nav" aria-label={t('pagination.aria')}>
           <button
             onClick={prevPage}
             disabled={currentPage === 1}
             type="button"
-            aria-label="Previous page"
+            aria-label={t('pagination.prevPage')}
           >
-            Previous
+            {t('pagination.previous')}
           </button>
           {pages.map((page, index) => (
             page === 'ellipsis' ? (
@@ -95,9 +96,9 @@ export function Pagination({
             onClick={nextPage}
             disabled={currentPage === totalPages}
             type="button"
-            aria-label="Next page"
+            aria-label={t('pagination.nextPage')}
           >
-            Next
+            {t('pagination.next')}
           </button>
         </nav>
       </div>

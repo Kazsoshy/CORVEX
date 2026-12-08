@@ -9,9 +9,11 @@ import {
   customerAvailableCredit,
   customerCreditLimit,
   customerDaysOverdue,
+  customerDeadlineDate,
   customerOutstanding,
   customerPaymentStanding,
   invoicePaymentProgress,
+  money,
   overdueTone,
 } from '../../../utils/customerDetailModel.js';
 import { InvoiceTermsModal, isInstallmentSale } from './InvoiceTermsModal.jsx';
@@ -75,22 +77,48 @@ export function MoneyPanel({
   const showInvoices = !hideInvoices
     && role !== CUSTOMER_DETAIL_ROLES.operating_manager;
 
-  const summaryRows = [
-    { label: 'Outstanding', value: <strong>{formatCurrency(outstanding)}</strong> },
-    { label: 'Days overdue', value: <strong style={{ color: tone.color }}>{tone.label}</strong> },
-    { label: 'Payment standing', value: standing },
-    customer.earliestDueDate
-      ? { label: 'Oldest due date', value: formatDisplayDate(customer.earliestDueDate) }
+  const deadline = customerDeadlineDate(customer);
+  const isCollector = role === CUSTOMER_DETAIL_ROLES.collector;
+  const invoicePaidTotal = money(
+    invoices.reduce((sum, sale) => sum + invoicePaymentProgress(sale).paid, 0)
+  );
+  const openInvoicesBalance = money(
+    invoices
+      .filter((sale) => Number(sale.balance) > 0)
+      .reduce((sum, sale) => sum + (Number(sale.balance) || 0), 0)
+  );
+
+  const balanceRows = [
+    { label: 'Outstanding balance', value: <strong>{formatCurrency(outstanding)}</strong> },
+    isCollector && invoices.length
+      ? { label: 'Total amount paid', value: formatCurrency(invoicePaidTotal) }
       : null,
+    isCollector && invoices.length
+      ? {
+        label: 'Remaining balance',
+        value: formatCurrency(openInvoicesBalance > 0 ? openInvoicesBalance : outstanding),
+      }
+      : null,
+    { label: 'Payment standing', value: <StatusBadge status={standing} /> },
+  ].filter(Boolean);
+
+  const paymentRows = [
+    deadline
+      ? { label: 'Deadline date', value: <strong>{formatDisplayDate(deadline)}</strong> }
+      : { label: 'Deadline date', value: '—' },
+    {
+      label: 'Overdue status',
+      value: <strong style={{ color: tone.color }}>{tone.label}</strong>,
+    },
   ];
 
   if (showFullCredit) {
-    summaryRows.push(
+    balanceRows.push(
       { label: 'Credit limit', value: limit > 0 ? formatCurrency(limit) : 'No credit line' },
       { label: 'Available credit', value: available == null ? '—' : formatCurrency(available) },
     );
-    if (role !== CUSTOMER_DETAIL_ROLES.collector && customer.creditInfo) {
-      summaryRows.push(
+    if (!isCollector && customer.creditInfo) {
+      balanceRows.push(
         {
           label: 'Monthly income',
           value: customer.creditInfo.monthly_income != null
@@ -102,7 +130,7 @@ export function MoneyPanel({
       );
       if (role === CUSTOMER_DETAIL_ROLES.branch_manager
         || role === CUSTOMER_DETAIL_ROLES.operating_manager) {
-        summaryRows.push(
+        balanceRows.push(
           { label: 'Approved by', value: customer.creditInfo.approved_by_name || '—' },
           {
             label: 'Approved date',
@@ -114,7 +142,7 @@ export function MoneyPanel({
       }
     }
   } else if (limit > 0) {
-    summaryRows.push(
+    balanceRows.push(
       { label: 'Credit limit', value: formatCurrency(limit) },
       { label: 'Available credit', value: available == null ? '—' : formatCurrency(available) },
     );
@@ -123,8 +151,18 @@ export function MoneyPanel({
   return (
     <div className="customer-detail-stack">
       <section className="panel content-panel customer-detail-section">
-        <h3 className="customer-detail-section__title">Balance &amp; credit</h3>
-        <ProfileGrid rows={summaryRows} />
+        <h3 className="customer-detail-section__title">
+          {isCollector ? 'Account information' : 'Balance & credit'}
+        </h3>
+        <ProfileGrid rows={balanceRows} />
+      </section>
+
+      <section className="panel content-panel customer-detail-section">
+        <h3 className="customer-detail-section__title">Payment information</h3>
+        <p className="muted customer-detail-section__hint">
+          Deadline is the earliest unpaid invoice due date for this account.
+        </p>
+        <ProfileGrid rows={paymentRows} />
       </section>
 
       {creditExtra ? (
@@ -136,7 +174,9 @@ export function MoneyPanel({
       {showInvoices ? (
         <section className="panel content-panel customer-detail-section">
           <h3 className="customer-detail-section__title">
-            Invoices ({invoices.length})
+            {isCollector ? 'Payment schedule' : 'Invoices'}
+            {' '}
+            ({invoices.length})
             {invoices.length ? (
               <span className="muted" style={{ fontWeight: 500, fontSize: '0.85rem', marginLeft: 8 }}>
                 {openCount} open
@@ -152,7 +192,7 @@ export function MoneyPanel({
                     <th>Payment</th>
                     <th>Progress</th>
                     <th>Balance</th>
-                    <th>Due</th>
+                    <th>Deadline</th>
                     <th className="table-actions" aria-label="Actions" />
                   </tr>
                 </thead>

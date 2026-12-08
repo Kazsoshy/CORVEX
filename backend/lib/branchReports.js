@@ -678,6 +678,201 @@ export async function loadDelinquencyReport(pool, { resolved, branchScoped, bid 
   };
 }
 
+function emptyGeoBucket() {
+  return {
+    portfolioBalance: 0,
+    overdueExposure: 0,
+    portfolioAccounts: 0,
+    overdueAccounts: 0,
+    parPct: 0,
+  };
+}
+
+function finalizeGeoBucket(bucket) {
+  const portfolioBalance = money(bucket.portfolioBalance);
+  const overdueExposure = money(bucket.overdueExposure);
+  return {
+    portfolioBalance,
+    overdueExposure,
+    portfolioAccounts: bucket.portfolioAccounts,
+    overdueAccounts: bucket.overdueAccounts,
+    activeAccounts: bucket.portfolioAccounts,
+    parPct: portfolioBalance > 0
+      ? Math.round((overdueExposure / portfolioBalance) * 1000) / 10
+      : 0,
+  };
+}
+
+/**
+ * Same installment/monthly delinquency formula as loadDelinquencyReport, with
+ * per-customer flags plus branch/territory aggregates for Field/Network maps.
+ * Groups by customers.branch_id and customers.territory_id — no formula change.
+ */
+export async function loadDelinquencyMapMetrics(pool, { asOf, branchScoped = false, bid = null }) {
+  const asOfDate = String(asOf || '').slice(0, 10);
+  const params = [asOfDate];
+  let branchSql = '';
+  if (branchScoped && bid != null) {
+    params.push(bid);
+    branchSql = 'AND c.branch_id = $2';
+  }
+
+  const openSql = openInstallmentInvoicesCte(branchSql);
+  const res = await pool.query(
+    `${openSql}
+     SELECT
+       oi.customer_id,
+       oi.due_date,
+       oi.remainder,
+       c.branch_id,
+       c.territory_id,
+       c.latitude,
+       c.longitude
+     FROM open_inv oi
+     JOIN customers c ON c.customer_id = oi.customer_id
+     WHERE oi.remainder > 0`,
+    params,
+  );
+
+  const byCustomer = new Map();
+  for (const row of res.rows) {
+    const cid = String(row.customer_id);
+    const rem = money(row.remainder);
+    const due = row.due_date ? String(row.due_date).slice(0, 10) : null;
+    const isOverdueInvoice = Boolean(due && due < asOfDate);
+    let entry = byCustomer.get(cid);
+    if (!entry) {
+      entry = {
+        customerId: cid,
+        branchId: row.branch_id != null ? Number(row.branch_id) : null,
+        territoryId: row.territory_id != null ? Number(row.territory_id) : null,
+        portfolioBalance: 0,
+        overdueExposure: 0,
+        isOverdue: false,
+        earliestDue: null,
+        hasSavedLocation: validMapCoord(row.latitude, row.longitude),
+      };
+      byCustomer.set(cid, entry);
+    }
+    entry.portfolioBalance = money(entry.portfolioBalance + rem);
+    if (isOverdueInvoice) {
+      entry.overdueExposure = money(entry.overdueExposure + rem);
+      entry.isOverdue = true;
+      if (due && (!entry.earliestDue || due < entry.earliestDue)) entry.earliestDue = due;
+    }
+    if (!entry.hasSavedLocation && validMapCoord(row.latitude, row.longitude)) {
+      entry.hasSavedLocation = true;
+    }
+  }
+
+  const customers = [...byCustomer.values()].map((entry) => ({
+    ...entry,
+    daysOverdue: entry.isOverdue ? daysOverdueFromDueDate(asOfDate, entry.earliestDue) : 0,
+  }));
+
+  const byBranch = new Map();
+  const byTerritory = new Map();
+  let portfolioBalance = 0;
+  let overdueExposure = 0;
+  let overdueAccounts = 0;
+  let overdueOnMap = 0;
+  let overdueMissingLocation = 0;
+
+  for (const entry of customers) {
+    portfolioBalance = money(portfolioBalance + entry.portfolioBalance);
+    if (entry.isOverdue) {
+      overdueExposure = money(overdueExposure + entry.overdueExposure);
+      overdueAccounts += 1;
+      if (entry.hasSavedLocation) overdueOnMap += 1;
+      else overdueMissingLocation += 1;
+    }
+
+    const branchKey = entry.branchId == null ? 'none' : String(entry.branchId);
+    if (!byBranch.has(branchKey)) {
+      byBranch.set(branchKey, {
+        branchId: entry.branchId,
+        customerIds: new Set(),
+        overdueIds: new Set(),
+        ...emptyGeoBucket(),
+      });
+    }
+    const branchBucket = byBranch.get(branchKey);
+    branchBucket.customerIds.add(entry.customerId);
+    branchBucket.portfolioBalance = money(branchBucket.portfolioBalance + entry.portfolioBalance);
+    if (entry.isOverdue) {
+      branchBucket.overdueIds.add(entry.customerId);
+      branchBucket.overdueExposure = money(branchBucket.overdueExposure + entry.overdueExposure);
+    }
+
+    const territoryKey = entry.territoryId == null
+      ? `unassigned:${branchKey}`
+      : String(entry.territoryId);
+    if (!byTerritory.has(territoryKey)) {
+      byTerritory.set(territoryKey, {
+        territoryId: entry.territoryId,
+        branchId: entry.branchId,
+        customerIds: new Set(),
+        overdueIds: new Set(),
+        ...emptyGeoBucket(),
+      });
+    }
+    const territoryBucket = byTerritory.get(territoryKey);
+    territoryBucket.customerIds.add(entry.customerId);
+    territoryBucket.portfolioBalance = money(territoryBucket.portfolioBalance + entry.portfolioBalance);
+    if (entry.isOverdue) {
+      territoryBucket.overdueIds.add(entry.customerId);
+      territoryBucket.overdueExposure = money(territoryBucket.overdueExposure + entry.overdueExposure);
+    }
+  }
+
+  const branches = [...byBranch.values()].map((bucket) => ({
+    branchId: bucket.branchId,
+    ...finalizeGeoBucket({
+      portfolioBalance: bucket.portfolioBalance,
+      overdueExposure: bucket.overdueExposure,
+      portfolioAccounts: bucket.customerIds.size,
+      overdueAccounts: bucket.overdueIds.size,
+    }),
+  }));
+
+  const territories = [...byTerritory.values()].map((bucket) => ({
+    territoryId: bucket.territoryId,
+    branchId: bucket.branchId,
+    ...finalizeGeoBucket({
+      portfolioBalance: bucket.portfolioBalance,
+      overdueExposure: bucket.overdueExposure,
+      portfolioAccounts: bucket.customerIds.size,
+      overdueAccounts: bucket.overdueIds.size,
+    }),
+  }));
+
+  return {
+    asOf: asOfDate,
+    definition: 'Installment or monthly invoices only. Spot Cash and cancelled excluded. As of Manila calendar date.',
+    customers,
+    customerById: Object.fromEntries(customers.map((c) => [c.customerId, c])),
+    branches,
+    territories,
+    summary: {
+      portfolioBalance: money(portfolioBalance),
+      overdueAmount: money(overdueExposure),
+      overdueAccounts,
+      portfolioAccounts: customers.length,
+      parPct: portfolioBalance > 0
+        ? Math.round((overdueExposure / portfolioBalance) * 1000) / 10
+        : 0,
+      overdueOnMap,
+      overdueMissingLocation,
+    },
+  };
+}
+
+function validMapCoord(lat, lng) {
+  const a = Number(lat);
+  const b = Number(lng);
+  return Number.isFinite(a) && Number.isFinite(b) && !(a === 0 && b === 0);
+}
+
 /** Sell-through = unitsSold / (unitsSold + onHand). Null when both are zero. */
 export function sellThroughRate(unitsSold, unitsOnHand) {
   const sold = Number(unitsSold) || 0;

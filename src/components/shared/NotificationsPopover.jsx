@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Bell, Check, CheckCheck, ExternalLink } from 'lucide-react';
 import { formatDisplayDateTime } from '../../utils/formatters.js';
 import { NavIcon } from '../../navIcons.jsx';
+import { useI18n } from '../../i18n/I18nProvider.jsx';
 
 const POPOVER_WIDTH = 360;
 const GAP = 10;
@@ -51,6 +52,7 @@ export function NotificationsPopover({
   onViewAll,
   anchorRef,
 }) {
+  const { t, ts } = useI18n();
   const popoverId = useId();
   const popoverRef = useRef(null);
   const [filter, setFilter] = useState('all');
@@ -118,15 +120,15 @@ export function NotificationsPopover({
       id={popoverId}
       className="notifications-popover"
       role="dialog"
-      aria-label="Notifications"
+      aria-label={t('notifications.title')}
       style={{ top: coords.top, left: coords.left }}
     >
       <div className="notifications-popover__header">
         <div className="notifications-popover__title-row">
-          <h3 className="notifications-popover__title">Notifications</h3>
+          <h3 className="notifications-popover__title">{t('notifications.title')}</h3>
           {unreadCount > 0 ? (
             <span className="notifications-popover__unread-pill">
-              {unreadCount} new
+              {t('notifications.newCount', { count: unreadCount })}
             </span>
           ) : null}
         </div>
@@ -137,12 +139,12 @@ export function NotificationsPopover({
             onClick={() => onMarkAllRead?.()}
           >
             <CheckCheck size={14} strokeWidth={2} />
-            <span>Mark all read</span>
+            <span>{t('notifications.markAllRead')}</span>
           </button>
         ) : null}
       </div>
 
-      <div className="notifications-popover__tabs" role="tablist" aria-label="Filter notifications">
+      <div className="notifications-popover__tabs" role="tablist" aria-label={t('notifications.filter')}>
         <button
           type="button"
           role="tab"
@@ -150,7 +152,7 @@ export function NotificationsPopover({
           className={filter === 'all' ? 'notifications-popover__tab active' : 'notifications-popover__tab'}
           onClick={() => setFilter('all')}
         >
-          All
+          {t('notifications.filter.all')}
         </button>
         <button
           type="button"
@@ -159,7 +161,7 @@ export function NotificationsPopover({
           className={filter === 'unread' ? 'notifications-popover__tab active' : 'notifications-popover__tab'}
           onClick={() => setFilter('unread')}
         >
-          Unread
+          {t('notifications.filter.unread')}
           {unreadCount > 0 ? <span className="notifications-popover__tab-count">{unreadCount}</span> : null}
         </button>
       </div>
@@ -167,7 +169,7 @@ export function NotificationsPopover({
       <div className="notifications-popover__body">
         {loading && !notifications.length ? (
           <div className="notifications-popover__empty">
-            <p>Loading notifications…</p>
+            <p>{t('notifications.loading')}</p>
           </div>
         ) : visibleItems.length ? (
           <ul className="notifications-popover__list">
@@ -204,13 +206,13 @@ export function NotificationsPopover({
                     <span className="notifications-popover__item-content">
                       <span className="notifications-popover__item-top">
                         <strong className="notifications-popover__item-title">
-                          {item.title || item.category || 'System notification'}
+                          {item.title || item.category || t('notifications.system')}
                         </strong>
                         {isUrgent ? (
                           <span className="notifications-popover__urgent-pill" aria-label="Urgent">Urgent</span>
                         ) : null}
                         {isUnread ? (
-                          <span className="notifications-popover__unread-dot" aria-label="Unread" />
+                          <span className="notifications-popover__unread-dot" aria-label={ts('Unread')} />
                         ) : null}
                       </span>
                       {item.message ? (
@@ -222,7 +224,7 @@ export function NotificationsPopover({
                         ) : null}
                         {timestamp && timestamp !== '—' ? <span>{timestamp}</span> : null}
                         <span className={isUnread ? 'notifications-popover__status is-unread' : 'notifications-popover__status'}>
-                          {isUnread ? 'Unread' : 'Read'}
+                          {isUnread ? ts('Unread') : ts('Read')}
                         </span>
                       </span>
                     </span>
@@ -231,8 +233,8 @@ export function NotificationsPopover({
                     <button
                       type="button"
                       className="notifications-popover__read-btn"
-                      title="Mark as read"
-                      aria-label={`Mark "${item.title || 'notification'}" as read`}
+                      title={t('notifications.markRead')}
+                      aria-label={t('notifications.markRead')}
                       onClick={(e) => {
                         e.stopPropagation();
                         onMarkRead?.(id);
@@ -250,11 +252,11 @@ export function NotificationsPopover({
             <span className="notifications-popover__empty-icon" aria-hidden="true">
               <Bell size={22} strokeWidth={1.75} />
             </span>
-            <strong>{filter === 'unread' ? 'No unread notifications' : 'No notifications yet'}</strong>
+            <strong>{filter === 'unread' ? t('notifications.emptyUnread') : t('notifications.empty')}</strong>
             <p>
               {filter === 'unread'
-                ? 'You have read all recent system updates.'
-                : 'Operational alerts and system updates will appear here.'}
+                ? t('notifications.emptyUnread.hint')
+                : t('notifications.empty.hint')}
             </p>
           </div>
         )}
@@ -267,7 +269,7 @@ export function NotificationsPopover({
             className="notifications-popover__view-all"
             onClick={() => onViewAll()}
           >
-            <span>View all notifications</span>
+            <span>{t('notifications.viewAll')}</span>
             <ExternalLink size={14} strokeWidth={2} />
           </button>
         </div>

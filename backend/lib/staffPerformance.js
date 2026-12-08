@@ -118,6 +118,10 @@ export function resolveStaffPerformanceRange(input = {}) {
   if (preset === 'today') {
     start = today;
     end = today;
+  } else if (preset === 'last_7_days' || preset === 'last7days' || preset === 'last_7') {
+    start = addManilaDays(today, -6);
+    end = today;
+    preset = 'last_7_days';
   } else if (preset === 'this_week' || preset === 'week') {
     start = mondayOfManilaDate(today);
     end = today;
@@ -138,9 +142,9 @@ export function resolveStaffPerformanceRange(input = {}) {
     start = String(input.from || '').slice(0, 10);
     end = String(input.to || '').slice(0, 10);
   } else {
-    // Default: this week (to date)
-    preset = 'this_week';
-    start = mondayOfManilaDate(today);
+    // Default: this month (to date) — same as Reports / BM dashboard
+    preset = 'this_month';
+    start = startOfManilaMonth(today);
     end = today;
   }
 
@@ -179,6 +183,7 @@ export function resolveStaffPerformanceRange(input = {}) {
 
   const presetLabel = {
     today: 'Today',
+    last_7_days: 'Last 7 Days',
     this_week: isToDate ? 'This Week (to date)' : 'This Week',
     this_month: isToDate ? 'This Month (to date)' : 'This Month',
     last_month: 'Last Month',
@@ -209,7 +214,27 @@ export function previousEqualLengthRange(start, end) {
   return { start: previousStart, end: previousEnd, dayCount };
 }
 
-export function trendVsPrevious(current, previous) {
+function formatTrendDay(iso) {
+  const d = new Date(`${String(iso).slice(0, 10)}T12:00:00+08:00`);
+  if (Number.isNaN(d.getTime())) return String(iso || '');
+  return d.toLocaleDateString('en-US', {
+    timeZone: 'Asia/Manila',
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+function formatTrendPhp(amount) {
+  const n = Number(amount) || 0;
+  return `PHP ${n.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+/**
+ * @param {number} current
+ * @param {number} previous
+ * @param {{ previousStart?: string, previousEnd?: string }=} [opts]
+ */
+export function trendVsPrevious(current, previous, opts = {}) {
   const cur = Number(current);
   const prev = Number(previous);
   if (!Number.isFinite(prev) || prev <= 0) {
@@ -219,13 +244,18 @@ export function trendVsPrevious(current, previous) {
     return { label: 'No prior data', direction: null, pct: null };
   }
   const pct = Math.round(((cur - prev) / prev) * 100);
+  const start = opts.previousStart ? String(opts.previousStart).slice(0, 10) : '';
+  const end = opts.previousEnd ? String(opts.previousEnd).slice(0, 10) : '';
+  const rangeBit = start && end
+    ? ` vs ${formatTrendDay(start)} to ${formatTrendDay(end)} (${formatTrendPhp(prev)})`
+    : ` vs previous period (${formatTrendPhp(prev)})`;
   if (pct === 0) {
-    return { label: 'flat vs previous period', direction: 'flat', pct: 0 };
+    return { label: `flat${rangeBit}`, direction: 'flat', pct: 0 };
   }
   if (pct > 0) {
-    return { label: `up ${pct}% vs previous period`, direction: 'up', pct };
+    return { label: `up ${pct}%${rangeBit}`, direction: 'up', pct };
   }
-  return { label: `down ${Math.abs(pct)}% vs previous period`, direction: 'down', pct };
+  return { label: `down ${Math.abs(pct)}%${rangeBit}`, direction: 'down', pct };
 }
 
 export function pctOrNull(numerator, denominator) {
@@ -370,10 +400,69 @@ export async function loadStaffPerformance(pool, opts) {
   const totalConfirmedRevenue = salesAgents.reduce((sum, a) => sum + (Number(a.confirmedRevenue) || 0), 0);
   const visitsDone = collectors.reduce((sum, c) => sum + (Number(c.productiveVisits) || 0), 0);
   const visitsAssigned = collectors.reduce((sum, c) => sum + (Number(c.visitsAssigned) || 0), 0);
+  const workedNoCashTotal = collectors.reduce((sum, c) => sum + (Number(c.workedNoCash) || 0), 0);
+  const pastDueOpen = collectors.reduce((sum, c) => sum + (Number(c.missedVisits) || 0), 0);
+  const notYetDueTotal = collectors.reduce((sum, c) => sum + (Number(c.notYetDue) || 0), 0);
   const promisesKept = collectors.reduce((sum, c) => sum + (Number(c.promisesKept) || 0), 0);
+  const promisesBroken = collectors.reduce((sum, c) => sum + (Number(c.promisesBroken) || 0), 0);
+  const promisesWaiting = collectors.reduce((sum, c) => sum + (Number(c.promisesWaiting) || 0), 0);
   const promisesDue = collectors.reduce((sum, c) => sum + (Number(c.promisesDue) || 0), 0);
+  const leaveDaysExcluded = collectors.reduce((sum, c) => sum + (Number(c.leaveDaysExcluded) || 0), 0);
   const newCustomers = salesAgents.reduce((sum, a) => sum + (Number(a.newCustomers) || 0), 0);
   const invoices = salesAgents.reduce((sum, a) => sum + (Number(a.invoiceCount) || 0), 0);
+  const avgInvoice = invoices > 0 ? Math.round((totalConfirmedRevenue / invoices) * 100) / 100 : null;
+
+  const daysWithCollections = (cashSeries || []).filter((p) => (Number(p.amount) || 0) > 0).length;
+  const peakCollection = (cashSeries || []).reduce((best, p) => {
+    const amt = Number(p.amount) || 0;
+    if (!best || amt > best.amount) return { day: p.day, amount: amt };
+    return best;
+  }, null);
+  const peakCollectionDay = peakCollection && peakCollection.amount > 0 ? peakCollection : null;
+
+  const daysWithRevenue = (revenueSeries || []).filter((p) => (Number(p.amount) || 0) > 0).length;
+  const peakRevenue = (revenueSeries || []).reduce((best, p) => {
+    const amt = Number(p.amount) || 0;
+    if (!best || amt > best.amount) return { day: p.day, amount: amt };
+    return best;
+  }, null);
+  const peakRevenueDay = peakRevenue && peakRevenue.amount > 0 ? peakRevenue : null;
+
+  const collectorsWithAssignments = collectors.filter((c) => c.hasAssignments);
+  let largestCollectorShare = null;
+  if (collectorsWithAssignments.length && totalCollected > 0) {
+    const top = [...collectorsWithAssignments].sort(
+      (a, b) => (Number(b.collectedAmount) || 0) - (Number(a.collectedAmount) || 0),
+    )[0];
+    if (top && (Number(top.collectedAmount) || 0) > 0) {
+      largestCollectorShare = {
+        staffId: top.id,
+        name: top.name,
+        amount: Number(top.collectedAmount) || 0,
+        pct: Math.round(((Number(top.collectedAmount) || 0) / totalCollected) * 1000) / 10,
+      };
+    }
+  }
+
+  const revenueByAgent = salesAgents
+    .map((a) => ({
+      id: a.id,
+      name: a.name,
+      amount: Number(a.confirmedRevenue) || 0,
+    }))
+    .filter((r) => r.amount > 0)
+    .sort((a, b) => b.amount - a.amount);
+
+  const stopOutcomes = {
+    collected: visitsDone,
+    visitedWithoutPayment: workedNoCashTotal,
+    pastDueOpen,
+    notYetDue: notYetDueTotal,
+    total: visitsDone + workedNoCashTotal + pastDueOpen + notYetDueTotal,
+  };
+
+  const lastCollectionAt = await loadBranchLastCollectionAt(pool, branchScoped, bid);
+  const lastConfirmedSaleAt = await loadBranchLastConfirmedSaleAt(pool, branchScoped, bid);
 
   const [previousTotals, salesComparisons] = await Promise.all([
     loadBranchPreviousTotals(pool, {
@@ -390,8 +479,14 @@ export async function loadStaffPerformance(pool, opts) {
       bid,
     }),
   ]);
-  const collectedTrend = trendVsPrevious(totalCollected, previousTotals.totalCollected);
-  const revenueTrend = trendVsPrevious(totalConfirmedRevenue, previousTotals.totalConfirmedRevenue);
+  const collectedTrend = trendVsPrevious(totalCollected, previousTotals.totalCollected, {
+    previousStart: resolved.previousStart,
+    previousEnd: resolved.previousEnd,
+  });
+  const revenueTrend = trendVsPrevious(totalConfirmedRevenue, previousTotals.totalConfirmedRevenue, {
+    previousStart: resolved.previousStart,
+    previousEnd: resolved.previousEnd,
+  });
 
   const branchExpected = Number(expected.branchExpected) || 0;
 
@@ -425,6 +520,7 @@ export async function loadStaffPerformance(pool, opts) {
       branchOverdueCarriedIn: expected.branchOverdueCarriedIn,
       unassigned: expected.unassigned,
       excludedNoScheduleAccounts: expected.excludedNoScheduleAccounts,
+      excludedNoScheduleAccountList: expected.excludedNoScheduleAccountList || [],
       footnote: expected.footnote,
       cashReceivedPct: cashReceivedPct(totalCollected, branchExpected),
     },
@@ -433,21 +529,38 @@ export async function loadStaffPerformance(pool, opts) {
     revenueSeries,
     revenueSeriesWeekly,
     chartGroupBy: useWeekly ? 'week' : 'day',
+    stopOutcomes,
+    revenueByAgent,
     collectors,
     salesAgents,
     summary: {
       collectorCount: collectors.length,
-      collectorsWithAssignments: collectors.filter((c) => c.hasAssignments).length,
+      collectorsWithAssignments: collectorsWithAssignments.length,
       totalCollected,
       visitsDone,
       visitsAssigned,
+      pastDueOpen,
+      notYetDue: notYetDueTotal,
+      workedNoCash: workedNoCashTotal,
       promisesKept,
+      promisesBroken,
+      promisesWaiting,
       promisesDue,
+      leaveDaysExcluded,
+      daysWithCollections,
+      peakCollectionDay,
+      largestCollectorShare,
+      lastCollectionAt,
       salesAgentCount: salesAgents.length,
       salesWithAssignments: salesAgents.filter((a) => a.hasAssignments).length,
+      agentsWithConfirmedSales: revenueByAgent.length,
       totalConfirmedRevenue,
       newCustomers,
       invoices,
+      avgInvoice,
+      daysWithRevenue,
+      peakRevenueDay,
+      lastConfirmedSaleAt,
       collectedTrend,
       revenueTrend,
       previousTotalCollected: previousTotals.totalCollected,
@@ -456,6 +569,44 @@ export async function loadStaffPerformance(pool, opts) {
       cashReceivedPct: cashReceivedPct(totalCollected, branchExpected),
     },
   };
+}
+
+async function loadBranchLastCollectionAt(pool, branchScoped, bid) {
+  const params = [];
+  let branchSql = '';
+  if (branchScoped && bid != null) {
+    params.push(bid);
+    branchSql = 'AND c.branch_id = $1';
+  }
+  const result = await pool.query(
+    `SELECT MAX(cp.payment_date)::text AS last_day
+     FROM collection_payment cp
+     JOIN customers c ON c.customer_id = cp.customer_id
+     WHERE cp.status = 'Completed'
+       ${branchSql}`,
+    params,
+  );
+  const day = result.rows[0]?.last_day;
+  return day ? String(day).slice(0, 10) : null;
+}
+
+async function loadBranchLastConfirmedSaleAt(pool, branchScoped, bid) {
+  const params = [];
+  let branchSql = '';
+  if (branchScoped && bid != null) {
+    params.push(bid);
+    branchSql = 'AND c.branch_id = $1';
+  }
+  const result = await pool.query(
+    `SELECT MAX(si.invoices_date)::text AS last_day
+     FROM sales_invoices si
+     JOIN customers c ON c.customer_id = si.customer_id
+     WHERE si.status = 'Confirmed'
+       ${branchSql}`,
+    params,
+  );
+  const day = result.rows[0]?.last_day;
+  return day ? String(day).slice(0, 10) : null;
 }
 
 /** Inclusive Manila calendar days between start and end (YYYY-MM-DD). */
@@ -641,7 +792,12 @@ async function buildCollectorMetrics(pool, u, range, today, branchScoped, bid) {
          WHERE fv.status = 'Pending'
            AND fv.scheduled_date < $4::date
            AND NOT (${CONFIRMED_LEAVE_SQL})
-       )::int AS missed
+       )::int AS missed,
+       COUNT(*) FILTER (
+         WHERE fv.status = 'Pending'
+           AND fv.scheduled_date >= $4::date
+           AND NOT (${CONFIRMED_LEAVE_SQL})
+       )::int AS not_yet_due
      FROM field_visits fv
      JOIN customers c ON c.customer_id = fv.customer_id
      WHERE fv.user_id = $1
@@ -697,7 +853,8 @@ async function buildCollectorMetrics(pool, u, range, today, branchScoped, bid) {
   const ptp = await pool.query(
     `SELECT
        COUNT(*) FILTER (WHERE far.follow_up_status = 'kept')::int AS kept,
-       COUNT(*) FILTER (WHERE far.follow_up_status = 'broken')::int AS broken
+       COUNT(*) FILTER (WHERE far.follow_up_status = 'broken')::int AS broken,
+       COUNT(*) FILTER (WHERE far.follow_up_status = 'open')::int AS waiting
      FROM field_activity_reports far
      LEFT JOIN customers c ON c.customer_id = far.customer_id
      WHERE far.user_id = $1
@@ -706,44 +863,58 @@ async function buildCollectorMetrics(pool, u, range, today, branchScoped, bid) {
        AND far.promise_date IS NOT NULL
        AND far.promise_date >= $2::date
        AND far.promise_date <= $3::date
-       AND far.follow_up_status IN ('kept', 'broken')
+       AND far.follow_up_status IN ('kept', 'broken', 'open')
        ${branchScoped ? 'AND c.branch_id = $4' : ''}`,
     ptpParams
   );
 
-  const lastVisitParams = [u.id, range.start, range.end];
-  let lastVisitBranch = '';
+  const lastActivityParams = [u.id];
+  let lastActivityBranch = '';
   if (branchScoped) {
-    lastVisitParams.push(bid);
-    lastVisitBranch = 'AND c.branch_id = $4';
+    lastActivityParams.push(bid);
+    lastActivityBranch = 'AND c.branch_id = $2';
   }
-  const lastVisit = await pool.query(
-    `SELECT MAX(COALESCE(fv.visited_at, fv.updated_at, fv.scheduled_date::timestamp)) AS last_visit_at
-     FROM field_visits fv
-     JOIN customers c ON c.customer_id = fv.customer_id
-     WHERE fv.user_id = $1
-       AND fv.visit_type = 'Collection'
-       AND fv.status = 'Completed'
-       AND fv.scheduled_date >= $2::date
-       AND fv.scheduled_date <= $3::date
-       ${lastVisitBranch}`,
-    lastVisitParams
-  );
+  const [lastPayAll, lastVisitAll] = await Promise.all([
+    pool.query(
+      `SELECT MAX(
+         (cp.payment_date::text || ' ' || COALESCE(cp.payment_time::text, '00:00:00'))::timestamp
+       ) AS last_payment_at
+       FROM collection_payment cp
+       JOIN customers c ON c.customer_id = cp.customer_id
+       WHERE cp.collector_id = $1
+         AND cp.status = 'Completed'
+         ${lastActivityBranch}`,
+      lastActivityParams,
+    ),
+    pool.query(
+      `SELECT MAX(COALESCE(fv.visited_at, fv.updated_at, fv.scheduled_date::timestamp)) AS last_visit_at
+       FROM field_visits fv
+       JOIN customers c ON c.customer_id = fv.customer_id
+       WHERE fv.user_id = $1
+         AND fv.visit_type = 'Collection'
+         AND fv.status = 'Completed'
+         ${lastActivityBranch}`,
+      lastActivityParams,
+    ),
+  ]);
 
   const validAssigned = Number(visits.rows[0]?.valid_assigned) || 0;
   const productive = Number(visits.rows[0]?.productive) || 0;
   const workedNoCash = Number(visits.rows[0]?.worked_no_cash) || 0;
   const otherCloses = Number(visits.rows[0]?.other_closes) || 0;
   const missed = Number(visits.rows[0]?.missed) || 0;
+  const notYetDue = Number(visits.rows[0]?.not_yet_due) || 0;
   const collected = Number(payments.rows[0]?.collected) || 0;
   const leaveDaysExcluded = Number(leaveRes.rows[0]?.leave_days) || 0;
   const kept = Number(ptp.rows[0]?.kept) || 0;
   const broken = Number(ptp.rows[0]?.broken) || 0;
+  const promisesWaiting = Number(ptp.rows[0]?.waiting) || 0;
+  // Rate denominator stays kept+broken (unchanged formula). Display may include waiting.
   const promisesDue = kept + broken;
   const hasAssignments = validAssigned > 0;
   const lastActivityAt = laterTimestamp(
-    payments.rows[0]?.last_payment_at,
-    lastVisit.rows[0]?.last_visit_at,
+    lastPayAll.rows[0]?.last_payment_at,
+    lastVisitAll.rows[0]?.last_visit_at,
   );
 
   return {
@@ -767,9 +938,11 @@ async function buildCollectorMetrics(pool, u, range, today, branchScoped, bid) {
     },
     otherCloses,
     missedVisits: missed,
+    notYetDue,
     leaveDaysExcluded,
     promisesKept: kept,
     promisesBroken: broken,
+    promisesWaiting,
     promisesDue,
     promisesKeptRate: pctOrNull(kept, promisesDue),
     lastActivityAt,
@@ -852,24 +1025,33 @@ async function buildSalesAgentMetrics(pool, u, range, today, branchScoped, bid) 
     custParams
   );
 
-  const lastVisitParams = [u.id, range.start, range.end];
-  let lastVisitBranch = '';
+  const lastActivityParams = [u.id];
+  let lastActivityBranch = '';
   if (branchScoped) {
-    lastVisitParams.push(bid);
-    lastVisitBranch = 'AND c.branch_id = $4';
+    lastActivityParams.push(bid);
+    lastActivityBranch = 'AND c.branch_id = $2';
   }
-  const lastVisit = await pool.query(
-    `SELECT MAX(COALESCE(fv.visited_at, fv.updated_at, fv.scheduled_date::timestamp)) AS last_visit_at
-     FROM field_visits fv
-     JOIN customers c ON c.customer_id = fv.customer_id
-     WHERE fv.user_id = $1
-       AND fv.visit_type = 'Sales'
-       AND fv.status = 'Completed'
-       AND fv.scheduled_date >= $2::date
-       AND fv.scheduled_date <= $3::date
-       ${lastVisitBranch}`,
-    lastVisitParams
-  );
+  const [lastInvAll, lastVisitAll] = await Promise.all([
+    pool.query(
+      `SELECT MAX(si.invoices_date::timestamp) AS last_invoice_at
+       FROM sales_invoices si
+       JOIN customers c ON c.customer_id = si.customer_id
+       WHERE si.sales_agent_id = $1
+         AND si.status = 'Confirmed'
+         ${lastActivityBranch}`,
+      lastActivityParams,
+    ),
+    pool.query(
+      `SELECT MAX(COALESCE(fv.visited_at, fv.updated_at, fv.scheduled_date::timestamp)) AS last_visit_at
+       FROM field_visits fv
+       JOIN customers c ON c.customer_id = fv.customer_id
+       WHERE fv.user_id = $1
+         AND fv.visit_type = 'Sales'
+         AND fv.status = 'Completed'
+         ${lastActivityBranch}`,
+      lastActivityParams,
+    ),
+  ]);
 
   const validAssigned = Number(visits.rows[0]?.valid_assigned) || 0;
   const completed = Number(visits.rows[0]?.completed) || 0;
@@ -879,8 +1061,8 @@ async function buildSalesAgentMetrics(pool, u, range, today, branchScoped, bid) 
   const hasSalesVisits = validAssigned > 0;
   const hasAssignments = hasSalesVisits || confirmedRevenue > 0 || newCust > 0 || invoiceCount > 0;
   const lastActivityAt = laterTimestamp(
-    invoices.rows[0]?.last_invoice_at,
-    lastVisit.rows[0]?.last_visit_at,
+    lastInvAll.rows[0]?.last_invoice_at,
+    lastVisitAll.rows[0]?.last_visit_at,
   );
 
   return {

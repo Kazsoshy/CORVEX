@@ -3,9 +3,13 @@ import { paymentStanding } from './customerStanding.js';
 import { branchMarkerColor, hasCoords } from './branchLeafletLayers.js';
 
 export const NETWORK_MAP_MODES = [
-  { key: 'coverage', label: 'Territory Coverage' },
-  { key: 'risk', label: 'Delinquency Risk' },
+  { key: 'coverage', label: 'Territory coverage' },
+  { key: 'risk', label: 'Overdue exposure' },
 ];
+
+export const PAR_NO_DATA_COLOR = '#94a3b8';
+export const PAR_SCALE_LOW = '#fde68a';
+export const PAR_SCALE_HIGH = '#b91c1c';
 
 export function defaultNetworkModeForPage(pageType) {
   if (pageType === 'leafletDelinquency') return 'risk';
@@ -69,51 +73,120 @@ function coverRadius(points, center) {
   return Math.min(1400, Math.max(280, farthest * 1.15));
 }
 
-function riskColor(parPct) {
-  if (parPct >= 20) return '#b91c1c';
-  if (parPct >= 10) return '#d97706';
-  if (parPct > 0) return '#ca8a04';
-  return '#2A9B6A';
-}
-
 function coverageColor(index) {
   const colors = ['#153450', '#1A629E', '#0e7490', '#1d4ed8', '#0369a1', '#334155'];
   return colors[index % colors.length];
 }
 
-function territoryMetrics(members) {
-  const portfolioBalance = members.reduce((sum, a) => sum + (Number(a.balance) || 0), 0);
+function hexToRgb(hex) {
+  const raw = String(hex || '').replace('#', '');
+  if (raw.length !== 6) return { r: 148, g: 163, b: 184 };
+  return {
+    r: Number.parseInt(raw.slice(0, 2), 16),
+    g: Number.parseInt(raw.slice(2, 4), 16),
+    b: Number.parseInt(raw.slice(4, 6), 16),
+  };
+}
+
+function rgbToHex({ r, g, b }) {
+  const to = (n) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+  return `#${to(r)}${to(g)}${to(b)}`;
+}
+
+/** Continuous single-hue PAR fill. Zero portfolio → neutral gray. */
+export function parFillColor(parPct, minPar, maxPar, hasPortfolio) {
+  if (!hasPortfolio) return PAR_NO_DATA_COLOR;
+  const low = hexToRgb(PAR_SCALE_LOW);
+  const high = hexToRgb(PAR_SCALE_HIGH);
+  let t = 0;
+  if (Number.isFinite(maxPar) && Number.isFinite(minPar) && maxPar > minPar) {
+    t = Math.min(1, Math.max(0, (Number(parPct) - minPar) / (maxPar - minPar)));
+  } else if (Number(parPct) > 0) {
+    t = 1;
+  }
+  return rgbToHex({
+    r: low.r + (high.r - low.r) * t,
+    g: low.g + (high.g - low.g) * t,
+    b: low.b + (high.b - low.b) * t,
+  });
+}
+
+export function formatParLabel(parPct, portfolioBalance) {
+  if (!(Number(portfolioBalance) > 0)) return 'No data';
+  return `${Number(parPct || 0).toFixed(1)}%`;
+}
+
+function territoryMetricsFromMembers(members) {
+  // Prefer installment portfolio / overdue remainders from the shared Delinquency loader.
+  const portfolioBalance = members.reduce(
+    (sum, a) => sum + (Number(a.installmentPortfolio ?? a.balance) || 0),
+    0
+  );
   const overdueExposure = members
     .filter((a) => standingOf(a) === 'Overdue')
-    .reduce((sum, a) => sum + (Number(a.balance) || 0), 0);
+    .reduce((sum, a) => sum + (Number(a.installmentOverdueAmount ?? a.balance) || 0), 0);
   const parPct = portfolioBalance > 0 ? (overdueExposure / portfolioBalance) * 100 : 0;
   return {
     activeAccounts: members.length,
     portfolioBalance,
     overdueExposure,
     parPct,
+    hasPortfolio: portfolioBalance > 0,
   };
 }
 
-function statusFromPar(parPct, territoryStatus) {
-  if (String(territoryStatus || '').toLowerCase() !== 'active') return territoryStatus || 'Inactive';
-  if (parPct >= 20) return 'High Risk';
-  if (parPct >= 10) return 'Medium Risk';
-  if (parPct > 0) return 'Low Risk';
-  return 'Healthy';
+function territoryMetricsFromPayload(territory, members) {
+  if (
+    territory
+    && (
+      territory.activeAccounts != null
+      || territory.portfolioBalance != null
+      || territory.overdueExposure != null
+    )
+  ) {
+    const portfolioBalance = Number(territory.portfolioBalance) || 0;
+    const overdueExposure = Number(territory.overdueExposure) || 0;
+    const activeAccounts = Number(territory.activeAccounts);
+    return {
+      activeAccounts: Number.isFinite(activeAccounts) ? activeAccounts : members.length,
+      portfolioBalance,
+      overdueExposure,
+      parPct: portfolioBalance > 0 ? (overdueExposure / portfolioBalance) * 100 : 0,
+      hasPortfolio: portfolioBalance > 0,
+    };
+  }
+  return territoryMetricsFromMembers(members);
 }
 
-export const NETWORK_RISK_LEGEND = [
-  { color: '#2A9B6A', label: 'Healthy: 0% PAR' },
-  { color: '#ca8a04', label: 'Low Risk: 0.1% – 9.9% PAR' },
-  { color: '#d97706', label: 'Medium Risk (Watch): 10% – 19.9% PAR' },
-  { color: '#b91c1c', label: 'High Risk: 20%+ PAR' },
-];
+/** Unique short hub labels (e.g. DC, DO, GS) derived from branch names. */
+export function uniqueHubLabels(branches) {
+  const used = new Set();
+  return (branches || []).map((branch) => {
+    const cleaned = String(branch?.name || 'B')
+      .replace(/\bbranch\b/gi, ' ')
+      .replace(/[^A-Za-z0-9\s]/g, ' ')
+      .trim();
+    const words = cleaned.split(/\s+/).filter(Boolean);
+    let base = words.map((w) => w[0]).join('').slice(0, 2).toUpperCase();
+    if (base.length < 2) {
+      base = cleaned.replace(/\s+/g, '').slice(0, 2).toUpperCase() || 'B';
+    }
+    let label = base;
+    let n = 2;
+    while (used.has(label)) {
+      const longer = cleaned.replace(/\s+/g, '').slice(0, n).toUpperCase();
+      label = longer && !used.has(longer) ? longer : `${base}${n - 1}`;
+      n += 1;
+    }
+    used.add(label);
+    return { id: branch.id, label };
+  });
+}
 
 export const NETWORK_COVERAGE_LEGEND = [
-  { color: '#153450', label: 'Branch Hub', shape: 'hub' },
-  { color: '#1A629E', label: 'Territory Boundary', shape: 'boundary' },
-  { color: '#0e7490', label: 'Account Cluster', shape: 'cluster' },
+  { color: '#153450', label: 'Branch hub', shape: 'hub' },
+  { color: '#1A629E', label: 'Territory boundary', shape: 'boundary' },
+  { color: '#0e7490', label: 'Account cluster', shape: 'cluster' },
 ];
 
 function searchHaystack(values, query) {
@@ -125,6 +198,7 @@ function searchHaystack(values, query) {
 /**
  * Executive Network Map overlays for Operating Manager.
  * Modes: coverage | risk — no customer pins, no daily staff routes.
+ * Prefers server-side territory aggregates when accounts[] is empty (OM privacy strip).
  */
 export function buildOrgNetworkMapView({
   payload,
@@ -139,11 +213,7 @@ export function buildOrgNetworkMapView({
   const branches = allBranches.filter((branch) => matchesBranch(branch, branchId));
   const allAccounts = payload?.accounts || [];
   const allTerritories = payload?.territories || [];
-
-  const branchColorIndex = new Map();
-  allBranches.forEach((branch, index) => {
-    branchColorIndex.set(Number(branch.id), index);
-  });
+  const hubLabelMap = new Map(uniqueHubLabels(allBranches).map((row) => [String(row.id), row.label]));
 
   const markers = [];
   const circles = [];
@@ -151,10 +221,48 @@ export function buildOrgNetworkMapView({
   const bounds = [];
   const legend = [];
 
+  const branchColorIndex = new Map();
+  allBranches.forEach((branch, index) => {
+    branchColorIndex.set(Number(branch.id), index);
+  });
+
   const branchSummaries = branches.map((branch) => {
     const branchAccounts = allAccounts.filter((a) => Number(a.branchId) === Number(branch.id));
     const branchTerritories = allTerritories.filter((t) => Number(t.branchId) === Number(branch.id));
-    const metrics = territoryMetrics(branchAccounts);
+    let metrics;
+    if (branchAccounts.length) {
+      metrics = territoryMetricsFromMembers(branchAccounts);
+    } else if (branch.activeAccounts != null || branch.portfolioBalance != null) {
+      const portfolioBalance = Number(branch.portfolioBalance) || 0;
+      const overdueExposure = Number(branch.overdueExposure) || 0;
+      metrics = {
+        activeAccounts: Number(branch.activeAccounts) || 0,
+        portfolioBalance,
+        overdueExposure,
+        parPct: portfolioBalance > 0 ? (overdueExposure / portfolioBalance) * 100 : 0,
+        hasPortfolio: portfolioBalance > 0,
+      };
+    } else {
+      metrics = branchTerritories.reduce((acc, territory) => {
+        const m = territoryMetricsFromPayload(territory, []);
+        return {
+          activeAccounts: acc.activeAccounts + m.activeAccounts,
+          portfolioBalance: acc.portfolioBalance + m.portfolioBalance,
+          overdueExposure: acc.overdueExposure + m.overdueExposure,
+          parPct: 0,
+          hasPortfolio: acc.hasPortfolio || m.hasPortfolio,
+        };
+      }, {
+        activeAccounts: 0,
+        portfolioBalance: 0,
+        overdueExposure: 0,
+        parPct: 0,
+        hasPortfolio: false,
+      });
+      metrics.parPct = metrics.portfolioBalance > 0
+        ? (metrics.overdueExposure / metrics.portfolioBalance) * 100
+        : 0;
+    }
     const color = branchMarkerColor(branchColorIndex.get(Number(branch.id)) ?? 0);
     return {
       id: branch.id,
@@ -168,7 +276,9 @@ export function buildOrgNetworkMapView({
       overdueExposure: metrics.overdueExposure,
       portfolioBalance: metrics.portfolioBalance,
       parPct: metrics.parPct,
+      hasPortfolio: metrics.hasPortfolio,
       territoryCount: branchTerritories.length,
+      hubLabel: hubLabelMap.get(String(branch.id)) || 'B',
     };
   });
 
@@ -185,15 +295,29 @@ export function buildOrgNetworkMapView({
     search
   ));
 
-  filteredTerritories.forEach((territory, index) => {
+  const territoryMetricRows = filteredTerritories.map((territory) => {
     const members = allAccounts.filter((account) => (
       territory.id
       && Number(account.territoryId) === Number(territory.id)
       && matchesBranch(account, branchId)
     ));
-    const metrics = territoryMetrics(members);
+    return {
+      territory,
+      members,
+      metrics: territoryMetricsFromPayload(territory, members),
+    };
+  });
+
+  const parValues = territoryMetricRows
+    .filter((row) => row.metrics.hasPortfolio)
+    .map((row) => row.metrics.parPct);
+  const minPar = parValues.length ? Math.min(...parValues) : 0;
+  const maxPar = parValues.length ? Math.max(...parValues) : 0;
+
+  territoryMetricRows.forEach((row, index) => {
+    const { territory, members, metrics } = row;
     const color = resolvedMode === 'risk'
-      ? riskColor(metrics.parPct)
+      ? parFillColor(metrics.parPct, minPar, maxPar, metrics.hasPortfolio)
       : coverageColor(index);
 
     const popup = [
@@ -203,7 +327,7 @@ export function buildOrgNetworkMapView({
       `${metrics.activeAccounts} active accounts`,
       `Portfolio: ${formatCurrency(metrics.portfolioBalance)}`,
       `Overdue: ${formatCurrency(metrics.overdueExposure)}`,
-      `PAR: ${metrics.parPct.toFixed(1)}%`,
+      `PAR: ${formatParLabel(metrics.parPct, metrics.portfolioBalance)}`,
     ].filter(Boolean).join(' · ');
 
     let center = null;
@@ -215,8 +339,8 @@ export function buildOrgNetworkMapView({
         radius: Number(territory.radiusMeters) || 800,
         color,
         fillColor: color,
-        fillOpacity: resolvedMode === 'risk' ? 0.28 : 0.16,
-        weight: 1.5,
+        fillOpacity: resolvedMode === 'risk' ? 0.32 : 0.16,
+        weight: 2,
         popup,
       });
     } else if (members.length) {
@@ -229,8 +353,8 @@ export function buildOrgNetworkMapView({
           positions: hull,
           color,
           fillColor: color,
-          fillOpacity: resolvedMode === 'risk' ? 0.26 : 0.14,
-          weight: 1.5,
+          fillOpacity: resolvedMode === 'risk' ? 0.28 : 0.14,
+          weight: 2,
           popup,
         });
       } else {
@@ -240,7 +364,8 @@ export function buildOrgNetworkMapView({
           radius: coverRadius(points, center),
           color,
           fillColor: color,
-          fillOpacity: resolvedMode === 'risk' ? 0.22 : 0.12,
+          fillOpacity: resolvedMode === 'risk' ? 0.24 : 0.12,
+          weight: 2,
           popup,
         });
       }
@@ -256,6 +381,8 @@ export function buildOrgNetworkMapView({
           color,
           iconSize: metrics.activeAccounts >= 20 ? 34 : 28,
           popup,
+          cluster: false,
+          zIndexOffset: 200,
         });
       }
     }
@@ -268,11 +395,7 @@ export function buildOrgNetworkMapView({
   hubs.forEach((branch) => {
     const summary = branchSummaries.find((row) => Number(row.id) === Number(branch.id));
     const color = summary?.color || branchMarkerColor(0);
-    const label = String(branch.name || 'B')
-      .replace(/\s*Branch\s*/i, '')
-      .trim()
-      .slice(0, 2)
-      .toUpperCase() || 'B';
+    const label = summary?.hubLabel || hubLabelMap.get(String(branch.id)) || 'B';
     markers.push({
       id: `net-hub-${branch.id}`,
       position: [branch.lat, branch.lng],
@@ -280,11 +403,16 @@ export function buildOrgNetworkMapView({
       color,
       iconSize: 40,
       selected: true,
+      title: branch.name,
+      ariaLabel: branch.name,
+      cluster: false,
+      zIndexOffset: 1000,
       popup: [
         branch.name,
-        summary?.managerName ? `Manager: ${summary.managerName}` : null,
+        `Manager: ${String(summary?.managerName || branch.managerName || '').trim() || 'No manager assigned'}`,
         summary ? `${summary.territoryCount} territories` : null,
-        summary ? `Overdue: ${formatCurrency(summary.overdueExposure)}` : null,
+        summary ? `Overdue amount: ${formatCurrency(summary.overdueExposure)}` : null,
+        summary ? `PAR: ${formatParLabel(summary.parPct, summary.portfolioBalance)}` : null,
       ].filter(Boolean).join(' · '),
       onClick: onBranchSelect
         ? () => onBranchSelect(summary || {
@@ -301,7 +429,23 @@ export function buildOrgNetworkMapView({
   });
 
   if (resolvedMode === 'risk') {
-    legend.push(...NETWORK_RISK_LEGEND);
+    legend.push({
+      color: PAR_SCALE_LOW,
+      label: parValues.length
+        ? `PAR ${minPar.toFixed(1)}% – ${maxPar.toFixed(1)}%`
+        : 'PAR scale',
+      shape: 'boundary',
+    });
+    legend.push({
+      color: PAR_SCALE_HIGH,
+      label: 'Higher PAR',
+      shape: 'boundary',
+    });
+    legend.push({
+      color: PAR_NO_DATA_COLOR,
+      label: 'No data',
+      shape: 'boundary',
+    });
   } else {
     legend.push(...NETWORK_COVERAGE_LEGEND);
   }
@@ -318,40 +462,61 @@ export function buildOrgNetworkMapView({
     )) {
       return;
     }
-    const metrics = territoryMetrics(members);
+    const metrics = territoryMetricsFromPayload(territory, members);
+    const branchMeta = branchSummaries.find((row) => Number(row.id) === Number(territory.branchId));
     tableRows.push({
       id: `row-${territory.branchId}-${territory.id}`,
       branchId: territory.branchId,
       branchName: territory.branchName || '—',
+      managerName: branchMeta?.managerName || null,
       territoryId: territory.id,
       territoryName: territory.name || '—',
       activeAccounts: metrics.activeAccounts,
       portfolioBalance: metrics.portfolioBalance,
       overdueExposure: metrics.overdueExposure,
       parPct: metrics.parPct,
-      status: statusFromPar(metrics.parPct, territory.status),
+      hasPortfolio: metrics.hasPortfolio,
+      parLabel: formatParLabel(metrics.parPct, metrics.portfolioBalance),
     });
   });
 
-  // Include branches that have accounts but no territory assignment under an Unassigned row.
   branches.forEach((branch) => {
-    const unassigned = allAccounts.filter((account) => (
+    const unassignedMembers = allAccounts.filter((account) => (
       Number(account.branchId) === Number(branch.id) && !account.territoryId
     ));
-    if (!unassigned.length) return;
+    const unassignedFromBranch = Number(branch.unassignedAccounts) || 0;
+    if (!unassignedMembers.length && unassignedFromBranch <= 0) return;
     if (search.trim() && !searchHaystack([branch.name, 'Unassigned'], search)) return;
-    const metrics = territoryMetrics(unassigned);
+    const metrics = unassignedMembers.length
+      ? territoryMetricsFromMembers(unassignedMembers)
+      : {
+        activeAccounts: unassignedFromBranch,
+        portfolioBalance: Number(branch.unassignedPortfolioBalance) || 0,
+        overdueExposure: Number(branch.unassignedOverdueExposure) || 0,
+        parPct: 0,
+        hasPortfolio: Number(branch.unassignedPortfolioBalance) > 0,
+      };
+    if (!(metrics.portfolioBalance > 0) && metrics.activeAccounts > 0) {
+      metrics.parPct = 0;
+      metrics.hasPortfolio = false;
+    } else if (metrics.portfolioBalance > 0) {
+      metrics.parPct = (metrics.overdueExposure / metrics.portfolioBalance) * 100;
+      metrics.hasPortfolio = true;
+    }
+    const branchMeta = branchSummaries.find((row) => Number(row.id) === Number(branch.id));
     tableRows.push({
       id: `row-${branch.id}-unassigned`,
       branchId: branch.id,
       branchName: branch.name,
+      managerName: branchMeta?.managerName || branch.managerName || null,
       territoryId: null,
       territoryName: 'Unassigned',
       activeAccounts: metrics.activeAccounts,
       portfolioBalance: metrics.portfolioBalance,
       overdueExposure: metrics.overdueExposure,
       parPct: metrics.parPct,
-      status: statusFromPar(metrics.parPct, 'Active'),
+      hasPortfolio: metrics.hasPortfolio,
+      parLabel: formatParLabel(metrics.parPct, metrics.portfolioBalance),
     });
   });
 
@@ -365,8 +530,9 @@ export function buildOrgNetworkMapView({
     bounds,
     branchSummary: branchSummaries,
     tableRows,
+    parScale: { minPar, maxPar, hasValues: parValues.length > 0 },
     emptyMessage: !markers.length && !circles.length && !polygons.length
-      ? 'No branch hubs or territories match this view. Widen the branch filter or clear search.'
+      ? 'No branch data'
       : null,
   };
 }
@@ -375,6 +541,12 @@ export function sortNetworkTableRows(rows, sortKey, sortDir) {
   const dir = sortDir === 'asc' ? 1 : -1;
   const copy = [...rows];
   copy.sort((a, b) => {
+    if (sortKey === 'parPct') {
+      const aMissing = !a.hasPortfolio && !(Number(a.portfolioBalance) > 0);
+      const bMissing = !b.hasPortfolio && !(Number(b.portfolioBalance) > 0);
+      if (aMissing && !bMissing) return 1;
+      if (!aMissing && bMissing) return -1;
+    }
     const av = a[sortKey];
     const bv = b[sortKey];
     if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * dir;

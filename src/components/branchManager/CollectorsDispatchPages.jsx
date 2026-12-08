@@ -22,11 +22,13 @@ import {
   fetchCoverSuggestions,
   getSpotCashPickups,
   getCollectionFollowUpNeedsDecision,
+  getCollectionFollowUpOnHold,
   getCollectionFollowUpWaiting,
 } from '../../api/branchManagerService.js';
 import { SpotCashPickupsPanel } from './SpotCashPickupsPanel.jsx';
 import { MissedSpotCashPanel } from './MissedSpotCashPanel.jsx';
 import { CollectionFollowUpDesk } from './CollectionFollowUpDesk.jsx';
+import { useI18n } from '../../i18n/I18nProvider.jsx';
 
 function manilaDateInputValue() {
   return new Intl.DateTimeFormat('en-CA', {
@@ -169,6 +171,7 @@ function BookCoveragePanel({
   opsBase,
   navigate,
 }) {
+  const { t } = useI18n();
   const [unavailability, setUnavailability] = useState([]);
   const [coverage, setCoverage] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -244,7 +247,7 @@ function BookCoveragePanel({
         const zones = territoryNames(c);
         const shared = zones.filter((n) => primaryZones.has(String(n).toLowerCase()));
         const scored = suggestionRank.get(Number(c.id));
-        return {
+      return {
           ...c,
           _sharedZones: shared,
           _sharedCount: scored?.shared_zone_count ?? shared.length,
@@ -496,7 +499,7 @@ function BookCoveragePanel({
   return (
     <>
       <CollapsibleCard
-        title="Unavailability & temporary book coverage"
+        title={t('dispatch.coverage.title')}
         subtitle={`${formatDisplayDate(dispatchDate)} · Collectors request leave → you confirm → assign cover → publish the covering collector's route.`}
         summary={summary}
         open={cardIsOpen}
@@ -1084,6 +1087,7 @@ function openSpotCashCount(result) {
 }
 
 export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
+  const { t, ts } = useI18n();
   const currentUser = getCurrentUser();
   const orgScope = isOrgScopeUser(currentUser);
   const [dispatchDate, setDispatchDate] = useState(manilaDateInputValue);
@@ -1093,20 +1097,22 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
   const [search, setSearch] = useState('');
   const [routeStatus, setRouteStatus] = useState('all');
   const [availabilityFilter, setAvailabilityFilter] = useState('all');
-  const [activeStatus, setActiveStatus] = useState('Active');
+  const [activeStatus, setActiveStatus] = useState('all');
   const [territoryFilter, setTerritoryFilter] = useState('all');
   const [sort, setSort] = useState({ key: null, dir: 'asc' });
   const [spotCashWaiting, setSpotCashWaiting] = useState(null);
   const deskFromQuery = typeof window !== 'undefined'
     ? (new URLSearchParams(window.location.search).get('desk') || 'roster')
     : 'roster';
-  const initialDesk = ['roster', 'needs_decision', 'waiting_follow_up'].includes(deskFromQuery)
+  const initialDesk = ['roster', 'needs_decision', 'on_hold', 'waiting_follow_up'].includes(deskFromQuery)
     ? deskFromQuery
     : 'roster';
   const [deskTab, setDeskTab] = useState(initialDesk);
   const [needsDecisionRows, setNeedsDecisionRows] = useState([]);
+  const [onHoldRows, setOnHoldRows] = useState([]);
   const [waitingFollowUpRows, setWaitingFollowUpRows] = useState([]);
   const [followUpLoading, setFollowUpLoading] = useState(false);
+  const [followUpError, setFollowUpError] = useState(null);
   const [followUpReloadKey, setFollowUpReloadKey] = useState(0);
 
   function syncDeskInUrl(nextDesk) {
@@ -1154,18 +1160,28 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
     let cancelled = false;
     async function loadFollowUps() {
       setFollowUpLoading(true);
-      const [needsRes, waitingRes] = await Promise.all([
+      setFollowUpError(null);
+      const [needsRes, onHoldRes, waitingRes] = await Promise.all([
         getCollectionFollowUpNeedsDecision({ limit: 100 }),
+        getCollectionFollowUpOnHold({ limit: 100 }),
         getCollectionFollowUpWaiting({ limit: 100, as_of: manilaDateInputValue() }),
       ]);
       if (cancelled) return;
       setNeedsDecisionRows(needsRes.success ? (needsRes.data || []) : []);
+      setOnHoldRows(onHoldRes.success ? (onHoldRes.data || []) : []);
       setWaitingFollowUpRows(waitingRes.success ? (waitingRes.data || []) : []);
-      if (!needsRes.success && deskTab === 'needs_decision') {
-        showToast?.(needsRes.message || 'Failed to load Needs decision.', 'error');
-      }
-      if (!waitingRes.success && deskTab === 'waiting_follow_up') {
-        showToast?.(waitingRes.message || 'Failed to load Waiting follow-up.', 'error');
+      const failed = [];
+      if (!needsRes.success) failed.push(needsRes.message || 'Needs decision failed to load.');
+      if (!onHoldRes.success) failed.push(onHoldRes.message || 'On hold failed to load.');
+      if (!waitingRes.success) failed.push(waitingRes.message || 'Waiting follow-up failed to load.');
+      if (failed.length) {
+        const message = failed[0];
+        setFollowUpError(message);
+        if (deskTab === 'needs_decision' || deskTab === 'on_hold' || deskTab === 'waiting_follow_up') {
+          showToast?.(message, 'error');
+        }
+      } else {
+        setFollowUpError(null);
       }
       setFollowUpLoading(false);
     }
@@ -1267,7 +1283,8 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
       : { key, dir: 'asc' }));
   }
 
-  const showAccountStatus = activeStatus !== 'Active';
+  const showAccountStatus = activeStatus === 'Inactive'
+    || filtered.some((c) => String(c.status || 'Active') !== 'Active');
   const dispatchPath = (id) => `${opsBase}/field-operations/collectors/${id}?date=${encodeURIComponent(dispatchDate)}`;
 
   if (loading && !hasLoaded) {
@@ -1275,48 +1292,13 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
   }
 
   return (
-    <div className="page" aria-busy={loading}>
-      <section
-        className="panel content-panel relative overflow-hidden mb-4"
-        style={loading ? { opacity: 0.7 } : undefined}
-      >
-        <div className="list-section-header" style={{ alignItems: 'flex-start' }}>
-          <div>
-            <h3>Collector Dispatch</h3>
-            <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
-              Daily collection route preparation and monitoring for the selected work date.
-              {orgScope
-                ? ' Organization-wide collectors.'
-                : ` Branch: ${currentUser?.branch?.name || 'your branch'}.`}
-            </p>
-            {alertLine.length ? (
-              <p
-                style={{
-                  marginTop: 8,
-                  marginBottom: 0,
-                  fontSize: '0.9rem',
-                  color: 'var(--warning, #b45309)',
-                }}
-              >
-                {alertLine.join(' · ')}
-              </p>
-            ) : null}
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              className="button secondary"
-              type="button"
-              onClick={() => navigate(`${opsBase}/field-operations/collectors/history`)}
-            >
-              Collector Route History
-            </button>
-          </div>
-        </div>
-
-        <div className="segmented-control" role="tablist" aria-label="Collector Dispatch desk" style={{ marginBottom: 12 }}>
+    <div className="page collector-dispatch-page" aria-busy={loading}>
+      <div className="collector-dispatch-page-header">
+        <div className="segmented-control" role="tablist" aria-label="Collector Dispatch desk">
           {[
             { key: 'roster', label: 'Collectors' },
             { key: 'needs_decision', label: 'Needs decision', count: needsDecisionRows.length },
+            { key: 'on_hold', label: 'On hold', count: onHoldRows.length },
             { key: 'waiting_follow_up', label: 'Waiting on follow-up', count: waitingFollowUpRows.length },
           ].map((item) => (
             <button
@@ -1335,109 +1317,145 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
             </button>
           ))}
         </div>
+      </div>
 
+      <section
+        className="panel content-panel collector-dispatch-panel relative overflow-hidden mb-4"
+        style={loading ? { opacity: 0.7 } : undefined}
+      >
         {deskTab !== 'roster' ? (
-          followUpLoading && !needsDecisionRows.length && !waitingFollowUpRows.length ? (
-            <LoadingState message="Loading follow-up desk..." />
-          ) : (
-            <CollectionFollowUpDesk
-              deskTab={deskTab}
-              needsDecisionRows={needsDecisionRows}
-              waitingFollowUpRows={waitingFollowUpRows}
-              branchCollectors={branchCollectors}
-              navigate={navigate}
-              opsBase={opsBase}
-              showToast={showToast}
-              onChanged={async () => setFollowUpReloadKey((k) => k + 1)}
-            />
-          )
+          <>
+            <div className="collector-dispatch-desk-bar">
+              <button
+                className="button secondary dispatch-toolbar-btn dispatch-history-btn"
+                type="button"
+                onClick={() => navigate(`${opsBase}/field-operations/collectors/history`)}
+              >
+                {t('dispatch.history')}
+              </button>
+            </div>
+            {followUpLoading
+              && !needsDecisionRows.length
+              && !onHoldRows.length
+              && !waitingFollowUpRows.length ? (
+              <LoadingState variant="table" message="Loading follow-up desk..." />
+            ) : followUpError
+              && (
+                (deskTab === 'needs_decision' && !needsDecisionRows.length)
+                || (deskTab === 'on_hold' && !onHoldRows.length)
+                || (deskTab === 'waiting_follow_up' && !waitingFollowUpRows.length)
+              ) ? (
+              <EmptyState
+                title="Could not load this desk"
+                description={followUpError}
+                actionLabel="Retry"
+                onAction={() => setFollowUpReloadKey((k) => k + 1)}
+              />
+            ) : (
+              <CollectionFollowUpDesk
+                deskTab={deskTab}
+                needsDecisionRows={needsDecisionRows}
+                onHoldRows={onHoldRows}
+                waitingFollowUpRows={waitingFollowUpRows}
+                branchCollectors={branchCollectors}
+                navigate={navigate}
+                opsBase={opsBase}
+                showToast={showToast}
+                onChanged={async () => setFollowUpReloadKey((k) => k + 1)}
+                onDispatchDateChange={(date) => {
+                  if (date) setDispatchDate(date);
+                  setDeskTab('roster');
+                  syncDeskInUrl('roster');
+                }}
+              />
+            )}
+          </>
         ) : null}
 
         {deskTab === 'roster' ? (
         <>
-        <div className="flex flex-wrap gap-2 items-end mb-4">
-          <label className="flex flex-col gap-1 text-sm">
+        <div className="collector-dispatch-toolbar">
+          <label className="dispatch-filter-field dispatch-filter-date">
             <span>Work date</span>
             <input
               type="date"
-              className="input"
+              className="filter-input"
               value={dispatchDate}
               onChange={(e) => e.target.value && setDispatchDate(e.target.value)}
             />
           </label>
-          <div className="flex flex-col gap-1 text-sm">
-            <span aria-hidden="true">&nbsp;</span>
-            <button
-              className="button secondary"
-              type="button"
-              onClick={() => setDispatchDate(manilaDateInputValue())}
-            >
-              Today
-            </button>
-          </div>
-          <label className="flex flex-col gap-1 text-sm" style={{ minWidth: 220 }}>
+          <button
+            className="button secondary dispatch-toolbar-btn"
+            type="button"
+            onClick={() => setDispatchDate(manilaDateInputValue())}
+          >
+            Today
+          </button>
+          <label className="dispatch-filter-field dispatch-filter-search">
             <span>Search</span>
             <input
-              className="input"
-              placeholder="Name, employee ID, or email"
+              type="search"
+              className="filter-input search"
+              placeholder={t('dispatch.searchPlaceholder')}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
           </label>
-          <label className="flex flex-col gap-1 text-sm">
-            <span>Route status</span>
+          <label className="dispatch-filter-field dispatch-filter-status">
             <select className="filter-select" value={routeStatus} onChange={(e) => setRouteStatus(e.target.value)}>
-              <option value="all">All</option>
-              <option value="No Route">Unrouted (No Route)</option>
-              <option value="Published">Published</option>
-              <option value="In Progress">In Progress</option>
-              <option value="Completed">Completed</option>
-              <option value="Needs Attention">Needs Attention</option>
+              <option value="all">{t('dispatch.allRouteStatuses')}</option>
+              <option value="No Route">{ts('No Route')}</option>
+              <option value="Published">{ts('Published')}</option>
+              <option value="In Progress">{ts('In Progress')}</option>
+              <option value="Completed">{ts('Completed')}</option>
+              <option value="Needs Attention">{ts('Needs Attention')}</option>
             </select>
           </label>
-          <label className="flex flex-col gap-1 text-sm">
-            <span>Availability</span>
+          <label className="dispatch-filter-field dispatch-filter-availability">
+          
             <select
               className="filter-select"
               value={availabilityFilter}
               onChange={(e) => setAvailabilityFilter(e.target.value)}
             >
-              <option value="all">All</option>
-              <option value="available">Available</option>
-              <option value="unavailable">Unavailable</option>
+              <option value="all">{t('dispatch.col.availability')}</option>
+              <option value="available">{ts('Available')}</option>
+              <option value="unavailable">{ts('Unavailable')}</option>
             </select>
           </label>
-          <label className="flex flex-col gap-1 text-sm">
-            <span>Account status</span>
-            <select className="filter-select" value={activeStatus} onChange={(e) => setActiveStatus(e.target.value)}>
-              <option value="Active">Active</option>
-              <option value="Inactive">Inactive</option>
-              <option value="all">All</option>
+          <label className="dispatch-filter-field dispatch-filter-account">
+            <select
+              className="filter-select"
+              value={activeStatus}
+              onChange={(e) => setActiveStatus(e.target.value)}
+              aria-label={t('dispatch.allAccounts')}
+            >
+              <option value="all">{t('dispatch.allAccounts')}</option>
+              <option value="Active">{t('dispatch.activeAccounts')}</option>
+              <option value="Inactive">{t('dispatch.inactiveAccounts')}</option>
             </select>
           </label>
-          <label className="flex flex-col gap-1 text-sm">
-            <span>Territory zone</span>
+          <label className="dispatch-filter-field dispatch-filter-zone">
             <select
               className="filter-select"
               value={territoryFilter}
               onChange={(e) => setTerritoryFilter(e.target.value)}
-              aria-describedby="collector-dispatch-route-help"
             >
-              <option value="all">All zones</option>
-              <option value="none">No zones assigned</option>
+              <option value="all">{t('dispatch.allZones')}</option>
+              <option value="none">{t('dispatch.noZonesAssigned')}</option>
               {territoryOptions.map((t) => (
                 <option key={t.id} value={String(t.id)}>{t.name}</option>
               ))}
             </select>
           </label>
+          <button
+            className="button secondary dispatch-toolbar-btn dispatch-history-btn"
+            type="button"
+            onClick={() => navigate(`${opsBase}/field-operations/collectors/history`)}
+          >
+            {t('dispatch.history')}
+          </button>
         </div>
-        <p id="collector-dispatch-route-help" className="muted" style={{ marginTop: 0, marginBottom: 12, fontSize: '0.85rem' }}>
-          Daily default: set work date to today, close out yesterday&apos;s Pending if needed, open a collector, publish Due today / Overdue SAW stops, then the collector works Today&apos;s Route.
-          Zones are staffing geography; Primary ownership (or Active cover) decides who can be published.
-          Spot Cash pickups are a parallel invoice visit and may coexist with a general Collection stop the same day.
-          Needs Attention = past work date still has Pending stops (they do not auto-move). Future dates are draft planning — prefer morning-of publish.
-        </p>
-
         {!filtered.length ? (
           <EmptyState
             title={collectors.length ? 'No collectors match the current filters' : 'No collectors are currently assigned to your branch'}
@@ -1453,17 +1471,17 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
               <table className="corvex-table">
                 <thead>
                   <tr>
-                    <SortableTh label="Collector" sortKey="name" sort={sort} onSort={toggleSort} />
+                    <SortableTh label={t('dispatch.col.collector')} sortKey="name" sort={sort} onSort={toggleSort} />
                     {orgScope ? <th>Branch</th> : null}
-                    <SortableTh label="Zones" sortKey="zones" sort={sort} onSort={toggleSort} />
-                    <SortableTh label="Portfolio" sortKey="book" sort={sort} onSort={toggleSort} />
-                    <SortableTh label="Availability" sortKey="availability" sort={sort} onSort={toggleSort} />
-                    <SortableTh label="Today's Route" sortKey="route" sort={sort} onSort={toggleSort} />
-                    <SortableTh label="Progress" sortKey="progress" sort={sort} onSort={toggleSort} />
+                    <SortableTh label={t('dispatch.col.zones')} sortKey="zones" sort={sort} onSort={toggleSort} />
+                    <SortableTh label={t('dispatch.col.portfolio')} sortKey="book" sort={sort} onSort={toggleSort} />
+                    <SortableTh label={t('dispatch.col.availability')} sortKey="availability" sort={sort} onSort={toggleSort} />
+                    <SortableTh label={t('dispatch.col.todaysRoute')} sortKey="route" sort={sort} onSort={toggleSort} />
+                    <SortableTh label={t('dispatch.col.progress')} sortKey="progress" sort={sort} onSort={toggleSort} />
                     {showAccountStatus ? (
-                      <SortableTh label="Account Status" sortKey="status" sort={sort} onSort={toggleSort} />
+                      <SortableTh label={t('dispatch.col.accountStatus')} sortKey="status" sort={sort} onSort={toggleSort} />
                     ) : null}
-                    <th>Actions</th>
+                    <th>{t('dispatch.col.actions')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1488,7 +1506,7 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
                       ? 'Needs cover route'
                       : coveringForCount > 0
                         ? 'Needs route (incl. cover)'
-                        : 'Needs route';
+                        : t('dispatch.needsRoute');
                     return (
                       <tr
                         key={c.id}
@@ -1523,7 +1541,7 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
                             </span>
                           ) : (
                             <span className="muted" title="Assign zones in Territories or User Management">
-                              No zones
+                              {t('dispatch.noZones')}
                             </span>
                           )}
                         </td>
@@ -1588,37 +1606,37 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
                         {showAccountStatus ? <td><StatusBadge status={c.status || 'Active'} /></td> : null}
                         <td className="table-actions" onClick={(e) => e.stopPropagation()}>
                           <div className="flex gap-2 items-center justify-end">
-                            <RowActionsMenu
+                          <RowActionsMenu
                               label={`More actions for ${c.name}`}
-                              items={[
-                                {
+                            items={[
+                              {
                                   key: 'route',
-                                  label: noRoute ? 'Build route' : 'View route',
+                                  label: noRoute ? t('dispatch.buildRoute') : t('dispatch.viewRoute'),
                                   disabled: isUnavailable,
                                   title: isUnavailable
                                     ? 'Confirmed unavailable — assign cover to another collector'
                                     : (noRoute ? 'Open SAW priority and publish a route' : 'Open published / draft route'),
                                   onSelect: () => navigate(dispatchPath(c.id)),
-                                },
-                                {
-                                  key: 'map',
-                                  label: canMap ? 'Map' : 'Map (no route)',
+                              },
+                              {
+                                key: 'map',
+                                label: canMap ? 'Map' : 'Map (no route)',
                                   disabled: isUnavailable || !canMap,
                                   title: isUnavailable
                                     ? 'Confirmed unavailable for this work date'
                                     : canMap
-                                      ? 'Open Field Map for this collector'
-                                      : 'No published route stops for this date',
-                                  onSelect: () => navigate(`${opsBase}/leaflet?staff=${encodeURIComponent(c.id)}&date=${encodeURIComponent(dispatchDate)}`),
-                                },
-                                {
-                                  key: 'history',
-                                  label: 'Route History',
-                                  onSelect: () => navigate(`${opsBase}/field-operations/collectors/${c.id}/history`),
-                                },
-                              ]}
-                            />
-                          </div>
+                                  ? 'Open Field Map for this collector'
+                                  : 'No published route stops for this date',
+                                onSelect: () => navigate(`${opsBase}/leaflet?staff=${encodeURIComponent(c.id)}&date=${encodeURIComponent(dispatchDate)}`),
+                              },
+                              {
+                                key: 'history',
+                                label: 'Route History',
+                                onSelect: () => navigate(`${opsBase}/field-operations/collectors/${c.id}/history`),
+                              },
+                            ]}
+                          />
+            </div>
                         </td>
                       </tr>
                     );
@@ -1648,7 +1666,7 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
           dispatchDate={dispatchDate}
           onChanged={refreshSpotCashCount}
         />
-      ) : null}
+              ) : null}
       {deskTab === 'roster' && !orgScope ? (
         <BookCoveragePanel
           dispatchDate={dispatchDate}
