@@ -282,9 +282,9 @@ export function buildOrgNetworkMapView({
       selected: true,
       popup: [
         branch.name,
-        summary?.managerName ? `Manager: ${summary.managerName}` : null,
+        `Manager: ${String(summary?.managerName || branch.managerName || '').trim() || 'No manager assigned'}`,
         summary ? `${summary.territoryCount} territories` : null,
-        summary ? `Overdue: ${formatCurrency(summary.overdueExposure)}` : null,
+        summary ? `Overdue amount: ${formatCurrency(summary.overdueExposure)}` : null,
       ].filter(Boolean).join(' · '),
       onClick: onBranchSelect
         ? () => onBranchSelect(summary || {
@@ -319,10 +319,12 @@ export function buildOrgNetworkMapView({
       return;
     }
     const metrics = territoryMetrics(members);
+    const branchMeta = branchSummaries.find((row) => Number(row.id) === Number(territory.branchId));
     tableRows.push({
       id: `row-${territory.branchId}-${territory.id}`,
       branchId: territory.branchId,
       branchName: territory.branchName || '—',
+      managerName: branchMeta?.managerName || null,
       territoryId: territory.id,
       territoryName: territory.name || '—',
       activeAccounts: metrics.activeAccounts,
@@ -341,10 +343,12 @@ export function buildOrgNetworkMapView({
     if (!unassigned.length) return;
     if (search.trim() && !searchHaystack([branch.name, 'Unassigned'], search)) return;
     const metrics = territoryMetrics(unassigned);
+    const branchMeta = branchSummaries.find((row) => Number(row.id) === Number(branch.id));
     tableRows.push({
       id: `row-${branch.id}-unassigned`,
       branchId: branch.id,
       branchName: branch.name,
+      managerName: branchMeta?.managerName || branch.managerName || null,
       territoryId: null,
       territoryName: 'Unassigned',
       activeAccounts: metrics.activeAccounts,

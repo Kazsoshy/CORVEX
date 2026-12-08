@@ -810,48 +810,55 @@ router.get('/map', requireAuth, async (req, res) => {
     });
 
     const allActiveCustomers = customerResult.rows;
+    const mapCustomerRow = (row, { includeCoords }) => {
+      const balance = Number(row.outstanding_balance) || 0;
+      const hasOverdueInvoice = Boolean(row.has_overdue_invoice);
+      const paymentStatus = paymentStandingFromFlags({
+        outstandingBalance: balance,
+        hasOverdueInvoice,
+      });
+      const mapped = {
+        id: String(row.customer_id),
+        customerCode: row.customer_code || null,
+        customerName: `${row.first_name} ${row.last_name}`.trim(),
+        address: row.address,
+        balance,
+        purchaseVolume: Number(row.purchase_volume) || 0,
+        periodCollected: Number(row.period_collected) || 0,
+        periodSales: Number(row.period_sales) || 0,
+        hasOverdueInvoice,
+        paymentStatus,
+        lastVisit: row.last_collection_date || row.last_sales_visit || null,
+        lastCollection: row.last_collection_date,
+        lastSalesVisit: row.last_sales_visit,
+        collectorId: row.account_manager_id ? String(row.account_manager_id) : null,
+        collectorName: row.collector_name || null,
+        salesAgentId: row.assigned_sales_agent_id ? String(row.assigned_sales_agent_id) : null,
+        salesAgentName: row.sales_agent_name || null,
+        assignedStaff: [row.collector_name, row.sales_agent_name].filter(Boolean).join(' · ') || 'Unassigned',
+        territoryId: row.territory_id,
+        territoryName: row.territory_name,
+        territoryBranchMismatch: row.territory_id != null
+          && row.territory_branch_id != null
+          && Number(row.territory_branch_id) !== Number(row.branch_id),
+        branchId: row.branch_id != null ? Number(row.branch_id) : null,
+        branchName: row.branch_name || null,
+        hasMapLocation: false,
+      };
+      if (includeCoords) {
+        mapped.lat = Number(row.latitude);
+        mapped.lng = Number(row.longitude);
+        mapped.hasMapLocation = true;
+      }
+      return mapped;
+    };
     const accounts = allActiveCustomers
       .filter((row) => validCoord(row.latitude, row.longitude))
-      .map((row) => {
-        const balance = Number(row.outstanding_balance) || 0;
-        const hasOverdueInvoice = Boolean(row.has_overdue_invoice);
-        const paymentStatus = paymentStandingFromFlags({
-          outstandingBalance: balance,
-          hasOverdueInvoice,
-        });
-        return {
-          id: String(row.customer_id),
-          customerCode: row.customer_code || null,
-          customerName: `${row.first_name} ${row.last_name}`.trim(),
-          address: row.address,
-          lat: Number(row.latitude),
-          lng: Number(row.longitude),
-          balance,
-          purchaseVolume: Number(row.purchase_volume) || 0,
-          periodCollected: Number(row.period_collected) || 0,
-          periodSales: Number(row.period_sales) || 0,
-          hasOverdueInvoice,
-          paymentStatus,
-          lastVisit: row.last_collection_date || row.last_sales_visit || null,
-          lastCollection: row.last_collection_date,
-          lastSalesVisit: row.last_sales_visit,
-          collectorId: row.account_manager_id ? String(row.account_manager_id) : null,
-          collectorName: row.collector_name || null,
-          salesAgentId: row.assigned_sales_agent_id ? String(row.assigned_sales_agent_id) : null,
-          salesAgentName: row.sales_agent_name || null,
-          assignedStaff: [row.collector_name, row.sales_agent_name].filter(Boolean).join(' · ') || 'Unassigned',
-          territoryId: row.territory_id,
-          territoryName: row.territory_name,
-          territoryBranchMismatch: row.territory_id != null
-            && row.territory_branch_id != null
-            && Number(row.territory_branch_id) !== Number(row.branch_id),
-          branchId: row.branch_id != null ? Number(row.branch_id) : null,
-          branchName: row.branch_name || null,
-        };
-      });
-    const missingLocationCount = allActiveCustomers.filter(
-      (row) => !validCoord(row.latitude, row.longitude)
-    ).length;
+      .map((row) => mapCustomerRow(row, { includeCoords: true }));
+    const accountsMissingLocation = allActiveCustomers
+      .filter((row) => !validCoord(row.latitude, row.longitude))
+      .map((row) => mapCustomerRow(row, { includeCoords: false }));
+    const missingLocationCount = accountsMissingLocation.length;
 
     const visits = visitResult.rows
       .filter((row) => validCoord(row.latitude, row.longitude))
@@ -934,6 +941,7 @@ router.get('/map', requireAuth, async (req, res) => {
         })),
         staff: { collectors, salesAgents },
         accounts,
+        accountsMissingLocation,
         visits,
         territories,
         areaAssignments,
@@ -943,6 +951,7 @@ router.get('/map', requireAuth, async (req, res) => {
           totalActiveCustomers: allActiveCustomers.length,
           areaAssignments: areaAssignments.length,
           areaAssignmentsWithPin: areaAssignments.filter((a) => a.hasMapLocation).length,
+          asOf: today,
         },
       },
     });

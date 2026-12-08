@@ -4,11 +4,12 @@ import LeafletMap from '../common/LeafletMap';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { InfoTip } from '../shared/InfoTip.jsx';
+import { RowActionMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
 import { ReportBranchSelect } from '../branchManager/ReportBranchSelect.jsx';
 import { getBranchMap } from '../../api/branchManagerService.js';
 import { getCurrentUser } from '../../api/authService.js';
-import { formatCurrency } from '../../utils/formatters.js';
+import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
 import {
   NETWORK_COVERAGE_LEGEND,
   NETWORK_MAP_MODES,
@@ -104,9 +105,9 @@ export function OrgLeafletPage({
   const [payload, setPayload] = useState(null);
   const [loading, setLoading] = useState(true);
   const [fitRevision, setFitRevision] = useState(0);
-  const [detailBranch, setDetailBranch] = useState(null);
   const [sortKey, setSortKey] = useState('branchName');
   const [sortDir, setSortDir] = useState('asc');
+  const [highlightBranchId, setHighlightBranchId] = useState(null);
 
   const syncUrl = useCallback((patch) => {
     const next = buildMapPageSearchParams(searchParams, {
@@ -168,12 +169,14 @@ export function OrgLeafletPage({
     };
   }, [showToast]);
 
-  const openBranchDetail = useCallback((branch) => {
-    if (!branch) return;
-    setDetailBranch(branch);
-    setBranchId(String(branch.id));
+  const focusBranchOnMap = useCallback((branch) => {
+    if (!branch?.id) return;
+    const nextId = String(branch.id);
+    setBranchId(nextId);
+    setHighlightBranchId(nextId);
     setPage(1);
-    syncUrl({ branch: String(branch.id), page: 1 });
+    setFitRevision((n) => n + 1);
+    syncUrl({ branch: nextId, page: 1 });
   }, [syncUrl]);
 
   const view = useMemo(
@@ -182,10 +185,10 @@ export function OrgLeafletPage({
       mode,
       branchId,
       search,
-      onBranchSelect: openBranchDetail,
+      onBranchSelect: focusBranchOnMap,
       zoomedOut: branchId === 'all',
     }),
-    [payload, mode, branchId, search, openBranchDetail]
+    [payload, mode, branchId, search, focusBranchOnMap]
   );
 
   const mapCenter = useMemo(() => {
@@ -217,6 +220,25 @@ export function OrgLeafletPage({
     });
   }, [payload, view.branchSummary]);
 
+  const stripMetrics = useMemo(() => {
+    const summaries = view.branchSummary || [];
+    const scoped = branchId === 'all'
+      ? summaries
+      : summaries.filter((branch) => String(branch.id) === String(branchId));
+    const accounts = scoped.reduce((sum, branch) => sum + (Number(branch.accounts) || 0), 0);
+    const overdueAmount = scoped.reduce((sum, branch) => sum + (Number(branch.overdueExposure) || 0), 0);
+    const territories = scoped.reduce((sum, branch) => sum + (Number(branch.territoryCount) || 0), 0);
+    const emptyBranches = (payload?.branches || []).filter((branch) => {
+      const summary = summaries.find((row) => Number(row.id) === Number(branch.id));
+      return !summary || Number(summary.accounts) <= 0;
+    }).length;
+    return { accounts, overdueAmount, territories, emptyBranches };
+  }, [view.branchSummary, branchId, payload]);
+
+  const asOfLabel = formatDisplayDate(payload?.summary?.asOf || payload?.range?.end);
+
+  const overdueTip = `${BREAKDOWN_TIPS.overdueExposure} As of ${asOfLabel}.`;
+
   const handleSort = (key) => {
     if (sortKey === key) {
       setSortDir((dir) => (dir === 'asc' ? 'desc' : 'asc'));
@@ -239,8 +261,9 @@ export function OrgLeafletPage({
   const changeBranch = (nextId) => {
     const next = !nextId ? 'all' : String(nextId);
     setBranchId(next);
-    setDetailBranch(null);
+    setHighlightBranchId(next === 'all' ? null : next);
     setPage(1);
+    setFitRevision((n) => n + 1);
     syncUrl({ branch: next, page: 1 });
   };
 
@@ -248,7 +271,6 @@ export function OrgLeafletPage({
     return <LoadingState variant="map" message="Loading network map..." />;
   }
 
-  const branchCards = view.branchSummary || [];
   const filtersActive = branchId !== 'all' || Boolean(search.trim());
 
   return (
@@ -281,42 +303,35 @@ export function OrgLeafletPage({
         </div>
       </section>
 
-      <section className="panel content-panel relative overflow-hidden">
-        {branchCards.length ? (
-          <section className="org-leaflet-branch-grid org-network-branch-grid" aria-label="Branch summary">
-            {branchCards.map((branch) => (
-              <button
-                key={branch.id}
-                type="button"
-                className={`org-leaflet-branch-card${String(branchId) === String(branch.id) ? ' is-active' : ''}`}
-                onClick={() => openBranchDetail(branch)}
-              >
-                <div className="org-leaflet-branch-card-top">
-                  <span className="org-leaflet-chip-dot" style={{ background: branch.color }} aria-hidden="true" />
-                  <strong>{branch.name}</strong>
-                </div>
-                <p className="org-network-branch-manager">
-                  {managerLabel(branch.managerName)}
-                </p>
-                <div className="org-leaflet-branch-metrics">
-                  <div className="org-leaflet-branch-metric">
-                    <em>{branch.accounts}</em>
-                    <span>Accounts</span>
-                  </div>
-                  <div className="org-leaflet-branch-metric">
-                    <em>{formatCurrency(branch.overdueExposure)}</em>
-                    <span>Overdue amount</span>
-                  </div>
-                  <div className="org-leaflet-branch-metric">
-                    <em>{branch.territoryCount}</em>
-                    <span>Territories</span>
-                  </div>
-                </div>
-              </button>
-            ))}
-          </section>
-        ) : null}
+      <section className="map-summary-strip" aria-label="Network summary">
+        <div className="map-summary-strip__item">
+          <span className="map-summary-strip__label">Accounts</span>
+          <span className="map-summary-strip__value">{stripMetrics.accounts}</span>
+        </div>
+        <div className="map-summary-strip__item">
+          <span className="map-summary-strip__label">
+            Overdue amount
+            <InfoTip placement="end" label="About Overdue amount" text={overdueTip} />
+          </span>
+          <span className="map-summary-strip__value">{formatCurrency(stripMetrics.overdueAmount)}</span>
+        </div>
+        <div className="map-summary-strip__item">
+          <span className="map-summary-strip__label">Territories</span>
+          <span className="map-summary-strip__value">{stripMetrics.territories}</span>
+        </div>
+        <div className="map-summary-strip__item">
+          <span className="map-summary-strip__label">Branches</span>
+          {stripMetrics.emptyBranches > 0 ? (
+            <span className="map-summary-strip__note">
+              {stripMetrics.emptyBranches} {stripMetrics.emptyBranches === 1 ? 'branch has' : 'branches have'} no accounts yet
+            </span>
+          ) : (
+            <span className="map-summary-strip__value">{(payload?.branches || []).length}</span>
+          )}
+        </div>
+      </section>
 
+      <section className="panel content-panel relative overflow-hidden">
         <div className="map-toolbar-row" style={{ marginBottom: 12 }}>
           <div className="map-toolbar-search">
             <label className="sr-only" htmlFor="om-network-map-search">Search branch or territory</label>
@@ -351,7 +366,7 @@ export function OrgLeafletPage({
               className="map-toolbar-clear"
               onClick={() => {
                 setBranchId('all');
-                setDetailBranch(null);
+                setHighlightBranchId(null);
                 setSearchInput('');
                 setSearch('');
                 setPage(1);
@@ -381,54 +396,6 @@ export function OrgLeafletPage({
           />
 
           <NetworkMapLegend mode={mode} />
-
-          {detailBranch ? (
-            <aside className="org-network-drawer" aria-label={`${detailBranch.name} details`}>
-              <div className="org-network-drawer-head">
-                <div>
-                  <p className="org-network-drawer-kicker">Branch</p>
-                  <strong>{detailBranch.name}</strong>
-                </div>
-                <button
-                  type="button"
-                  className="button ghost"
-                  onClick={() => setDetailBranch(null)}
-                  aria-label="Close branch details"
-                >
-                  Close
-                </button>
-              </div>
-              <dl className="org-network-drawer-metrics">
-                <div>
-                  <dt>Branch manager</dt>
-                  <dd>{managerLabel(detailBranch.managerName)}</dd>
-                </div>
-                <div>
-                  <dt>Territories</dt>
-                  <dd>{detailBranch.territoryCount ?? 0}</dd>
-                </div>
-                <div>
-                  <dt>
-                    Overdue amount
-                    {' '}
-                    <InfoTip
-                      placement="end"
-                      label="About Overdue amount"
-                      text={BREAKDOWN_TIPS.overdueExposure}
-                    />
-                  </dt>
-                  <dd>{formatCurrency(detailBranch.overdueExposure || 0)}</dd>
-                </div>
-              </dl>
-              <button
-                type="button"
-                className="button secondary org-network-drawer-link"
-                onClick={() => navigate(`/operating-manager/branch-performance/branch/${detailBranch.id}`)}
-              >
-                View branch report
-              </button>
-            </aside>
-          ) : null}
         </div>
 
         {view.emptyMessage ? (
@@ -443,7 +410,7 @@ export function OrgLeafletPage({
           <div>
             <h3>Branch and territory breakdown</h3>
             <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
-              {branchId === 'all' ? 'All branches' : (branchCards.find((b) => String(b.id) === String(branchId))?.name || 'Selected branch')}
+              {branchId === 'all' ? 'All branches' : ((view.branchSummary || []).find((b) => String(b.id) === String(branchId))?.name || 'Selected branch')}
               {' · '}
               {sortedRows.length} territories
             </p>
@@ -481,7 +448,7 @@ export function OrgLeafletPage({
                     activeKey={sortKey}
                     direction={sortDir}
                     onSort={handleSort}
-                    tip={BREAKDOWN_TIPS.overdueExposure}
+                    tip={overdueTip}
                     tipLabel="About Overdue amount"
                   />
                   <SortHeader
@@ -502,18 +469,46 @@ export function OrgLeafletPage({
                     tip={BREAKDOWN_TIPS.status}
                     tipLabel="About Status"
                   />
+                  <th>
+                    <span className="sr-only">Actions</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
                 {sortedRows.map((row) => (
-                  <tr key={row.id}>
-                    <td>{row.branchName}</td>
+                  <tr
+                    key={row.id}
+                    className={highlightBranchId && String(row.branchId) === String(highlightBranchId) ? 'is-highlighted' : undefined}
+                  >
+                    <td>
+                      <div className="map-table-branch-cell">
+                        <strong>{row.branchName}</strong>
+                        <span className="map-table-branch-manager">{managerLabel(row.managerName)}</span>
+                      </div>
+                    </td>
                     <td>{row.territoryName}</td>
                     <td>{row.activeAccounts}</td>
                     <td>{formatCurrency(row.portfolioBalance)}</td>
                     <td>{formatCurrency(row.overdueExposure)}</td>
                     <td>{`${Number(row.parPct || 0).toFixed(1)}%`}</td>
                     <td><StatusBadge status={row.status} /></td>
+                    <td>
+                      <RowActionMenu
+                        label={`Actions for ${row.branchName} ${row.territoryName}`}
+                        items={[
+                          {
+                            key: 'view-on-map',
+                            label: 'View on map',
+                            onSelect: () => focusBranchOnMap({ id: row.branchId, name: row.branchName }),
+                          },
+                          {
+                            key: 'open-reports',
+                            label: 'Open in Reports & Analytics',
+                            onSelect: () => navigate(`/operating-manager/reports?tab=comparison&branch=${encodeURIComponent(row.branchId)}`),
+                          },
+                        ]}
+                      />
+                    </td>
                   </tr>
                 ))}
               </tbody>

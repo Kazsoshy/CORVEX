@@ -41,6 +41,7 @@ export function parseMapPageParams(searchParams, { role = 'bm' } = {}) {
     || searchParams.get('customerId')
     || searchParams.get('customer_id')
     || '';
+  const missing = searchParams.get('missing') === '1' || searchParams.get('missing') === 'true';
   return {
     view,
     staff: staff === '' ? 'all' : staff,
@@ -49,6 +50,7 @@ export function parseMapPageParams(searchParams, { role = 'bm' } = {}) {
     q,
     page,
     customer,
+    missing,
   };
 }
 
@@ -113,6 +115,11 @@ export function buildMapPageSearchParams(current, next, { role = 'bm', defaultVi
       params.delete('customerId');
       params.delete('customer_id');
     }
+  }
+
+  if (merged.missing !== undefined) {
+    if (merged.missing) params.set('missing', '1');
+    else params.delete('missing');
   }
 
   return params;

@@ -118,6 +118,7 @@ export function BranchLeafletPage({
   const [searchInput, setSearchInput] = useState(parsed.q);
   const [search, setSearch] = useState(parsed.q);
   const [page, setPage] = useState(parsed.page);
+  const [missingOnly, setMissingOnly] = useState(Boolean(parsed.missing));
   const [focusCustomerId, setFocusCustomerId] = useState(parsed.customer || null);
   const [payload, setPayload] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -133,6 +134,7 @@ export function BranchLeafletPage({
       q: patch.q ?? search,
       page: patch.page ?? page,
       customer: patch.customer !== undefined ? patch.customer : focusCustomerId,
+      missing: patch.missing !== undefined ? patch.missing : missingOnly,
     }, { role: 'bm', defaultView });
     setSearchParams(next, { replace: true });
   };
@@ -147,6 +149,7 @@ export function BranchLeafletPage({
       setSearchInput(next.q);
     }
     if (next.page !== page) setPage(next.page);
+    if (Boolean(next.missing) !== missingOnly) setMissingOnly(Boolean(next.missing));
     if (next.customer && String(next.customer) !== String(focusCustomerId || '')) {
       setFocusCustomerId(next.customer);
       setMode('customers');
@@ -327,10 +330,32 @@ export function BranchLeafletPage({
     return `Showing ${view.accountCount} customers . ${branchTotals.overdue} overdue . ${stopsToday} stops today`;
   })();
 
+  const missingRows = useMemo(() => {
+    const rows = payload?.accountsMissingLocation || [];
+    return rows.filter((account) => {
+      if (staffId !== 'all') {
+        const matchStaff = String(account.collectorId) === String(staffId)
+          || String(account.salesAgentId) === String(staffId);
+        if (!matchStaff) return false;
+      }
+      if (standing !== 'all' && paymentStanding(account) !== standing) return false;
+      if (search.trim()) {
+        const q = search.trim().toLowerCase();
+        const hay = [account.customerName, account.customerCode, account.collectorName, account.salesAgentName]
+          .some((value) => String(value || '').toLowerCase().includes(q));
+        if (!hay) return false;
+      }
+      return true;
+    });
+  }, [payload, staffId, standing, search]);
+
+  const customerTableRows = missingOnly ? missingRows : (view.tableRows || []);
+
   const filtersActive = staffId !== 'all'
     || (mode === 'customers' && standing !== 'all')
     || Boolean(search.trim())
-    || (mode === 'routes' && period !== 'today');
+    || (mode === 'routes' && period !== 'today')
+    || missingOnly;
 
   const changeMode = (nextMode) => {
     setMode(nextMode);
@@ -358,6 +383,7 @@ export function BranchLeafletPage({
     setSearch('');
     setSearchInput('');
     setPeriod('today');
+    setMissingOnly(false);
     setFocusCustomerId(null);
     setPage(1);
     syncUrl({
@@ -366,7 +392,16 @@ export function BranchLeafletPage({
       q: '',
       page: 1,
       customer: null,
+      missing: false,
     });
+  };
+
+  const showMissingOnly = () => {
+    setMode('customers');
+    setMissingOnly(true);
+    setFocusCustomerId(null);
+    setPage(1);
+    syncUrl({ view: 'customers', missing: true, page: 1, customer: null });
   };
 
   const resetView = () => {
@@ -516,9 +551,24 @@ export function BranchLeafletPage({
           </p>
         ) : null}
 
-        <p className="map-toolbar-summary">{summaryLine}</p>
+        <p className="map-toolbar-summary">
+          {summaryLine}
+          {branchTotals.missingLocation > 0 ? (
+            <>
+              {' . '}
+              <button
+                type="button"
+                className="button ghost"
+                style={{ padding: 0, minHeight: 0, fontSize: 'inherit', textDecoration: missingOnly ? 'underline' : undefined }}
+                onClick={showMissingOnly}
+              >
+                {branchTotals.missingLocation} without a saved location
+              </button>
+            </>
+          ) : null}
+        </p>
 
-        {mode === 'customers' && searchMatches.length > 0 && search.trim() ? (
+        {mode === 'customers' && searchMatches.length > 0 && search.trim() && !missingOnly ? (
           <div className="org-leaflet-branch-chips branch-field-map-search-hits" role="list" aria-label="Matching customers">
             {searchMatches.map((account) => (
               <button
@@ -536,79 +586,9 @@ export function BranchLeafletPage({
             ))}
           </div>
         ) : null}
-
-        {mode === 'customers' && branchTotals.missingLocation > 0 ? (
-          <p className="map-toolbar-summary">
-            <button
-              type="button"
-              className="button ghost"
-              style={{ padding: 0, minHeight: 0, fontSize: 'inherit' }}
-              onClick={() => navigate(`${opsBase}/customers`)}
-            >
-              {branchTotals.missingLocation} without a saved location
-            </button>
-          </p>
-        ) : null}
       </section>
 
       <section className="panel content-panel relative overflow-hidden">
-        <section className="org-leaflet-branch-grid org-network-branch-grid" aria-label="Branch map summary">
-          <button
-            type="button"
-            className={`org-leaflet-branch-card${mode === 'customers' && standing === 'all' ? ' is-active' : ''}`}
-            onClick={() => {
-              changeMode('customers');
-              changeStanding('all');
-            }}
-          >
-            <div className="org-leaflet-branch-card-top">
-              <strong>Customers on map</strong>
-            </div>
-            <p className="org-network-branch-manager">With saved locations</p>
-            <div className="org-leaflet-branch-metrics">
-              <div className="org-leaflet-branch-metric">
-                <em>{branchTotals.accounts}</em>
-                <span>accounts</span>
-              </div>
-            </div>
-          </button>
-          <button
-            type="button"
-            className={`org-leaflet-branch-card${mode === 'customers' && standing === 'Overdue' ? ' is-active' : ''}`}
-            onClick={() => {
-              changeMode('customers');
-              changeStanding('Overdue');
-            }}
-          >
-            <div className="org-leaflet-branch-card-top">
-              <strong>Overdue</strong>
-            </div>
-            <p className="org-network-branch-manager">Accounts</p>
-            <div className="org-leaflet-branch-metrics">
-              <div className="org-leaflet-branch-metric">
-                <em>{branchTotals.overdue}</em>
-                <span>accounts</span>
-              </div>
-            </div>
-          </button>
-          <button
-            type="button"
-            className={`org-leaflet-branch-card${mode === 'routes' ? ' is-active' : ''}`}
-            onClick={() => changeMode('routes')}
-          >
-            <div className="org-leaflet-branch-card-top">
-              <strong>Planned stops</strong>
-            </div>
-            <p className="org-network-branch-manager">{period === 'today' ? 'Today' : period === 'week' ? 'This week' : 'This month'}</p>
-            <div className="org-leaflet-branch-metrics">
-              <div className="org-leaflet-branch-metric">
-                <em>{branchTotals.visits}</em>
-                <span>stops</span>
-              </div>
-            </div>
-          </button>
-        </section>
-
         <div className="org-leaflet-map-shell org-network-map-shell">
           <LeafletMap
             center={focusCustomerId
@@ -696,7 +676,7 @@ export function BranchLeafletPage({
             <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
               {scopedBranchLabel}
               {' · '}
-              {mode === 'customers' && `${view.tableRows.length} customers`}
+              {mode === 'customers' && `${customerTableRows.length} customers${missingOnly ? ' without a saved location' : ''}`}
               {mode === 'routes' && `${routeStaffRows.length} staff`}
               {mode === 'coverage' && `${coverageRows.length} territories`}
             </p>
@@ -704,7 +684,7 @@ export function BranchLeafletPage({
         </div>
 
         {mode === 'customers' ? (
-          view.tableRows.length ? (
+          customerTableRows.length ? (
             <div className="corvex-table-wrapper">
               <table className="corvex-table">
                 <thead>
@@ -720,24 +700,34 @@ export function BranchLeafletPage({
                   </tr>
                 </thead>
                 <tbody>
-                  {view.tableRows.slice(0, 50).map((row) => (
+                  {customerTableRows.slice(0, 50).map((row) => (
                     <tr key={row.id}>
                       <td>{row.customerName}</td>
-                      <td><StatusBadge status={row.paymentStatus} /></td>
+                      <td><StatusBadge status={row.paymentStatus || paymentStanding(row)} /></td>
                       <td>{formatCurrency(row.balance || 0)}</td>
                       <td>{row.collectorName || 'Unassigned'}</td>
                       <td>{row.salesAgentName || 'Unassigned'}</td>
                       <td>
-                        <button
-                          type="button"
-                          className="button ghost"
-                          onClick={() => {
-                            setFocusCustomerId(row.id);
-                            syncUrl({ customer: row.id });
-                          }}
-                        >
-                          Show on map
-                        </button>
+                        {missingOnly ? (
+                          <button
+                            type="button"
+                            className="button ghost"
+                            onClick={() => navigate(`${opsBase}/customers/${row.id}`)}
+                          >
+                            Open customer
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="button ghost"
+                            onClick={() => {
+                              setFocusCustomerId(row.id);
+                              syncUrl({ customer: row.id, missing: false });
+                            }}
+                          >
+                            Show on map
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -746,8 +736,10 @@ export function BranchLeafletPage({
             </div>
           ) : (
             <EmptyState
-              title="No customers in this view"
-              description="Clear search or standing filters to see mapped customers for this branch."
+              title={missingOnly ? 'No customers missing a location in this filter' : 'No customers in this view'}
+              description={missingOnly
+                ? 'Clear filters to return to mapped customers.'
+                : 'Clear search or standing filters to see mapped customers for this branch.'}
             />
           )
         ) : null}
