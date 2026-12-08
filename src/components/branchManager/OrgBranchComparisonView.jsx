@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react';
 import { formatCurrency } from '../../utils/formatters.js';
+import { buildBranchComparisonNarrative } from '../../utils/descriptiveReportStats.js';
 import { stopsClosedDisplay, STOPS_CLOSED_TOOLTIP } from '../../utils/stopsClosed.js';
 import { EmptyState } from '../shared/EmptyState';
 import { InfoTip } from '../shared/InfoTip.jsx';
 import { RowActionMenu } from '../shared/RowActionMenu';
-import { ReportCard, SortTh, sortRows } from './ReportsShared.jsx';
+import { DescriptiveCallout, ReportCard, SortTh, sortRows } from './ReportsShared.jsx';
 
 const NO_DATA = 'No data';
 
@@ -90,6 +91,8 @@ export function OrgBranchComparisonView({ data, onViewBranch, loading, error, on
 
   const totalsStops = stopsClosedDisplay(totals);
 
+  const comparisonNarrative = buildBranchComparisonNarrative({ rows, totals });
+
   return (
     <ReportCard
       title={(
@@ -99,6 +102,10 @@ export function OrgBranchComparisonView({ data, onViewBranch, loading, error, on
         </span>
       )}
     >
+      <DescriptiveCallout
+        text={comparisonNarrative}
+        empty={!rows.some((r) => !r.isUnassigned && r.hasData)}
+      />
       {!sortedRows.length ? (
         <EmptyState title="No branches" description="No branch rows are available for this range." />
       ) : (

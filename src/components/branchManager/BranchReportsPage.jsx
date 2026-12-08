@@ -26,9 +26,16 @@ import { exportRows } from '../../utils/dataExport.js';
 import { orgBranchExportRows, orgExportBranchesText, orgExportHeader } from './orgReportExport.js';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
 import {
+  buildAgingChartNarrative,
+  buildCashCreditChartNarrative,
   buildCollectionsNarrative,
+  buildDailyCollectionsChartNarrative,
+  buildDailySalesChartNarrative,
   buildDelinquencyNarrative,
+  buildInventoryCategoryChartNarrative,
   buildInventoryNarrative,
+  buildInventoryStatusChartNarrative,
+  buildPaymentMethodChartNarrative,
   buildSalesNarrative,
 } from '../../utils/descriptiveReportStats.js';
 import { DateRangePopover, REPORTS_RANGE_PRESETS } from '../shared/DateRangePopover.jsx';
@@ -1111,9 +1118,21 @@ export function BranchReportsPage({
                     </ResponsiveContainer>
                   </div>
                 )}
+                <DescriptiveCallout
+                  text={buildDailyCollectionsChartNarrative({
+                    series: collectionSeries,
+                    chartGroupBy: collectionData?.chartGroupBy,
+                    total: collectionData?.summary?.totalCollected,
+                  })}
+                  empty={!collectionSeries.length || collectionAllZero}
+                />
               </ReportCard>
               <ReportCard title="By payment method">
                 <DonutWithLegend data={methodSeries} valueKey="amount" nameKey="method" valueFormatter={formatCurrency} />
+                <DescriptiveCallout
+                  text={buildPaymentMethodChartNarrative({ methodSeries })}
+                  empty={!methodSeries.some((r) => (Number(r.amount) || 0) > 0)}
+                />
               </ReportCard>
             </div>
             <ReportCard title="Collectors">
@@ -1276,9 +1295,21 @@ export function BranchReportsPage({
                     </ResponsiveContainer>
                   </div>
                 )}
+                <DescriptiveCallout
+                  text={buildDailySalesChartNarrative({
+                    series: salesSeries,
+                    chartGroupBy: salesData?.chartGroupBy,
+                    total: salesData?.summary?.totalActual,
+                  })}
+                  empty={!salesSeries.length || salesAllZero}
+                />
               </ReportCard>
               <ReportCard title="Cash vs Credit">
                 <DonutWithLegend data={cashCredit} valueKey="amount" nameKey="name" valueFormatter={formatCurrency} />
+                <DescriptiveCallout
+                  text={buildCashCreditChartNarrative({ cashCredit })}
+                  empty={!cashCredit.some((r) => (Number(r.amount) || 0) > 0)}
+                />
               </ReportCard>
             </div>
             <ReportCard title="Sales agents">
@@ -1382,6 +1413,10 @@ export function BranchReportsPage({
                     </ResponsiveContainer>
                   </div>
                 )}
+                <DescriptiveCallout
+                  text={buildAgingChartNarrative({ aging })}
+                  empty={agingAllZero}
+                />
               </ReportCard>
             </div>
             {canPickBranch ? orgAccountsCard : (
@@ -1496,6 +1531,12 @@ export function BranchReportsPage({
                   nameKey="name"
                   valueFormatter={formatCurrency}
                 />
+                <DescriptiveCallout
+                  text={buildInventoryCategoryChartNarrative({
+                    byCategory: inventoryData?.stockValueByCategory || [],
+                  })}
+                  empty={!(inventoryData?.stockValueByCategory || []).some((r) => (Number(r.amount) || 0) > 0)}
+                />
               </ReportCard>
               <ReportCard title="Stock status">
                 <DonutWithLegend
@@ -1506,6 +1547,10 @@ export function BranchReportsPage({
                   centerLabel="Products"
                 />
                 <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.8rem' }}>Low includes Critical</p>
+                <DescriptiveCallout
+                  text={buildInventoryStatusChartNarrative({ statusRows: inventoryStatusDonut })}
+                  empty={!inventoryStatusDonut.some((r) => (Number(r.value) || 0) > 0)}
+                />
               </ReportCard>
             </div>
             {canPickBranch ? null : (

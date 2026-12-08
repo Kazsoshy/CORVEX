@@ -157,3 +157,142 @@ export function accountUnavailableLabel(count) {
   if (n <= 0) return null;
   return `Expected is not available for ${n} ${plural(n, 'account', 'accounts')}`;
 }
+
+function round1(n) {
+  return Math.round((Number(n) || 0) * 10) / 10;
+}
+
+function emptySeriesSentence(subject) {
+  return `No ${subject} recorded for the selected period.`;
+}
+
+function seriesPeakShare(series = [], amountKey = 'amount') {
+  const active = (series || []).filter((row) => (Number(row[amountKey]) || 0) > 0);
+  if (!active.length) return null;
+  let peak = active[0];
+  for (const row of active) {
+    if ((Number(row[amountKey]) || 0) > (Number(peak[amountKey]) || 0)) peak = row;
+  }
+  const total = (series || []).reduce((s, row) => s + (Number(row[amountKey]) || 0), 0);
+  const peakAmt = Number(peak[amountKey]) || 0;
+  return {
+    peak,
+    peakAmt,
+    total,
+    activeCount: active.length,
+    share: total > 0 ? round1((peakAmt / total) * 100) : null,
+  };
+}
+
+/** Chart-scoped: collections per day/week bars. */
+export function buildCollectionsPerDayChartSentences({
+  cashSeries = [],
+  chartGroupBy = 'day',
+  totalCollected,
+} = {}) {
+  const unit = chartGroupBy === 'week' ? 'week' : 'day';
+  const unitPlural = chartGroupBy === 'week' ? 'weeks' : 'days';
+  const stats = seriesPeakShare(cashSeries);
+  const total = totalCollected != null ? Number(totalCollected) || 0 : (stats?.total || 0);
+  if (!stats || total <= 0) {
+    return [emptySeriesSentence('collections')];
+  }
+  const when = stats.peak.day || stats.peak.weekStart;
+  const sentences = [
+    `Collections on ${stats.activeCount} ${plural(stats.activeCount, unit, unitPlural)}; total ${money(total)}.`,
+  ];
+  if (when) {
+    sentences.push(
+      `Peak ${unit} ${formatDisplayDate(when)} at ${money(stats.peakAmt)}${stats.share != null ? ` (${stats.share}% of total)` : ''}.`,
+    );
+  }
+  return sentences;
+}
+
+/** Chart-scoped: stop outcomes donut. */
+export function buildStopOutcomesChartSentences({ stopOutcomes = {} } = {}) {
+  const collected = Number(stopOutcomes.collected) || 0;
+  const noPay = Number(stopOutcomes.visitedWithoutPayment) || 0;
+  const pastDue = Number(stopOutcomes.pastDueOpen) || 0;
+  const notYet = Number(stopOutcomes.notYetDue) || 0;
+  const total = Number(stopOutcomes.total) || (collected + noPay + pastDue + notYet);
+  if (total <= 0) {
+    return [emptySeriesSentence('stop outcomes')];
+  }
+  const slices = [
+    { name: 'Collected', count: collected },
+    { name: 'Visited without payment', count: noPay },
+    { name: 'Past due and still open', count: pastDue },
+    { name: 'Not yet due', count: notYet },
+  ].filter((s) => s.count > 0);
+  const top = [...slices].sort((a, b) => b.count - a.count)[0];
+  const share = total > 0 ? round1((top.count / total) * 100) : null;
+  return [
+    `${total} ${plural(total, 'stop', 'stops')} in this period.`,
+    `${top.name} is the largest outcome at ${share}% (${top.count} of ${total}).`,
+  ];
+}
+
+/** Chart-scoped: confirmed revenue per day/week. */
+export function buildRevenuePerDayChartSentences({
+  revenueSeries = [],
+  chartGroupBy = 'day',
+  totalRevenue,
+} = {}) {
+  const unit = chartGroupBy === 'week' ? 'week' : 'day';
+  const unitPlural = chartGroupBy === 'week' ? 'weeks' : 'days';
+  const stats = seriesPeakShare(revenueSeries);
+  const total = totalRevenue != null ? Number(totalRevenue) || 0 : (stats?.total || 0);
+  if (!stats || total <= 0) {
+    return [emptySeriesSentence('confirmed revenue')];
+  }
+  const when = stats.peak.day || stats.peak.weekStart;
+  const sentences = [
+    `Confirmed revenue on ${stats.activeCount} ${plural(stats.activeCount, unit, unitPlural)}; total ${money(total)}.`,
+  ];
+  if (when) {
+    sentences.push(
+      `Peak ${unit} ${formatDisplayDate(when)} at ${money(stats.peakAmt)}${stats.share != null ? ` (${stats.share}% of total)` : ''}.`,
+    );
+  }
+  return sentences;
+}
+
+/** Chart-scoped: revenue by agent donut. */
+export function buildRevenueByAgentChartSentences({ revenueByAgent = [] } = {}) {
+  const rows = (revenueByAgent || []).filter((r) => (Number(r.amount) || 0) > 0);
+  if (!rows.length) {
+    return [emptySeriesSentence('agent revenue')];
+  }
+  const total = rows.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+  const ranked = [...rows].sort((a, b) => (Number(b.amount) || 0) - (Number(a.amount) || 0));
+  const top = ranked[0];
+  const share = total > 0 ? round1(((Number(top.amount) || 0) / total) * 100) : null;
+  if (ranked.length === 1) {
+    return [`All confirmed revenue (${money(total)}) is from ${top.name || 'one agent'}.`];
+  }
+  return [
+    `${rows.length} ${plural(rows.length, 'agent', 'agents')} with confirmed revenue totaling ${money(total)}.`,
+    `${top.name} recorded ${share}% (${money(top.amount)}).`,
+  ];
+}
+
+/** Scorecard: collector daily cash bars. */
+export function buildCollectorDailyCashChartSentences({ cashSeries = [], total } = {}) {
+  const stats = seriesPeakShare(cashSeries);
+  const chartTotal = total != null ? Number(total) || 0 : (stats?.total || 0);
+  if (!stats || chartTotal <= 0) {
+    return [emptySeriesSentence('collections')];
+  }
+  const when = stats.peak.day || stats.peak.weekStart || stats.peak.label;
+  const sentences = [
+    `Cash collected on ${stats.activeCount} ${plural(stats.activeCount, 'day', 'days')}; total ${money(chartTotal)}.`,
+  ];
+  if (when) {
+    const label = String(when).length === 10 ? formatDisplayDate(when) : String(when);
+    sentences.push(
+      `Peak day ${label} at ${money(stats.peakAmt)}${stats.share != null ? ` (${stats.share}% of total)` : ''}.`,
+    );
+  }
+  return sentences;
+}

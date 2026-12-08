@@ -9,7 +9,11 @@ import {
   YAxis,
 } from 'recharts';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
-import { buildDelinquencyNarrative } from '../../utils/descriptiveReportStats.js';
+import {
+  buildAgingChartNarrative,
+  buildDelinquencyNarrative,
+  buildOverdueByBranchChartNarrative,
+} from '../../utils/descriptiveReportStats.js';
 import { KpiStrip } from '../shared/KpiStrip.jsx';
 import { RowActionMenu } from '../shared/RowActionMenu.jsx';
 import { Pagination } from '../shared/Pagination.jsx';
@@ -131,6 +135,10 @@ export function OrgDelinquencyView({ data, onViewBranch }) {
               </ResponsiveContainer>
             </div>
           )}
+          <DescriptiveCallout
+            text={buildAgingChartNarrative({ aging })}
+            empty={agingAllZero}
+          />
         </ReportCard>
         <ReportCard title="Overdue by branch">
           {!branchChart.length ? (
@@ -148,6 +156,10 @@ export function OrgDelinquencyView({ data, onViewBranch }) {
               </ResponsiveContainer>
             </div>
           )}
+          <DescriptiveCallout
+            text={buildOverdueByBranchChartNarrative({ branchRows: branchChart })}
+            empty={!branchChart.length}
+          />
         </ReportCard>
       </div>
 

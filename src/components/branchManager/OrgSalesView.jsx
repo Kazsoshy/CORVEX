@@ -9,7 +9,11 @@ import {
   YAxis,
 } from 'recharts';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
-import { buildSalesNarrative } from '../../utils/descriptiveReportStats.js';
+import {
+  buildCashCreditChartNarrative,
+  buildDailySalesChartNarrative,
+  buildSalesNarrative,
+} from '../../utils/descriptiveReportStats.js';
 import { KpiStrip } from '../shared/KpiStrip.jsx';
 import {
   ChartEmpty,
@@ -119,9 +123,21 @@ export function OrgSalesView({ data, onViewBranch, onViewInvoices }) {
               </ResponsiveContainer>
             </div>
           )}
+          <DescriptiveCallout
+            text={buildDailySalesChartNarrative({
+              series,
+              chartGroupBy: weekly ? 'week' : 'day',
+              total: data?.summary?.totalActual,
+            })}
+            empty={!series.length || seriesAllZero}
+          />
         </ReportCard>
         <ReportCard title="Cash vs Credit">
           <DonutWithLegend data={data?.cashVsCredit || []} valueKey="amount" nameKey="name" valueFormatter={formatCurrency} />
+          <DescriptiveCallout
+            text={buildCashCreditChartNarrative({ cashCredit: data?.cashVsCredit || [] })}
+            empty={!(data?.cashVsCredit || []).some((r) => (Number(r.amount) || 0) > 0)}
+          />
         </ReportCard>
       </div>
 

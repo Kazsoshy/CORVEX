@@ -9,7 +9,13 @@ import {
   YAxis,
 } from 'recharts';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
-import { buildCollectionsNarrative } from '../../utils/descriptiveReportStats.js';
+import {
+  buildBranchShareChartNarrative,
+  buildCollectedByBranchChartNarrative,
+  buildCollectionsNarrative,
+  buildDailyCollectionsChartNarrative,
+  buildPaymentMethodChartNarrative,
+} from '../../utils/descriptiveReportStats.js';
 import { InfoTip } from '../shared/InfoTip.jsx';
 import { KpiStrip } from '../shared/KpiStrip.jsx';
 import {
@@ -139,9 +145,21 @@ export function OrgCollectionsView({ data, onViewBranch }) {
               </ResponsiveContainer>
             </div>
           )}
+          <DescriptiveCallout
+            text={buildDailyCollectionsChartNarrative({
+              series,
+              chartGroupBy: weekly ? 'week' : 'day',
+              total: collected,
+            })}
+            empty={!series.length || seriesAllZero}
+          />
         </ReportCard>
         <ReportCard title="By payment method">
           <DonutWithLegend data={data?.byMethod || []} valueKey="amount" nameKey="method" valueFormatter={formatCurrency} />
+          <DescriptiveCallout
+            text={buildPaymentMethodChartNarrative({ methodSeries: data?.byMethod || [] })}
+            empty={!(data?.byMethod || []).some((r) => (Number(r.amount) || 0) > 0)}
+          />
         </ReportCard>
       </div>
       <div className="bm-reports-chart-row">
@@ -161,6 +179,10 @@ export function OrgCollectionsView({ data, onViewBranch }) {
               </ResponsiveContainer>
             </div>
           )}
+          <DescriptiveCallout
+            text={buildCollectedByBranchChartNarrative({ branchRows: branchChart })}
+            empty={!branchChart.length}
+          />
         </ReportCard>
         <ReportCard title="Branch share of collections">
           <DonutWithLegend
@@ -168,6 +190,10 @@ export function OrgCollectionsView({ data, onViewBranch }) {
             valueKey="amount"
             nameKey="name"
             valueFormatter={formatCurrency}
+          />
+          <DescriptiveCallout
+            text={buildBranchShareChartNarrative({ branchRows: branchChart })}
+            empty={!branchChart.some((r) => (Number(r.collected) || 0) > 0)}
           />
         </ReportCard>
       </div>

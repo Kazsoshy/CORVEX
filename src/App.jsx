@@ -17,6 +17,7 @@ import {
 import { startIdleSessionWatch } from './api/sessionActivity.js';
 import logo from './assets/corvex-logo.png';
 import { LoginPage } from './components/auth/LoginPage';
+import { PasswordResetPage } from './components/auth/PasswordResetPage';
 import { LandingPage } from './components/landing/LandingPage';
 import { ActivatePortalPage } from './components/auth/ActivatePortalPage';
 import { NavIcon } from './navIcons';
@@ -418,7 +419,7 @@ function PrototypeShell() {
     if (isAuthPath(location.pathname) || !currentRole) {
       return [
         { label: 'Login', to: '/login' },
-        { label: 'Reset password', to: '/password-reset' },
+        { label: 'Reset password', to: '/login?forgot=1' },
       ];
     }
 
@@ -698,7 +699,7 @@ function PrototypeShell() {
         <div className="content-ambient" aria-hidden="true" />
 
         <Routes>
-          <Route path="/password-reset" element={<PasswordResetNotice navigate={navigate} />} />
+          <Route path="/password-reset" element={<PasswordResetPage />} />
           <Route
             path="*"
             element={
@@ -837,16 +838,6 @@ function PageActions({ actions, navigate, className }) {
 
 
 
-
-function PasswordResetNotice({ navigate }) {
-  return (
-    <section className="panel form-panel narrow">
-      <h3>Password reset</h3>
-      <p className="text-ink/70">An administrator resets account passwords. Return to sign in after they update yours.</p>
-      <button className="button" type="button" onClick={() => navigate('/login')}>Back to sign in</button>
-    </section>
-  );
-}
 
 function PageBody({ showMap, setShowMap, filter, setFilter, page, currentRole, navigate }) {
   const location = useLocation();

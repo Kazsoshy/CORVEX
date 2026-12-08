@@ -69,6 +69,18 @@ export async function completeRequiredPasswordChange(currentPassword, newPasswor
 }
 
 /**
+ * Public forgot-password request. Notifies OM/BM in-app when an account matches.
+ * Always returns a generic success payload from the API (no account-existence leak).
+ */
+export async function requestPasswordReset({ identifier, contactNote } = {}) {
+  const response = await apiClient.post('/auth/password-reset-request', {
+    identifier,
+    contactNote: contactNote || undefined,
+  });
+  return response.data;
+}
+
+/**
  * Clear the current session from localStorage.
  */
 export function logout() {

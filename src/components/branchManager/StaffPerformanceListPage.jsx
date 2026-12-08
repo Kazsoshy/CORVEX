@@ -15,8 +15,12 @@ import { downloadCsv, downloadPdf } from '../../utils/dataExport.js';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
 import {
   accountUnavailableLabel,
+  buildCollectionsPerDayChartSentences,
   buildCollectorSummarySentences,
+  buildRevenueByAgentChartSentences,
+  buildRevenuePerDayChartSentences,
   buildSalesSummarySentences,
+  buildStopOutcomesChartSentences,
 } from '../../utils/staffPerformanceSummary.js';
 import { ConfirmModal } from '../shared/ConfirmModal';
 import { DateRangePopover, STAFF_PERF_RANGE_PRESETS } from '../shared/DateRangePopover.jsx';
@@ -733,12 +737,40 @@ export function StaffPerformanceListPage({
     ];
   }, [payload?.stopOutcomes]);
 
-  const cashSeries = payload?.chartGroupBy === 'week'
-    ? (payload?.cashSeriesWeekly || [])
-    : (payload?.cashSeries || []);
-  const revenueSeries = payload?.chartGroupBy === 'week'
-    ? (payload?.revenueSeriesWeekly || [])
-    : (payload?.revenueSeries || []);
+  const cashSeries = useMemo(
+    () => (payload?.chartGroupBy === 'week'
+      ? (payload?.cashSeriesWeekly || [])
+      : (payload?.cashSeries || [])),
+    [payload?.chartGroupBy, payload?.cashSeriesWeekly, payload?.cashSeries],
+  );
+  const revenueSeries = useMemo(
+    () => (payload?.chartGroupBy === 'week'
+      ? (payload?.revenueSeriesWeekly || [])
+      : (payload?.revenueSeries || [])),
+    [payload?.chartGroupBy, payload?.revenueSeriesWeekly, payload?.revenueSeries],
+  );
+
+  const collectionsChartText = useMemo(() => buildCollectionsPerDayChartSentences({
+    cashSeries,
+    chartGroupBy: payload?.chartGroupBy,
+    totalCollected: summary.totalCollected,
+  }).join(' '), [cashSeries, payload?.chartGroupBy, summary.totalCollected]);
+
+  const stopOutcomesChartText = useMemo(
+    () => buildStopOutcomesChartSentences({ stopOutcomes: payload?.stopOutcomes }).join(' '),
+    [payload?.stopOutcomes],
+  );
+
+  const revenueChartText = useMemo(() => buildRevenuePerDayChartSentences({
+    revenueSeries,
+    chartGroupBy: payload?.chartGroupBy,
+    totalRevenue: summary.totalConfirmedRevenue,
+  }).join(' '), [revenueSeries, payload?.chartGroupBy, summary.totalConfirmedRevenue]);
+
+  const revenueByAgentChartText = useMemo(
+    () => buildRevenueByAgentChartSentences({ revenueByAgent: payload?.revenueByAgent }).join(' '),
+    [payload?.revenueByAgent],
+  );
 
   const statusControl = (
     <label
@@ -857,6 +889,12 @@ export function StaffPerformanceListPage({
                 {excludedLabel}
               </p>
             ) : null}
+            <DescriptiveCallout
+              text={tab === 'collectors' ? collectorSummaryText : salesSummaryText}
+              empty={tab === 'collectors'
+                ? noCollectorStops
+                : ((Number(summary.totalConfirmedRevenue) || 0) <= 0 && (Number(summary.invoices) || 0) <= 0)}
+            />
           </ReportCard>
 
           {loading ? (
@@ -865,60 +903,64 @@ export function StaffPerformanceListPage({
               <ReportCardSkeleton title={tab === 'collectors' ? 'How stops ended' : 'Revenue by agent'} shape="chart" />
             </div>
           ) : tab === 'collectors' ? (
-            <>
-              <div className="bm-reports-chart-row" style={{ marginBottom: 12 }}>
-                <ReportCard title={payload?.chartGroupBy === 'week' ? 'Collections per week' : 'Collections per day'}>
-                  <DayBarChart
-                    series={cashSeries}
-                    groupBy={payload?.chartGroupBy}
-                    valueLabel="Collected"
-                  />
-                </ReportCard>
-                <ReportCard title="How stops ended">
-                  <DonutWithLegend
-                    data={stopDonutData}
-                    valueKey="count"
-                    nameKey="name"
-                    valueFormatter={(v) => String(v)}
-                    centerLabel="Stops"
-                    centerValue={String(payload?.stopOutcomes?.total || 0)}
-                    legendNameLabel="Label"
-                    legendValueLabel="Count"
-                  />
-                </ReportCard>
-              </div>
-              <DescriptiveCallout
-                text={collectorSummaryText}
-                empty={noCollectorStops}
-              />
-            </>
+            <div className="bm-reports-chart-row" style={{ marginBottom: 12 }}>
+              <ReportCard title={payload?.chartGroupBy === 'week' ? 'Collections per week' : 'Collections per day'}>
+                <DayBarChart
+                  series={cashSeries}
+                  groupBy={payload?.chartGroupBy}
+                  valueLabel="Collected"
+                />
+                <DescriptiveCallout
+                  text={collectionsChartText}
+                  empty={!cashSeries.some((r) => (Number(r.amount) || 0) > 0)}
+                />
+              </ReportCard>
+              <ReportCard title="How stops ended">
+                <DonutWithLegend
+                  data={stopDonutData}
+                  valueKey="count"
+                  nameKey="name"
+                  valueFormatter={(v) => String(v)}
+                  centerLabel="Stops"
+                  centerValue={String(payload?.stopOutcomes?.total || 0)}
+                  legendNameLabel="Label"
+                  legendValueLabel="Count"
+                />
+                <DescriptiveCallout
+                  text={stopOutcomesChartText}
+                  empty={(Number(payload?.stopOutcomes?.total) || 0) <= 0}
+                />
+              </ReportCard>
+            </div>
           ) : (
-            <>
-              <div className="bm-reports-chart-row" style={{ marginBottom: 12 }}>
-                <ReportCard title={payload?.chartGroupBy === 'week' ? 'Confirmed revenue per week' : 'Confirmed revenue per day'}>
-                  <DayBarChart
-                    series={revenueSeries}
-                    groupBy={payload?.chartGroupBy}
-                    valueLabel="Revenue"
-                  />
-                </ReportCard>
-                <ReportCard title="Revenue by agent">
-                  <DonutWithLegend
-                    data={payload?.revenueByAgent || []}
-                    valueKey="amount"
-                    nameKey="name"
-                    valueFormatter={formatCurrency}
-                    centerLabel="Total"
-                    legendNameLabel="Agent"
-                    legendValueLabel="PHP"
-                  />
-                </ReportCard>
-              </div>
-              <DescriptiveCallout
-                text={salesSummaryText}
-                empty={(Number(summary.totalConfirmedRevenue) || 0) <= 0 && (Number(summary.invoices) || 0) <= 0}
-              />
-            </>
+            <div className="bm-reports-chart-row" style={{ marginBottom: 12 }}>
+              <ReportCard title={payload?.chartGroupBy === 'week' ? 'Confirmed revenue per week' : 'Confirmed revenue per day'}>
+                <DayBarChart
+                  series={revenueSeries}
+                  groupBy={payload?.chartGroupBy}
+                  valueLabel="Revenue"
+                />
+                <DescriptiveCallout
+                  text={revenueChartText}
+                  empty={!revenueSeries.some((r) => (Number(r.amount) || 0) > 0)}
+                />
+              </ReportCard>
+              <ReportCard title="Revenue by agent">
+                <DonutWithLegend
+                  data={payload?.revenueByAgent || []}
+                  valueKey="amount"
+                  nameKey="name"
+                  valueFormatter={formatCurrency}
+                  centerLabel="Total"
+                  legendNameLabel="Agent"
+                  legendValueLabel="PHP"
+                />
+                <DescriptiveCallout
+                  text={revenueByAgentChartText}
+                  empty={!(payload?.revenueByAgent || []).some((r) => (Number(r.amount) || 0) > 0)}
+                />
+              </ReportCard>
+            </div>
           )}
 
           {tab === 'collectors' ? (

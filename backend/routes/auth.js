@@ -13,6 +13,10 @@ import { recordAuthFailureEvent } from '../lib/security/detectors.js';
 import { inspectUpload } from '../lib/security/malwareScanner.js';
 import { AUDIT_STATUS, writeAuditLog, clientIp as auditClientIp } from '../lib/auditLog.js';
 import { resolvePermissionCodes } from '../lib/permissions.js';
+import {
+  createPasswordResetRequest,
+  PASSWORD_RESET_SUCCESS_MESSAGE,
+} from '../lib/passwordResetRequests.js';
 
 const router = express.Router();
 
@@ -21,6 +25,11 @@ const loginAttempts = new Map();
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_ATTEMPTS = 5;
 const LOCKOUT_MINUTES = 15;
+
+/** Public forgot-password throttle by IP (DB also cooldowns by identifier). */
+const passwordResetAttempts = new Map();
+const PASSWORD_RESET_WINDOW_MS = 15 * 60 * 1000;
+const PASSWORD_RESET_MAX_ATTEMPTS = 8;
 
 function clientAddress(req) {
   return auditClientIp(req);
@@ -125,6 +134,61 @@ async function registerFailedLogin(pool, {
 
   return { attemptCount: attemptCount ?? 0, locked };
 }
+
+// POST /api/auth/password-reset-request  { identifier, contactNote? }
+// Public: creates an in-app request and notifies OM/BM. Never reveals whether the account exists.
+router.post('/password-reset-request', async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const ip = clientAddress(req);
+    const now = Date.now();
+    const recent = (passwordResetAttempts.get(ip) || []).filter((stamp) => now - stamp < PASSWORD_RESET_WINDOW_MS);
+    if (recent.length >= PASSWORD_RESET_MAX_ATTEMPTS) {
+      return res.status(429).json({
+        success: false,
+        message: 'Too many password reset requests from this network. Try again in a few minutes.',
+      });
+    }
+    recent.push(now);
+    passwordResetAttempts.set(ip, recent);
+
+    const identifier = req.body?.identifier ?? req.body?.email ?? req.body?.username;
+    const contactNote = req.body?.contactNote ?? req.body?.contact_note ?? null;
+    const outcome = await createPasswordResetRequest(pool, { identifier, contactNote });
+
+    if (!outcome.ok) {
+      return res.status(outcome.status || 400).json({
+        success: false,
+        message: outcome.message || 'Unable to submit password reset request.',
+      });
+    }
+
+    await writeAuditLog(pool, {
+      userId: outcome.matchedUserId ?? null,
+      userName: String(identifier || '').trim() || 'Unknown',
+      roleName: null,
+      module: 'Authentication',
+      activity: 'Password Reset Requested',
+      action: 'Password Reset Requested',
+      description: outcome.notified
+        ? `Password reset requested for matched ${outcome.accountKind || 'account'} (request #${outcome.requestId}). Managers notified.`
+        : outcome.throttled
+          ? 'Password reset request throttled (recent pending request for same identifier).'
+          : `Password reset requested with no matched Active account (request #${outcome.requestId || 'n/a'}).`,
+      status: AUDIT_STATUS.SUCCESS,
+      ipAddress: ip,
+      affectedRecord: outcome.matchedUserId ? `user:${outcome.matchedUserId}` : null,
+    }).catch(() => {});
+
+    return res.status(200).json({
+      success: true,
+      message: PASSWORD_RESET_SUCCESS_MESSAGE,
+    });
+  } catch (err) {
+    console.error('[Auth] POST /password-reset-request error:', err.message);
+    return res.status(500).json({ success: false, message: 'Unable to submit password reset request.' });
+  }
+});
 
 // POST /api/auth/login
 router.post('/login', async (req, res) => {

@@ -33,6 +33,7 @@ import {
   MoneyPanel,
   ActivityPanel,
   LocationPanel,
+  TemporaryPortalPasswordModal,
 } from '../shared/customerDetail';
 import { CUSTOMER_DETAIL_ROLES } from '../../utils/customerDetailModel.js';
 import { ChartDrilldownModal } from '../shared/ChartDrilldownModal.jsx';
@@ -1231,10 +1232,12 @@ function CustomerRecordsPage({
 }
 function CustomerDetailPage({
   customerId,
-  navigate
+  navigate,
+  showToast,
 }) {
   const [customer, setCustomer] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [portalPasswordOpen, setPortalPasswordOpen] = useState(false);
   useEffect(() => {
     async function load() {
       setLoading(true);
@@ -1259,22 +1262,51 @@ function CustomerDetailPage({
     );
   }
 
+  const portalActive = String(customer.portal_status || '').toLowerCase() === 'active';
+  const portalRecoveryContent = portalActive ? (
+    <div>
+      <h3 className="customer-detail-section__title" style={{ marginTop: 0 }}>Portal password recovery</h3>
+      <p className="muted" style={{ marginTop: 4 }}>
+        If this customer forgot their portal password, issue a temporary password and hand it over securely
+        (phone or in person). They must change it on next sign-in.
+      </p>
+      <button
+        className="button secondary"
+        type="button"
+        style={{ minHeight: 44, marginTop: 12 }}
+        onClick={() => setPortalPasswordOpen(true)}
+      >
+        Issue temporary portal password
+      </button>
+    </div>
+  ) : null;
+
   return (
-    <CustomerDetailShell
-      role={CUSTOMER_DETAIL_ROLES.operating_manager}
-      customer={customer}
-      backLabel="Back to Customer Records"
-      onBack={() => navigate('/operating-manager/customers')}
-      overview={(
-        <OverviewPanel
-          role={CUSTOMER_DETAIL_ROLES.operating_manager}
+    <>
+      <CustomerDetailShell
+        role={CUSTOMER_DETAIL_ROLES.operating_manager}
+        customer={customer}
+        backLabel="Back to Customer Records"
+        onBack={() => navigate('/operating-manager/customers')}
+        overview={(
+          <OverviewPanel
+            role={CUSTOMER_DETAIL_ROLES.operating_manager}
+            customer={customer}
+            portalContent={portalRecoveryContent}
+          />
+        )}
+        money={<MoneyPanel role={CUSTOMER_DETAIL_ROLES.operating_manager} customer={customer} />}
+        activity={<ActivityPanel role={CUSTOMER_DETAIL_ROLES.operating_manager} customer={customer} />}
+        location={<LocationPanel role={CUSTOMER_DETAIL_ROLES.operating_manager} customer={customer} />}
+      />
+      {portalPasswordOpen ? (
+        <TemporaryPortalPasswordModal
           customer={customer}
+          showToast={showToast}
+          onClose={() => setPortalPasswordOpen(false)}
         />
-      )}
-      money={<MoneyPanel role={CUSTOMER_DETAIL_ROLES.operating_manager} customer={customer} />}
-      activity={<ActivityPanel role={CUSTOMER_DETAIL_ROLES.operating_manager} customer={customer} />}
-      location={<LocationPanel role={CUSTOMER_DETAIL_ROLES.operating_manager} customer={customer} />}
-    />
+      ) : null}
+    </>
   );
 }
 function ProfilePage({
