@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import LeafletMap from '../common/LeafletMap';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
+import { InfoTip } from '../shared/InfoTip.jsx';
 import { Pagination } from '../shared/Pagination';
 import { StatusBadge } from '../StatusBadge';
 import { getBranchMap, getSawMapRoads } from '../../api/branchManagerService.js';
@@ -328,11 +329,22 @@ export function BranchLeafletPage({
 
   const publishedRouteCount = (plannedRoads || []).length;
   const stopsToday = view.visitCount;
+  const delinquencySummary = payload?.summary || {};
+  const overdueTotal = Number(delinquencySummary.overdueAccounts ?? branchTotals.overdue) || 0;
+  const overdueOnMap = Number(delinquencySummary.overdueOnMap ?? branchTotals.overdue) || 0;
+  const overdueMissing = Number(
+    delinquencySummary.overdueMissingLocation
+      ?? Math.max(0, overdueTotal - overdueOnMap)
+  ) || 0;
+  const asOfLabel = delinquencySummary.delinquencyAsOf || delinquencySummary.asOf || manilaMapDate();
   const summaryLine = (() => {
     if (stopsToday === 0 && publishedRouteCount === 0 && mode === 'routes' && period === 'today') {
       return 'No route published today';
     }
-    return `Showing ${view.accountCount} customers . ${branchTotals.overdue} overdue . ${stopsToday} stops today`;
+    if (mode === 'customers') {
+      return `${overdueTotal} overdue, ${overdueOnMap} on the map, ${overdueMissing} without a saved location · Showing ${view.accountCount} customers · As of ${asOfLabel}`;
+    }
+    return `Showing ${view.accountCount} customers . ${overdueTotal} overdue . ${stopsToday} stops today`;
   })();
 
   const missingRows = useMemo(() => {
@@ -597,16 +609,22 @@ export function BranchLeafletPage({
 
         <p className="map-toolbar-summary">
           {summaryLine}
+          {' '}
+          <InfoTip
+            placement="end"
+            label="About overdue on the Field Map"
+            text={`Past-due installment or monthly remainders only. Spot Cash and cancelled invoices are excluded. Same formula as Reports & Analytics Delinquency. As of ${asOfLabel}.`}
+          />
           {branchTotals.missingLocation > 0 ? (
             <>
-              {' . '}
+              {' · '}
               <button
                 type="button"
                 className="button ghost"
                 style={{ padding: 0, minHeight: 0, fontSize: 'inherit', textDecoration: missingOnly ? 'underline' : undefined }}
                 onClick={showMissingOnly}
               >
-                {branchTotals.missingLocation} without a saved location
+                {branchTotals.missingLocation} customers without a saved location
               </button>
             </>
           ) : null}

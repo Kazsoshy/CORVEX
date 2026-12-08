@@ -4,90 +4,73 @@
  * Keeps branch hubs, territory centers, and aggregate metrics only.
  */
 
-function standingIsOverdue(account) {
-  if (account?.paymentStatus === 'Overdue') return true;
-  if (account?.hasOverdueInvoice) return true;
-  return false;
-}
-
-function metricsFromAccounts(accounts) {
-  const list = Array.isArray(accounts) ? accounts : [];
-  const portfolioBalance = list.reduce((sum, a) => sum + (Number(a.balance) || 0), 0);
-  const overdueExposure = list
-    .filter((a) => standingIsOverdue(a))
-    .reduce((sum, a) => sum + (Number(a.balance) || 0), 0);
-  return {
-    activeAccounts: list.length,
-    portfolioBalance,
-    overdueExposure,
-    parPct: portfolioBalance > 0 ? (overdueExposure / portfolioBalance) * 100 : 0,
-  };
-}
-
 /**
  * @param {object} data - Full BM map payload
  * @returns {object} Aggregate-only OM map payload
  */
 export function stripMapPayloadForOrgViewer(data) {
-  const accounts = Array.isArray(data?.accounts) ? data.accounts : [];
   const territories = Array.isArray(data?.territories) ? data.territories : [];
   const branches = Array.isArray(data?.branches) ? data.branches : [];
 
-  const nextTerritories = territories.map((territory) => {
-    const members = accounts.filter((account) => (
-      territory.id != null && Number(account.territoryId) === Number(territory.id)
-    ));
-    const metrics = metricsFromAccounts(members);
-    return {
-      id: territory.id,
-      name: territory.name,
-      coverageArea: territory.coverageArea || null,
-      status: territory.status || 'Active',
-      lat: territory.lat ?? null,
-      lng: territory.lng ?? null,
-      radiusMeters: territory.radiusMeters || 800,
-      hasMapLocation: Boolean(territory.hasMapLocation),
-      barangayCode: territory.barangayCode || null,
-      barangayName: territory.barangayName || null,
-      branchId: territory.branchId ?? null,
-      branchName: territory.branchName || null,
-      activeAccounts: metrics.activeAccounts,
-      portfolioBalance: metrics.portfolioBalance,
-      overdueExposure: metrics.overdueExposure,
-      parPct: metrics.parPct,
-    };
-  });
+  const nextTerritories = territories.map((territory) => ({
+    id: territory.id,
+    name: territory.name,
+    coverageArea: territory.coverageArea || null,
+    status: territory.status || 'Active',
+    lat: territory.lat ?? null,
+    lng: territory.lng ?? null,
+    radiusMeters: territory.radiusMeters || 800,
+    hasMapLocation: Boolean(territory.hasMapLocation),
+    barangayCode: territory.barangayCode || null,
+    barangayName: territory.barangayName || null,
+    branchId: territory.branchId ?? null,
+    branchName: territory.branchName || null,
+    activeAccounts: Number(territory.activeAccounts) || 0,
+    portfolioBalance: Number(territory.portfolioBalance) || 0,
+    overdueExposure: Number(territory.overdueExposure) || 0,
+    overdueAccounts: Number(territory.overdueAccounts) || 0,
+    parPct: Number(territory.parPct) || 0,
+  }));
 
-  const nextBranches = branches.map((branch) => {
-    const branchAccounts = accounts.filter((a) => Number(a.branchId) === Number(branch.id));
-    const metrics = metricsFromAccounts(branchAccounts);
-    const unassigned = branchAccounts.filter((a) => !a.territoryId);
-    const unassignedMetrics = metricsFromAccounts(unassigned);
-    return {
-      id: branch.id,
-      name: branch.name,
-      lat: branch.lat ?? null,
-      lng: branch.lng ?? null,
-      address: branch.address || null,
-      managerName: branch.managerName || null,
-      activeAccounts: metrics.activeAccounts,
-      portfolioBalance: metrics.portfolioBalance,
-      overdueExposure: metrics.overdueExposure,
-      parPct: metrics.parPct,
-      unassignedAccounts: unassignedMetrics.activeAccounts,
-      unassignedPortfolioBalance: unassignedMetrics.portfolioBalance,
-      unassignedOverdueExposure: unassignedMetrics.overdueExposure,
-    };
-  });
+  const nextBranches = branches.map((branch) => ({
+    id: branch.id,
+    name: branch.name,
+    lat: branch.lat ?? null,
+    lng: branch.lng ?? null,
+    address: branch.address || null,
+    managerName: branch.managerName || null,
+    activeAccounts: Number(branch.activeAccounts) || 0,
+    portfolioBalance: Number(branch.portfolioBalance) || 0,
+    overdueExposure: Number(branch.overdueExposure) || 0,
+    overdueAccounts: Number(branch.overdueAccounts) || 0,
+    parPct: Number(branch.parPct) || 0,
+    unassignedAccounts: Number(branch.unassignedAccounts) || 0,
+    unassignedPortfolioBalance: Number(branch.unassignedPortfolioBalance) || 0,
+    unassignedOverdueExposure: Number(branch.unassignedOverdueExposure) || 0,
+  }));
 
   const summary = {
     ...(data?.summary || {}),
-    customersOnMap: Number(data?.summary?.customersOnMap) || accounts.filter((a) => a.hasMapLocation).length,
-    customersMissingLocation: Number(data?.summary?.customersMissingLocation) || 0,
-    totalActiveCustomers: Number(data?.summary?.totalActiveCustomers)
-      || (accounts.length + (Array.isArray(data?.accountsMissingLocation) ? data.accountsMissingLocation.length : 0)),
+    customersOnMap: 0,
+    customersMissingLocation: 0,
+    totalActiveCustomers: Number(data?.summary?.portfolioAccounts)
+      || Number(data?.summary?.totalActiveCustomers)
+      || 0,
     privacy: 'org-aggregates',
   };
+
+  // Keep branch/territory aggregates only — never customer rows from delinquency.
+  const delinquency = data?.delinquency
+    ? {
+      asOf: data.delinquency.asOf,
+      definition: data.delinquency.definition,
+      summary: data.delinquency.summary,
+      branches: data.delinquency.branches || [],
+      territories: data.delinquency.territories || [],
+      customers: [],
+      customerById: {},
+    }
+    : undefined;
 
   return {
     period: data?.period,
@@ -100,6 +83,7 @@ export function stripMapPayloadForOrgViewer(data) {
     territories: nextTerritories,
     areaAssignments: [],
     summary,
+    delinquency,
   };
 }
 
@@ -120,5 +104,12 @@ export function mapPayloadContainsCustomerPii(data) {
     return true;
   }
   const missing = Array.isArray(data?.accountsMissingLocation) ? data.accountsMissingLocation : [];
-  return missing.some((account) => Boolean(account.customerName) || Boolean(account.customerCode));
+  if (missing.some((account) => Boolean(account.customerName) || Boolean(account.customerCode))) {
+    return true;
+  }
+  const delinquencyCustomers = Array.isArray(data?.delinquency?.customers)
+    ? data.delinquency.customers
+    : [];
+  return delinquencyCustomers.length > 0
+    || Object.keys(data?.delinquency?.customerById || {}).length > 0;
 }

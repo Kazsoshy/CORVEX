@@ -1,6 +1,7 @@
 import express from 'express';
 import { requireAuth, requireRole, requireAssignedBranch, isUnscoped, ROLE_SETS } from '../middleware/auth.js';
 import { stripMapPayloadForOrgViewer } from '../lib/mapPayloadPrivacy.js';
+import { loadDelinquencyMapMetrics } from '../lib/branchReports.js';
 import {
   computeCollectorSawPriority,
   previewCollectionRoute,
@@ -853,12 +854,54 @@ router.get('/map', requireAuth, async (req, res) => {
       }
       return mapped;
     };
+    const delinquency = await loadDelinquencyMapMetrics(pool, {
+      asOf: today,
+      branchScoped,
+      bid,
+    });
+    const delinquencyByCustomer = delinquency.customerById || {};
+    const delinquencyByTerritory = new Map(
+      (delinquency.territories || []).map((row) => [
+        row.territoryId == null ? `unassigned:${row.branchId ?? 'none'}` : String(row.territoryId),
+        row,
+      ])
+    );
+    const delinquencyByBranch = new Map(
+      (delinquency.branches || []).map((row) => [
+        row.branchId == null ? 'none' : String(row.branchId),
+        row,
+      ])
+    );
+
+    const applyDelinquencyStanding = (mapped, customerId) => {
+      const metric = delinquencyByCustomer[String(customerId)];
+      const installmentOverdue = Boolean(metric?.isOverdue);
+      const paymentStatus = paymentStandingFromFlags({
+        outstandingBalance: mapped.balance,
+        hasOverdueInvoice: installmentOverdue,
+      });
+      return {
+        ...mapped,
+        hasOverdueInvoice: installmentOverdue,
+        paymentStatus,
+        daysOverdue: installmentOverdue ? Number(metric?.daysOverdue) || 0 : null,
+        installmentPortfolio: Number(metric?.portfolioBalance) || 0,
+        installmentOverdueAmount: Number(metric?.overdueExposure) || 0,
+      };
+    };
+
     const accounts = allActiveCustomers
       .filter((row) => validCoord(row.latitude, row.longitude))
-      .map((row) => mapCustomerRow(row, { includeCoords: true }));
+      .map((row) => applyDelinquencyStanding(
+        mapCustomerRow(row, { includeCoords: true }),
+        row.customer_id
+      ));
     const accountsMissingLocation = allActiveCustomers
       .filter((row) => !validCoord(row.latitude, row.longitude))
-      .map((row) => mapCustomerRow(row, { includeCoords: false }));
+      .map((row) => applyDelinquencyStanding(
+        mapCustomerRow(row, { includeCoords: false }),
+        row.customer_id
+      ));
     const missingLocationCount = accountsMissingLocation.length;
 
     const visits = visitResult.rows
@@ -887,6 +930,13 @@ router.get('/map', requireAuth, async (req, res) => {
 
     const territories = territoryResult.rows.map((row) => {
       const hasPin = validCoord(row.latitude, row.longitude);
+      const metrics = delinquencyByTerritory.get(String(row.territory_id)) || {
+        portfolioAccounts: 0,
+        portfolioBalance: 0,
+        overdueExposure: 0,
+        overdueAccounts: 0,
+        parPct: 0,
+      };
       return {
         id: row.territory_id,
         name: row.territory_name,
@@ -904,6 +954,11 @@ router.get('/map', requireAuth, async (req, res) => {
         assignedNames: [],
         branchId: row.branch_id != null ? Number(row.branch_id) : null,
         branchName: row.branch_name || null,
+        activeAccounts: metrics.portfolioAccounts,
+        portfolioBalance: metrics.portfolioBalance,
+        overdueExposure: metrics.overdueExposure,
+        overdueAccounts: metrics.overdueAccounts,
+        parPct: metrics.parPct,
       };
     });
 
@@ -927,17 +982,45 @@ router.get('/map', requireAuth, async (req, res) => {
       };
     });
 
+    const unassignedByBranch = new Map(
+      (delinquency.territories || [])
+        .filter((row) => row.territoryId == null)
+        .map((row) => [row.branchId == null ? 'none' : String(row.branchId), row])
+    );
+
     const fullData = {
       period,
       range: { start, end },
-      branches: branchResult.rows.map((row) => ({
-        id: row.id,
-        name: row.name,
-        lat: row.latitude != null ? Number(row.latitude) : null,
-        lng: row.longitude != null ? Number(row.longitude) : null,
-        address: row.address,
-        managerName: row.manager_name || null,
-      })),
+      branches: branchResult.rows.map((row) => {
+        const metrics = delinquencyByBranch.get(String(row.id)) || {
+          portfolioAccounts: 0,
+          portfolioBalance: 0,
+          overdueExposure: 0,
+          overdueAccounts: 0,
+          parPct: 0,
+        };
+        const unassigned = unassignedByBranch.get(String(row.id)) || {
+          portfolioAccounts: 0,
+          portfolioBalance: 0,
+          overdueExposure: 0,
+        };
+        return {
+          id: row.id,
+          name: row.name,
+          lat: row.latitude != null ? Number(row.latitude) : null,
+          lng: row.longitude != null ? Number(row.longitude) : null,
+          address: row.address,
+          managerName: row.manager_name || null,
+          activeAccounts: metrics.portfolioAccounts,
+          portfolioBalance: metrics.portfolioBalance,
+          overdueExposure: metrics.overdueExposure,
+          overdueAccounts: metrics.overdueAccounts,
+          parPct: metrics.parPct,
+          unassignedAccounts: unassigned.portfolioAccounts,
+          unassignedPortfolioBalance: unassigned.portfolioBalance,
+          unassignedOverdueExposure: unassigned.overdueExposure,
+        };
+      }),
       staff: { collectors, salesAgents },
       accounts,
       accountsMissingLocation,
@@ -951,7 +1034,17 @@ router.get('/map', requireAuth, async (req, res) => {
         areaAssignments: areaAssignments.length,
         areaAssignmentsWithPin: areaAssignments.filter((a) => a.hasMapLocation).length,
         asOf: today,
+        delinquencyAsOf: delinquency.asOf,
+        delinquencyDefinition: delinquency.definition,
+        overdueAmount: delinquency.summary.overdueAmount,
+        overdueAccounts: delinquency.summary.overdueAccounts,
+        portfolioBalance: delinquency.summary.portfolioBalance,
+        portfolioAccounts: delinquency.summary.portfolioAccounts,
+        parPct: delinquency.summary.parPct,
+        overdueOnMap: delinquency.summary.overdueOnMap,
+        overdueMissingLocation: delinquency.summary.overdueMissingLocation,
       },
+      delinquency,
     };
 
     // OM / Super Admin: aggregates only — no customer names, codes, or per-account pins.
@@ -2854,6 +2947,8 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
         daysOverdue,
         follow_up_chip: hasSnap ? (snap.follow_up_chip || null) : null,
         follow_up_reason: hasSnap ? (snap.follow_up_reason || null) : null,
+        followup_remark: hasSnap ? (snap.followup_remark || null) : null,
+        ptp_remark: hasSnap ? (snap.ptp_remark || null) : null,
         status: row.status || 'Pending',
         visitOutcome: row.visit_outcome || null,
         visitReasons,

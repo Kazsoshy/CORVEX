@@ -26,10 +26,10 @@ import {
 } from '../../utils/mapPageUrl.js';
 
 const BREAKDOWN_TIPS = {
-  activeAccounts: 'Customers with active credit or installment balances in this territory.',
-  portfolioBalance: 'Total unpaid principal across active accounts in this territory.',
-  overdueExposure: 'Geocoded accounts only. Full balance of accounts with an overdue invoice. May differ from Reports & Analytics.',
-  parPct: 'PAR: overdue amount divided by portfolio balance. Shows No data when the territory has no portfolio.',
+  activeAccounts: 'Customers with an open installment or monthly balance in this territory (Reports delinquency portfolio).',
+  portfolioBalance: 'Open installment or monthly remainders in this territory. Spot Cash and cancelled invoices are excluded.',
+  overdueExposure: 'Past-due installment or monthly remainders only. Spot Cash and cancelled invoices are excluded. Same formula as Reports & Analytics Delinquency.',
+  parPct: 'PAR: overdue amount ÷ portfolio balance from the shared Delinquency loader. Shows No data when the territory has no portfolio.',
 };
 
 function managerLabel(name) {
@@ -281,8 +281,13 @@ export function OrgLeafletPage({
     const scoped = branchId === 'all'
       ? summaries
       : summaries.filter((branch) => String(branch.id) === String(branchId));
-    const accounts = scoped.reduce((sum, branch) => sum + (Number(branch.accounts) || 0), 0);
-    const overdueAmount = scoped.reduce((sum, branch) => sum + (Number(branch.overdueExposure) || 0), 0);
+    const fromSummary = payload?.summary;
+    const accounts = branchId === 'all' && fromSummary?.portfolioAccounts != null
+      ? Number(fromSummary.portfolioAccounts) || 0
+      : scoped.reduce((sum, branch) => sum + (Number(branch.accounts) || 0), 0);
+    const overdueAmount = branchId === 'all' && fromSummary?.overdueAmount != null
+      ? Number(fromSummary.overdueAmount) || 0
+      : scoped.reduce((sum, branch) => sum + (Number(branch.overdueExposure) || 0), 0);
     const territories = scoped.reduce((sum, branch) => sum + (Number(branch.territoryCount) || 0), 0);
     const emptyBranches = (payload?.branches || []).filter((branch) => {
       const summary = summaries.find((row) => Number(row.id) === Number(branch.id));
@@ -291,7 +296,9 @@ export function OrgLeafletPage({
     return { accounts, overdueAmount, territories, emptyBranches };
   }, [view.branchSummary, branchId, payload]);
 
-  const asOfLabel = formatDisplayDate(payload?.summary?.asOf || payload?.range?.end);
+  const asOfLabel = formatDisplayDate(
+    payload?.summary?.delinquencyAsOf || payload?.summary?.asOf || payload?.range?.end
+  );
   const overdueTip = `${BREAKDOWN_TIPS.overdueExposure} As of ${asOfLabel}.`;
 
   const handleSort = (key) => {

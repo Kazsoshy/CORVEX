@@ -117,10 +117,14 @@ export function formatParLabel(parPct, portfolioBalance) {
 }
 
 function territoryMetricsFromMembers(members) {
-  const portfolioBalance = members.reduce((sum, a) => sum + (Number(a.balance) || 0), 0);
+  // Prefer installment portfolio / overdue remainders from the shared Delinquency loader.
+  const portfolioBalance = members.reduce(
+    (sum, a) => sum + (Number(a.installmentPortfolio ?? a.balance) || 0),
+    0
+  );
   const overdueExposure = members
     .filter((a) => standingOf(a) === 'Overdue')
-    .reduce((sum, a) => sum + (Number(a.balance) || 0), 0);
+    .reduce((sum, a) => sum + (Number(a.installmentOverdueAmount ?? a.balance) || 0), 0);
   const parPct = portfolioBalance > 0 ? (overdueExposure / portfolioBalance) * 100 : 0;
   return {
     activeAccounts: members.length,
