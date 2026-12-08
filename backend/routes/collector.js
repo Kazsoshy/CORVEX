@@ -1229,17 +1229,18 @@ router.post('/field-reports', async (req, res) => {
       await supersedeOpenFollowUps(client, customerId);
     }
 
+    const excludedCollectorId = plan.excludeRecorder ? userId : null;
     const result = await client.query(
       `INSERT INTO field_activity_reports
          (visit_id, customer_id, user_id, activity_type, severity, remarks, photo, sync_status,
           promise_date, promised_amount, next_visit_date, follow_up_reason, not_available_count,
-          follow_up_status, sales_invoice_id)
+          follow_up_status, sales_invoice_id, excluded_collector_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7, 'Synced',
-               $8::date, $9, $10::date, $11, $12, $13, $14)
+               $8::date, $9, $10::date, $11, $12, $13, $14, $15)
        RETURNING report_id, visit_id, customer_id, activity_type, severity, remarks, photo, sync_status,
                  created_at, promise_date::text AS promise_date, promised_amount,
                  next_visit_date::text AS next_visit_date, follow_up_reason, not_available_count,
-                 follow_up_status`,
+                 follow_up_status, excluded_collector_id`,
       [
         Number(visit_id),
         customerId,
@@ -1255,6 +1256,7 @@ router.post('/field-reports', async (req, res) => {
         plan.notAvailableCount,
         plan.followUpStatus || 'open',
         visitRow.sales_invoice_id || null,
+        excludedCollectorId,
       ]
     );
 

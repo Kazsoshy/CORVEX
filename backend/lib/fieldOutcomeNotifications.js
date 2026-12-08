@@ -109,7 +109,8 @@ export async function notifyBranchManagersOfFieldOutcome(pool, {
 }
 
 /**
- * Notify the recording collector when the BM saves a follow-up decision.
+ * Notify a collector when the BM saves a follow-up decision.
+ * Used for the original recorder (return/hold/close) or the selected collector (send).
  */
 export async function notifyCollectorOfFollowUpDecision(pool, {
   collectorUserId,
@@ -118,7 +119,9 @@ export async function notifyCollectorOfFollowUpDecision(pool, {
   customerCode = null,
   action,
   retryDate = null,
+  nextVisitDate = null,
   note = null,
+  forSelectedCollector = false,
 }) {
   const uid = Number(collectorUserId);
   if (!Number.isFinite(uid) || uid <= 0) return { notified: 0 };
@@ -128,19 +131,33 @@ export async function notifyCollectorOfFollowUpDecision(pool, {
     .join(' ')
     || 'Customer';
 
-  let decision = 'updated';
-  if (action === 'retry_date') {
-    decision = retryDate ? `set a retry date (${retryDate})` : 'set a retry date';
-  } else if (action === 'hold') {
+  const visitDate = nextVisitDate || retryDate || null;
+  const normalized = String(action || '').trim();
+  let decision = 'updated the case';
+  if (normalized === 'return_visit' || normalized === 'retry_date') {
+    decision = visitDate
+      ? `scheduled a return visit (${visitDate})`
+      : 'scheduled a return visit';
+  } else if (normalized === 'send_collector' || normalized === 'reassign_note' || normalized === 'reassign') {
+    decision = forSelectedCollector
+      ? (visitDate
+        ? `assigned you a return visit (${visitDate})`
+        : 'assigned you a return visit')
+      : 'sent another collector for a return visit';
+  } else if (normalized === 'hold') {
     decision = 'placed the case on hold';
-  } else if (action === 'reassign_note' || action === 'reassign') {
-    decision = 'recorded a reassignment decision';
+  } else if (normalized === 'close') {
+    decision = 'closed the case';
   }
 
-  const title = 'Branch Manager decision on your visit outcome';
+  const title = forSelectedCollector
+    ? 'Branch Manager assigned you a return visit'
+    : 'Branch Manager decision on your visit outcome';
   const message = [
     `Customer: ${customerLabel}`,
-    `Your Branch Manager ${decision}.`,
+    forSelectedCollector
+      ? `Your Branch Manager ${decision}.`
+      : `Your Branch Manager ${decision}.`,
     note ? `Note: ${String(note).trim()}` : null,
     `Report #${reportId}`,
   ].filter(Boolean).join('\n');

@@ -1,5 +1,6 @@
 import express from 'express';
 import { requireAuth, requireRole, requireAssignedBranch, isUnscoped, ROLE_SETS } from '../middleware/auth.js';
+import { stripMapPayloadForOrgViewer } from '../lib/mapPayloadPrivacy.js';
 import {
   computeCollectorSawPriority,
   previewCollectionRoute,
@@ -926,34 +927,39 @@ router.get('/map', requireAuth, async (req, res) => {
       };
     });
 
+    const fullData = {
+      period,
+      range: { start, end },
+      branches: branchResult.rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        lat: row.latitude != null ? Number(row.latitude) : null,
+        lng: row.longitude != null ? Number(row.longitude) : null,
+        address: row.address,
+        managerName: row.manager_name || null,
+      })),
+      staff: { collectors, salesAgents },
+      accounts,
+      accountsMissingLocation,
+      visits,
+      territories,
+      areaAssignments,
+      summary: {
+        customersOnMap: accounts.length,
+        customersMissingLocation: missingLocationCount,
+        totalActiveCustomers: allActiveCustomers.length,
+        areaAssignments: areaAssignments.length,
+        areaAssignmentsWithPin: areaAssignments.filter((a) => a.hasMapLocation).length,
+        asOf: today,
+      },
+    };
+
+    // OM / Super Admin: aggregates only — no customer names, codes, or per-account pins.
+    const data = branchScoped ? fullData : stripMapPayloadForOrgViewer(fullData);
+
     return res.status(200).json({
       success: true,
-      data: {
-        period,
-        range: { start, end },
-        branches: branchResult.rows.map((row) => ({
-          id: row.id,
-          name: row.name,
-          lat: row.latitude != null ? Number(row.latitude) : null,
-          lng: row.longitude != null ? Number(row.longitude) : null,
-          address: row.address,
-          managerName: row.manager_name || null,
-        })),
-        staff: { collectors, salesAgents },
-        accounts,
-        accountsMissingLocation,
-        visits,
-        territories,
-        areaAssignments,
-        summary: {
-          customersOnMap: accounts.length,
-          customersMissingLocation: missingLocationCount,
-          totalActiveCustomers: allActiveCustomers.length,
-          areaAssignments: areaAssignments.length,
-          areaAssignmentsWithPin: areaAssignments.filter((a) => a.hasMapLocation).length,
-          asOf: today,
-        },
-      },
+      data,
     });
   } catch (err) {
     console.error('[Branch Manager] GET /map error:', err.message);
@@ -1598,13 +1604,27 @@ router.get('/staff/collectors/:id/saw-priority', requireAuth, async (req, res) =
 });
 
 // ──────────────────────────────────────────────────────────────────────────────
-// Collection follow-up (Needs decision / Waiting) — no auto-assign
+// Collection follow-up (Needs decision / On hold / Waiting) — no auto-assign
+// OM may read; only branch_manager + super_admin may acknowledge / decide.
 // ──────────────────────────────────────────────────────────────────────────────
+const collectionCaseWriteRoles = requireRole(['branch_manager', 'super_admin']);
+
 router.get('/collection-follow-up/needs-decision', requireAuth, async (req, res) => {
   try {
     const pool = req.app.locals.pool;
     const { branchScoped: isBranchScoped, bid } = scopeUser(req.currentUser);
-    const { listBmNeedsDecision } = await import('../lib/collectionFollowUp.js');
+    const {
+      listBmNeedsDecision,
+      escalateOverdueCollectionCases,
+      repairOpenFollowUpConsistency,
+    } = await import('../lib/collectionFollowUp.js');
+    const asOfDate = String(req.query.as_of || req.query.date || '').slice(0, 10) || undefined;
+    await repairOpenFollowUpConsistency(pool, { asOfDate });
+    try {
+      await escalateOverdueCollectionCases(pool, { asOfDate: asOfDate || null });
+    } catch (escErr) {
+      console.warn('[Branch Manager] escalate overdue collection cases skipped:', escErr.message);
+    }
     const rows = await listBmNeedsDecision(pool, {
       branchId: isBranchScoped ? bid : null,
       limit: Math.min(200, Math.max(1, Number(req.query.limit) || 100)),
@@ -1613,6 +1633,33 @@ router.get('/collection-follow-up/needs-decision', requireAuth, async (req, res)
   } catch (err) {
     console.error('[Branch Manager] GET /collection-follow-up/needs-decision error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to load Needs decision list.' });
+  }
+});
+
+router.get('/collection-follow-up/on-hold', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const { branchScoped: isBranchScoped, bid } = scopeUser(req.currentUser);
+    const {
+      listBmOnHold,
+      escalateOverdueCollectionCases,
+      repairOpenFollowUpConsistency,
+    } = await import('../lib/collectionFollowUp.js');
+    const asOfDate = String(req.query.as_of || req.query.date || '').slice(0, 10) || undefined;
+    await repairOpenFollowUpConsistency(pool, { asOfDate });
+    try {
+      await escalateOverdueCollectionCases(pool, { asOfDate: asOfDate || null });
+    } catch (escErr) {
+      console.warn('[Branch Manager] escalate overdue collection cases skipped:', escErr.message);
+    }
+    const rows = await listBmOnHold(pool, {
+      branchId: isBranchScoped ? bid : null,
+      limit: Math.min(200, Math.max(1, Number(req.query.limit) || 100)),
+    });
+    return res.status(200).json({ success: true, data: rows, count: rows.length });
+  } catch (err) {
+    console.error('[Branch Manager] GET /collection-follow-up/on-hold error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load On-hold list.' });
   }
 });
 
@@ -1635,7 +1682,7 @@ router.get('/collection-follow-up/waiting', requireAuth, async (req, res) => {
   }
 });
 
-router.post('/collection-follow-up/:reportId/acknowledge', requireAuth, async (req, res) => {
+router.post('/collection-follow-up/:reportId/acknowledge', requireAuth, collectionCaseWriteRoles, async (req, res) => {
   const pool = req.app.locals.pool;
   const reportId = Number(req.params.reportId);
   if (!Number.isFinite(reportId) || reportId <= 0) {
@@ -1664,6 +1711,7 @@ router.post('/collection-follow-up/:reportId/acknowledge', requireAuth, async (r
     const result = await acknowledgeBmFollowUp(client, {
       reportId,
       actorUserId: req.currentUser.id,
+      note: req.body?.note || null,
     });
 
     if (!result.alreadyAcknowledged) {
@@ -1703,17 +1751,21 @@ router.post('/collection-follow-up/:reportId/acknowledge', requireAuth, async (r
   }
 });
 
-router.post('/collection-follow-up/:reportId/resolve', requireAuth, async (req, res) => {
+router.post('/collection-follow-up/:reportId/resolve', requireAuth, collectionCaseWriteRoles, async (req, res) => {
   const pool = req.app.locals.pool;
   const reportId = Number(req.params.reportId);
   if (!Number.isFinite(reportId) || reportId <= 0) {
     return res.status(400).json({ success: false, message: 'Invalid report id.' });
   }
   const action = String(req.body?.action || '').trim();
-  if (!['retry_date', 'reassign_note', 'hold'].includes(action)) {
+  const allowedActions = [
+    'return_visit', 'send_collector', 'hold', 'close',
+    'retry_date', 'reassign_note', // compat → return_visit / send_collector
+  ];
+  if (!allowedActions.includes(action)) {
     return res.status(400).json({
       success: false,
-      message: 'action must be retry_date, reassign_note, or hold.',
+      message: 'action must be return_visit, send_collector, hold, or close.',
     });
   }
 
@@ -1741,27 +1793,34 @@ router.post('/collection-follow-up/:reportId/resolve', requireAuth, async (req, 
       actorUserId: req.currentUser.id,
       action,
       retryDate: req.body?.retry_date || req.body?.retryDate || null,
+      nextVisitDate: req.body?.next_visit_date || req.body?.nextVisitDate || null,
+      reviewBy: req.body?.review_by || req.body?.reviewBy || null,
       note: req.body?.note || req.body?.review_notes || null,
       reassignCollectorId: req.body?.reassign_collector_id || req.body?.reassignCollectorId || null,
+      assigneeCollectorId: req.body?.assignee_collector_id || req.body?.assigneeCollectorId || null,
+      balanceChecked: req.body?.balance_checked ?? req.body?.balanceChecked ?? null,
+      closingReason: req.body?.closing_reason || req.body?.closingReason || null,
     });
 
     await resolveLinkedFieldIncidentAlert(client, {
       reportId,
       actorUserId: req.currentUser.id,
-      action,
+      action: result.action || action,
     });
 
     await writeAuditFromReq(client, req, {
       module: 'Collections',
       activity: 'Follow-up decision',
-      action: `BM follow-up ${action}`,
+      action: `BM follow-up ${result.action || action}`,
       description: [
         `Report #${reportId}`,
         `Customer #${result.customerId}`,
-        action === 'retry_date' ? `Retry ${result.nextVisitDate}` : null,
-        action === 'reassign_note' && result.reassignCollectorId
-          ? `Reassign → collector #${result.reassignCollectorId}`
+        result.action === 'return_visit' ? `Return visit ${result.nextVisitDate}` : null,
+        result.action === 'send_collector' && result.assigneeCollectorId
+          ? `Send collector #${result.assigneeCollectorId}`
           : null,
+        result.action === 'hold' && result.reviewBy ? `Hold until ${result.reviewBy}` : null,
+        result.action === 'close' && result.closingReason ? `Close: ${result.closingReason}` : null,
         String(req.body?.note || req.body?.review_notes || '').trim(),
       ].filter(Boolean).join(' · '),
       status: AUDIT_STATUS.SUCCESS,
@@ -1775,6 +1834,7 @@ router.post('/collection-follow-up/:reportId/resolve', requireAuth, async (req, 
       const { notifyCollectorOfFollowUpDecision } = await import('../lib/fieldOutcomeNotifications.js');
       const meta = await pool.query(
         `SELECT far.user_id AS collector_id,
+                far.assignee_collector_id,
                 c.customer_code,
                 COALESCE(NULLIF(TRIM(CONCAT_WS(' ', c.first_name, c.middle_name, c.last_name)), ''), 'Customer')
                   AS customer_name
@@ -1784,26 +1844,59 @@ router.post('/collection-follow-up/:reportId/resolve', requireAuth, async (req, 
         [reportId]
       );
       const row = meta.rows[0];
-      await notifyCollectorOfFollowUpDecision(pool, {
-        collectorUserId: result.collectorId || row?.collector_id,
-        reportId,
-        customerName: row?.customer_name,
-        customerCode: row?.customer_code,
-        action,
-        retryDate: result.nextVisitDate || null,
-        note: req.body?.note || req.body?.review_notes || null,
-      });
+      const decidedAction = result.action || action;
+      const note = req.body?.note || req.body?.review_notes || null;
+      const customerName = row?.customer_name;
+      const customerCode = row?.customer_code;
+
+      if (decidedAction === 'return_visit') {
+        await notifyCollectorOfFollowUpDecision(pool, {
+          collectorUserId: result.assigneeCollectorId || result.collectorId || row?.collector_id,
+          reportId,
+          customerName,
+          customerCode,
+          action: decidedAction,
+          nextVisitDate: result.nextVisitDate || null,
+          note,
+        });
+      } else if (decidedAction === 'send_collector') {
+        await notifyCollectorOfFollowUpDecision(pool, {
+          collectorUserId: result.assigneeCollectorId || result.reassignCollectorId,
+          reportId,
+          customerName,
+          customerCode,
+          action: decidedAction,
+          nextVisitDate: result.nextVisitDate || null,
+          note,
+          forSelectedCollector: true,
+        });
+      } else {
+        // hold / close → original recorder
+        await notifyCollectorOfFollowUpDecision(pool, {
+          collectorUserId: result.collectorId || row?.collector_id,
+          reportId,
+          customerName,
+          customerCode,
+          action: decidedAction,
+          note,
+        });
+      }
     } catch (notifyErr) {
       console.error('[Branch Manager] follow-up decision notify:', notifyErr.message);
     }
 
+    const decidedAction = result.action || action;
     return res.status(200).json({
       success: true,
-      message: action === 'retry_date'
-        ? `Retry date set to ${result.nextVisitDate}. Publish manually when ready.`
-        : action === 'hold'
-          ? 'Follow-up held (excluded from SAW until resolved).'
-          : 'Decision saved. Confirm & Publish remains manual — no auto-assign.',
+      message: decidedAction === 'return_visit'
+        ? `Return visit set to ${result.nextVisitDate}. Publish manually when ready.`
+        : decidedAction === 'send_collector'
+          ? `Collector #${result.assigneeCollectorId} assigned for ${result.nextVisitDate}. Publish manually when ready.`
+          : decidedAction === 'hold'
+            ? `Case held until ${result.reviewBy} (excluded from SAW until resolved).`
+            : decidedAction === 'close'
+              ? `Case closed (${result.closingReason}).`
+              : 'Decision saved. Confirm & Publish remains manual — no auto-assign.',
       data: result,
     });
   } catch (err) {

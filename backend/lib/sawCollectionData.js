@@ -246,13 +246,27 @@ export async function fetchSawFollowUpReturnRows(pool, { collectorId, branchId, 
       SELECT DISTINCT ON (far.customer_id)
         far.customer_id,
         far.next_visit_date,
-        far.follow_up_reason
+        far.follow_up_reason,
+        far.assignee_collector_id
       FROM field_activity_reports far
       WHERE far.follow_up_status = 'open'
         AND COALESCE(far.is_superseded, false) = false
-        AND far.follow_up_reason IN ('ptp', 'retry')
-        AND far.next_visit_date IS NOT NULL
-        AND far.next_visit_date <= $3::date
+        AND (
+          (
+            far.follow_up_reason IN ('ptp', 'retry')
+            AND far.next_visit_date IS NOT NULL
+            AND far.next_visit_date <= $3::date
+          )
+          OR (
+            far.follow_up_reason = 'return_visit'
+            AND far.next_visit_date IS NOT NULL
+            AND far.next_visit_date <= $3::date
+            AND (
+              far.assignee_collector_id = $1
+              OR far.assignee_collector_id IS NULL
+            )
+          )
+        )
       ORDER BY far.customer_id, far.created_at DESC
     )
     SELECT
@@ -296,7 +310,16 @@ export async function fetchSawFollowUpReturnRows(pool, { collectorId, branchId, 
     LEFT JOIN territories t ON t.territory_id = c.territory_id
     WHERE c.branch_id = $2
       AND c.status = 'Active'
-      AND c.account_manager_id = $1
+      AND (
+        (fd.follow_up_reason = 'return_visit' AND fd.assignee_collector_id = $1)
+        OR (
+          c.account_manager_id = $1
+          AND (
+            fd.follow_up_reason IN ('ptp', 'retry')
+            OR (fd.follow_up_reason = 'return_visit' AND fd.assignee_collector_id IS NULL)
+          )
+        )
+      )
       AND COALESCE(ca.outstanding_balance, 0) > 0
       AND oi.invoice_status IN ('Unpaid', 'Partial')
       AND b.latitude IS NOT NULL
@@ -669,7 +692,7 @@ export async function computeCollectorSawPriority(pool, {
     if (ranked.length) {
       const ids = ranked.map((r) => Number(r.customer_id));
       const [excluded, followMap] = await Promise.all([
-        loadSawExcludedCustomerIds(pool, ids, asOf),
+        loadSawExcludedCustomerIds(pool, ids, asOf, { collectorId }),
         loadOpenFollowUpsByCustomer(pool, ids, asOf),
       ]);
       ranked = ranked
@@ -681,9 +704,13 @@ export async function computeCollectorSawPriority(pool, {
           const next = {
             ...row,
             has_promise_to_pay: reason === 'ptp',
-            has_follow_up: reason === 'retry' || reason === 'bm_review' || reason === 'dispute_hold',
+            has_follow_up: reason === 'retry'
+              || reason === 'return_visit'
+              || reason === 'bm_review'
+              || reason === 'dispute_hold',
             ptp_remark: reason === 'ptp' ? (fu?.remarks || null) : null,
-            followup_remark: (reason === 'retry' || reason === 'bm_review' || reason === 'dispute_hold')
+            followup_remark: (reason === 'retry' || reason === 'return_visit'
+              || reason === 'bm_review' || reason === 'dispute_hold')
               ? (fu?.remarks || null)
               : null,
             follow_up_chip: chip,
@@ -1922,7 +1949,7 @@ async function loadPublishEligibilityMap(client, {
       WHERE far.customer_id = ANY($1::int[])
         AND far.follow_up_status = 'open'
         AND COALESCE(far.is_superseded, false) = false
-        AND far.follow_up_reason IN ('ptp', 'retry')
+        AND far.follow_up_reason IN ('ptp', 'retry', 'return_visit')
         AND far.next_visit_date IS NOT NULL
         AND far.next_visit_date <= $3::date
       ORDER BY far.customer_id, far.created_at DESC
@@ -2048,7 +2075,10 @@ async function buildDispatchSnapshots(client, { customerIds, scheduledDate }) {
       sales_invoice_id: row.sales_invoice_id,
       outstanding_balance: Number(row.outstanding_balance) || 0,
       has_promise_to_pay: reason === 'ptp',
-      has_follow_up: reason === 'retry' || reason === 'bm_review' || reason === 'dispute_hold',
+      has_follow_up: reason === 'retry'
+        || reason === 'return_visit'
+        || reason === 'bm_review'
+        || reason === 'dispute_hold',
       follow_up_chip: fu?.chip || null,
       follow_up_reason: reason,
       ptp_remark: reason === 'ptp' ? (fu?.remarks || null) : null,
