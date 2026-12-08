@@ -189,9 +189,6 @@ export const NETWORK_COVERAGE_LEGEND = [
   { color: '#0e7490', label: 'Account cluster', shape: 'cluster' },
 ];
 
-/** @deprecated Named risk bands removed — kept empty so old imports do not crash. */
-export const NETWORK_RISK_LEGEND = [];
-
 function searchHaystack(values, query) {
   const q = String(query || '').trim().toLowerCase();
   if (!q) return true;

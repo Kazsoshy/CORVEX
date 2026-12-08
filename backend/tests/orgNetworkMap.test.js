@@ -19,7 +19,6 @@ register(
 );
 
 const {
-  NETWORK_RISK_LEGEND,
   buildOrgNetworkMapView,
   defaultNetworkModeForPage,
   formatParLabel,
@@ -103,8 +102,7 @@ test('breakdown rows sort by PAR', () => {
   assert.equal(sorted[0].parPct, 20);
 });
 
-test('named risk bands are removed; continuous PAR helpers work', () => {
-  assert.equal(NETWORK_RISK_LEGEND.length, 0);
+test('continuous PAR helpers work and named risk bands are gone', () => {
   assert.equal(formatParLabel(0, 0), 'No data');
   assert.equal(formatParLabel(12.5, 1000), '12.5%');
   assert.equal(parFillColor(0, 0, 20, false), PAR_NO_DATA_COLOR);
