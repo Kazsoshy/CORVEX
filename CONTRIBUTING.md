@@ -7,6 +7,7 @@
 ## Environment
 
 - Copy `.env.example` → `.env`. Use discrete `DB_*` variables and set `AUTH_SECRET` (sessions end on restart if unset).
+- Optional Cloudflare Turnstile: set both `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` (see `.env.example` and `docs/walkthrough.md`). Login skips the widget when either key is unset.
 - `SEED_PASSWORD` in `backend/lib/seedDefaults.js` is for **demo/seed data only** — never for real accounts.
 
 ## Folder layout

@@ -121,6 +121,7 @@ const MIGRATIONS = [
   { file: '107_alerts_refused_dispatch_only.sql', label: '107_alerts_refused_dispatch_only.sql' },
   { file: '108_collection_case_workflow.sql', label: '108_collection_case_workflow.sql' },
   { file: '109_password_reset_requests.sql', label: '109_password_reset_requests.sql' },
+  { file: '110_rename_inventory_staff_display.sql', label: '110_rename_inventory_staff_display.sql' },
 ];
 
 async function ensureMigrationsTable() {

@@ -14,7 +14,7 @@ INSERT INTO roles (role_name, slug) VALUES
 ('Super Admin', 'super_admin'),
 ('Operating Manager', 'operating_manager'),
 ('Branch Manager', 'branch_manager'),
-('Inventory Staff', 'inventory_staff'),
+('Warehouse Staff', 'inventory_staff'),
 ('Sales Staff', 'sales_staff'),
 ('Collector', 'collector'),
 ('Customer', 'customer');
