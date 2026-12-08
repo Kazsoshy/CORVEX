@@ -3,11 +3,9 @@ import LeafletMap from '../common/LeafletMap';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { InfoTip } from '../shared/InfoTip.jsx';
-import { RowActionMenu } from '../shared/RowActionMenu';
-import { RouteMapLegend } from '../shared/RouteMapLegend';
 import { StatusBadge } from '../StatusBadge';
-import { getBranchMap, getSawMapRoads } from '../../api/branchManagerService.js';
-import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
+import { getBranchMap } from '../../api/branchManagerService.js';
+import { formatCurrency } from '../../utils/formatters.js';
 import {
   NETWORK_COVERAGE_LEGEND,
   NETWORK_MAP_MODES,
@@ -19,16 +17,16 @@ import {
 import { hasCoords } from '../../utils/branchLeafletLayers.js';
 
 const BREAKDOWN_TIPS = {
-  activeAccounts: 'Total customers with active credit or installment balances in this territory.',
-  portfolioBalance: 'Total unpaid principal/receivables across active accounts in this territory.',
-  overdueExposure: 'Total past-due amount from accounts with missed scheduled payments as of today.',
-  parPct: 'Portfolio at Risk — Overdue Exposure divided by total Portfolio Balance.',
-  status: 'Risk tier based on PAR % (Healthy: 0%, Low: 0.1–9.9%, Medium: 10–19.9%, High: 20%+).',
+  activeAccounts: 'Customers with active credit or installment balances in this territory.',
+  portfolioBalance: 'Total unpaid principal across active accounts in this territory.',
+  overdueExposure: 'Geocoded accounts only. Full balance of accounts with an overdue invoice. May differ from Reports & Analytics.',
+  parPct: 'PAR: overdue amount divided by portfolio balance. Shows No data when the territory has no portfolio.',
+  status: 'Derived from PAR for this territory. Named risk bands will be removed in a later step.',
 };
 
 function managerLabel(name) {
   const trimmed = String(name || '').trim();
-  return trimmed || 'Unassigned';
+  return trimmed || 'No manager assigned';
 }
 
 function SortHeader({ label, sortKey, activeKey, direction, onSort, tip, tipLabel }) {
@@ -60,7 +58,7 @@ function NetworkMapLegend({ mode }) {
     <div className="org-network-map-legend" aria-label="Map legend">
       {isRisk ? (
         <p className="org-network-map-legend-note">
-          Numbered circles = Account count · Color = Territory PAR %
+          Numbered circles show account count. Color follows territory PAR.
         </p>
       ) : (
         <p className="org-network-map-legend-note">Branch hubs, territory boundaries, and account clusters</p>
@@ -178,9 +176,8 @@ export function OrgLeafletPage({
       <section className="panel content-panel relative overflow-hidden">
         <div className="org-leaflet-filter-bar">
           <div>
-            <h3 style={{ margin: 0 }}>Network Map</h3>
-            <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
-              Multi-branch territory coverage and delinquency risk
+            <p className="text-ink/70" style={{ margin: 0, fontSize: '0.85rem' }}>
+              Accounts, territories and overdue by branch
             </p>
           </div>
         </div>
@@ -204,15 +201,15 @@ export function OrgLeafletPage({
                 <div className="org-leaflet-branch-metrics">
                   <div className="org-leaflet-branch-metric">
                     <em>{branch.accounts}</em>
-                    <span>accounts</span>
+                    <span>Accounts</span>
                   </div>
                   <div className="org-leaflet-branch-metric">
                     <em>{formatCurrency(branch.overdueExposure)}</em>
-                    <span>overdue</span>
+                    <span>Overdue amount</span>
                   </div>
                   <div className="org-leaflet-branch-metric">
                     <em>{branch.territoryCount}</em>
-                    <span>territories</span>
+                    <span>Territories</span>
                   </div>
                 </div>
               </button>
@@ -250,14 +247,14 @@ export function OrgLeafletPage({
 
           <div className="org-network-toolbar-right">
             <label className="org-network-search">
-              <span className="sr-only">Search branches or territories</span>
+              <span className="sr-only">Search branch or territory</span>
               <input
                 className="filter-input"
                 type="search"
                 value={search}
-                placeholder="Search branches or territories"
+                placeholder="Search branch or territory"
                 onChange={(e) => setSearch(e.target.value)}
-                aria-label="Search branches or territories"
+                aria-label="Search branch or territory"
               />
             </label>
 
@@ -313,7 +310,7 @@ export function OrgLeafletPage({
               </div>
               <dl className="org-network-drawer-metrics">
                 <div>
-                  <dt>Branch Manager</dt>
+                  <dt>Branch manager</dt>
                   <dd>{managerLabel(detailBranch.managerName)}</dd>
                 </div>
                 <div>
@@ -321,7 +318,7 @@ export function OrgLeafletPage({
                   <dd>{detailBranch.territoryCount ?? 0}</dd>
                 </div>
                 <div>
-                  <dt>Overdue Exposure</dt>
+                  <dt>Overdue amount</dt>
                   <dd>{formatCurrency(detailBranch.overdueExposure || 0)}</dd>
                 </div>
               </dl>
@@ -330,7 +327,7 @@ export function OrgLeafletPage({
                 className="button secondary org-network-drawer-link"
                 onClick={() => navigate(`/operating-manager/branch-performance/branch/${detailBranch.id}`)}
               >
-                View Branch Report →
+                View branch report
               </button>
             </aside>
           ) : null}
@@ -363,31 +360,31 @@ export function OrgLeafletPage({
                   <SortHeader label="Branch" sortKey="branchName" activeKey={sortKey} direction={sortDir} onSort={handleSort} />
                   <SortHeader label="Territory" sortKey="territoryName" activeKey={sortKey} direction={sortDir} onSort={handleSort} />
                   <SortHeader
-                    label="Active Accounts"
+                    label="Accounts"
                     sortKey="activeAccounts"
                     activeKey={sortKey}
                     direction={sortDir}
                     onSort={handleSort}
                     tip={BREAKDOWN_TIPS.activeAccounts}
-                    tipLabel="About Active Accounts"
+                    tipLabel="About Accounts"
                   />
                   <SortHeader
-                    label="Portfolio Balance (₱)"
+                    label="Portfolio balance"
                     sortKey="portfolioBalance"
                     activeKey={sortKey}
                     direction={sortDir}
                     onSort={handleSort}
                     tip={BREAKDOWN_TIPS.portfolioBalance}
-                    tipLabel="About Portfolio Balance"
+                    tipLabel="About Portfolio balance"
                   />
                   <SortHeader
-                    label="Overdue Exposure (₱)"
+                    label="Overdue amount"
                     sortKey="overdueExposure"
                     activeKey={sortKey}
                     direction={sortDir}
                     onSort={handleSort}
                     tip={BREAKDOWN_TIPS.overdueExposure}
-                    tipLabel="About Overdue Exposure"
+                    tipLabel="About Overdue amount"
                   />
                   <SortHeader
                     label="PAR %"
@@ -405,7 +402,7 @@ export function OrgLeafletPage({
                     direction={sortDir}
                     onSort={handleSort}
                     tip={BREAKDOWN_TIPS.status}
-                    tipLabel="About Status / Risk"
+                    tipLabel="About Status"
                   />
                 </tr>
               </thead>

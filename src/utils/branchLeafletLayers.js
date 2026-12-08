@@ -17,27 +17,27 @@ export const LAYER_OPTIONS = [
 ];
 
 export const MAP_MODES = [
-  { key: 'routes', label: "Today's Routes" },
+  { key: 'routes', label: "Today's routes" },
   { key: 'customers', label: 'Customers' },
   { key: 'coverage', label: 'Coverage' },
 ];
 
 export const PERIOD_OPTIONS = [
   { value: 'today', label: 'Today' },
-  { value: 'week', label: 'This Week' },
-  { value: 'month', label: 'This Month' },
+  { value: 'week', label: 'This week' },
+  { value: 'month', label: 'This month' },
 ];
 
 export const STAFF_TYPE_OPTIONS = [
-  { value: 'all', label: 'All Staff' },
+  { value: 'all', label: 'All staff' },
   { value: 'collectors', label: 'Collectors' },
-  { value: 'sales', label: 'Sales Agents' },
+  { value: 'sales', label: 'Sales agents' },
 ];
 
 export const STANDING_OPTIONS = [
-  { value: 'all', label: 'All Standing' },
+  { value: 'all', label: 'All' },
   { value: 'Overdue', label: 'Overdue' },
-  { value: 'Has Balance', label: 'With Balance' },
+  { value: 'Has Balance', label: 'With balance' },
   { value: 'Current', label: 'Current' },
 ];
 

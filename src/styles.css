@@ -409,8 +409,9 @@ select {
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid rgba(255, 255, 255, 0.06);
   color: #fff;
-  transition: background var(--transition), border-color var(--transition);
   min-width: 0;
+  cursor: default;
+  user-select: none;
 }
 
 .sidebar-branch-icon {
@@ -479,8 +480,8 @@ select {
 }
 
 .app-shell.collapsed .sidebar-branch-card:hover {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.08);
+  background: transparent;
+  border-color: transparent;
 }
 
 .app-shell.collapsed .sidebar-branch-info {
@@ -5533,6 +5534,29 @@ select {
 
 .org-leaflet-stat.danger strong {
   color: var(--danger);
+}
+
+.branch-field-map-page .org-leaflet-branch-metrics {
+  grid-template-columns: 1fr;
+}
+
+.branch-field-map-page .org-leaflet-branch-metric em {
+  font-size: 1.35rem;
+}
+
+.branch-field-map-filters {
+  margin-bottom: 12px;
+}
+
+.branch-field-map-missing > .button {
+  height: 40px;
+  min-height: 40px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.branch-field-map-search-hits {
+  margin: 0 0 12px;
 }
 
 .org-leaflet-filter-bar {

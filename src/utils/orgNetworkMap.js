@@ -3,8 +3,8 @@ import { paymentStanding } from './customerStanding.js';
 import { branchMarkerColor, hasCoords } from './branchLeafletLayers.js';
 
 export const NETWORK_MAP_MODES = [
-  { key: 'coverage', label: 'Territory Coverage' },
-  { key: 'risk', label: 'Delinquency Risk' },
+  { key: 'coverage', label: 'Territory coverage' },
+  { key: 'risk', label: 'Overdue exposure' },
 ];
 
 export function defaultNetworkModeForPage(pageType) {
