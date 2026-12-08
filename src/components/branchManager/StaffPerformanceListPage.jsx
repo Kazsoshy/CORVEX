@@ -1,17 +1,43 @@
 import { useEffect, useMemo, useState } from 'react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { getStaffPerformance } from '../../api/branchManagerService.js';
 import { usePagination } from '../../hooks/usePagination';
 import { getPresetDateRange } from '../../utils/analyticsDateRange.js';
 import { downloadCsv, downloadPdf } from '../../utils/dataExport.js';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
+import {
+  accountUnavailableLabel,
+  buildCollectorSummarySentences,
+  buildSalesSummarySentences,
+} from '../../utils/staffPerformanceSummary.js';
 import { ConfirmModal } from '../shared/ConfirmModal';
 import { DateRangePopover, STAFF_PERF_RANGE_PRESETS } from '../shared/DateRangePopover.jsx';
 import { EmptyState } from '../shared/EmptyState';
 import { InfoTip } from '../shared/InfoTip';
+import { KpiStrip } from '../shared/KpiStrip.jsx';
 import { LoadingState } from '../shared/LoadingState';
 import { Pagination } from '../shared/Pagination';
 import { RowActionMenu } from '../shared/RowActionMenu';
+import {
+  ChartEmpty,
+  DescriptiveCallout,
+  DonutWithLegend,
+  ReportCard,
+  ReportCardSkeleton,
+  TrendText,
+  formatAxisShort,
+} from './ReportsShared.jsx';
 import { SetBranchGoalModal } from './SetBranchGoalModal.jsx';
+
+const DEFAULT_PRESET = 'this_month';
 
 function parseStaffPerformanceQuery() {
   try {
@@ -24,153 +50,69 @@ function parseStaffPerformanceQuery() {
     let to = String(q.get('to') || '').slice(0, 10);
     const legacyPeriod = String(q.get('period') || '').toLowerCase();
     if (!preset && !from && !to) {
-      if (legacyPeriod === 'month') preset = 'this_month';
-      else preset = 'this_week';
+      if (legacyPeriod === 'week') preset = 'this_week';
+      else if (legacyPeriod === 'month') preset = 'this_month';
+      else preset = DEFAULT_PRESET;
     }
     if (preset && preset !== 'custom' && (!from || !to)) {
       const r = getPresetDateRange(preset);
       from = r.startDate;
       to = r.endDate;
     }
-    if (!preset) preset = from && to ? 'custom' : 'this_week';
+    if (!preset) preset = from && to ? 'custom' : DEFAULT_PRESET;
     if ((!from || !to) && preset !== 'custom') {
-      const r = getPresetDateRange(preset === 'custom' ? 'this_week' : preset);
+      const r = getPresetDateRange(preset === 'custom' ? DEFAULT_PRESET : preset);
       from = r.startDate;
       to = r.endDate;
-      if (preset === 'custom') preset = 'this_week';
+      if (preset === 'custom') preset = DEFAULT_PRESET;
     }
     return { tab, status, preset, from, to };
   } catch {
-    const r = getPresetDateRange('this_week');
+    const r = getPresetDateRange(DEFAULT_PRESET);
     return {
       tab: 'collectors',
       status: 'active',
-      preset: 'this_week',
+      preset: DEFAULT_PRESET,
       from: r.startDate,
       to: r.endDate,
     };
   }
 }
 
-function cashReceivedPctLocal(collected, expected) {
-  const exp = Number(expected) || 0;
-  if (exp <= 0) return null;
-  return Math.round(((Number(collected) || 0) / exp) * 1000) / 10;
-}
-
-function formatExpectedCash(row) {
-  const collected = Number(row?.collectedAmount) || 0;
-  const expected = Number(row?.expectedCollection) || 0;
-  if (expected <= 0) {
-    return { primary: formatCurrency(collected), sub: null, title: null };
-  }
-  const pct = row?.cashReceivedPct != null ? row.cashReceivedPct : cashReceivedPctLocal(collected, expected);
-  const title = [
-    `Current due: ${formatCurrency(row.expectedCurrentDue || 0)}`,
-    `Overdue carried in: ${formatCurrency(row.expectedOverdueCarriedIn || 0)}`,
-    'Z% is cash received and may exceed 100%.',
-  ].join('\n');
-  return {
-    primary: `Collected ${formatCurrency(collected)} of ${formatCurrency(expected)} expected (${pct}%)`,
-    sub: 'cash received',
-    title,
-  };
-}
-
-function formatRateComparison(label, previousPct, usual) {
-  const lines = [];
-  if (previousPct != null && Number.isFinite(Number(previousPct))) {
-    lines.push(`Previous period: ${previousPct}%`);
-  } else {
-    lines.push('Previous period: —');
-  }
-  if (usual == null) {
-    // custom / non week-month presets
-  } else if (!usual.enough) {
-    lines.push('Usual (last 3 periods): Not enough history');
-  } else if (usual.value != null) {
-    lines.push(`Usual (last 3 periods): ${usual.value}%`);
-  }
-  return lines.length ? (
-    <div className="muted" style={{ fontSize: '0.72rem', marginTop: 2 }} title={label}>
-      {lines.map((l) => <div key={l}>{l}</div>)}
-    </div>
-  ) : null;
-}
-
 function formatPromisesLabel(row) {
-  const due = Number(row?.promisesDue) || 0;
-  if (due <= 0) return 'None due';
   const kept = Number(row?.promisesKept) || 0;
-  return `${kept} of ${due} kept`;
+  const due = Number(row?.promisesDue) || 0;
+  const waiting = Number(row?.promisesWaiting) || 0;
+  const total = due + waiting;
+  if (total <= 0) return 'None due';
+  return `${kept} of ${total} kept`;
 }
 
-function formatVisitsLabel(row) {
-  if (!row?.hasAssignments) return 'No assignments';
+function formatStopsLabel(row) {
   const done = Number(row.productiveVisits) || 0;
   const assigned = Number(row.visitsAssigned) || 0;
-  return `${done} of ${assigned} done`;
+  return `${done} of ${assigned} closed`;
 }
 
+/** All-time last activity as a calendar date. */
 function formatLastActivity(iso) {
   if (!iso) return 'No activity yet';
   const ts = new Date(iso).getTime();
   if (!Number.isFinite(ts)) return 'No activity yet';
-  const diffMs = Date.now() - ts;
-  if (diffMs < 0) return 'No activity yet';
-  const mins = Math.floor(diffMs / 60000);
-  if (mins < 1) return 'Last activity: just now';
-  if (mins < 60) return `Last activity: ${mins}m ago`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 48) return `Last activity: ${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  if (days < 14) return `Last activity: ${days}d ago`;
   return `Last activity: ${formatDisplayDate(iso)}`;
-}
-
-function collectorStatusChip(row) {
-  if (!row?.hasAssignments) return { label: 'No assignments', tone: 'muted' };
-  if ((Number(row.missedVisits) || 0) > 0) return { label: 'Has missed visits', tone: 'warn' };
-  if ((Number(row.leaveDaysExcluded) || 0) > 0) return { label: 'On approved leave', tone: 'info' };
-  return null;
-}
-
-function salesStatusChip(row) {
-  if (!row?.hasAssignments) return { label: 'No assignments', tone: 'muted' };
-  return null;
-}
-
-function StatusChip({ chip }) {
-  if (!chip) return null;
-  const colors = {
-    muted: { bg: '#f1f5f9', fg: '#475569' },
-    warn: { bg: '#fff7ed', fg: '#c2410c' },
-    info: { bg: '#eff6ff', fg: '#1d4ed8' },
-    ok: { bg: '#ecfdf5', fg: '#047857' },
-  };
-  const c = colors[chip.tone] || colors.muted;
-  return (
-    <span
-      style={{
-        display: 'inline-block',
-        marginTop: 4,
-        padding: '2px 8px',
-        borderRadius: 999,
-        fontSize: '0.72rem',
-        fontWeight: 600,
-        background: c.bg,
-        color: c.fg,
-      }}
-    >
-      {chip.label}
-    </span>
-  );
 }
 
 function TipHeader({ label, tip, align = 'left', sortable = false, sortDir = null, onSort }) {
   return (
     <th style={{ textAlign: align }}>
-      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, justifyContent: align === 'right' ? 'flex-end' : 'flex-start', width: '100%' }}>
+      <span style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 4,
+        justifyContent: align === 'right' ? 'flex-end' : 'flex-start',
+        width: '100%',
+      }}
+      >
         {sortable ? (
           <button
             type="button"
@@ -190,7 +132,7 @@ function TipHeader({ label, tip, align = 'left', sortable = false, sortDir = nul
   );
 }
 
-function ThinMoneyBar({ amount, baseline }) {
+function ThinMoneyBar({ amount, baseline, sub }) {
   const value = Number(amount) || 0;
   const max = Number(baseline) > 0 ? Number(baseline) : 0;
   const pct = max > 0 ? Math.min(100, Math.round((value / max) * 100)) : 0;
@@ -209,13 +151,14 @@ function ThinMoneyBar({ amount, baseline }) {
           <div className="progress-fill" style={{ width: `${pct}%` }} />
         </div>
       ) : null}
+      {sub ? <div className="muted" style={{ fontSize: '0.72rem', marginTop: 4 }}>{sub}</div> : null}
     </div>
   );
 }
 
 function VisitStackBar({ row }) {
   if (!row?.hasAssignments) {
-    return <span className="muted">No assignments</span>;
+    return <span className="muted">—</span>;
   }
   const productive = Number(row.productiveVisits) || 0;
   const noPay = Number(row.workedNoCash) || 0;
@@ -228,7 +171,7 @@ function VisitStackBar({ row }) {
   });
   return (
     <div>
-      <div style={{ fontWeight: 600 }}>{formatVisitsLabel(row)}</div>
+      <div style={{ fontWeight: 600 }}>{formatStopsLabel(row)}</div>
       <div
         style={{
           display: 'flex',
@@ -239,7 +182,7 @@ function VisitStackBar({ row }) {
           overflow: 'hidden',
           background: 'var(--sky-08, #e2e8f0)',
         }}
-        title={`Collected ${productive} · Visited, no payment ${noPay} · Missed ${missed}`}
+        title={`Collected ${productive} · Visited, no payment ${noPay} · Past due open ${missed}`}
       >
         <div style={seg(productive, '#0f766e')} />
         <div style={seg(noPay, '#ca8a04')} />
@@ -249,80 +192,54 @@ function VisitStackBar({ row }) {
   );
 }
 
-function TrendText({ trend }) {
-  if (!trend?.label) return null;
-  if (trend.direction == null || trend.label === 'No prior data') {
-    return <span className="muted" style={{ fontSize: '0.85rem' }}>No prior data</span>;
-  }
-  const color = trend.direction === 'up'
-    ? '#047857'
-    : trend.direction === 'down'
-      ? '#b91c1c'
-      : 'var(--text-secondary)';
-  return <span style={{ fontSize: '0.85rem', color, fontWeight: 600 }}>{trend.label}</span>;
-}
-
 const STAFF_PERF_CALC_COPY = (
   <div style={{ display: 'grid', gap: 8, fontSize: '0.9rem' }}>
     <p style={{ margin: 0 }}>
-      <strong>Cash collected</strong>
+      <strong>Collected</strong>
       {' '}
-      — sum of Completed collection payments posted by the collector.
+      — sum of Completed collection payments posted by the collector in the selected range.
     </p>
     <p style={{ margin: 0 }}>
-      <strong>Visits done</strong>
+      <strong>Expected</strong>
       {' '}
-      — Collected, Partial, or Early Settlement closes. Leave days are excluded from the assigned count.
+      — installment remainder as of the range start, split into current due and overdue carried in. Spot Cash is excluded. Accounts without a schedule are listed separately.
     </p>
     <p style={{ margin: 0 }}>
-      <strong>Visited, no payment</strong>
+      <strong>Stops closed</strong>
+      {' '}
+      — Collected, Partial, or Early Settlement closes. Confirmed leave days are excluded from assigned stops.
+    </p>
+    <p style={{ margin: 0 }}>
+      <strong>Visited without payment</strong>
       {' '}
       — Promise to Pay, Customer Unavailable, or Customer Refused (from field reports).
     </p>
     <p style={{ margin: 0 }}>
-      <strong>Missed visits</strong>
+      <strong>Past due still open</strong>
       {' '}
-      — Pending Collection stops before today, excluding Confirmed leave days.
+      — Pending Collection stops scheduled before today, excluding Confirmed leave.
     </p>
     <p style={{ margin: 0 }}>
       <strong>Promises kept</strong>
       {' '}
-      — kept out of kept+broken promises due in the period (by promise date).
+      — kept out of kept + broken promises due in the period (by promise date). Waiting promises are shown separately.
     </p>
     <p style={{ margin: 0 }}>
-      There is no single score. Each measure is shown on its own.
+      <strong>Confirmed revenue</strong>
+      {' '}
+      — sum of Confirmed invoices in the range for the sales agent.
+    </p>
+    <p style={{ margin: 0 }}>
+      There is no single score. Each measure is shown on its own. Branch goals are never applied per person.
     </p>
   </div>
 );
-
-function buildNeedsAttention(collectors) {
-  const lines = [];
-  for (const c of collectors) {
-    if (!c.hasAssignments) continue;
-    const missed = Number(c.missedVisits) || 0;
-    const collected = Number(c.collectedAmount) || 0;
-    if (missed <= 0 && collected > 0) continue;
-    const parts = [];
-    if (missed > 0) parts.push(`${missed} missed visit${missed === 1 ? '' : 's'}`);
-    if (collected <= 0) parts.push(`${formatCurrency(0)} collected`);
-    if (parts.length) lines.push(`${c.name} has ${parts.join(' and ')}.`);
-  }
-  return lines;
-}
-
-function periodTargetsRelevant(periodTargets, tab) {
-  if (!periodTargets) return false;
-  if (tab === 'collectors') {
-    return periodTargets.cashCollected != null && periodTargets.cashCollected !== '';
-  }
-  return periodTargets.salesRevenue != null && periodTargets.salesRevenue !== '';
-}
 
 function sortRows(rows, { tab, sortKey, sortDir }) {
   const list = [...rows];
   const dir = sortDir === 'asc' ? 1 : -1;
   list.sort((a, b) => {
-    if (Boolean(a.hasAssignments) !== Boolean(b.hasAssignments)) {
+    if (tab === 'collectors' && Boolean(a.hasAssignments) !== Boolean(b.hasAssignments)) {
       return a.hasAssignments ? -1 : 1;
     }
     let cmp = 0;
@@ -344,6 +261,66 @@ function sortRows(rows, { tab, sortKey, sortDir }) {
     return String(a.name || '').localeCompare(String(b.name || ''));
   });
   return list;
+}
+
+function DayBarChart({ series, groupBy, valueLabel }) {
+  const rows = (series || []).map((p) => ({
+    key: groupBy === 'week' ? p.weekStart : p.day,
+    amount: Number(p.amount) || 0,
+  }));
+  const hasData = rows.some((r) => r.amount > 0);
+  if (!hasData) return <ChartEmpty />;
+  return (
+    <div style={{ width: '100%', height: 240 }}>
+      <ResponsiveContainer>
+        <BarChart data={rows} margin={{ top: 8, right: 8, left: 12, bottom: 0 }}>
+          <CartesianGrid strokeDasharray="3 3" vertical={false} />
+          <XAxis
+            dataKey="key"
+            tick={{ fontSize: 11 }}
+            tickFormatter={(v) => formatDisplayDate(v)}
+            interval="preserveStartEnd"
+          />
+          <YAxis
+            tick={{ fontSize: 11 }}
+            tickFormatter={formatAxisShort}
+            width={56}
+            allowDecimals={false}
+          />
+          <Tooltip
+            formatter={(v) => [formatCurrency(v), valueLabel]}
+            labelFormatter={(l) => formatDisplayDate(l)}
+          />
+          <Bar dataKey="amount" name={valueLabel} fill="#153450" maxBarSize={48} radius={[4, 4, 0, 0]} />
+        </BarChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+function GoalProgress({ actual, goal, label }) {
+  if (goal == null || !(Number(goal) > 0)) return null;
+  const pct = Math.min(100, Math.round(((Number(actual) || 0) / Number(goal)) * 100));
+  return (
+    <div style={{ marginTop: 8 }}>
+      <div className="muted" style={{ fontSize: '0.72rem', marginBottom: 4 }}>
+        {formatCurrency(actual || 0)}
+        {' of '}
+        {formatCurrency(goal)}
+        {label ? ` ${label}` : ''}
+      </div>
+      <div
+        className="progress-bar"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={pct}
+        style={{ height: 6, maxWidth: '100%' }}
+      >
+        <div className="progress-fill" style={{ width: `${pct}%` }} />
+      </div>
+    </div>
+  );
 }
 
 export function StaffPerformanceListPage({
@@ -382,15 +359,39 @@ export function StaffPerformanceListPage({
     setSortDir('desc');
   }, [tab]);
 
-  const syncUrl = (next) => {
+  const syncUrl = (next, { replace = false } = {}) => {
     const params = new URLSearchParams();
     params.set('tab', next.tab);
     params.set('preset', next.preset);
     params.set('from', next.from);
     params.set('to', next.to);
     params.set('status', next.status);
-    navigate(`${opsBase}/staff-performance?${params.toString()}`);
+    const url = `${opsBase}/staff-performance?${params.toString()}`;
+    if (replace && typeof window !== 'undefined' && window.history?.replaceState) {
+      window.history.replaceState(null, '', url);
+      return;
+    }
+    navigate(url);
   };
+
+  useEffect(() => {
+    try {
+      const q = new URLSearchParams(window.location.search);
+      if (!q.get('from') || !q.get('to') || !q.get('preset')) {
+        syncUrl({
+          tab,
+          preset,
+          from,
+          to,
+          status: statusFilter,
+        }, { replace: true });
+      }
+    } catch {
+      // ignore
+    }
+    // Mount-only URL seed (Reports / dashboard pattern).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -426,7 +427,12 @@ export function StaffPerformanceListPage({
       status: statusFilter,
       sort: sortKey,
     });
-    if (result.success && result.data) setPayload(result.data);
+    if (result.success && result.data) {
+      setPayload(result.data);
+      setError(null);
+    } else {
+      setError(result.message || 'Failed to load staff performance.');
+    }
   };
 
   const openTargets = () => setTargetsOpen(true);
@@ -447,6 +453,11 @@ export function StaffPerformanceListPage({
       to: nextTo,
       status: statusFilter,
     });
+  };
+
+  const applyThisMonth = () => {
+    const r = getPresetDateRange('this_month');
+    applyRange({ preset: 'this_month', from: r.startDate, to: r.endDate });
   };
 
   const changeTab = (next) => {
@@ -473,7 +484,7 @@ export function StaffPerformanceListPage({
   const targetsApplicable = Boolean(payload?.targetsApplicable);
   const periodTargets = targetsApplicable ? (payload?.periodTargets || null) : null;
   const showBranchCol = Boolean(payload && payload.branchScoped === false);
-  const showSalesVisitCol = salesAgents.some((a) => a.hasSalesVisits);
+  const expectedMeta = payload?.expectedCollection || null;
 
   const sortedCollectors = useMemo(
     () => sortRows(collectors, { tab: 'collectors', sortKey, sortDir }),
@@ -484,30 +495,24 @@ export function StaffPerformanceListPage({
     [salesAgents, sortKey, sortDir],
   );
 
-  const paginationCollectors = usePagination(sortedCollectors, { resetKey: `${from}-${to}-collectors-${sortKey}-${sortDir}` });
-  const paginationSales = usePagination(sortedSales, { resetKey: `${from}-${to}-sales-${sortKey}-${sortDir}` });
+  const paginationCollectors = usePagination(sortedCollectors, {
+    resetKey: `${from}-${to}-collectors-${sortKey}-${sortDir}-${statusFilter}`,
+  });
+  const paginationSales = usePagination(sortedSales, {
+    resetKey: `${from}-${to}-sales-${sortKey}-${sortDir}-${statusFilter}`,
+  });
 
   const rangeLabel = payload?.displayRange
     || `${formatDisplayDate(from)} – ${formatDisplayDate(to)}`;
-  const periodLabel = payload?.periodLabel || rangeLabel;
-
-  const needsAttention = useMemo(
-    () => (tab === 'collectors' ? buildNeedsAttention(collectors) : []),
-    [tab, collectors],
-  );
 
   const branchCashGoal = periodTargets?.cashCollected != null ? Number(periodTargets.cashCollected) : null;
   const branchSalesGoal = periodTargets?.salesRevenue != null ? Number(periodTargets.salesRevenue) : null;
-  const cashGoalLabel = periodTargets?.cashGoalMeta?.label || 'cash';
-  const salesGoalLabel = periodTargets?.salesGoalMeta?.label || 'sales';
-  const topCollectorCash = collectors.reduce((max, c) => Math.max(max, Number(c.collectedAmount) || 0), 0);
-  const topSalesRevenue = salesAgents.reduce((max, a) => Math.max(max, Number(a.confirmedRevenue) || 0), 0);
-  // Never apply branch goals per person — bars always compare to top performer.
-  const collectorBarBaseline = topCollectorCash;
-  const salesBarBaseline = topSalesRevenue;
-  const expectedMeta = payload?.expectedCollection || null;
-
-  const hasTargetsForTab = targetsApplicable && periodTargetsRelevant(periodTargets, tab);
+  const cashGoalLabel = periodTargets?.cashGoalMeta?.label || null;
+  const salesGoalLabel = periodTargets?.salesGoalMeta?.label || null;
+  const showGoalBar = targetsApplicable && (
+    (tab === 'collectors' && branchCashGoal != null && branchCashGoal > 0)
+    || (tab === 'sales' && branchSalesGoal != null && branchSalesGoal > 0)
+  );
 
   const openCollectorDispatch = (id) => navigate(`${opsBase}/field-operations/collectors/${id}`);
   const openSalesDispatch = (id) => navigate(`${opsBase}/field-operations/sales/${id}`);
@@ -530,8 +535,8 @@ export function StaffPerformanceListPage({
             collector: c.name,
             status: c.status || '',
             cash_collected: formatCurrency(c.collectedAmount || 0),
-            visits: formatVisitsLabel(c),
-            promises: formatPromisesLabel(c),
+            stops: c.hasAssignments ? formatStopsLabel(c) : '—',
+            promises: c.hasAssignments ? formatPromisesLabel(c) : '—',
             last_activity: formatLastActivity(c.lastActivityAt),
           };
           if (showBranchCol) row.branch = c.branchName || '';
@@ -590,6 +595,150 @@ export function StaffPerformanceListPage({
   };
 
   const summaryTrend = tab === 'collectors' ? summary.collectedTrend : summary.revenueTrend;
+  const noCollectorStops = tab === 'collectors'
+    && collectors.length > 0
+    && collectors.every((c) => !c.hasAssignments);
+  const dayCount = Number(payload?.dayCount) || 0;
+  const showMonthShortcut = noCollectorStops && dayCount > 0 && dayCount < 28;
+
+  const excludedLabel = accountUnavailableLabel(expectedMeta?.excludedNoScheduleAccounts);
+  const excludedTip = (expectedMeta?.excludedNoScheduleAccountList || [])
+    .map((a) => a.customerName)
+    .filter(Boolean)
+    .join(', ');
+
+  const expectedTip = [
+    `Current due: ${formatCurrency(expectedMeta?.branchCurrentDue || 0)}`,
+    `Overdue carried in: ${formatCurrency(expectedMeta?.branchOverdueCarriedIn || 0)}`,
+    excludedLabel && excludedTip ? `${excludedLabel}: ${excludedTip}` : excludedLabel,
+  ].filter(Boolean).join('\n');
+
+  const promisesKept = Number(summary.promisesKept) || 0;
+  const promisesDue = Number(summary.promisesDue) || 0;
+  const promisesWaiting = Number(summary.promisesWaiting) || 0;
+  const promisesTotal = promisesDue + promisesWaiting;
+
+  const collectorKpis = [
+    {
+      label: 'Collected',
+      info: <InfoTip label="Collected meaning" text="Completed collection payments in the selected range. Hover the sub-line for expected breakdown." />,
+      value: formatCurrency(summary.totalCollected || 0),
+      sub: (
+        <div>
+          <div className="muted" style={{ fontSize: '0.8rem' }} title={expectedTip || undefined}>
+            {(Number(expectedMeta?.branchExpected) || 0) > 0 ? (
+              <>
+                {summary.cashReceivedPct != null ? `${summary.cashReceivedPct}%` : '—'}
+                {' of '}
+                {formatCurrency(expectedMeta.branchExpected)}
+                {' expected · cash received'}
+              </>
+            ) : (
+              <>cash received</>
+            )}
+          </div>
+          <div style={{ marginTop: 4 }}>
+            <TrendText trend={summaryTrend} />
+          </div>
+          {showGoalBar && tab === 'collectors' ? (
+            <GoalProgress actual={summary.totalCollected || 0} goal={branchCashGoal} label={cashGoalLabel} />
+          ) : null}
+        </div>
+      ),
+    },
+    {
+      label: 'Stops closed',
+      info: <InfoTip label="Stops closed meaning" text="Collected / Partial / Early Settlement closes out of assigned Collection stops (leave excluded)." />,
+      value: `${summary.visitsDone ?? 0} of ${summary.visitsAssigned ?? 0}`,
+      sub: (
+        <div className="muted" style={{ fontSize: '0.8rem' }}>
+          {Number(summary.pastDueOpen) > 0
+            ? `${summary.pastDueOpen} past due still open`
+            : 'No past-due stops open'}
+        </div>
+      ),
+    },
+    {
+      label: 'Promises kept',
+      info: <InfoTip label="Promises kept meaning" text="Kept out of kept + broken for promise dates in range. Waiting promises are listed under the figure." />,
+      value: promisesTotal <= 0 ? 'None due' : `${promisesKept} of ${promisesTotal}`,
+      sub: (
+        <div className="muted" style={{ fontSize: '0.8rem' }}>
+          {promisesTotal <= 0
+            ? 'None due'
+            : promisesWaiting > 0
+              ? `${promisesWaiting} waiting for ${promisesWaiting === 1 ? 'its' : 'their'} date`
+              : 'No promises waiting'}
+        </div>
+      ),
+    },
+  ];
+
+  const salesKpis = [
+    {
+      label: 'Confirmed revenue',
+      info: <InfoTip label="Confirmed revenue meaning" text="Sum of Confirmed invoices in the selected range." />,
+      value: formatCurrency(summary.totalConfirmedRevenue || 0),
+      sub: (
+        <div>
+          <div style={{ marginTop: 4 }}>
+            <TrendText trend={summaryTrend} />
+          </div>
+          {showGoalBar && tab === 'sales' ? (
+            <GoalProgress actual={summary.totalConfirmedRevenue || 0} goal={branchSalesGoal} label={salesGoalLabel} />
+          ) : null}
+        </div>
+      ),
+    },
+    {
+      label: 'New customers',
+      info: <InfoTip label="New customers meaning" text="Customers created and assigned to the agent in the range." />,
+      value: String(summary.newCustomers ?? 0),
+    },
+    {
+      label: 'Invoices',
+      info: <InfoTip label="Invoices meaning" text="Count of Confirmed invoices in the range." />,
+      value: String(summary.invoices ?? 0),
+      sub: summary.avgInvoice != null ? (
+        <div className="muted" style={{ fontSize: '0.8rem' }}>
+          Average
+          {' '}
+          {formatCurrency(summary.avgInvoice)}
+        </div>
+      ) : null,
+    },
+  ];
+
+  const collectorSummaryText = useMemo(() => {
+    const parts = buildCollectorSummarySentences({
+      summary,
+      expected: expectedMeta,
+      collectors,
+    });
+    return parts.join(' ');
+  }, [summary, expectedMeta, collectors]);
+
+  const salesSummaryText = useMemo(
+    () => buildSalesSummarySentences({ summary }).join(' '),
+    [summary],
+  );
+
+  const stopDonutData = useMemo(() => {
+    const o = payload?.stopOutcomes || {};
+    return [
+      { name: 'Collected', count: Number(o.collected) || 0 },
+      { name: 'Visited without payment', count: Number(o.visitedWithoutPayment) || 0 },
+      { name: 'Past due and still open', count: Number(o.pastDueOpen) || 0 },
+      { name: 'Not yet due', count: Number(o.notYetDue) || 0 },
+    ];
+  }, [payload?.stopOutcomes]);
+
+  const cashSeries = payload?.chartGroupBy === 'week'
+    ? (payload?.cashSeriesWeekly || [])
+    : (payload?.cashSeries || []);
+  const revenueSeries = payload?.chartGroupBy === 'week'
+    ? (payload?.revenueSeriesWeekly || [])
+    : (payload?.revenueSeries || []);
 
   const statusControl = (
     <label
@@ -616,10 +765,6 @@ export function StaffPerformanceListPage({
     </label>
   );
 
-  if (loading && !payload) {
-    return <LoadingState message="Loading staff performance…" />;
-  }
-
   const toolbarRow = (
     <div
       className="list-section-toolbar"
@@ -637,46 +782,51 @@ export function StaffPerformanceListPage({
           type="button"
           onClick={() => changeTab('collectors')}
         >
-          Collectors ({collectors.length})
+          Collectors (
+          {collectors.length}
+          )
         </button>
         <button
           className={tab === 'sales' ? 'segment active' : 'segment'}
           type="button"
           onClick={() => changeTab('sales')}
         >
-          Sales Agents ({salesAgents.length})
+          Sales Agents (
+          {salesAgents.length}
+          )
         </button>
       </div>
-      <div className="staff-perf-toolbar-right">
-        <div className="staff-perf-actions">
-          <button className="button secondary" type="button" onClick={openTargets}>
-            Set branch goal
-          </button>
-          <button className="button" type="button" onClick={() => setExportOpen(true)}>
-            Export File
-          </button>
-          <DateRangePopover
-            buttonLabel={rangeLabel}
-            preset={preset}
-            from={from}
-            to={to}
-            presets={STAFF_PERF_RANGE_PRESETS}
-            open={rangeOpen}
-            onOpenChange={setRangeOpen}
-            onApply={applyRange}
-          />
-        </div>
+      <div className="staff-perf-toolbar-right" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+        <DateRangePopover
+          buttonLabel={rangeLabel}
+          preset={preset}
+          from={from}
+          to={to}
+          presets={STAFF_PERF_RANGE_PRESETS}
+          open={rangeOpen}
+          onOpenChange={setRangeOpen}
+          onApply={applyRange}
+        />
+        <button className="button secondary" type="button" onClick={() => setExportOpen(true)}>
+          Export File
+        </button>
+        <button className="button secondary" type="button" onClick={openTargets}>
+          Set branch goal
+        </button>
         <button
-          className="button ghost"
+          className="button secondary"
           type="button"
           onClick={() => setHowOpen(true)}
-          style={{ fontSize: '0.85rem', whiteSpace: 'nowrap', paddingInline: 8, margin: 0 }}
         >
-          i
+          How is this calculated?
         </button>
       </div>
     </div>
   );
+
+  if (loading && !payload) {
+    return <LoadingState message="Loading staff performance…" />;
+  }
 
   return (
     <div className="page">
@@ -688,434 +838,353 @@ export function StaffPerformanceListPage({
           <EmptyState title="Could not load performance" description={error} />
         </>
       ) : (
-        <section className="panel content-panel" style={{ marginBottom: 12 }}>
-          {toolbarRow}
+        <>
+          <section className="panel content-panel" style={{ marginBottom: 12 }}>
+            {toolbarRow}
+          </section>
 
-          <div
-            style={{
-              marginTop: 14,
-              paddingTop: 14,
-              borderTop: '1px solid rgba(21, 52, 80, 0.08)',
-              display: 'flex',
-              flexWrap: 'wrap',
-              gap: 16,
-              alignItems: 'flex-end',
-              justifyContent: 'space-between',
+          <ReportCard style={{ marginBottom: 12 }}>
+            <div style={{
+              border: '1px solid rgba(21, 52, 80, 0.12)',
+              borderRadius: 8,
+              overflow: 'hidden',
             }}
-          >
-            <div
-              className="ci-summary-strip"
-              style={{
-                marginTop: 0,
-                paddingTop: 0,
-                borderTop: 'none',
-                flex: '1 1 280px',
-                minWidth: 0,
-              }}
             >
-              {tab === 'collectors' ? (
-                <>
-                  <div className="ci-summary-item">
-                    <span className="muted">Collected</span>
-                    <strong>{formatCurrency(summary.totalCollected || 0)}</strong>
-                  </div>
-                  <div className="ci-summary-item">
-                    <span className="muted">Visits done</span>
-                    <strong>
-                      {summary.visitsDone ?? 0}
-                      {' '}
-                      of
-                      {' '}
-                      {summary.visitsAssigned ?? 0}
-                    </strong>
-                  </div>
-                  <div className="ci-summary-item">
-                    <span className="muted">Promises kept</span>
-                    <strong>
-                      {summary.promisesKept ?? 0}
-                      {' '}
-                      of
-                      {' '}
-                      {summary.promisesDue ?? 0}
-                    </strong>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="ci-summary-item">
-                    <span className="muted">Confirmed revenue</span>
-                    <strong>{formatCurrency(summary.totalConfirmedRevenue || 0)}</strong>
-                  </div>
-                  <div className="ci-summary-item">
-                    <span className="muted">New customers</span>
-                    <strong>{summary.newCustomers ?? 0}</strong>
-                  </div>
-                  <div className="ci-summary-item">
-                    <span className="muted">Invoices</span>
-                    <strong>{summary.invoices ?? 0}</strong>
-                  </div>
-                </>
-              )}
+              <KpiStrip items={tab === 'collectors' ? collectorKpis : salesKpis} />
             </div>
-            <div style={{ flex: '0 0 auto', paddingBottom: 2 }}>
-              <TrendText trend={summaryTrend} />
-            </div>
-          </div>
-
-          {tab === 'collectors' && expectedMeta ? (
-            <>
-              <p style={{ margin: '12px 0 0', fontSize: '0.9rem' }} title={[
-                `Current due: ${formatCurrency(expectedMeta.branchCurrentDue || 0)}`,
-                `Overdue carried in: ${formatCurrency(expectedMeta.branchOverdueCarriedIn || 0)}`,
-                expectedMeta.excludedNoScheduleAccounts
-                  ? `Expected unavailable for ${expectedMeta.excludedNoScheduleAccounts} accounts`
-                  : null,
-              ].filter(Boolean).join('\n')}
-              >
-                {(Number(expectedMeta.branchExpected) || 0) > 0 ? (
-                  <>
-                    Collected {formatCurrency(summary.totalCollected || 0)} of {formatCurrency(expectedMeta.branchExpected)} expected
-                    {expectedMeta.cashReceivedPct != null ? ` (${expectedMeta.cashReceivedPct}%)` : ''}
-                    <span className="muted"> · cash received</span>
-                  </>
-                ) : (
-                  <>Collected {formatCurrency(summary.totalCollected || 0)}</>
-                )}
+            {tab === 'collectors' && excludedLabel ? (
+              <p className="muted" style={{ margin: '10px 0 0', fontSize: '0.8rem' }} title={excludedTip || undefined}>
+                {excludedLabel}
               </p>
-              {expectedMeta.excludedNoScheduleAccounts ? (
-                <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.8rem' }}>
-                  Expected unavailable for {expectedMeta.excludedNoScheduleAccounts} accounts
-                </p>
-              ) : null}
-              {expectedMeta.footnote ? (
-                <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.78rem' }}>
-                  {expectedMeta.footnote}
-                </p>
-              ) : null}
-            </>
-          ) : null}
-          {tab === 'sales' ? (
-            <div className="muted" style={{ margin: '12px 0 0', fontSize: '0.85rem' }}>
-              {payload?.salesComparisons?.previousPeriod?.salesRevenue != null ? (
-                <div>
-                  Previous period:
-                  {' '}
-                  {formatCurrency(payload.salesComparisons.previousPeriod.salesRevenue)}
-                </div>
-              ) : (
-                <div>Previous period: —</div>
-              )}
-              {payload?.salesComparisons?.usual == null ? null : !payload.salesComparisons.usual.enoughHistory ? (
-                <div>Usual (last 3 periods): Not enough history</div>
-              ) : (
-                <div>
-                  Usual (last 3 periods):
-                  {' '}
-                  {formatCurrency(payload.salesComparisons.usual.salesRevenue)}
-                </div>
-              )}
-            </div>
-          ) : null}
-          {targetsApplicable && hasTargetsForTab ? (
-            <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.85rem' }}>
-              {tab === 'collectors' && branchCashGoal != null
-                ? `${formatCurrency(summary.totalCollected || 0)} of ${formatCurrency(branchCashGoal)} ${cashGoalLabel}`
-                : null}
-              {tab === 'sales' && branchSalesGoal != null
-                ? `${formatCurrency(summary.totalConfirmedRevenue || 0)} of ${formatCurrency(branchSalesGoal)} ${salesGoalLabel}`
-                : null}
-              {' '}
-              (not applied per person)
-            </p>
-          ) : targetsApplicable ? (
-            <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.85rem' }}>
-              No branch goal set.
-              {' '}
-              <button type="button" className="button ghost" style={{ padding: 0, height: 'auto', textDecoration: 'underline' }} onClick={openTargets}>
-                Set branch goal
-              </button>
-            </p>
-          ) : (
-            <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.85rem' }}>
-              {payload?.targetsNote || 'Branch goals apply to week and month views'}
-            </p>
-          )}
+            ) : null}
+          </ReportCard>
 
-          {needsAttention.length ? (
-            <div
-              style={{
-                marginTop: 14,
-                padding: '10px 12px',
-                borderRadius: 8,
-                background: 'rgba(217, 119, 6, 0.08)',
-                border: '1px solid rgba(217, 119, 6, 0.25)',
-              }}
-            >
-              <h4 style={{ margin: '0 0 6px', fontSize: '0.9rem' }}>Needs attention</h4>
-              <ul style={{ margin: 0, paddingLeft: 18 }}>
-                {needsAttention.map((line) => (
-                  <li key={line} style={{ marginBottom: 2 }}>{line}</li>
-                ))}
-              </ul>
+          {loading ? (
+            <div className="bm-reports-chart-row" style={{ marginBottom: 12 }}>
+              <ReportCardSkeleton title={tab === 'collectors' ? 'Collections per day' : 'Confirmed revenue per day'} shape="chart" />
+              <ReportCardSkeleton title={tab === 'collectors' ? 'How stops ended' : 'Revenue by agent'} shape="chart" />
             </div>
-          ) : null}
-        </section>
-      )}
-
-      {tab === 'collectors' ? (
-        <section className="panel content-panel relative overflow-hidden">
-          <div className="list-section-header">
-            <h3 style={{ margin: 0 }}>Collectors</h3>
-            {statusControl}
-          </div>
-          {!collectors.length ? (
-            <EmptyState title="No collectors" description="No staff match this status filter." />
-          ) : (
+          ) : tab === 'collectors' ? (
             <>
-              <div className="corvex-table-wrapper">
-                <table className="corvex-table">
-                  <thead>
-                    <tr>
-                      <TipHeader
-                        label="Collector"
-                        tip="Active or filtered staff assigned to this branch."
-                        sortable
-                        sortDir={sortKey === 'name' ? sortDir : null}
-                        onSort={() => toggleSort('name')}
-                      />
-                      {showBranchCol ? <TipHeader label="Branch" tip="Home branch." /> : null}
-                      <TipHeader
-                        label="Collected"
-                        tip="Completed payments in the selected range."
-                        align="right"
-                        sortable
-                        sortDir={sortKey === 'collected' ? sortDir : null}
-                        onSort={() => toggleSort('collected')}
-                      />
-                      <TipHeader
-                        label="Visits"
-                        tip="Collected closes, visited with no payment, and missed stops."
-                        sortable
-                        sortDir={sortKey === 'visits' ? sortDir : null}
-                        onSort={() => toggleSort('visits')}
-                      />
-                      <TipHeader
-                        label="Promises"
-                        tip="Kept out of kept+broken promises due in the range."
-                        align="right"
-                        sortable
-                        sortDir={sortKey === 'promises' ? sortDir : null}
-                        onSort={() => toggleSort('promises')}
-                      />
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {paginationCollectors.paginatedData.map((c) => (
-                      <tr key={c.id}>
-                        <td>
-                          <strong>{c.name}</strong>
-                          <div><StatusChip chip={collectorStatusChip(c)} /></div>
-                          <div className="muted" style={{ fontSize: '0.75rem', marginTop: 2 }}>
-                            {formatLastActivity(c.lastActivityAt)}
-                          </div>
-                        </td>
-                        {showBranchCol ? <td>{c.branchName || '—'}</td> : null}
-                        <td>
-                          {(() => {
-                            const exp = formatExpectedCash(c);
-                            return (
-                              <div title={exp.title || undefined}>
-                                <ThinMoneyBar amount={c.collectedAmount} baseline={collectorBarBaseline} />
-                                <div style={{ fontSize: '0.72rem', marginTop: 4 }}>{exp.primary}</div>
-                                {exp.sub ? <div className="muted" style={{ fontSize: '0.68rem' }}>{exp.sub}</div> : null}
-                              </div>
-                            );
-                          })()}
-                        </td>
-                        <td>
-                          <VisitStackBar row={c} />
-                          {formatRateComparison('Productive visits', c.rateComparisons?.previousPeriod?.productiveVisitPct, c.rateComparisons?.usual
-                            ? {
-                              value: c.rateComparisons.usual.productiveVisitPct,
-                              enough: c.rateComparisons.usual.productiveVisitEnoughHistory,
-                            }
-                            : null)}
-                        </td>
-                        <td style={{ textAlign: 'right' }}>
-                          {formatPromisesLabel(c)}
-                          {formatRateComparison('Promises kept', c.rateComparisons?.previousPeriod?.promisesKeptPct, c.rateComparisons?.usual
-                            ? {
-                              value: c.rateComparisons.usual.promisesKeptPct,
-                              enough: c.rateComparisons.usual.promisesKeptEnoughHistory,
-                            }
-                            : null)}
-                        </td>
-                        <td className="table-actions">
-                          <RowActionMenu
-                            label={`Actions for ${c.name}`}
-                            items={[
-                              {
-                                key: 'scorecard',
-                                label: 'View scorecard',
-                                onSelect: () => openScorecard('collector', c.id),
-                              },
-                              {
-                                key: 'dispatch',
-                                label: 'Open dispatch',
-                                onSelect: () => openCollectorDispatch(c.id),
-                              },
-                            ]}
-                          />
-                        </td>
-                      </tr>
-                    ))}
-                    {(Number(expectedMeta?.unassigned?.expected) || 0) > 0 ? (
-                      <tr>
-                        <td>
-                          <strong>Unassigned</strong>
-                          <div className="muted" style={{ fontSize: '0.75rem', marginTop: 2 }}>
-                            No account manager
-                          </div>
-                        </td>
-                        {showBranchCol ? <td>—</td> : null}
-                        <td>
-                          {(() => {
-                            const exp = formatExpectedCash({
-                              collectedAmount: 0,
-                              expectedCollection: expectedMeta.unassigned.expected,
-                              expectedCurrentDue: expectedMeta.unassigned.currentDue,
-                              expectedOverdueCarriedIn: expectedMeta.unassigned.overdueCarriedIn,
-                              cashReceivedPct: cashReceivedPctLocal(0, expectedMeta.unassigned.expected),
-                            });
-                            return (
-                              <div title={exp.title || undefined}>
-                                <div style={{ fontSize: '0.72rem' }}>{exp.primary}</div>
-                                {exp.sub ? <div className="muted" style={{ fontSize: '0.68rem' }}>{exp.sub}</div> : null}
-                              </div>
-                            );
-                          })()}
-                        </td>
-                        <td className="muted">—</td>
-                        <td className="muted" style={{ textAlign: 'right' }}>—</td>
-                        <td />
-                      </tr>
-                    ) : null}
-                  </tbody>
-                </table>
+              <div className="bm-reports-chart-row" style={{ marginBottom: 12 }}>
+                <ReportCard title={payload?.chartGroupBy === 'week' ? 'Collections per week' : 'Collections per day'}>
+                  <DayBarChart
+                    series={cashSeries}
+                    groupBy={payload?.chartGroupBy}
+                    valueLabel="Collected"
+                  />
+                </ReportCard>
+                <ReportCard title="How stops ended">
+                  <DonutWithLegend
+                    data={stopDonutData}
+                    valueKey="count"
+                    nameKey="name"
+                    valueFormatter={(v) => String(v)}
+                    centerLabel="Stops"
+                    centerValue={String(payload?.stopOutcomes?.total || 0)}
+                    legendNameLabel="Label"
+                    legendValueLabel="Count"
+                  />
+                </ReportCard>
               </div>
-              <Pagination {...paginationCollectors} />
+              <DescriptiveCallout
+                text={collectorSummaryText}
+                empty={noCollectorStops}
+              />
             </>
-          )}
-        </section>
-      ) : null}
-
-      {tab === 'sales' ? (
-        <section className="panel content-panel relative overflow-hidden">
-          <div className="list-section-header">
-            <h3 style={{ margin: 0 }}>Sales Agents</h3>
-            {statusControl}
-          </div>
-          {!salesAgents.length ? (
-            <EmptyState title="No sales agents" description="No staff match this status filter." />
           ) : (
             <>
-              <div className="corvex-table-wrapper">
-                <table className="corvex-table">
-                  <thead>
-                    <tr>
-                      <TipHeader
-                        label="Sales agent"
-                        tip="Sales staff assigned to this branch."
-                        sortable
-                        sortDir={sortKey === 'name' ? sortDir : null}
-                        onSort={() => toggleSort('name')}
-                      />
-                      {showBranchCol ? <TipHeader label="Branch" tip="Home branch." /> : null}
-                      <TipHeader
-                        label="Confirmed revenue"
-                        tip="Sum of Confirmed invoices in the range."
-                        align="right"
-                        sortable
-                        sortDir={sortKey === 'revenue' ? sortDir : null}
-                        onSort={() => toggleSort('revenue')}
-                      />
-                      <TipHeader
-                        label="New customers"
-                        tip="Customers created and assigned in the range."
-                        align="right"
-                        sortable
-                        sortDir={sortKey === 'customers' ? sortDir : null}
-                        onSort={() => toggleSort('customers')}
-                      />
-                      <TipHeader
-                        label="Invoices"
-                        tip="Count of Confirmed invoices in the range."
-                        align="right"
-                        sortable
-                        sortDir={sortKey === 'invoices' ? sortDir : null}
-                        onSort={() => toggleSort('invoices')}
-                      />
-                      {showSalesVisitCol ? (
-                        <TipHeader label="Productive visits" tip="Completed out of assigned Sales visits." align="right" />
-                      ) : null}
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {paginationSales.paginatedData.map((a) => (
-                      <tr key={a.id}>
-                        <td>
-                          <strong>{a.name}</strong>
-                          <div><StatusChip chip={salesStatusChip(a)} /></div>
-                          <div className="muted" style={{ fontSize: '0.75rem', marginTop: 2 }}>
-                            {formatLastActivity(a.lastActivityAt)}
-                          </div>
-                        </td>
-                        {showBranchCol ? <td>{a.branchName || '—'}</td> : null}
-                        <td>
-                          <ThinMoneyBar amount={a.confirmedRevenue} baseline={salesBarBaseline} />
-                        </td>
-                        <td style={{ textAlign: 'right' }}>{a.newCustomers ?? 0}</td>
-                        <td style={{ textAlign: 'right' }}>{a.invoiceCount ?? 0}</td>
-                        {showSalesVisitCol ? (
-                          <td style={{ textAlign: 'right' }}>
-                            {a.hasSalesVisits
-                              ? `${a.visitsCompleted ?? 0} of ${a.visitsAssigned ?? 0} done`
-                              : '—'}
-                          </td>
+              <div className="bm-reports-chart-row" style={{ marginBottom: 12 }}>
+                <ReportCard title={payload?.chartGroupBy === 'week' ? 'Confirmed revenue per week' : 'Confirmed revenue per day'}>
+                  <DayBarChart
+                    series={revenueSeries}
+                    groupBy={payload?.chartGroupBy}
+                    valueLabel="Revenue"
+                  />
+                </ReportCard>
+                <ReportCard title="Revenue by agent">
+                  <DonutWithLegend
+                    data={payload?.revenueByAgent || []}
+                    valueKey="amount"
+                    nameKey="name"
+                    valueFormatter={formatCurrency}
+                    centerLabel="Total"
+                    legendNameLabel="Agent"
+                    legendValueLabel="PHP"
+                  />
+                </ReportCard>
+              </div>
+              <DescriptiveCallout
+                text={salesSummaryText}
+                empty={(Number(summary.totalConfirmedRevenue) || 0) <= 0 && (Number(summary.invoices) || 0) <= 0}
+              />
+            </>
+          )}
+
+          {tab === 'collectors' ? (
+            <section className="panel content-panel relative overflow-hidden" style={{ marginTop: 12 }}>
+              <div className="list-section-header" style={{ justifyContent: 'flex-end' }}>
+                {statusControl}
+              </div>
+              {noCollectorStops ? (
+                <div
+                  className="analysis-box analysis-box-amber"
+                  style={{ marginBottom: 12, display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', justifyContent: 'space-between' }}
+                  role="status"
+                >
+                  <p style={{ margin: 0, fontSize: '0.85rem' }}>
+                    No stops were assigned in this period.
+                    {summary.lastCollectionAt
+                      ? ` Last collection recorded ${formatDisplayDate(summary.lastCollectionAt)}.`
+                      : ''}
+                  </p>
+                  {showMonthShortcut ? (
+                    <button type="button" className="button secondary" onClick={applyThisMonth}>
+                      Show this month
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+              {!collectors.length ? (
+                <EmptyState title="No collectors" description="No staff match this status filter." />
+              ) : (
+                <>
+                  <div className="corvex-table-wrapper" role="region" aria-label="Collectors table" tabIndex={0}>
+                    <table className="corvex-table" style={{ tableLayout: 'fixed', width: '100%' }}>
+                      <colgroup>
+                        <col style={{ width: showBranchCol ? '22%' : '28%' }} />
+                        {showBranchCol ? <col style={{ width: '14%' }} /> : null}
+                        <col style={{ width: '22%' }} />
+                        <col style={{ width: '18%' }} />
+                        <col style={{ width: '16%' }} />
+                        <col style={{ width: '80px' }} />
+                      </colgroup>
+                      <thead>
+                        <tr>
+                          <TipHeader
+                            label="Collector"
+                            tip="Staff on this branch. Last activity is the latest payment or completed collection stop (all time)."
+                            sortable
+                            sortDir={sortKey === 'name' ? sortDir : null}
+                            onSort={() => toggleSort('name')}
+                          />
+                          {showBranchCol ? <TipHeader label="Branch" tip="Home branch." /> : null}
+                          <TipHeader
+                            label="Collected"
+                            tip="Completed payments in the selected range versus that collector’s expected amount."
+                            align="right"
+                            sortable
+                            sortDir={sortKey === 'collected' ? sortDir : null}
+                            onSort={() => toggleSort('collected')}
+                          />
+                          <TipHeader
+                            label="Stops"
+                            tip="Closed stops out of assigned Collection stops in the range."
+                            sortable
+                            sortDir={sortKey === 'visits' ? sortDir : null}
+                            onSort={() => toggleSort('visits')}
+                          />
+                          <TipHeader
+                            label="Promises"
+                            tip="Kept out of kept + broken + waiting for promise dates in the range."
+                            align="right"
+                            sortable
+                            sortDir={sortKey === 'promises' ? sortDir : null}
+                            onSort={() => toggleSort('promises')}
+                          />
+                          <th>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {paginationCollectors.paginatedData.map((c) => {
+                          const expectedAmt = Number(c.expectedCollection) || 0;
+                          const expectedTitle = expectedAmt > 0
+                            ? [
+                              `Current due: ${formatCurrency(c.expectedCurrentDue || 0)}`,
+                              `Overdue carried in: ${formatCurrency(c.expectedOverdueCarriedIn || 0)}`,
+                            ].join('\n')
+                            : undefined;
+                          return (
+                            <tr key={c.id}>
+                              <td>
+                                <strong>{c.name}</strong>
+                                <div className="muted" style={{ fontSize: '0.75rem', marginTop: 2 }}>
+                                  {formatLastActivity(c.lastActivityAt)}
+                                </div>
+                              </td>
+                              {showBranchCol ? <td>{c.branchName || '—'}</td> : null}
+                              <td title={expectedTitle}>
+                                <ThinMoneyBar
+                                  amount={c.collectedAmount}
+                                  baseline={expectedAmt > 0 ? expectedAmt : 0}
+                                  sub={expectedAmt > 0 ? `of ${formatCurrency(expectedAmt)} expected` : null}
+                                />
+                              </td>
+                              <td>
+                                <VisitStackBar row={c} />
+                              </td>
+                              <td style={{ textAlign: 'right' }}>
+                                {c.hasAssignments ? formatPromisesLabel(c) : <span className="muted">—</span>}
+                              </td>
+                              <td className="table-actions">
+                                <RowActionMenu
+                                  label={`Actions for ${c.name}`}
+                                  items={[
+                                    {
+                                      key: 'scorecard',
+                                      label: 'View scorecard',
+                                      onSelect: () => openScorecard('collector', c.id),
+                                    },
+                                    {
+                                      key: 'dispatch',
+                                      label: 'Open dispatch',
+                                      onSelect: () => openCollectorDispatch(c.id),
+                                    },
+                                  ]}
+                                />
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {(Number(expectedMeta?.unassigned?.expected) || 0) > 0 ? (
+                          <tr>
+                            <td>
+                              <strong>Unassigned</strong>
+                              <div className="muted" style={{ fontSize: '0.75rem', marginTop: 2 }}>
+                                No account manager
+                              </div>
+                            </td>
+                            {showBranchCol ? <td>—</td> : null}
+                            <td>
+                              <ThinMoneyBar
+                                amount={0}
+                                baseline={Number(expectedMeta.unassigned.expected) || 0}
+                                sub={`of ${formatCurrency(expectedMeta.unassigned.expected)} expected`}
+                              />
+                            </td>
+                            <td className="muted">—</td>
+                            <td className="muted" style={{ textAlign: 'right' }}>—</td>
+                            <td />
+                          </tr>
                         ) : null}
-                        <td className="table-actions">
-                          <RowActionMenu
-                            label={`Actions for ${a.name}`}
-                            items={[
-                              {
-                                key: 'scorecard',
-                                label: 'View scorecard',
-                                onSelect: () => openScorecard('sales', a.id),
-                              },
-                              {
-                                key: 'dispatch',
-                                label: 'Open dispatch',
-                                onSelect: () => openSalesDispatch(a.id),
-                              },
-                            ]}
-                          />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <Pagination {...paginationSales} />
-            </>
-          )}
-        </section>
-      ) : null}
+                      </tbody>
+                    </table>
+                  </div>
+                  <Pagination {...paginationCollectors} />
+                </>
+              )}
+            </section>
+          ) : null}
 
-      <p className="muted" style={{ marginTop: 12, fontSize: '0.8rem', lineHeight: 1.4 }}>
-        Figures cover the selected range. Confirmed leave days are excluded from missed visits and assigned stops. Early settlements count at cash received. There is no single score.
-      </p>
+          {tab === 'sales' ? (
+            <section className="panel content-panel relative overflow-hidden" style={{ marginTop: 12 }}>
+              <div className="list-section-header" style={{ justifyContent: 'flex-end' }}>
+                {statusControl}
+              </div>
+              {!salesAgents.length ? (
+                <EmptyState title="No sales agents" description="No staff match this status filter." />
+              ) : (
+                <>
+                  <div className="corvex-table-wrapper" role="region" aria-label="Sales agents table" tabIndex={0}>
+                    <table className="corvex-table" style={{ tableLayout: 'fixed', width: '100%' }}>
+                      <colgroup>
+                        <col style={{ width: showBranchCol ? '28%' : '32%' }} />
+                        {showBranchCol ? <col style={{ width: '14%' }} /> : null}
+                        <col style={{ width: '20%' }} />
+                        <col style={{ width: '14%' }} />
+                        <col style={{ width: '14%' }} />
+                        <col style={{ width: '80px' }} />
+                      </colgroup>
+                      <thead>
+                        <tr>
+                          <TipHeader
+                            label="Sales agent"
+                            tip="Sales staff on this branch. Last activity is the latest confirmed invoice or completed sales stop (all time)."
+                            sortable
+                            sortDir={sortKey === 'name' ? sortDir : null}
+                            onSort={() => toggleSort('name')}
+                          />
+                          {showBranchCol ? <TipHeader label="Branch" tip="Home branch." /> : null}
+                          <TipHeader
+                            label="Confirmed revenue"
+                            tip="Sum of Confirmed invoices in the range."
+                            align="right"
+                            sortable
+                            sortDir={sortKey === 'revenue' ? sortDir : null}
+                            onSort={() => toggleSort('revenue')}
+                          />
+                          <TipHeader
+                            label="New customers"
+                            tip="Customers created and assigned in the range."
+                            align="right"
+                            sortable
+                            sortDir={sortKey === 'customers' ? sortDir : null}
+                            onSort={() => toggleSort('customers')}
+                          />
+                          <TipHeader
+                            label="Invoices"
+                            tip="Count of Confirmed invoices in the range."
+                            align="right"
+                            sortable
+                            sortDir={sortKey === 'invoices' ? sortDir : null}
+                            onSort={() => toggleSort('invoices')}
+                          />
+                          <th style={{ textAlign: 'right' }}>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {paginationSales.paginatedData.map((a) => (
+                          <tr key={a.id}>
+                            <td>
+                              <strong>{a.name}</strong>
+                              <div className="muted" style={{ fontSize: '0.75rem', marginTop: 2 }}>
+                                {formatLastActivity(a.lastActivityAt)}
+                              </div>
+                            </td>
+                            {showBranchCol ? <td>{a.branchName || '—'}</td> : null}
+                            <td>
+                              <ThinMoneyBar
+                                amount={a.confirmedRevenue}
+                                baseline={showGoalBar && branchSalesGoal && salesAgents.length
+                                  ? branchSalesGoal / salesAgents.length
+                                  : 0}
+                              />
+                            </td>
+                            <td style={{ textAlign: 'right' }}>{a.newCustomers ?? 0}</td>
+                            <td style={{ textAlign: 'right' }}>{a.invoiceCount ?? 0}</td>
+                            <td className="table-actions" style={{ textAlign: 'right' }}>
+                              <RowActionMenu
+                                label={`Actions for ${a.name}`}
+                                items={[
+                                  {
+                                    key: 'scorecard',
+                                    label: 'View scorecard',
+                                    onSelect: () => openScorecard('sales', a.id),
+                                  },
+                                  {
+                                    key: 'dispatch',
+                                    label: 'Open dispatch',
+                                    onSelect: () => openSalesDispatch(a.id),
+                                  },
+                                ]}
+                              />
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <Pagination {...paginationSales} />
+                </>
+              )}
+            </section>
+          ) : null}
+
+          <p className="muted" style={{ marginTop: 12, fontSize: '0.8rem', lineHeight: 1.4 }}>
+            Figures cover the selected range. Confirmed leave days are excluded from missed visits and assigned stops. Early settlements count at cash received. There is no single score.
+          </p>
+        </>
+      )}
 
       <ConfirmModal
         open={howOpen}

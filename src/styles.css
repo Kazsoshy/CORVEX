@@ -11513,6 +11513,8 @@ table td.table-actions > .button:not(:first-child) {
 }
 .bm-reports-callout {
   margin-top: 12px;
+  font-size: 13px;
+  border-left-width: 3px;
 }
 .bm-reports-card > .bm-reports-callout:first-child {
   margin-top: 0;

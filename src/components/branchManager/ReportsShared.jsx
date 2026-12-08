@@ -303,6 +303,9 @@ export function DonutWithLegend({
   nameKey = 'name',
   valueFormatter = formatCurrency,
   centerLabel = 'Total',
+  centerValue = null,
+  legendNameLabel = 'Label',
+  legendValueLabel = 'Value',
 }) {
   const rows = (data || [])
     .map((r) => ({ name: r[nameKey], value: Number(r[valueKey]) || 0 }))
@@ -334,14 +337,16 @@ export function DonutWithLegend({
           }}
         >
           <span className="muted" style={{ fontSize: '0.7rem' }}>{centerLabel}</span>
-          <strong style={{ fontSize: '0.8rem', maxWidth: 88, lineHeight: 1.2 }}>{valueFormatter(total)}</strong>
+          <strong style={{ fontSize: '0.8rem', maxWidth: 88, lineHeight: 1.2 }}>
+            {centerValue != null ? centerValue : valueFormatter(total)}
+          </strong>
         </div>
       </div>
       <table style={{ flex: '1 1 200px', minWidth: 0, borderCollapse: 'collapse', fontSize: '0.85rem' }}>
         <thead>
           <tr className="muted" style={{ textAlign: 'left' }}>
-            <th style={{ padding: '4px 8px', fontWeight: 600 }}>Label</th>
-            <th style={{ padding: '4px 8px', fontWeight: 600, textAlign: 'right' }}>Value</th>
+            <th style={{ padding: '4px 8px', fontWeight: 600 }}>{legendNameLabel}</th>
+            <th style={{ padding: '4px 8px', fontWeight: 600, textAlign: 'right' }}>{legendValueLabel}</th>
             <th style={{ padding: '4px 8px', fontWeight: 600, textAlign: 'right' }}>%</th>
           </tr>
         </thead>
