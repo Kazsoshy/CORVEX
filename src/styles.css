@@ -9795,6 +9795,33 @@ table td.table-actions > .button:not(:first-child) {
   margin-bottom: 12px;
 }
 
+/* Needs decision desk mobile */
+@media (max-width: 420px) {
+  .collector-dispatch-page-header .segmented-control {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+
+  .collector-dispatch-page-header .segmented-control .segment {
+    min-height: 44px;
+    justify-content: center;
+    text-align: center;
+    white-space: normal;
+    line-height: 1.2;
+  }
+
+  .collector-dispatch-panel .corvex-table-wrapper {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .collector-dispatch-panel .corvex-table {
+    min-width: 640px;
+  }
+}
+
 .collector-dispatch-panel {
   padding: 16px 18px !important;
 }

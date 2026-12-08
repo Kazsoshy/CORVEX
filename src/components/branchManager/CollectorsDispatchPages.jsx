@@ -1112,6 +1112,7 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
   const [onHoldRows, setOnHoldRows] = useState([]);
   const [waitingFollowUpRows, setWaitingFollowUpRows] = useState([]);
   const [followUpLoading, setFollowUpLoading] = useState(false);
+  const [followUpError, setFollowUpError] = useState(null);
   const [followUpReloadKey, setFollowUpReloadKey] = useState(0);
 
   function syncDeskInUrl(nextDesk) {
@@ -1159,6 +1160,7 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
     let cancelled = false;
     async function loadFollowUps() {
       setFollowUpLoading(true);
+      setFollowUpError(null);
       const [needsRes, onHoldRes, waitingRes] = await Promise.all([
         getCollectionFollowUpNeedsDecision({ limit: 100 }),
         getCollectionFollowUpOnHold({ limit: 100 }),
@@ -1168,14 +1170,18 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
       setNeedsDecisionRows(needsRes.success ? (needsRes.data || []) : []);
       setOnHoldRows(onHoldRes.success ? (onHoldRes.data || []) : []);
       setWaitingFollowUpRows(waitingRes.success ? (waitingRes.data || []) : []);
-      if (!needsRes.success && deskTab === 'needs_decision') {
-        showToast?.(needsRes.message || 'Failed to load Needs decision.', 'error');
-      }
-      if (!onHoldRes.success && deskTab === 'on_hold') {
-        showToast?.(onHoldRes.message || 'Failed to load On hold.', 'error');
-      }
-      if (!waitingRes.success && deskTab === 'waiting_follow_up') {
-        showToast?.(waitingRes.message || 'Failed to load Waiting follow-up.', 'error');
+      const failed = [];
+      if (!needsRes.success) failed.push(needsRes.message || 'Needs decision failed to load.');
+      if (!onHoldRes.success) failed.push(onHoldRes.message || 'On hold failed to load.');
+      if (!waitingRes.success) failed.push(waitingRes.message || 'Waiting follow-up failed to load.');
+      if (failed.length) {
+        const message = failed[0];
+        setFollowUpError(message);
+        if (deskTab === 'needs_decision' || deskTab === 'on_hold' || deskTab === 'waiting_follow_up') {
+          showToast?.(message, 'error');
+        }
+      } else {
+        setFollowUpError(null);
       }
       setFollowUpLoading(false);
     }
@@ -1332,7 +1338,19 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
               && !needsDecisionRows.length
               && !onHoldRows.length
               && !waitingFollowUpRows.length ? (
-              <LoadingState message="Loading follow-up desk..." />
+              <LoadingState variant="table" message="Loading follow-up desk..." />
+            ) : followUpError
+              && (
+                (deskTab === 'needs_decision' && !needsDecisionRows.length)
+                || (deskTab === 'on_hold' && !onHoldRows.length)
+                || (deskTab === 'waiting_follow_up' && !waitingFollowUpRows.length)
+              ) ? (
+              <EmptyState
+                title="Could not load this desk"
+                description={followUpError}
+                actionLabel="Retry"
+                onAction={() => setFollowUpReloadKey((k) => k + 1)}
+              />
             ) : (
               <CollectionFollowUpDesk
                 deskTab={deskTab}
