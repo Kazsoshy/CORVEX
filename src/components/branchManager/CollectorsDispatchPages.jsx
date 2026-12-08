@@ -22,6 +22,7 @@ import {
   fetchCoverSuggestions,
   getSpotCashPickups,
   getCollectionFollowUpNeedsDecision,
+  getCollectionFollowUpOnHold,
   getCollectionFollowUpWaiting,
 } from '../../api/branchManagerService.js';
 import { SpotCashPickupsPanel } from './SpotCashPickupsPanel.jsx';
@@ -1103,11 +1104,12 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
   const deskFromQuery = typeof window !== 'undefined'
     ? (new URLSearchParams(window.location.search).get('desk') || 'roster')
     : 'roster';
-  const initialDesk = ['roster', 'needs_decision', 'waiting_follow_up'].includes(deskFromQuery)
+  const initialDesk = ['roster', 'needs_decision', 'on_hold', 'waiting_follow_up'].includes(deskFromQuery)
     ? deskFromQuery
     : 'roster';
   const [deskTab, setDeskTab] = useState(initialDesk);
   const [needsDecisionRows, setNeedsDecisionRows] = useState([]);
+  const [onHoldRows, setOnHoldRows] = useState([]);
   const [waitingFollowUpRows, setWaitingFollowUpRows] = useState([]);
   const [followUpLoading, setFollowUpLoading] = useState(false);
   const [followUpReloadKey, setFollowUpReloadKey] = useState(0);
@@ -1157,15 +1159,20 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
     let cancelled = false;
     async function loadFollowUps() {
       setFollowUpLoading(true);
-      const [needsRes, waitingRes] = await Promise.all([
+      const [needsRes, onHoldRes, waitingRes] = await Promise.all([
         getCollectionFollowUpNeedsDecision({ limit: 100 }),
+        getCollectionFollowUpOnHold({ limit: 100 }),
         getCollectionFollowUpWaiting({ limit: 100, as_of: manilaDateInputValue() }),
       ]);
       if (cancelled) return;
       setNeedsDecisionRows(needsRes.success ? (needsRes.data || []) : []);
+      setOnHoldRows(onHoldRes.success ? (onHoldRes.data || []) : []);
       setWaitingFollowUpRows(waitingRes.success ? (waitingRes.data || []) : []);
       if (!needsRes.success && deskTab === 'needs_decision') {
         showToast?.(needsRes.message || 'Failed to load Needs decision.', 'error');
+      }
+      if (!onHoldRes.success && deskTab === 'on_hold') {
+        showToast?.(onHoldRes.message || 'Failed to load On hold.', 'error');
       }
       if (!waitingRes.success && deskTab === 'waiting_follow_up') {
         showToast?.(waitingRes.message || 'Failed to load Waiting follow-up.', 'error');
@@ -1285,6 +1292,7 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
           {[
             { key: 'roster', label: 'Collectors' },
             { key: 'needs_decision', label: 'Needs decision', count: needsDecisionRows.length },
+            { key: 'on_hold', label: 'On hold', count: onHoldRows.length },
             { key: 'waiting_follow_up', label: 'Waiting on follow-up', count: waitingFollowUpRows.length },
           ].map((item) => (
             <button
@@ -1320,18 +1328,27 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
                 {t('dispatch.history')}
               </button>
             </div>
-            {followUpLoading && !needsDecisionRows.length && !waitingFollowUpRows.length ? (
+            {followUpLoading
+              && !needsDecisionRows.length
+              && !onHoldRows.length
+              && !waitingFollowUpRows.length ? (
               <LoadingState message="Loading follow-up desk..." />
             ) : (
               <CollectionFollowUpDesk
                 deskTab={deskTab}
                 needsDecisionRows={needsDecisionRows}
+                onHoldRows={onHoldRows}
                 waitingFollowUpRows={waitingFollowUpRows}
                 branchCollectors={branchCollectors}
                 navigate={navigate}
                 opsBase={opsBase}
                 showToast={showToast}
                 onChanged={async () => setFollowUpReloadKey((k) => k + 1)}
+                onDispatchDateChange={(date) => {
+                  if (date) setDispatchDate(date);
+                  setDeskTab('roster');
+                  syncDeskInUrl('roster');
+                }}
               />
             )}
           </>

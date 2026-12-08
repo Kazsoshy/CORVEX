@@ -47,11 +47,12 @@ function collectorDispatchDeepLink(opsBase, report = {}) {
   const status = collectorFarStatusLabel(report);
   const params = new URLSearchParams();
   if (status === 'Needs BM decision') params.set('desk', 'needs_decision');
+  else if (status === 'On hold') params.set('desk', 'on_hold');
   else if (status === 'Waiting on follow-up') params.set('desk', 'waiting_follow_up');
   if (report.report_id) params.set('report_id', String(report.report_id));
   if (report.customer_id) params.set('customer_id', String(report.customer_id));
   const staffId = report.staff_id || report.collector_id;
-  if (status === 'Needs BM decision' || status === 'Waiting on follow-up') {
+  if (status === 'Needs BM decision' || status === 'On hold' || status === 'Waiting on follow-up') {
     const qs = params.toString();
     return `${opsBase}/field-operations/collectors${qs ? `?${qs}` : ''}`;
   }
@@ -372,7 +373,9 @@ export function FieldActivityReportsPage({
   const [roleTab, setRoleTab] = useState(initialTab);
 
   useEffect(() => {
-    if (deskFromLegacyQuery === 'needs_decision' || deskFromLegacyQuery === 'waiting_follow_up') {
+    if (deskFromLegacyQuery === 'needs_decision'
+      || deskFromLegacyQuery === 'on_hold'
+      || deskFromLegacyQuery === 'waiting_follow_up') {
       navigate(`${opsBase}/field-operations/collectors?desk=${deskFromLegacyQuery}`);
     }
   }, [deskFromLegacyQuery, navigate, opsBase]);
@@ -1096,9 +1099,14 @@ export function FieldActivityReportDetailPage({
                   className="button secondary"
                   type="button"
                   style={{ minHeight: 44 }}
-                  onClick={() => navigate(dispatchDeskDeepLink(opsBase, 'needs_decision'))}
+                  onClick={() => navigate(dispatchDeskDeepLink(
+                    opsBase,
+                    deskStatus === 'On hold' ? 'on_hold' : 'needs_decision'
+                  ))}
                 >
-                  Open Needs decision on Collector Dispatch
+                  {deskStatus === 'On hold'
+                    ? 'Open On hold on Collector Dispatch'
+                    : 'Open Needs decision on Collector Dispatch'}
                 </button>
               </div>
             </>

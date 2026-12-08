@@ -114,6 +114,29 @@ export function visitOutcomeChip(activityType) {
   }
 }
 
+/** Mirror backend CASE_DECISION / CLOSING_REASONS (collectionFollowUp.js). */
+export const CASE_DECISION = {
+  RETURN_VISIT: 'return_visit',
+  SEND_COLLECTOR: 'send_collector',
+  HOLD: 'hold',
+  CLOSE: 'close',
+};
+
+export const CASE_DECISION_MENU_LABELS = {
+  return_visit: 'Return visit',
+  send_collector: 'Send another collector',
+  hold: 'Hold for review',
+  close: 'Close case',
+};
+
+export const CLOSING_REASONS = [
+  'Balance verified',
+  'Customer will pay by normal due date',
+  'Resolved with customer',
+  'Balance error found and referred',
+  'Other',
+];
+
 /** Human label for field_activity_reports.follow_up_reason (DB codes). */
 export function followUpReasonLabel(reason) {
   switch (String(reason || '').trim().toLowerCase()) {
@@ -121,8 +144,78 @@ export function followUpReasonLabel(reason) {
     case 'retry': return 'Retry (Not Available)';
     case 'bm_review': return 'Needs Branch Manager decision';
     case 'dispute_hold': return 'Dispute hold';
+    case 'return_visit': return 'Return visit';
     default: return String(reason || '').trim() || '—';
   }
+}
+
+/** Desk Reason column: real refusal text when present; never blank. */
+export function collectionCaseReasonLabel(report = {}) {
+  const refusal = parseRefusalReasonFromRemarks(report.remarks);
+  if (refusal) return refusal;
+  const cleaned = cleanVisitOutcomeRemarks(report.remarks);
+  if (cleaned) {
+    const line = cleaned
+      .split('\n')
+      .map((part) => part.trim())
+      .find((part) => part && !/^BM decision:/i.test(part));
+    if (line) return line.length > 100 ? `${line.slice(0, 97)}…` : line;
+  }
+  const fallback = reasonForNoPaymentLabel(report);
+  if (fallback && fallback !== '—') return fallback;
+  const activity = String(report.activity_type || '').trim();
+  if (activity) return activity;
+  const coded = followUpReasonLabel(report.follow_up_reason);
+  return coded !== '—' ? coded : 'Needs decision';
+}
+
+function shortMonthDay(isoDate) {
+  const raw = String(isoDate || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return null;
+  const date = new Date(`${raw}T00:00:00`);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+/**
+ * Status chip for Needs decision / On hold rows.
+ * New · Seen, decision still open · On hold · Return Dec 9 · Sent to name
+ */
+export function collectionCaseStatusLabel(report = {}, { collectorNameById } = {}) {
+  const reason = String(report.follow_up_reason || '').toLowerCase();
+  if (reason === 'dispute_hold') {
+    const review = shortMonthDay(report.review_by);
+    return review ? `On hold · review ${review}` : 'On hold';
+  }
+  if (reason === 'return_visit') {
+    const assigneeId = Number(report.assignee_collector_id);
+    const excludedId = Number(report.excluded_collector_id);
+    const next = shortMonthDay(report.next_visit_date);
+    if (Number.isFinite(assigneeId) && assigneeId > 0
+      && Number.isFinite(excludedId) && excludedId > 0
+      && assigneeId !== excludedId) {
+      const name = report.assignee_collector_name
+        || collectorNameById?.get?.(String(assigneeId))
+        || `collector #${assigneeId}`;
+      return `Sent to ${name}`;
+    }
+    if (next) return `Return ${next}`;
+    return 'Return visit';
+  }
+  if (report.acknowledged_at || String(report.review_badge || '') === 'Acknowledged') {
+    return 'Seen, decision still open';
+  }
+  return 'New';
+}
+
+/** Age since recorded (created_at), e.g. 3h / 2d. */
+export function collectionCaseAgeLabel(createdAt) {
+  if (!createdAt) return '—';
+  const start = new Date(createdAt).getTime();
+  if (!Number.isFinite(start)) return '—';
+  const hours = Math.max(0, Math.floor((Date.now() - start) / 3600000));
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
 }
 
 /** Visit id formatted like other CORVEX codes (e.g. FV-000023). */
@@ -184,16 +277,15 @@ export function isOpenCollectionFollowUp(report = {}) {
 }
 
 /**
- * Collector follow-up status for BM FAR + Dispatch — exactly three labels.
- * Needs BM decision / Waiting on follow-up / Resolved.
+ * Collector follow-up status for BM FAR + Dispatch desk labels.
+ * Needs BM decision / On hold / Waiting on follow-up / Resolved.
  */
 export function collectionFollowUpDeskStatus(report = {}) {
   const reason = String(report.follow_up_reason || '').toLowerCase();
   const status = String(report.follow_up_status || '').toLowerCase();
 
-  if (status === 'open' && (reason === 'bm_review' || reason === 'dispute_hold')) {
-    return 'Needs BM decision';
-  }
+  if (status === 'open' && reason === 'dispute_hold') return 'On hold';
+  if (status === 'open' && reason === 'bm_review') return 'Needs BM decision';
   if (status === 'open') return 'Waiting on follow-up';
   if (status === 'resolved' || status === 'kept' || status === 'broken') {
     return 'Resolved';
@@ -201,7 +293,7 @@ export function collectionFollowUpDeskStatus(report = {}) {
   return null;
 }
 
-/** Collector list/detail Status column: always one of the three Dispatch labels. */
+/** Collector list/detail Status column: Dispatch desk label. */
 export function collectorFarStatusLabel(report = {}) {
   return collectionFollowUpDeskStatus(report) || 'Resolved';
 }
@@ -210,8 +302,8 @@ export function collectionFollowUpAckBadge(report = {}) {
   if (!isOpenCollectionFollowUp(report)) return null;
   if (report.acknowledged_at) {
     return report.acknowledged_by_name
-      ? `Acknowledged · ${report.acknowledged_by_name}`
-      : 'Acknowledged';
+      ? `Seen, decision still open · ${report.acknowledged_by_name}`
+      : 'Seen, decision still open';
   }
   return 'New';
 }
