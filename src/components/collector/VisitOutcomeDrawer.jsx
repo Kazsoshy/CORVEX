@@ -10,7 +10,8 @@ import {
   customerDeadlineDate,
   overdueTone,
 } from '../../utils/customerDetailModel.js';
-import { completedStopOutcomeChip, publishedAsLabel } from '../../utils/visitStopChips.js';
+import { completedStopOutcomeChip, displayVisitReasonChips, publishedAsLabel } from '../../utils/visitStopChips.js';
+import { extractBmDecisionNote } from '../../utils/fieldActivityReports.js';
 
 /** Temporary until branch setting ptp_max_days_ahead (Step 3). */
 const PTP_MAX_DAYS_AHEAD = 7;
@@ -120,6 +121,16 @@ export function VisitOutcomeDrawer({ stop, onClose, onSaved, showToast }) {
     outstandingBalance: outstanding,
   });
   const tone = overdueTone(daysOverdue);
+  const pendingReasonChips = !stopAlreadyClosed
+    ? displayVisitReasonChips({
+      status: 'Pending',
+      visitReasons: stop?.visitReasons,
+      visit_reasons: stop?.visit_reasons,
+    })
+    : [];
+  const bmNote = extractBmDecisionNote(
+    stop?.followupRemark || stop?.followup_remark || stop?.visitRemarks || ''
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -313,6 +324,31 @@ export function VisitOutcomeDrawer({ stop, onClose, onSaved, showToast }) {
 
         {!stopAlreadyClosed ? (
           <>
+            {(pendingReasonChips.length || bmNote) ? (
+              <div
+                style={{
+                  marginBottom: 12,
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  border: '1px solid var(--border, #E2E8F0)',
+                  background: 'var(--sky-08, #eef4fa)',
+                }}
+              >
+                {pendingReasonChips.length ? (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: bmNote ? 8 : 0 }}>
+                    {pendingReasonChips.map((chip) => (
+                      <span key={chip} className="chip-button" style={{ cursor: 'default' }}>{chip}</span>
+                    ))}
+                  </div>
+                ) : null}
+                {bmNote ? (
+                  <p style={{ margin: 0, whiteSpace: 'pre-wrap', fontSize: '0.88rem' }}>
+                    <strong>BM note · </strong>
+                    {bmNote.replace(/^BM decision:\s*/i, '')}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
             <dl className="customer-detail-profile-grid" style={{ marginBottom: 12 }}>
               <div className="customer-detail-profile-grid__item">
                 <dt>Customer</dt>

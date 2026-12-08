@@ -729,6 +729,7 @@ export async function computeCollectorSawPriority(pool, {
         if (chip === 'Broken promise') return 2;
         if (chip === 'PTP due today') return 1;
         if (chip && String(chip).startsWith('Retry')) return 1;
+        if (chip === 'Return visit' || chip === 'Assigned by BM') return 1;
         return 0;
       };
       ranked = [...ranked]
@@ -1131,7 +1132,12 @@ export function buildVisitReasons(row = {}) {
     reasons.push(chip);
     return [...new Set(reasons)];
   }
-  if (chip === 'Needs BM decision' || chip === 'Dispute hold') {
+  if (
+    chip === 'Needs BM decision'
+    || chip === 'Dispute hold'
+    || chip === 'Return visit'
+    || chip === 'Assigned by BM'
+  ) {
     reasons.push(chip);
     return [...new Set(reasons)];
   }
@@ -1192,6 +1198,19 @@ export function visitReasonTooltip(reason, row = {}) {
     return remark
       ? `FAR Follow-up: ${remark.slice(0, 140)}`
       : 'Flagged from a Field Activity Report — collector marked Follow-up; another visit is needed.';
+  }
+  if (label === 'Return visit' || label === 'Assigned by BM') {
+    const remark = String(row.followup_remark || row.far_followup_remark || '').trim();
+    const bmLine = remark
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => /^BM decision:/i.test(line))
+      .pop();
+    if (bmLine) return bmLine.slice(0, 160);
+    if (remark) return remark.slice(0, 140);
+    return label === 'Assigned by BM'
+      ? 'Branch Manager assigned this return visit to you.'
+      : 'Branch Manager set a return visit for this customer.';
   }
   if (label === 'Spot Cash') {
     return 'Spot Cash sale awaiting cash pickup on this visit.';
@@ -2082,7 +2101,8 @@ async function buildDispatchSnapshots(client, { customerIds, scheduledDate }) {
       follow_up_chip: fu?.chip || null,
       follow_up_reason: reason,
       ptp_remark: reason === 'ptp' ? (fu?.remarks || null) : null,
-      followup_remark: (reason === 'retry' || reason === 'bm_review' || reason === 'dispute_hold')
+      followup_remark: (reason === 'retry' || reason === 'return_visit'
+        || reason === 'bm_review' || reason === 'dispute_hold')
         ? (fu?.remarks || null)
         : null,
     };
@@ -2098,6 +2118,8 @@ async function buildDispatchSnapshots(client, { customerIds, scheduledDate }) {
       visit_reasons: buildVisitReasons(flags),
       follow_up_chip: fu?.chip || null,
       follow_up_reason: reason,
+      followup_remark: flags.followup_remark || null,
+      ptp_remark: flags.ptp_remark || null,
       snapshotted_at: scheduledDate,
     });
   }

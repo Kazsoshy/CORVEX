@@ -1433,6 +1433,19 @@ router.get('/:id', async (req, res) => {
         available_credit: -outstandingBalance,
       };
 
+    let collectionCases = [];
+    if (canViewFinancialDetails) {
+      try {
+        const { listCustomerCollectionCases } = await import('../lib/collectionFollowUp.js');
+        collectionCases = await listCustomerCollectionCases(pool, {
+          customerId: req.params.id,
+          limit: 20,
+        });
+      } catch (caseErr) {
+        console.warn('[Customers] collection cases lookup skipped:', caseErr.message);
+      }
+    }
+
     return res.status(200).json({
       success: true,
       data: {
@@ -1445,6 +1458,7 @@ router.get('/:id', async (req, res) => {
         creditInfo,
         paymentHistory: canViewFinancialDetails ? paymentsResult.rows : [],
         recentSales: canViewFinancialDetails ? recentSales : [],
+        collectionCases: canViewFinancialDetails ? collectionCases : [],
         unpaidInvoiceCount,
         hasOverdueInvoice,
         earliestDueDate,

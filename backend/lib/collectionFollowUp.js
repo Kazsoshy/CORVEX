@@ -151,7 +151,22 @@ export function deriveCaseStatusChip(row = {}, asOfDate = null) {
     const n = Number(row.not_available_count ?? row.notAvailableCount) || 1;
     return `Retry (${n} of 3)`;
   }
-  if (reason === FOLLOW_UP.RETURN_VISIT) return 'Return visit';
+  if (reason === FOLLOW_UP.RETURN_VISIT) {
+    const assignee = Number(row.assignee_collector_id ?? row.assigneeCollectorId);
+    const original = Number(
+      row.user_id ?? row.collector_id ?? row.userId ?? row.collectorId
+    );
+    const excluded = Number(row.excluded_collector_id ?? row.excludedCollectorId);
+    if (Number.isFinite(excluded) && excluded > 0) return 'Assigned by BM';
+    if (
+      Number.isFinite(assignee) && assignee > 0
+      && Number.isFinite(original) && original > 0
+      && assignee !== original
+    ) {
+      return 'Assigned by BM';
+    }
+    return 'Return visit';
+  }
   if (reason === FOLLOW_UP.BM_REVIEW) return 'Needs BM decision';
   if (reason === FOLLOW_UP.DISPUTE_HOLD) return 'Dispute hold';
   return null;
@@ -652,7 +667,7 @@ export async function loadOpenFollowUpsByCustomer(pool, customerIds, asOfDate) {
        report_id, customer_id, activity_type, follow_up_reason, follow_up_status,
        promise_date::text AS promise_date, promised_amount, next_visit_date::text AS next_visit_date,
        not_available_count, remarks, photo, created_at,
-       assignee_collector_id, excluded_collector_id, review_by::text AS review_by,
+       user_id, assignee_collector_id, excluded_collector_id, review_by::text AS review_by,
        balance_checked, closing_reason
      FROM field_activity_reports
      WHERE customer_id = ANY($1::int[])
@@ -1278,6 +1293,65 @@ export async function resolveBmFollowUp(client, {
     closingReason: closing,
     followUpStatus: FOLLOW_UP_STATUS.RESOLVED,
   };
+}
+
+/**
+ * Recent collection FAR rows for customer Activity timeline (no new tables).
+ */
+export async function listCustomerCollectionCases(pool, {
+  customerId,
+  limit = 20,
+} = {}) {
+  const cid = Number(customerId);
+  if (!Number.isFinite(cid) || cid <= 0) return [];
+  const res = await pool.query(
+    `SELECT far.report_id, far.visit_id, far.customer_id, far.activity_type,
+            far.follow_up_reason, far.follow_up_status, far.remarks, far.photo,
+            far.created_at, far.updated_at, far.revision_history_json,
+            far.next_visit_date::text AS next_visit_date,
+            far.promise_date::text AS promise_date,
+            far.promised_amount, far.not_available_count,
+            far.closing_reason, far.acknowledged_at, far.acknowledged_by,
+            far.assignee_collector_id, far.excluded_collector_id,
+            far.review_by::text AS review_by, far.balance_checked,
+            far.user_id AS collector_id,
+            fv.visit_outcome, fv.visit_remarks,
+            fv.scheduled_date::text AS scheduled_date,
+            fv.status AS visit_status,
+            COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), u.full_name, 'Collector')
+              AS collector_name
+     FROM field_activity_reports far
+     LEFT JOIN field_visits fv ON fv.visit_id = far.visit_id
+     LEFT JOIN users u ON u.id = far.user_id
+     WHERE far.customer_id = $1
+       AND (
+         far.follow_up_reason IS NOT NULL
+         OR far.activity_type = ANY($2::text[])
+       )
+     ORDER BY far.created_at DESC
+     LIMIT $3`,
+    [
+      cid,
+      [
+        'Promise to Pay',
+        'Customer Not Available',
+        'Follow-up',
+        'No Payment',
+        'Customer Refused',
+        'Payment Dispute',
+        'Safety / Aggression',
+        'Location Issue',
+        'Partial Collection',
+        'Collection',
+      ],
+      Math.min(Math.max(Number(limit) || 20, 1), 50),
+    ]
+  );
+  return res.rows.map((row) => ({
+    ...row,
+    case_status_chip: deriveCaseStatusChip(row),
+    reason_group: reasonGroupForCase(row),
+  }));
 }
 
 /** Close linked operational alerts when BM decides a Needs-decision follow-up. */

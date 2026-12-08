@@ -159,6 +159,25 @@ test('deriveCaseStatusChip never shows Retry for return_visit', () => {
   );
   assert.equal(
     deriveCaseStatusChip({
+      follow_up_reason: 'return_visit',
+      follow_up_status: 'open',
+      user_id: 10,
+      assignee_collector_id: 10,
+    }),
+    'Return visit'
+  );
+  assert.equal(
+    deriveCaseStatusChip({
+      follow_up_reason: 'return_visit',
+      follow_up_status: 'open',
+      user_id: 10,
+      assignee_collector_id: 22,
+      excluded_collector_id: 10,
+    }),
+    'Assigned by BM'
+  );
+  assert.equal(
+    deriveCaseStatusChip({
       follow_up_reason: 'retry',
       follow_up_status: 'open',
       not_available_count: 2,

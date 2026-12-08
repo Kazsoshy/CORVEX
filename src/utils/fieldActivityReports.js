@@ -298,6 +298,110 @@ export function collectorFarStatusLabel(report = {}) {
   return collectionFollowUpDeskStatus(report) || 'Resolved';
 }
 
+/**
+ * FAR status aligned with Needs decision desk chips when a collection case is open.
+ */
+export function collectionFarDeskAlignedStatus(report = {}, options = {}) {
+  const reason = String(report.follow_up_reason || '').toLowerCase();
+  const status = String(report.follow_up_status || '').toLowerCase();
+  if (status === 'open' && ['bm_review', 'dispute_hold', 'return_visit'].includes(reason)) {
+    return collectionCaseStatusLabel(report, options);
+  }
+  return collectorFarStatusLabel(report);
+}
+
+/** Latest BM decision line from FAR remarks (collector stop details). */
+export function extractBmDecisionNote(remarks = '') {
+  const lines = String(remarks || '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const bm = lines.filter((line) => /^BM decision:/i.test(line)).pop();
+  return bm || null;
+}
+
+function parseRevisionHistoryJson(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function visitStoryTitle(report = {}) {
+  const activity = String(report.activity_type || report.visit_outcome || '').trim();
+  const refusal = parseRefusalReasonFromRemarks(report.remarks || report.visit_remarks);
+  if (/refus/i.test(activity) || refusal) {
+    return refusal
+      ? `Customer refused (${refusal}), no cash taken`
+      : 'Customer refused, no cash taken';
+  }
+  if (/not available|unavailable/i.test(activity)) {
+    return 'Customer not available, no cash taken';
+  }
+  if (/promise/i.test(activity)) return 'Promise to pay recorded, no cash taken';
+  if (/dispute/i.test(activity)) return 'Payment dispute recorded, no cash taken';
+  if (activity) return `${activity}, no cash taken`;
+  return 'Visit outcome recorded, no cash taken';
+}
+
+function decisionTimelineTitle(action, event = {}) {
+  const key = String(action || '').trim();
+  if (CASE_DECISION_MENU_LABELS[key]) return CASE_DECISION_MENU_LABELS[key];
+  if (key === 'acknowledged' || key === 'acknowledge') return 'Marked seen';
+  if (key === 'balance_checked') return 'Balance checked';
+  if (event?.meta?.closing_reason) return `Closed: ${event.meta.closing_reason}`;
+  return String(key || 'Case update').replace(/_/g, ' ');
+}
+
+/** One timeline entry per visit + each revision step for customer Activity. */
+export function buildCollectionCaseTimeline(cases = []) {
+  const entries = [];
+  for (const report of cases || []) {
+    const reportId = report.report_id;
+    const visitAt = report.created_at || report.scheduled_date || null;
+    entries.push({
+      key: `visit-${reportId || report.visit_id || visitAt}`,
+      at: visitAt,
+      kind: 'visit',
+      title: visitStoryTitle(report),
+      detail: cleanVisitOutcomeRemarks(report.remarks || report.visit_remarks) || null,
+      reportId,
+      visitId: report.visit_id || null,
+      statusChip: report.case_status_chip
+        || collectionFarDeskAlignedStatus(report)
+        || null,
+      collectorName: report.collector_name || null,
+    });
+
+    const history = parseRevisionHistoryJson(report.revision_history_json || report.revision_history);
+    for (const event of history) {
+      const action = String(event?.action || '').trim();
+      if (!action) continue;
+      entries.push({
+        key: `rev-${reportId}-${event.at || ''}-${action}`,
+        at: event.at || null,
+        kind: 'decision',
+        title: decisionTimelineTitle(action, event),
+        detail: event.note ? String(event.note).trim() : null,
+        reportId,
+        visitId: report.visit_id || null,
+        meta: event.meta || null,
+        collectorName: null,
+      });
+    }
+  }
+
+  return entries
+    .filter((entry) => entry.at)
+    .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
+}
+
 export function collectionFollowUpAckBadge(report = {}) {
   if (!isOpenCollectionFollowUp(report)) return null;
   if (report.acknowledged_at) {
