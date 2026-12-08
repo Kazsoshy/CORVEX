@@ -1042,6 +1042,8 @@ router.get('/branch-inventory', requireAuth, async (req, res) => {
          p.name   AS product_name,
          p.sku,
          pc.category_name,
+         p.supplier_id,
+         s.supplier_name,
          bi.available_stock,
          COALESCE(pending.reserved, 0)::int AS pending_outbound,
          GREATEST(0, bi.available_stock - COALESCE(pending.reserved, 0))::int AS available_to_transfer,
@@ -1053,6 +1055,7 @@ router.get('/branch-inventory', requireAuth, async (req, res) => {
        JOIN branches b          ON b.id               = bi.branch_id
        JOIN products p          ON p.id               = bi.product_id
        LEFT JOIN product_categories pc ON pc.category_id = p.category_id
+       LEFT JOIN suppliers s ON s.suppliers_id = p.supplier_id
        LEFT JOIN LATERAL (
          SELECT COALESCE(SUM(qty), 0)::int AS reserved
          FROM (
