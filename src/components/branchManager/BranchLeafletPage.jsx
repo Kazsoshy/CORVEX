@@ -262,7 +262,7 @@ export function BranchLeafletPage({
       staffId,
       staffType,
       paymentStatus: mode === 'customers' ? standing : 'all',
-      search: mode === 'customers' ? search : '',
+      search: mode === 'coverage' ? '' : search,
       navigate,
       opsBase,
       branchId: 'all',
@@ -382,10 +382,16 @@ export function BranchLeafletPage({
 
   const customerTableRows = missingOnly ? missingRows : (view.tableRows || []);
 
+  const filteredRouteStaffRows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q || staffId !== 'all') return routeStaffRows;
+    return routeStaffRows.filter((row) => String(row.name || '').toLowerCase().includes(q));
+  }, [routeStaffRows, search, staffId]);
+
   const activeTableRows = mode === 'customers'
     ? customerTableRows
     : mode === 'routes'
-      ? routeStaffRows
+      ? filteredRouteStaffRows
       : coverageRows;
 
   const tablePagination = usePagination(activeTableRows, {
@@ -471,20 +477,28 @@ export function BranchLeafletPage({
             syncUrl({ staff: String(row.id), q: '', page: 1, customer: null });
           },
         }));
-      if (!q || staffId !== 'all') {
+      if (staffId !== 'all') {
         groups.push({
           key: 'staff-all',
-          label: 'Staff filter',
+          label: 'Filters',
           items: [{
             id: 'all',
             label: 'All staff',
             meta: 'Clear staff filter',
-            onSelect: () => changeStaff('all'),
+            onSelect: () => {
+              changeStaff('all');
+              setSearchInput('');
+              setSearch('');
+              syncUrl({ staff: 'all', q: '', page: 1 });
+            },
           }],
         });
       }
-      if (collectors.length) groups.push({ key: 'collectors', label: 'Collectors', items: collectors });
-      if (agents.length) groups.push({ key: 'sales', label: 'Sales agents', items: agents });
+      // Only list people once the user has typed — avoids a huge overlapping menu on focus.
+      if (q) {
+        if (collectors.length) groups.push({ key: 'collectors', label: 'Collectors', items: collectors });
+        if (agents.length) groups.push({ key: 'sales', label: 'Sales agents', items: agents });
+      }
     }
 
     if (mode === 'customers' && q) {
@@ -589,7 +603,7 @@ export function BranchLeafletPage({
         </div>
       </section>
 
-      <section className="panel content-panel map-toolbar-card relative overflow-hidden" aria-label="Field map filters">
+      <section className="panel content-panel map-toolbar-card map-toolbar-card--filters" aria-label="Field map filters">
         <div className="map-toolbar-row">
           <MapFilterSearch
             id="bm-field-map-search"
@@ -605,7 +619,12 @@ export function BranchLeafletPage({
             selectedChip={selectedStaffLabel
               ? {
                 label: selectedStaffLabel,
-                onClear: () => changeStaff('all'),
+                onClear: () => {
+                  changeStaff('all');
+                  setSearchInput('');
+                  setSearch('');
+                  syncUrl({ staff: 'all', q: '', page: 1 });
+                },
               }
               : null}
             emptyMessage="No customers or staff match"
@@ -634,16 +653,19 @@ export function BranchLeafletPage({
           ) : null}
 
           {mode === 'routes' ? (
-            <select
-              className="filter-select map-toolbar-staff"
-              aria-label="Period"
-              value={period}
-              onChange={(e) => setPeriod(e.target.value)}
-            >
-              {PERIOD_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
-            </select>
+            <label className="map-toolbar-period">
+              <span className="sr-only">Period</span>
+              <select
+                className="filter-select map-toolbar-period__select"
+                aria-label="Period"
+                value={period}
+                onChange={(e) => setPeriod(e.target.value)}
+              >
+                {PERIOD_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+              </select>
+            </label>
           ) : null}
 
           {filtersActive ? (
@@ -786,7 +808,7 @@ export function BranchLeafletPage({
               {scopedBranchLabel}
               {' · '}
               {mode === 'customers' && `${customerTableRows.length} customers${missingOnly ? ' without a saved location' : ''}`}
-              {mode === 'routes' && `${routeStaffRows.length} staff`}
+              {mode === 'routes' && `${filteredRouteStaffRows.length} staff`}
               {mode === 'coverage' && `${coverageRows.length} territories`}
             </p>
           </div>
@@ -876,7 +898,7 @@ export function BranchLeafletPage({
         ) : null}
 
         {mode === 'routes' ? (
-          routeStaffRows.length ? (
+          filteredRouteStaffRows.length ? (
             <>
               <div className="corvex-table-wrapper map-table-scroll">
                 <table className="corvex-table">

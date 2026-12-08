@@ -11814,6 +11814,13 @@ table td.table-actions > .button:not(:first-child) {
   margin-bottom: 16px;
 }
 
+/* Dropdown must escape the card; never clip the search list. */
+.map-toolbar-card--filters {
+  position: relative;
+  overflow: visible;
+  z-index: 30;
+}
+
 .map-page-header-row {
   display: flex;
   flex-wrap: wrap;
@@ -11848,18 +11855,25 @@ table td.table-actions > .button:not(:first-child) {
 
 .map-filter-search {
   position: relative;
-  flex: 1 1 280px;
+  flex: 0 1 320px;
+  width: min(320px, 100%);
   min-width: min(220px, 100%);
-  max-width: 420px;
+  max-width: 360px;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  z-index: 40;
+}
+
+.map-filter-search.is-open {
+  z-index: 60;
 }
 
 .map-filter-search__field {
+  position: relative;
   width: 100%;
   max-width: none;
-  flex: 1 1 auto;
+  flex: 0 0 auto;
 }
 
 .map-filter-search__chip {
@@ -11874,6 +11888,12 @@ table td.table-actions > .button:not(:first-child) {
   background: rgba(26, 98, 158, 0.08);
   font-size: 0.8rem;
   color: #0B1E30;
+}
+
+.map-filter-search__chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .map-filter-search__chip-clear {
@@ -11891,8 +11911,8 @@ table td.table-actions > .button:not(:first-child) {
   top: calc(100% + 4px);
   left: 0;
   right: 0;
-  z-index: 40;
-  max-height: 280px;
+  z-index: 70;
+  max-height: min(280px, 50vh);
   overflow: auto;
   padding: 8px 0;
   border-radius: 10px;
@@ -12024,8 +12044,16 @@ table td.table-actions > .button:not(:first-child) {
   outline-offset: 2px;
 }
 
+.map-toolbar-staff,
+.map-toolbar-period {
+  flex: 0 0 auto;
+  min-width: min(160px, 100%);
+}
+
+.map-toolbar-period__select,
 .map-toolbar-staff {
-  min-width: min(220px, 100%);
+  min-width: min(160px, 100%);
+  width: auto;
   height: 44px;
 }
 
@@ -12201,9 +12229,12 @@ table td.table-actions > .button:not(:first-child) {
     width: 100%;
   }
 
+  .map-filter-search,
   .map-toolbar-search,
-  .map-toolbar-staff {
+  .map-toolbar-staff,
+  .map-toolbar-period {
     max-width: none;
+    width: 100%;
     flex: 1 1 100%;
   }
 

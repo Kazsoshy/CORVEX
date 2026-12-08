@@ -278,8 +278,12 @@ export function buildBranchLeafletView({
     if (!hasCoords(v.lat, v.lng)) return false;
     if (!matchesBranch(v, branchId)) return false;
     if (!matchesStaffType(v.roleSlug, staffType)) return false;
-    if (!staffId || staffId === 'all') return true;
-    return String(v.staffId) === String(staffId);
+    if (staffId && staffId !== 'all') {
+      return String(v.staffId) === String(staffId);
+    }
+    const staffQ = String(search || '').trim().toLowerCase();
+    if (!staffQ || resolvedMode !== 'routes') return true;
+    return String(v.staffName || '').toLowerCase().includes(staffQ);
   });
   const territories = (payload?.territories || []).filter((territory) => matchesBranch(territory, branchId));
 

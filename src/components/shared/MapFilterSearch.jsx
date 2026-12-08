@@ -91,10 +91,10 @@ export function MapFilterSearch({
   };
 
   return (
-    <div className="map-filter-search" ref={rootRef}>
+    <div className={`map-filter-search${open && !disabled ? ' is-open' : ''}`} ref={rootRef}>
       {selectedChip ? (
         <div className="map-filter-search__chip">
-          <span>{selectedChip.label}</span>
+          <span className="map-filter-search__chip-text">{selectedChip.label}</span>
           <button
             type="button"
             className="map-filter-search__chip-clear"
@@ -110,7 +110,7 @@ export function MapFilterSearch({
         <input
           id={inputId}
           className="filter-input"
-          type="search"
+          type="text"
           value={value}
           placeholder={placeholder}
           disabled={disabled}
@@ -144,49 +144,49 @@ export function MapFilterSearch({
             Clear
           </button>
         ) : null}
+        {open && !disabled ? (
+          <div id={listId} className="map-filter-search__list" role="listbox" aria-label={ariaLabel || placeholder}>
+            {hasSuggestions ? (
+              groups.map((group) => {
+                const items = (group.items || []).slice(0, maxPerGroup);
+                if (!items.length) return null;
+                return (
+                  <div key={group.key} className="map-filter-search__group">
+                    <p className="map-filter-search__group-label">{group.label}</p>
+                    <ul className="map-filter-search__group-list">
+                      {items.map((item) => {
+                        const flatIndex = flatItems.findIndex(
+                          (row) => row.groupKey === group.key && String(row.id) === String(item.id)
+                        );
+                        const active = flatIndex === safeActiveIndex;
+                        return (
+                          <li key={`${group.key}-${item.id}`}>
+                            <button
+                              type="button"
+                              role="option"
+                              aria-selected={active}
+                              className={`map-filter-search__option${active ? ' is-active' : ''}`}
+                              onMouseEnter={() => setActiveIndex(flatIndex)}
+                              onClick={() => pick(item)}
+                            >
+                              <span className="map-filter-search__option-label">{item.label}</span>
+                              {item.meta ? (
+                                <span className="map-filter-search__option-meta">{item.meta}</span>
+                              ) : null}
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                );
+              })
+            ) : (
+              <p className="map-filter-search__empty">{value.trim() ? emptyMessage : 'Type a name to find staff'}</p>
+            )}
+          </div>
+        ) : null}
       </div>
-      {open && !disabled ? (
-        <div id={listId} className="map-filter-search__list" role="listbox" aria-label={ariaLabel || placeholder}>
-          {hasSuggestions ? (
-            groups.map((group) => {
-              const items = (group.items || []).slice(0, maxPerGroup);
-              if (!items.length) return null;
-              return (
-                <div key={group.key} className="map-filter-search__group">
-                  <p className="map-filter-search__group-label">{group.label}</p>
-                  <ul className="map-filter-search__group-list">
-                    {items.map((item) => {
-                      const flatIndex = flatItems.findIndex(
-                        (row) => row.groupKey === group.key && String(row.id) === String(item.id)
-                      );
-                      const active = flatIndex === safeActiveIndex;
-                      return (
-                        <li key={`${group.key}-${item.id}`}>
-                          <button
-                            type="button"
-                            role="option"
-                            aria-selected={active}
-                            className={`map-filter-search__option${active ? ' is-active' : ''}`}
-                            onMouseEnter={() => setActiveIndex(flatIndex)}
-                            onClick={() => pick(item)}
-                          >
-                            <span className="map-filter-search__option-label">{item.label}</span>
-                            {item.meta ? (
-                              <span className="map-filter-search__option-meta">{item.meta}</span>
-                            ) : null}
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </div>
-              );
-            })
-          ) : (
-            <p className="map-filter-search__empty">{value.trim() ? emptyMessage : 'Type to search'}</p>
-          )}
-        </div>
-      ) : null}
     </div>
   );
 }

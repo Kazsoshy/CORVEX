@@ -408,7 +408,7 @@ export function OrgLeafletPage({
         </div>
       </section>
 
-      <section className="panel content-panel relative overflow-hidden">
+      <section className="panel content-panel map-toolbar-card--filters">
         {loadError ? (
           <div className="map-inline-error" role="alert">
             <span>{loadError}</span>
