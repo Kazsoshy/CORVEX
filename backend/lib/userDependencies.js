@@ -84,6 +84,22 @@ const CHECKS = [
                WHERE account_manager_id = $1 AND status = 'Active'`,
   },
   {
+    key: 'territoryRoster',
+    roles: ['collector'],
+    kind: 'reassign',
+    label: 'Territory zones this collector is staffed on',
+    resolution: 'Choose another collector in the same branch to take these zone assignments.',
+    count: `SELECT COUNT(*)::int AS n FROM territory_assignments WHERE user_id = $1`,
+    reassign: `WITH moved AS (
+                 INSERT INTO territory_assignments (territory_id, user_id, role_id)
+                 SELECT territory_id, $2, role_id
+                 FROM territory_assignments
+                 WHERE user_id = $1
+                 ON CONFLICT (territory_id, user_id) DO NOTHING
+               )
+               DELETE FROM territory_assignments WHERE user_id = $1`,
+  },
+  {
     key: 'pendingRemittances',
     roles: ['collector'],
     kind: 'blocking',

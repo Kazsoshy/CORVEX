@@ -16,7 +16,7 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { SEED_PASSWORD, SEED_PASSWORD_HASH } from '../lib/seedDefaults.js';
-import { alignCentralInventory, deriveStockStatus } from '../lib/branchInventoryStock.js';
+import { alignCentralInventory } from '../lib/branchInventoryStock.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.join(__dirname, '..', '.env') });
@@ -160,17 +160,17 @@ async function ensureTerritory(client, { branchId, name, coverage, assignedUserI
   if (existing.rows[0]) {
     await client.query(
       `UPDATE territories
-       SET coverage_area = $1, assigned_user = $2
-       WHERE territory_id = $3`,
-      [coverage, assignedUserId, existing.rows[0].territory_id]
+       SET coverage_area = $1
+       WHERE territory_id = $2`,
+      [coverage, existing.rows[0].territory_id]
     );
     return existing.rows[0].territory_id;
   }
   const inserted = await client.query(
-    `INSERT INTO territories (territory_name, branch_id, assigned_user, coverage_area)
-     VALUES ($1, $2, $3, $4)
+    `INSERT INTO territories (territory_name, branch_id, coverage_area)
+     VALUES ($1, $2, $3)
      RETURNING territory_id`,
-    [name, branchId, assignedUserId, coverage]
+    [name, branchId, coverage]
   );
   return inserted.rows[0].territory_id;
 }
@@ -269,20 +269,16 @@ async function seedBranchInventory(client, branchId, stockPattern) {
     const productId = products.rows[i].id;
     const stock = stockPattern[i % stockPattern.length];
     const reorder = 3;
-    const status = deriveStockStatus(stock, reorder);
     await client.query(
       `INSERT INTO branch_inventory (
-         branch_id, product_id, available_stock, quantity, reorder_level, status, stock_status, last_updated
-       ) VALUES ($1, $2, $3, $3, $4, $5, $5, CURRENT_TIMESTAMP)
+         branch_id, product_id, available_stock, reorder_level, last_updated
+       ) VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP)
        ON CONFLICT (branch_id, product_id) DO UPDATE
          SET available_stock = EXCLUDED.available_stock,
-             quantity = EXCLUDED.quantity,
              reorder_level = EXCLUDED.reorder_level,
-             status = EXCLUDED.status,
-             stock_status = EXCLUDED.stock_status,
              last_updated = CURRENT_TIMESTAMP,
              updated_at = CURRENT_TIMESTAMP`,
-      [branchId, productId, stock, reorder, status]
+      [branchId, productId, stock, reorder]
     );
     await alignCentralInventory(client, productId);
   }

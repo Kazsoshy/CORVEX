@@ -24,7 +24,6 @@ export async function ensureSchema(client) {
 
     ALTER TABLE products ADD COLUMN IF NOT EXISTS image_url VARCHAR(500);
     ALTER TABLE products ALTER COLUMN image_url TYPE TEXT;
-    ALTER TABLE products ADD COLUMN IF NOT EXISTS category VARCHAR(50);
     ALTER TABLE products ADD COLUMN IF NOT EXISTS supplier_id INT;
 
     ALTER TABLE notifications ADD COLUMN IF NOT EXISTS category VARCHAR(50);
@@ -320,12 +319,27 @@ export async function ensureSchema(client) {
   `);
 
   await client.query(`
-    CREATE TABLE IF NOT EXISTS central_inventory (
-      product_id      INTEGER PRIMARY KEY REFERENCES products(id) ON DELETE CASCADE,
-      total_quantity  INTEGER NOT NULL DEFAULT 0,
-      branch_count    INTEGER NOT NULL DEFAULT 0,
-      updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-    );
+    DO $$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relname = 'central_inventory'
+      ) THEN
+        EXECUTE $view$
+          CREATE VIEW central_inventory AS
+          SELECT
+            p.id AS product_id,
+            COALESCE(SUM(bi.available_stock), 0)::integer AS total_quantity,
+            COUNT(bi.inventory_id)::integer AS branch_count,
+            COALESCE(MAX(bi.updated_at), CURRENT_TIMESTAMP) AS updated_at
+          FROM products p
+          LEFT JOIN branch_inventory bi ON bi.product_id = p.id
+          GROUP BY p.id
+        $view$;
+      END IF;
+    END $$;
   `);
 
   // Prevent duplicate inventory rows per branch+product (oversell / double-count risk).
@@ -451,20 +465,6 @@ export async function ensureSchema(client) {
     /* already nullable or constraint name differs */
   }
 
-  await client.query(`
-    INSERT INTO central_inventory (product_id, total_quantity, branch_count, updated_at)
-    SELECT p.id,
-           COALESCE(SUM(bi.available_stock), 0),
-           COUNT(bi.inventory_id)::int,
-           CURRENT_TIMESTAMP
-    FROM products p
-    LEFT JOIN branch_inventory bi ON bi.product_id = p.id
-    GROUP BY p.id
-    ON CONFLICT (product_id) DO UPDATE
-      SET total_quantity = EXCLUDED.total_quantity,
-          branch_count = EXCLUDED.branch_count,
-          updated_at = CURRENT_TIMESTAMP
-  `);
 
   await client.query(`
     CREATE TABLE IF NOT EXISTS territory_assignments (
@@ -487,8 +487,6 @@ export async function ensureSchema(client) {
         ADD COLUMN IF NOT EXISTS latitude DECIMAL(10, 7),
         ADD COLUMN IF NOT EXISTS longitude DECIMAL(10, 7),
         ADD COLUMN IF NOT EXISTS radius_meters INTEGER NOT NULL DEFAULT 800,
-        ADD COLUMN IF NOT EXISTS default_sales_agent_id INTEGER REFERENCES users(id),
-        ADD COLUMN IF NOT EXISTS default_collector_id INTEGER REFERENCES users(id),
         ADD COLUMN IF NOT EXISTS barangay_code VARCHAR(20),
         ADD COLUMN IF NOT EXISTS barangay_name VARCHAR(120),
         ADD COLUMN IF NOT EXISTS municipality_name VARCHAR(120),
@@ -503,8 +501,6 @@ export async function ensureSchema(client) {
     }
     await client.query(`
       CREATE INDEX IF NOT EXISTS idx_territories_branch_status ON territories (branch_id, status);
-      CREATE INDEX IF NOT EXISTS idx_territories_default_sales_agent ON territories (default_sales_agent_id);
-      CREATE INDEX IF NOT EXISTS idx_territories_default_collector ON territories (default_collector_id);
       CREATE INDEX IF NOT EXISTS idx_territories_barangay_code ON territories (barangay_code) WHERE barangay_code IS NOT NULL;
       CREATE UNIQUE INDEX IF NOT EXISTS uq_territories_branch_name_active
         ON territories (branch_id, lower(btrim(territory_name)))
@@ -1092,14 +1088,14 @@ export async function ensureSchema(client) {
 
   try {
     await client.query(`
-      -- Populate supplier_id from restocks if products are missing supplier_id
       UPDATE products p
       SET supplier_id = r.supplier_id
       FROM (
-        SELECT product_id, supplier_id,
-               ROW_NUMBER() OVER (PARTITION BY product_id ORDER BY received_date DESC, restock_id DESC) AS rn
-        FROM restocks
-        WHERE supplier_id IS NOT NULL
+        SELECT l.product_id, h.supplier_id,
+               ROW_NUMBER() OVER (PARTITION BY l.product_id ORDER BY h.received_date DESC, h.restock_id DESC) AS rn
+        FROM restock_lines l
+        JOIN restock_headers h ON h.restock_id = l.restock_id
+        WHERE h.supplier_id IS NOT NULL
       ) r
       WHERE p.id = r.product_id AND r.rn = 1 AND p.supplier_id IS NULL;
 

@@ -10,7 +10,7 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { SEED_PASSWORD_HASH } from '../lib/seedDefaults.js';
-import { alignCentralInventory, deriveStockStatus } from '../lib/branchInventoryStock.js';
+import { alignCentralInventory } from '../lib/branchInventoryStock.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.join(__dirname, '..', '..', '.env') });
@@ -445,12 +445,11 @@ async function main() {
         const roleId = roleMap[roleSlug];
         const branchId = isCustomer ? branchIds[i % branchIds.length] : branchIds[i % branchIds.length];
         const username = `seed_user_${i + 1}`;
-        const fullName = `${first} ${last}`;
         await client.query(
           `INSERT INTO users (
              branch_id, first_name, last_name, role_id, email, password_hash, status,
-             full_name, username, phone, avatar_initials
-           ) VALUES ($1,$2,$3,$4,$5,$6,'Active',$7,$8,$9,$10)`,
+             username, phone
+           ) VALUES ($1,$2,$3,$4,$5,$6,'Active',$7,$8)`,
           [
             branchId,
             first,
@@ -458,10 +457,8 @@ async function main() {
             roleId,
             email,
             SEED_PASSWORD_HASH,
-            fullName,
             username,
             `09${String(100000000 + i).slice(-9)}`,
-            `${first[0]}${last[0]}`.toUpperCase(),
           ]
         );
         added += 1;
@@ -523,14 +520,12 @@ async function main() {
           i += 1;
           continue;
         }
-        const assignee = salesUsers[i % Math.max(salesUsers.length, 1)] || null;
         await client.query(
-          `INSERT INTO territories (territory_name, branch_id, assigned_user, coverage_area, status)
-           VALUES ($1, $2, $3, $4, 'Active')`,
+          `INSERT INTO territories (territory_name, branch_id, coverage_area, status)
+           VALUES ($1, $2, $3, 'Active')`,
           [
             name,
             branchId,
-            assignee?.id || null,
             `${area} and nearby barangays, ${meta.city}`,
           ]
         );
@@ -753,30 +748,19 @@ async function main() {
         if (exists.rows.length) continue;
         const stock = 4 + (added % 30);
         const reorder = product.reorder_point || 5;
-        const status = deriveStockStatus(stock, reorder);
         await client.query(
           `INSERT INTO branch_inventory (
-             branch_id, product_id, available_stock, quantity, reorder_level, status, stock_status, last_updated
-           ) VALUES ($1,$2,$3,$3,$4,$5,$5,CURRENT_TIMESTAMP)`,
-          [branchId, product.id, stock, reorder, status]
+             branch_id, product_id, available_stock, reorder_level, last_updated
+           ) VALUES ($1,$2,$3,$4,CURRENT_TIMESTAMP)`,
+          [branchId, product.id, stock, reorder]
         );
         await alignCentralInventory(client, product.id);
         added += 1;
       }
       report.inserted.branch_inventory = added;
 
-      // Ensure central_inventory has a row for every product
-      let centralAdded = 0;
-      const missingCentral = await client.query(`
-        SELECT p.id FROM products p
-        WHERE NOT EXISTS (SELECT 1 FROM central_inventory c WHERE c.product_id = p.id)
-        ORDER BY p.id
-      `);
-      for (const row of missingCentral.rows) {
-        await alignCentralInventory(client, row.id);
-        centralAdded += 1;
-      }
-      report.inserted.central_inventory = centralAdded;
+      const viewCount = await client.query(`SELECT COUNT(*)::int AS n FROM central_inventory`);
+      report.inserted.central_inventory = viewCount.rows[0].n;
     }
 
     // Shared refs for transactional children
@@ -815,27 +799,27 @@ async function main() {
     // Restocks
     // ------------------------------------------------------------------
     {
-      const deficit = await need(client, 'restocks');
+      const deficit = await need(client, 'restock_headers');
       let added = 0;
       for (let i = 0; i < deficit; i += 1) {
         const product = products[i % products.length];
         const branchId = branchIds[i % branchIds.length];
         const supplier = suppliers[i % suppliers.length];
+        const ref = `RST-SEED-${Date.now().toString(36)}-${i}`;
+        const header = await client.query(
+          `INSERT INTO restock_headers (
+             restock_ref, branch_id, supplier_id, delivery_ref, received_date, status
+           ) VALUES ($1,$2,$3,$4,$5,'Posted')
+           RETURNING restock_id`,
+          [ref, branchId, supplier.suppliers_id, ref, daysAgo(i % 60)]
+        );
         await client.query(
-          `INSERT INTO restocks (product_id, branch_id, delivery_ref, supplier_id, quantity, received_date)
-           VALUES ($1,$2,$3,$4,$5,$6)`,
-          [
-            product.id,
-            branchId,
-            `DEL-SEED-${Date.now().toString(36)}-${i}`,
-            supplier.suppliers_id,
-            5 + (i % 20),
-            daysAgo(i % 60),
-          ]
+          `INSERT INTO restock_lines (restock_id, product_id, quantity) VALUES ($1,$2,$3)`,
+          [header.rows[0].restock_id, product.id, 5 + (i % 20)]
         );
         added += 1;
       }
-      report.inserted.restocks = added;
+      report.inserted.restock_headers = added;
     }
 
     // ------------------------------------------------------------------
@@ -898,15 +882,14 @@ async function main() {
                  WHERE r.slug IN ('branch_manager','operating_manager') LIMIT 1`
               ))[0]?.id
             : null;
-        await client.query(
+        const header = await client.query(
           `INSERT INTO inventory_transfers (
-             transfer_ref, product_id, quantity, source_branch_id, destination_branch_id,
+             transfer_ref, source_branch_id, destination_branch_id,
              status, submitted_by, approved_by, approval_info, submitted_date, completed_date
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+           RETURNING transfer_id`,
           [
             `TRF-SEED-${Date.now().toString(36)}-${i}`,
-            products[i % products.length].id,
-            1 + (i % 8),
             source,
             dest,
             status,
@@ -916,6 +899,11 @@ async function main() {
             daysAgo(i % 45),
             status === 'Completed' ? daysAgo(i % 20) : null,
           ]
+        );
+        await client.query(
+          `INSERT INTO inventory_transfer_lines (transfer_id, product_id, quantity)
+           VALUES ($1, $2, $3)`,
+          [header.rows[0].transfer_id, products[i % products.length].id, 1 + (i % 8)]
         );
         added += 1;
       }
@@ -1222,8 +1210,8 @@ async function main() {
           const ins = await client.query(
             `INSERT INTO users (
                branch_id, first_name, last_name, role_id, email, password_hash, status,
-               full_name, username
-             ) VALUES ($1,$2,$3,$4,$5,$6,'Active',$7,$8)
+               username
+             ) VALUES ($1,$2,$3,$4,$5,$6,'Active',$7)
              RETURNING id`,
             [
               branchIds[idx % branchIds.length],
@@ -1232,7 +1220,6 @@ async function main() {
               roleMap.customer,
               email,
               SEED_PASSWORD_HASH,
-              `${first} ${last}`,
               `portal_seed_${idx}`,
             ]
           );

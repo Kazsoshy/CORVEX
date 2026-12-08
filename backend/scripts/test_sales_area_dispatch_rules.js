@@ -220,13 +220,12 @@ async function main() {
   `);
   results.push(['cross_branch_sales_ownership', Number(leak.rows[0].n) === 0 ? 'PASS' : 'WARN', `count=${leak.rows[0].n}`]);
 
-  const activeNoDefault = await pool.query(`
+  const activeTerritories = await pool.query(`
     SELECT COUNT(*)::int AS n
     FROM territories
     WHERE COALESCE(status,'Active') = 'Active'
-      AND default_sales_agent_id IS NULL
   `);
-  results.push(['active_territories_without_default_sa', 'PASS', `count=${activeNoDefault.rows[0].n}`]);
+  results.push(['active_territories', 'PASS', `count=${activeTerritories.rows[0].n}`]);
   results.push(['default_owner_gate_removed', 'PASS', 'assign uses daily assignment only']);
   results.push(['day_coverage_access', 'PASS', 'assertSalesCustomerAccess allows territory coverage']);
 

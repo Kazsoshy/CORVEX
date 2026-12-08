@@ -433,7 +433,7 @@ router.get('/:id', requireAuth, async (req, res) => {
         [bid]
       ),
       pool.query(
-        `SELECT p.name AS product_name, bi.available_stock, bi.reorder_level, bi.status AS stock_status
+        `SELECT p.name AS product_name, bi.available_stock, bi.reorder_level, bi.stock_status
          FROM branch_inventory bi
          JOIN products p ON p.id = bi.product_id
          WHERE bi.branch_id = $1

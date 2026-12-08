@@ -96,17 +96,17 @@ router.get('/', async (req, res) => {
           s.supplier_name,
           COALESCE(p.catalog_review_needed, FALSE) AS catalog_review_needed,
           (i.inventory_id IS NOT NULL) AS has_stock_record,
-          COALESCE(i.available_stock, i.quantity, 0)::int AS quantity,
-          COALESCE(i.available_stock, i.quantity, 0)::int AS available_stock,
+          COALESCE(i.available_stock, 0)::int AS quantity,
+          COALESCE(i.available_stock, 0)::int AS available_stock,
           i.reorder_level,
           CASE
             WHEN i.inventory_id IS NULL THEN NULL
-            WHEN COALESCE(i.available_stock, i.quantity, 0) <= 0 THEN 'Out of Stock'
+            WHEN COALESCE(i.available_stock, 0) <= 0 THEN 'Out of Stock'
             WHEN COALESCE(i.reorder_level, 0) > 0
-              AND COALESCE(i.available_stock, i.quantity, 0) <= (COALESCE(i.reorder_level, 0) * 0.3)
+              AND COALESCE(i.available_stock, 0) <= (COALESCE(i.reorder_level, 0) * 0.3)
               THEN 'Critical Stock'
             WHEN COALESCE(i.reorder_level, 0) > 0
-              AND COALESCE(i.available_stock, i.quantity, 0) <= COALESCE(i.reorder_level, 0)
+              AND COALESCE(i.available_stock, 0) <= COALESCE(i.reorder_level, 0)
               THEN 'Low Stock'
             ELSE 'Sufficient'
           END AS stock_status,
@@ -136,13 +136,13 @@ router.get('/', async (req, res) => {
           s.supplier_name,
           COALESCE(p.catalog_review_needed, FALSE) AS catalog_review_needed,
           FALSE AS has_stock_record,
-          COALESCE(SUM(COALESCE(i.available_stock, i.quantity, 0)), 0)::int AS quantity,
-          COALESCE(SUM(COALESCE(i.available_stock, i.quantity, 0)), 0)::int AS available_stock,
-          COALESCE(SUM(COALESCE(i.available_stock, i.quantity, 0)), 0)::int AS total_quantity,
+          COALESCE(SUM(COALESCE(i.available_stock, 0)), 0)::int AS quantity,
+          COALESCE(SUM(COALESCE(i.available_stock, 0)), 0)::int AS available_stock,
+          COALESCE(SUM(COALESCE(i.available_stock, 0)), 0)::int AS total_quantity,
           NULL::int AS reorder_level,
           CASE
-            WHEN COALESCE(SUM(COALESCE(i.available_stock, i.quantity, 0)), 0) <= 0 THEN 'Out of Stock'
-            WHEN COALESCE(SUM(COALESCE(i.available_stock, i.quantity, 0)), 0) <= 10 THEN 'Low Stock'
+            WHEN COALESCE(SUM(COALESCE(i.available_stock, 0)), 0) <= 0 THEN 'Out of Stock'
+            WHEN COALESCE(SUM(COALESCE(i.available_stock, 0)), 0) <= 10 THEN 'Low Stock'
             ELSE 'Sufficient'
           END AS stock_status
         FROM products p
@@ -245,16 +245,6 @@ router.get('/:id', async (req, res) => {
            WHERE t.source_branch_id = i.branch_id
              AND l.product_id = i.product_id
              AND t.status IN ('Pending Approval', 'Submitted', 'Approved')
-           UNION ALL
-           SELECT t.quantity AS qty
-           FROM inventory_transfers t
-           WHERE t.source_branch_id = i.branch_id
-             AND t.product_id = i.product_id
-             AND t.status IN ('Pending Approval', 'Submitted', 'Approved')
-             AND t.quantity IS NOT NULL AND t.quantity > 0
-             AND NOT EXISTS (
-               SELECT 1 FROM inventory_transfer_lines l2 WHERE l2.transfer_id = t.transfer_id
-             )
          ) reserved_rows
        ) pending ON TRUE
        WHERE i.product_id = $1
@@ -575,9 +565,8 @@ router.delete('/:id', async (req, res) => {
            (SELECT COUNT(*)::int FROM branch_inventory WHERE product_id = $1) AS inventory_rows,
            (SELECT COUNT(*)::int FROM sales_invoice_items WHERE product_id = $1) AS sale_rows,
            (SELECT COUNT(*)::int FROM stock_movements WHERE product_id = $1) AS movement_rows,
-           (SELECT COUNT(*)::int FROM restocks WHERE product_id = $1) AS restock_rows,
-           (SELECT COUNT(*)::int FROM inventory_transfers WHERE product_id = $1) AS transfer_rows,
-           (SELECT COUNT(*)::int FROM central_inventory WHERE product_id = $1) AS central_rows`,
+           (SELECT COUNT(*)::int FROM restock_lines WHERE product_id = $1) AS restock_rows,
+           (SELECT COUNT(*)::int FROM inventory_transfer_lines WHERE product_id = $1) AS transfer_rows`,
         [productId]
       );
       const usage = refs.rows[0] || {};
@@ -627,7 +616,7 @@ router.delete('/:id', async (req, res) => {
            FROM inventory_transfers t
            LEFT JOIN inventory_transfer_lines l ON l.transfer_id = t.transfer_id
            WHERE t.status IN ('Pending Approval', 'Submitted', 'Approved', 'In Transit')
-             AND (t.product_id = $1 OR l.product_id = $1)
+             AND l.product_id = $1
          ) AS open_transfers,
          (
            SELECT COUNT(DISTINCT rh.restock_id)::int

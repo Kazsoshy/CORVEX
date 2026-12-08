@@ -13,7 +13,7 @@ import pkg from 'pg';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { alignCentralInventory, deriveStockStatus } from '../lib/branchInventoryStock.js';
+import { alignCentralInventory } from '../lib/branchInventoryStock.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.join(__dirname, '..', '..', '.env') });
@@ -384,7 +384,7 @@ async function main() {
     if (badIds.length) {
       const invRows = await client.query(
         `
-        SELECT inventory_id, branch_id, product_id, available_stock, quantity, reorder_level
+        SELECT inventory_id, branch_id, product_id, available_stock, reorder_level
         FROM branch_inventory
         WHERE branch_id = ANY($1::int[])
         ORDER BY inventory_id
@@ -405,18 +405,15 @@ async function main() {
           const nextStock =
             Number(existing.rows[0].available_stock || 0) + Number(row.available_stock || 0);
           const reorder = existing.rows[0].reorder_level || row.reorder_level || 5;
-          const status = deriveStockStatus(nextStock, reorder);
           await client.query(
             `
             UPDATE branch_inventory
             SET available_stock = $1,
-                quantity = $1,
-                status = $2,
-                stock_status = $2,
+                reorder_level = $2,
                 last_updated = CURRENT_TIMESTAMP
             WHERE inventory_id = $3
           `,
-            [nextStock, status, existing.rows[0].inventory_id]
+            [nextStock, reorder, existing.rows[0].inventory_id]
           );
           await client.query(`DELETE FROM branch_inventory WHERE inventory_id = $1`, [
             row.inventory_id,
@@ -424,17 +421,14 @@ async function main() {
           await alignCentralInventory(client, row.product_id);
           merged += 1;
         } else {
-          const status = deriveStockStatus(row.available_stock, row.reorder_level || 5);
           await client.query(
             `
             UPDATE branch_inventory
             SET branch_id = $1,
-                status = $2,
-                stock_status = $2,
                 last_updated = CURRENT_TIMESTAMP
-            WHERE inventory_id = $3
+            WHERE inventory_id = $2
           `,
-            [newBranch, status, row.inventory_id]
+            [newBranch, row.inventory_id]
           );
           await alignCentralInventory(client, row.product_id);
           moved += 1;

@@ -29,24 +29,11 @@ try {
     process.exit(1);
   }
 
-  // Sync dual phone columns when one side is filled (no invention)
   const synced = await pool.query(`
-    WITH a AS (
-      UPDATE users
-      SET phone = NULLIF(TRIM(contact_number), '')
-      WHERE (phone IS NULL OR TRIM(phone) = '')
-        AND contact_number IS NOT NULL AND TRIM(contact_number) <> ''
-      RETURNING id
-    ),
-    b AS (
-      UPDATE users
-      SET contact_number = NULLIF(TRIM(phone), '')
-      WHERE (contact_number IS NULL OR TRIM(contact_number) = '')
-        AND phone IS NOT NULL AND TRIM(phone) <> ''
-      RETURNING id
-    )
-    SELECT (SELECT COUNT(*)::int FROM a) AS phone_from_contact,
-           (SELECT COUNT(*)::int FROM b) AS contact_from_phone
+    SELECT
+      COUNT(*) FILTER (WHERE phone IS NOT NULL AND TRIM(phone) <> '')::int AS with_phone,
+      COUNT(*) FILTER (WHERE phone IS NULL OR TRIM(phone) = '')::int AS missing_phone
+    FROM users
   `);
   console.log('User phone column sync:', synced.rows[0]);
 
@@ -120,7 +107,7 @@ try {
   `);
   const missingUserPhones = await pool.query(`
     SELECT COUNT(*)::int AS n FROM users
-    WHERE COALESCE(NULLIF(TRIM(phone), ''), NULLIF(TRIM(contact_number), '')) IS NULL
+    WHERE NULLIF(TRIM(phone), '') IS NULL
   `);
 
   console.log('\nSummary');

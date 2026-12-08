@@ -738,7 +738,7 @@ export async function repairInstallmentDueDatesAfterCollections(pool, { customer
 async function recordAllocatedCredit(client, payment, previousBalance, amount) {
   const open = await client.query(
     `SELECT si.sales_invoices_id,
-            si.total_amount::float AS total_amount,
+            COALESCE(si.final_obligation, si.total_amount)::float AS obligation,
             COALESCE(paid.paid, 0)::float AS paid
      FROM sales_invoices si
      LEFT JOIN (
@@ -750,7 +750,7 @@ async function recordAllocatedCredit(client, payment, previousBalance, amount) {
      WHERE si.customer_id = $1
        AND si.status IN ('Confirmed', 'Pending Review')
        AND si.due_date IS NOT NULL
-       AND COALESCE(paid.paid, 0) < si.total_amount
+       AND COALESCE(paid.paid, 0) < COALESCE(si.final_obligation, si.total_amount)
      ORDER BY si.due_date ASC, si.sales_invoices_id ASC
      FOR UPDATE OF si`,
     [payment.customer_id]
@@ -760,7 +760,7 @@ async function recordAllocatedCredit(client, payment, previousBalance, amount) {
   let left = money(amount);
   for (const invoice of open.rows) {
     if (left <= 0) break;
-    const unpaid = money(Number(invoice.total_amount) - Number(invoice.paid));
+    const unpaid = money(Number(invoice.obligation) - Number(invoice.paid));
     if (unpaid <= 0) continue;
     const slice = money(Math.min(left, unpaid));
     slices.push({ salesId: invoice.sales_invoices_id, amount: slice });

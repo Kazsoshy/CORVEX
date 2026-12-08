@@ -1269,18 +1269,29 @@ router.get('/customers/:id', requireAuth, async (req, res) => {
               mgr.full_name AS account_manager_name,
               COALESCE(NULLIF(TRIM(agent.full_name), ''), TRIM(agent.first_name || ' ' || agent.last_name)) AS assigned_sales_agent_name,
               t.territory_name,
-              t.default_sales_agent_id,
-              t.default_collector_id,
-              TRIM(CONCAT_WS(' ', tsa.first_name, tsa.last_name)) AS territory_default_sales_agent_name,
-              TRIM(CONCAT_WS(' ', tcol.first_name, tcol.last_name)) AS territory_default_collector_name,
+              NULL::int AS default_sales_agent_id,
+              (
+                SELECT ta.user_id
+                FROM territory_assignments ta
+                WHERE ta.territory_id = t.territory_id
+                ORDER BY ta.assignment_id
+                LIMIT 1
+              ) AS default_collector_id,
+              NULL::text AS territory_default_sales_agent_name,
+              (
+                SELECT TRIM(CONCAT_WS(' ', u.first_name, u.last_name))
+                FROM territory_assignments ta
+                JOIN users u ON u.id = ta.user_id
+                WHERE ta.territory_id = t.territory_id
+                ORDER BY ta.assignment_id
+                LIMIT 1
+              ) AS territory_default_collector_name,
               (${OVERDUE_CUSTOMER}) AS has_overdue_invoice
        FROM customers c
        JOIN branches b ON b.id = c.branch_id
        LEFT JOIN users mgr ON mgr.id = c.account_manager_id
        LEFT JOIN users agent ON agent.id = c.assigned_sales_agent_id
        LEFT JOIN territories t ON t.territory_id = c.territory_id
-       LEFT JOIN users tsa ON tsa.id = t.default_sales_agent_id
-       LEFT JOIN users tcol ON tcol.id = t.default_collector_id
        WHERE c.customer_id = $1`;
     const params = [req.params.id];
     if (isBranchScoped) {
