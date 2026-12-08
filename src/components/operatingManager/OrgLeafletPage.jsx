@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import LeafletMap from '../common/LeafletMap';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { InfoTip } from '../shared/InfoTip.jsx';
 import { StatusBadge } from '../StatusBadge';
+import { ReportBranchSelect } from '../branchManager/ReportBranchSelect.jsx';
 import { getBranchMap } from '../../api/branchManagerService.js';
+import { getCurrentUser } from '../../api/authService.js';
 import { formatCurrency } from '../../utils/formatters.js';
 import {
   NETWORK_COVERAGE_LEGEND,
@@ -15,6 +18,10 @@ import {
   sortNetworkTableRows,
 } from '../../utils/orgNetworkMap.js';
 import { hasCoords } from '../../utils/branchLeafletLayers.js';
+import {
+  buildMapPageSearchParams,
+  parseMapPageParams,
+} from '../../utils/mapPageUrl.js';
 
 const BREAKDOWN_TIPS = {
   activeAccounts: 'Customers with active credit or installment balances in this territory.',
@@ -84,9 +91,16 @@ export function OrgLeafletPage({
   navigate,
   showToast,
 }) {
-  const [branchId, setBranchId] = useState('all');
-  const [search, setSearch] = useState('');
-  const [mode, setMode] = useState(() => defaultNetworkModeForPage(pageType));
+  const [searchParams, setSearchParams] = useSearchParams();
+  const currentUser = getCurrentUser();
+  const defaultView = defaultNetworkModeForPage(pageType);
+  const parsed = useMemo(() => parseMapPageParams(searchParams, { role: 'om' }), [searchParams]);
+
+  const [branchId, setBranchId] = useState(parsed.branch);
+  const [searchInput, setSearchInput] = useState(parsed.q);
+  const [search, setSearch] = useState(parsed.q);
+  const [mode, setMode] = useState(() => parsed.view || defaultView);
+  const [page, setPage] = useState(parsed.page);
   const [payload, setPayload] = useState(null);
   const [loading, setLoading] = useState(true);
   const [fitRevision, setFitRevision] = useState(0);
@@ -94,15 +108,50 @@ export function OrgLeafletPage({
   const [sortKey, setSortKey] = useState('branchName');
   const [sortDir, setSortDir] = useState('asc');
 
+  const syncUrl = useCallback((patch) => {
+    const next = buildMapPageSearchParams(searchParams, {
+      view: patch.view ?? mode,
+      staff: 'all',
+      standing: 'all',
+      branch: patch.branch ?? branchId,
+      q: patch.q ?? search,
+      page: patch.page ?? page,
+      customer: null,
+    }, { role: 'om', defaultView });
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams, mode, branchId, search, page, defaultView]);
+
   useEffect(() => {
-    setMode(defaultNetworkModeForPage(pageType));
-  }, [pageType]);
+    setMode(parsed.view || defaultNetworkModeForPage(pageType));
+  }, [pageType, parsed.view]);
+
+  useEffect(() => {
+    const next = parseMapPageParams(searchParams, { role: 'om' });
+    if (next.branch !== branchId) setBranchId(next.branch);
+    if (next.q !== search) {
+      setSearch(next.q);
+      setSearchInput(next.q);
+    }
+    if (next.page !== page) setPage(next.page);
+    if (next.view && next.view !== mode) setMode(next.view);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const nextQ = searchInput.trim();
+      if (nextQ === search) return;
+      setSearch(nextQ);
+      setPage(1);
+      syncUrl({ q: nextQ, page: 1 });
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput, search, syncUrl]);
 
   useEffect(() => {
     let cancelled = false;
     async function load() {
       setLoading(true);
-      // Month window keeps portfolio metrics stable for executive oversight.
       const result = await getBranchMap({ period: 'month' });
       if (cancelled) return;
       if (result.success) {
@@ -123,7 +172,9 @@ export function OrgLeafletPage({
     if (!branch) return;
     setDetailBranch(branch);
     setBranchId(String(branch.id));
-  }, []);
+    setPage(1);
+    syncUrl({ branch: String(branch.id), page: 1 });
+  }, [syncUrl]);
 
   const view = useMemo(
     () => buildOrgNetworkMapView({
@@ -152,6 +203,20 @@ export function OrgLeafletPage({
     [view.tableRows, sortKey, sortDir]
   );
 
+  const branchOptions = useMemo(() => {
+    const summaries = view.branchSummary || [];
+    const byId = new Map(summaries.map((b) => [String(b.id), b]));
+    return (payload?.branches || []).map((branch) => {
+      const summary = byId.get(String(branch.id));
+      const accounts = summary?.accounts ?? 0;
+      return {
+        id: String(branch.id),
+        name: branch.name,
+        noData: accounts <= 0,
+      };
+    });
+  }, [payload, view.branchSummary]);
+
   const handleSort = (key) => {
     if (sortKey === key) {
       setSortDir((dir) => (dir === 'asc' ? 'desc' : 'asc'));
@@ -165,23 +230,58 @@ export function OrgLeafletPage({
     setFitRevision((n) => n + 1);
   };
 
+  const changeMode = (nextMode) => {
+    setMode(nextMode);
+    setPage(1);
+    syncUrl({ view: nextMode, page: 1 });
+  };
+
+  const changeBranch = (nextId) => {
+    const next = !nextId ? 'all' : String(nextId);
+    setBranchId(next);
+    setDetailBranch(null);
+    setPage(1);
+    syncUrl({ branch: next, page: 1 });
+  };
+
   if (loading && !payload) {
     return <LoadingState variant="map" message="Loading network map..." />;
   }
 
   const branchCards = view.branchSummary || [];
+  const filtersActive = branchId !== 'all' || Boolean(search.trim());
 
   return (
     <div className="page org-leaflet-page org-network-map-page">
-      <section className="panel content-panel relative overflow-hidden">
-        <div className="org-leaflet-filter-bar">
-          <div>
-            <p className="text-ink/70" style={{ margin: 0, fontSize: '0.85rem' }}>
-              Accounts, territories and overdue by branch
-            </p>
+      <section className="panel content-panel map-page-header-card relative overflow-hidden">
+        <div className="map-page-header-row">
+          <p className="map-page-header-subtitle">
+            Accounts, territories and overdue by branch
+          </p>
+          <div className="map-page-header-controls">
+            <ReportBranchSelect
+              currentUser={currentUser}
+              value={branchId === 'all' ? '' : branchId}
+              options={branchOptions}
+              onChange={changeBranch}
+            />
+            <div className="segmented-control org-leaflet-layers" role="group" aria-label="Map view">
+              {NETWORK_MAP_MODES.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  className={mode === item.key ? 'segment active' : 'segment'}
+                  onClick={() => changeMode(item.key)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
+      </section>
 
+      <section className="panel content-panel relative overflow-hidden">
         {branchCards.length ? (
           <section className="org-leaflet-branch-grid org-network-branch-grid" aria-label="Branch summary">
             {branchCards.map((branch) => (
@@ -217,60 +317,50 @@ export function OrgLeafletPage({
           </section>
         ) : null}
 
-        <div className="org-network-toolbar">
-          <div className="org-leaflet-branch-chips" role="group" aria-label="Branch filter">
+        <div className="map-toolbar-row" style={{ marginBottom: 12 }}>
+          <div className="map-toolbar-search">
+            <label className="sr-only" htmlFor="om-network-map-search">Search branch or territory</label>
+            <input
+              id="om-network-map-search"
+              className="filter-input"
+              type="search"
+              value={searchInput}
+              placeholder="Search branch or territory"
+              onChange={(e) => setSearchInput(e.target.value)}
+              aria-label="Search branch or territory"
+            />
+            {searchInput ? (
+              <button
+                type="button"
+                className="map-toolbar-search-clear"
+                onClick={() => {
+                  setSearchInput('');
+                  setSearch('');
+                  setPage(1);
+                  syncUrl({ q: '', page: 1 });
+                }}
+                aria-label="Clear search"
+              >
+                Clear
+              </button>
+            ) : null}
+          </div>
+          {filtersActive ? (
             <button
               type="button"
-              className={`org-leaflet-chip${branchId === 'all' ? ' active' : ''}`}
+              className="map-toolbar-clear"
               onClick={() => {
                 setBranchId('all');
                 setDetailBranch(null);
+                setSearchInput('');
+                setSearch('');
+                setPage(1);
+                syncUrl({ branch: 'all', q: '', page: 1 });
               }}
             >
-              All Branches
-              <em>{(payload?.accounts || []).length}</em>
+              Clear
             </button>
-            {branchCards.map((branch) => (
-              <button
-                key={branch.id}
-                type="button"
-                className={`org-leaflet-chip${String(branchId) === String(branch.id) ? ' active' : ''}`}
-                style={{ '--chip-accent': branch.color }}
-                onClick={() => setBranchId(String(branch.id))}
-              >
-                <span className="org-leaflet-chip-dot" style={{ background: branch.color }} />
-                {branch.name.replace(/\s*Branch\s*/i, '')}
-                <em>{branch.accounts}</em>
-              </button>
-            ))}
-          </div>
-
-          <div className="org-network-toolbar-right">
-            <label className="org-network-search">
-              <span className="sr-only">Search branch or territory</span>
-              <input
-                className="filter-input"
-                type="search"
-                value={search}
-                placeholder="Search branch or territory"
-                onChange={(e) => setSearch(e.target.value)}
-                aria-label="Search branch or territory"
-              />
-            </label>
-
-            <div className="segmented-control org-leaflet-layers" role="group" aria-label="Map layer">
-              {NETWORK_MAP_MODES.map((item) => (
-                <button
-                  key={item.key}
-                  type="button"
-                  className={mode === item.key ? 'segment active' : 'segment'}
-                  onClick={() => setMode(item.key)}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-          </div>
+          ) : null}
         </div>
 
         <div className="org-leaflet-map-shell org-network-map-shell">
@@ -318,7 +408,15 @@ export function OrgLeafletPage({
                   <dd>{detailBranch.territoryCount ?? 0}</dd>
                 </div>
                 <div>
-                  <dt>Overdue amount</dt>
+                  <dt>
+                    Overdue amount
+                    {' '}
+                    <InfoTip
+                      placement="end"
+                      label="About Overdue amount"
+                      text={BREAKDOWN_TIPS.overdueExposure}
+                    />
+                  </dt>
                   <dd>{formatCurrency(detailBranch.overdueExposure || 0)}</dd>
                 </div>
               </dl>
@@ -343,7 +441,7 @@ export function OrgLeafletPage({
       <section className="panel content-panel relative overflow-hidden">
         <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4">
           <div>
-            <h3>Branch &amp; Territory Breakdown</h3>
+            <h3>Branch and territory breakdown</h3>
             <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
               {branchId === 'all' ? 'All branches' : (branchCards.find((b) => String(b.id) === String(branchId))?.name || 'Selected branch')}
               {' · '}
@@ -424,7 +522,7 @@ export function OrgLeafletPage({
         ) : (
           <EmptyState
             title="No territories in this view"
-            description="Try All Branches or clear the search to see branch and territory coverage."
+            description="Try All branches or clear the search to see branch and territory coverage."
           />
         )}
       </section>

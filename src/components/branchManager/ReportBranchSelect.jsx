@@ -126,6 +126,7 @@ export function ReportBranchSelect({ currentUser, value, options, disabled, onCh
             {items.map((b, index) => {
               const selectedItem = String(b.id) === String(value || '');
               const active = index === activeIndex;
+              const noData = Boolean(b.noData);
               return (
                 <li
                   key={b.id === '' ? 'all' : b.id}
@@ -137,11 +138,13 @@ export function ReportBranchSelect({ currentUser, value, options, disabled, onCh
                     'report-branch-select__option',
                     selectedItem ? 'is-selected' : '',
                     active ? 'is-active' : '',
+                    noData ? 'is-no-data' : '',
                   ].filter(Boolean).join(' ')}
                   onMouseEnter={() => setActiveIndex(index)}
                   onClick={() => pick(b.id)}
                 >
-                  {b.name}
+                  <span>{b.name}</span>
+                  {noData ? <span className="report-branch-select__no-data">No data</span> : null}
                 </li>
               );
             })}

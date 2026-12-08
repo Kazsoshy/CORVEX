@@ -17,8 +17,8 @@ export const LAYER_OPTIONS = [
 ];
 
 export const MAP_MODES = [
-  { key: 'routes', label: "Today's routes" },
   { key: 'customers', label: 'Customers' },
+  { key: 'routes', label: "Today's routes" },
   { key: 'coverage', label: 'Coverage' },
 ];
 
