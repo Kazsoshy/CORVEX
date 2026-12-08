@@ -351,25 +351,6 @@ export function BranchInventoryViewPage({
                 <option key={name} value={name}>{name}</option>
               ))}
             </select>
-            <select
-              className="filter-select"
-              value={statusFilter}
-              onChange={(e) => {
-                const next = e.target.value;
-                if (next === 'Never Stocked') setIncludeNeverStocked(true);
-                setStatusFilter(next);
-              }}
-              aria-label="Filter by stock status"
-            >
-              <option value="All">All statuses</option>
-              <option value="Attention">Needs attention</option>
-              <option value="Low Stock">Low Stock</option>
-              <option value="Critical Stock">Critical Stock</option>
-              <option value="Out of Stock">Out of Stock</option>
-              <option value="Pending">Pending outbound</option>
-              <option value="Sufficient">Sufficient</option>
-              <option value="Never Stocked">Never Stocked</option>
-            </select>
             {filtersActive ? (
               <button className="button ghost" type="button" onClick={clearFilters}>
                 Clear filters
