@@ -1,7 +1,6 @@
 import express from 'express';
 import { requireAuth, requireRole, requireAssignedBranch, isUnscoped, ROLE_SETS } from '../middleware/auth.js';
 import {
-  alignCentralInventory,
   logWarehouseAudit,
   upsertBranchInventoryStock,
 } from '../lib/branchInventoryStock.js';
@@ -392,62 +391,29 @@ router.get('/central', requireAuth, async (req, res) => {
 // Rebuild central_inventory from live branch_inventory (single source of truth).
 router.post('/central/realign', requireAuth, requireRole(['operating_manager', 'super_admin', 'inventory_staff']), async (req, res) => {
   const pool = req.app.locals.pool;
-  const client = await pool.connect();
   try {
-    await client.query('BEGIN');
-    await client.query(
-      `INSERT INTO central_inventory (product_id, total_quantity, branch_count, updated_at)
-       SELECT p.id,
-              COALESCE(SUM(bi.available_stock), 0),
-              COUNT(bi.inventory_id)::int,
-              CURRENT_TIMESTAMP
-       FROM products p
-       LEFT JOIN branch_inventory bi ON bi.product_id = p.id
-       GROUP BY p.id
-       ON CONFLICT (product_id) DO UPDATE
-         SET total_quantity = EXCLUDED.total_quantity,
-             branch_count = EXCLUDED.branch_count,
-             updated_at = CURRENT_TIMESTAMP`
+    const check = await pool.query(
+      `SELECT COUNT(*)::int AS products
+       FROM central_inventory`
     );
-    // Drop orphan central rows for deleted products (FK usually handles this).
-    await client.query(
-      `DELETE FROM central_inventory ci
-       WHERE NOT EXISTS (SELECT 1 FROM products p WHERE p.id = ci.product_id)`
-    );
-    const check = await client.query(
-      `SELECT COUNT(*)::int AS products,
-              COUNT(*) FILTER (
-                WHERE COALESCE(ci.total_quantity, 0) = COALESCE(bt.branch_total, 0)
-              )::int AS aligned
-       FROM products p
-       LEFT JOIN central_inventory ci ON ci.product_id = p.id
-       LEFT JOIN (
-         SELECT product_id, SUM(available_stock)::int AS branch_total
-         FROM branch_inventory
-         GROUP BY product_id
-       ) bt ON bt.product_id = p.id`
-    );
+    const products = Number(check.rows[0]?.products) || 0;
     await logWarehouseAudit(
-      client,
+      pool,
       req.currentUser.id,
       'Central Inventory Realign',
-      `Rebuilt central totals for ${check.rows[0]?.products || 0} products`
+      `Confirmed central view for ${products} products`
     );
-    await client.query('COMMIT');
     return res.json({
       success: true,
-      message: 'Central inventory realigned from branch stock.',
+      message: 'Central inventory is the live sum of branch stock.',
       summary: {
-        products: Number(check.rows[0]?.products) || 0,
-        aligned: Number(check.rows[0]?.aligned) || 0,
+        products,
+        aligned: products,
       },
     });
   } catch (err) {
-    await client.query('ROLLBACK');
     console.error('[Inventory] POST /central/realign error:', err.message);
-    return res.status(500).json({ success: false, message: 'Failed to realign central inventory.' });
-  } finally {
-    client.release();
+    return res.status(500).json({ success: false, message: 'Failed to read central inventory.' });
   }
 });
 
@@ -490,27 +456,16 @@ router.get('/transfers', requireAuth, async (req, res) => {
          db.name AS destination_branch,
          sub.full_name AS submitted_by_name,
          apv.full_name AS approved_by_name,
-         CASE
-           WHEN COALESCE(agg.line_count, 0) > 0 THEN agg.line_count
-           WHEN it.product_id IS NOT NULL AND COALESCE(it.quantity, 0) > 0 THEN 1
-           ELSE 0
-         END::int AS line_count,
-         CASE
-           WHEN COALESCE(agg.line_count, 0) > 0 THEN agg.total_quantity
-           ELSE COALESCE(it.quantity, 0)
-         END::int AS quantity,
-         CASE
-           WHEN COALESCE(agg.line_count, 0) > 0 THEN agg.total_quantity
-           ELSE COALESCE(it.quantity, 0)
-         END::int AS total_quantity,
+         COALESCE(agg.line_count, 0)::int AS line_count,
+         COALESCE(agg.total_quantity, 0)::int AS quantity,
+         COALESCE(agg.total_quantity, 0)::int AS total_quantity,
          CASE
            WHEN COALESCE(agg.line_count, 0) > 1 THEN agg.first_product_name || ' +' || (agg.line_count - 1)::text || ' more'
            WHEN COALESCE(agg.line_count, 0) = 1 THEN agg.first_product_name
-           ELSE lp.name
+           ELSE NULL
          END AS product_name,
          CASE
            WHEN COALESCE(agg.line_count, 0) = 1 THEN agg.first_sku
-           WHEN COALESCE(agg.line_count, 0) = 0 THEN lp.sku
            ELSE NULL
          END AS sku
        FROM inventory_transfers it
@@ -518,7 +473,6 @@ router.get('/transfers', requireAuth, async (req, res) => {
        JOIN branches db ON db.id = it.destination_branch_id
        LEFT JOIN users sub ON sub.id = it.submitted_by
        LEFT JOIN users apv ON apv.id = it.approved_by
-       LEFT JOIN products lp ON lp.id = it.product_id
        LEFT JOIN LATERAL (
          SELECT
            COUNT(*)::int AS line_count,
@@ -551,7 +505,6 @@ router.get('/transfers/:id', requireAuth, async (req, res) => {
     const result = await pool.query(
       `SELECT
          it.transfer_id, it.transfer_ref, it.status, it.notes,
-         it.product_id, it.quantity AS header_quantity,
          it.source_branch_id, it.destination_branch_id, it.submitted_by,
          it.submitted_date, it.completed_date, it.approval_info, it.created_at, it.updated_at,
          sb.name AS source_branch,
@@ -580,11 +533,6 @@ router.get('/transfers/:id', requireAuth, async (req, res) => {
       ...summary,
       lines,
     };
-    if (!lines.length && Number(result.rows[0].header_quantity) > 0) {
-      payload.total_quantity = Number(result.rows[0].header_quantity);
-      payload.quantity = Number(result.rows[0].header_quantity);
-      payload.line_count = 0;
-    }
     return res.status(200).json({
       success: true,
       data: payload,
@@ -777,12 +725,12 @@ router.patch('/transfers/:id', requireAuth, async (req, res) => {
          SET status = $1,
              approved_by = COALESCE($2, approved_by),
              approval_info = COALESCE($3, approval_info),
-             shipped_by = CASE WHEN $1 = 'Shipped' THEN $6 ELSE shipped_by END,
-             shipped_at = CASE WHEN $1 = 'Shipped' THEN CURRENT_TIMESTAMP ELSE shipped_at END,
-             received_by = CASE WHEN $1 = 'Received' THEN $6 ELSE received_by END,
-             received_at = CASE WHEN $1 = 'Received' THEN CURRENT_TIMESTAMP ELSE received_at END,
-             receive_notes = CASE WHEN $1 = 'Received' THEN COALESCE($7, receive_notes) ELSE receive_notes END,
-             completed_date = CASE WHEN $1 = 'Received' THEN $4::date ELSE completed_date END,
+             shipped_by = CASE WHEN $1::varchar = 'Shipped' THEN $6 ELSE shipped_by END,
+             shipped_at = CASE WHEN $1::varchar = 'Shipped' THEN CURRENT_TIMESTAMP ELSE shipped_at END,
+             received_by = CASE WHEN $1::varchar = 'Received' THEN $6 ELSE received_by END,
+             received_at = CASE WHEN $1::varchar = 'Received' THEN CURRENT_TIMESTAMP ELSE received_at END,
+             receive_notes = CASE WHEN $1::varchar = 'Received' THEN COALESCE($7, receive_notes) ELSE receive_notes END,
+             completed_date = CASE WHEN $1::varchar = 'Received' THEN $4::date ELSE completed_date END,
              updated_at = CURRENT_TIMESTAMP
          WHERE transfer_id = $5
          RETURNING transfer_id, transfer_ref, status, approval_info, completed_date,
@@ -1065,16 +1013,6 @@ router.get('/branch-inventory', requireAuth, async (req, res) => {
            WHERE t.source_branch_id = bi.branch_id
              AND l.product_id = bi.product_id
              AND t.status IN ('Pending Approval', 'Submitted', 'Approved')
-           UNION ALL
-           SELECT t.quantity AS qty
-           FROM inventory_transfers t
-           WHERE t.source_branch_id = bi.branch_id
-             AND t.product_id = bi.product_id
-             AND t.status IN ('Pending Approval', 'Submitted', 'Approved')
-             AND t.quantity IS NOT NULL AND t.quantity > 0
-             AND NOT EXISTS (
-               SELECT 1 FROM inventory_transfer_lines l2 WHERE l2.transfer_id = t.transfer_id
-             )
          ) reserved_rows
        ) pending ON TRUE
        ${where}
@@ -1587,7 +1525,7 @@ router.get('/dashboard', requireAuth, async (req, res) => {
              it.status,
              sb.name AS source_branch,
              db.name AS destination_branch,
-             COALESCE(agg.total_quantity, it.quantity, 0)::int AS total_quantity,
+             COALESCE(agg.total_quantity, 0)::int AS total_quantity,
              COALESCE(agg.line_count, 0)::int AS line_count,
              CASE
                WHEN COALESCE(agg.line_count, 0) <= 1 THEN agg.first_product_name
@@ -2344,15 +2282,13 @@ router.post('/transfers', requireAuth, requireRole(INVENTORY_WRITER_ROLES), asyn
     }
 
     const transferRef = await nextTransferRef(client);
-    const first = lines[0];
-    const totalQty = lines.reduce((sum, line) => sum + line.quantity, 0);
     const header = await client.query(
       `INSERT INTO inventory_transfers (
-         transfer_ref, product_id, quantity, source_branch_id, destination_branch_id,
+         transfer_ref, source_branch_id, destination_branch_id,
          status, submitted_by, notes, submitted_date
-       ) VALUES ($1, $2, $3, $4, $5, 'Pending Approval', $6, $7, $8::date)
+       ) VALUES ($1, $2, $3, 'Pending Approval', $4, $5, $6::date)
        RETURNING transfer_id, transfer_ref, status`,
-      [transferRef, first.product_id, totalQty, branchId, destinationBranchId, user.id, notes || null, manilaToday()]
+      [transferRef, branchId, destinationBranchId, user.id, notes || null, manilaToday()]
     );
     const transferId = header.rows[0].transfer_id;
 
@@ -2498,8 +2434,6 @@ router.post('/products', requireAuth, requireRole(INVENTORY_WRITER_ROLES), async
         delta: qty,
         reorderLevel: Number(reorderPoint) || 5,
       });
-    } else {
-      await alignCentralInventory(client, productId);
     }
 
     await client.query('COMMIT');

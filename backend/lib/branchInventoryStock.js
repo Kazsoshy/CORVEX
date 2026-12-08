@@ -19,18 +19,9 @@ export async function getBranchInventoryRow(client, branchId, productId) {
   return result.rows[0] || null;
 }
 
-export async function alignCentralInventory(client, productId) {
-  await client.query(
-    `INSERT INTO central_inventory (product_id, total_quantity, branch_count, updated_at)
-     SELECT $1, COALESCE(SUM(available_stock), 0), COUNT(*)::int, CURRENT_TIMESTAMP
-     FROM branch_inventory
-     WHERE product_id = $1
-     ON CONFLICT (product_id) DO UPDATE
-       SET total_quantity = EXCLUDED.total_quantity,
-           branch_count = EXCLUDED.branch_count,
-           updated_at = CURRENT_TIMESTAMP`,
-    [productId]
-  );
+/** Enterprise stock is the central_inventory view. Nothing is written here. */
+export async function alignCentralInventory() {
+  return null;
 }
 
 export async function upsertBranchInventoryStock(client, {
@@ -57,13 +48,11 @@ export async function upsertBranchInventoryStock(client, {
       throw new Error('INSUFFICIENT_STOCK');
     }
     const available = delta;
-    const status = deriveStockStatus(available, reorder);
     await client.query(
-      `INSERT INTO branch_inventory (branch_id, product_id, available_stock, quantity, reorder_level, status, stock_status, last_updated)
-       VALUES ($1, $2, $3, $3, $4, $5, $5, CURRENT_TIMESTAMP)`,
-      [branchId, productId, available, reorder, status]
+      `INSERT INTO branch_inventory (branch_id, product_id, available_stock, reorder_level, last_updated)
+       VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP)`,
+      [branchId, productId, available, reorder]
     );
-    await alignCentralInventory(client, productId);
     return { ...snapshot, available };
   }
 
@@ -71,21 +60,16 @@ export async function upsertBranchInventoryStock(client, {
   if (nextStock < 0) {
     throw new Error('INSUFFICIENT_STOCK');
   }
-  const status = deriveStockStatus(nextStock, reorder);
   const updated = await client.query(
     `UPDATE branch_inventory
      SET available_stock = $1,
-         quantity = $1,
          reorder_level = COALESCE($2, reorder_level),
-         status = $3,
-         stock_status = $3,
          last_updated = CURRENT_TIMESTAMP,
          updated_at = CURRENT_TIMESTAMP
-     WHERE branch_id = $4 AND product_id = $5
+     WHERE branch_id = $3 AND product_id = $4
      RETURNING available_stock`,
-    [nextStock, reorderLevel != null ? reorder : null, status, branchId, productId]
+    [nextStock, reorderLevel != null ? reorder : null, branchId, productId]
   );
-  await alignCentralInventory(client, productId);
   return {
     ...snapshot,
     available: Number(updated.rows[0]?.available_stock ?? nextStock),

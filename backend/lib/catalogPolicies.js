@@ -99,7 +99,7 @@ export async function findCatalogInactivityCandidates(db, policies) {
        p.name AS product_name,
        p.sku,
        COALESCE((
-         SELECT SUM(COALESCE(bi.available_stock, bi.quantity, 0))::int
+         SELECT SUM(COALESCE(bi.available_stock, 0))::int
          FROM branch_inventory bi WHERE bi.product_id = p.id
        ), 0) AS total_stock,
        GREATEST(
@@ -118,7 +118,7 @@ export async function findCatalogInactivityCandidates(db, policies) {
      FROM products p
      WHERE COALESCE(p.status, 'Active') = 'Active'
        AND COALESCE((
-         SELECT SUM(COALESCE(bi.available_stock, bi.quantity, 0))
+         SELECT SUM(COALESCE(bi.available_stock, 0))
          FROM branch_inventory bi WHERE bi.product_id = p.id
        ), 0) <= 0
        AND GREATEST(
@@ -148,7 +148,7 @@ export async function findCatalogInactivityCandidates(db, policies) {
          WHERE p.supplier_id = s.suppliers_id AND COALESCE(p.status, 'Active') = 'Active'
        ), 0) AS active_products,
        COALESCE((
-         SELECT SUM(COALESCE(bi.available_stock, bi.quantity, 0))::int
+         SELECT SUM(COALESCE(bi.available_stock, 0))::int
          FROM products p
          LEFT JOIN branch_inventory bi ON bi.product_id = p.id
          WHERE p.supplier_id = s.suppliers_id
@@ -161,7 +161,7 @@ export async function findCatalogInactivityCandidates(db, policies) {
      FROM suppliers s
      WHERE COALESCE(s.status, 'Active') = 'Active'
        AND COALESCE((
-         SELECT SUM(COALESCE(bi.available_stock, bi.quantity, 0))
+         SELECT SUM(COALESCE(bi.available_stock, 0))
          FROM products p
          LEFT JOIN branch_inventory bi ON bi.product_id = p.id
          WHERE p.supplier_id = s.suppliers_id
@@ -185,7 +185,7 @@ export async function findCatalogInactivityCandidates(db, policies) {
          WHERE p.category_id = pc.category_id AND COALESCE(p.status, 'Active') = 'Active'
        ), 0) AS active_products,
        COALESCE((
-         SELECT SUM(COALESCE(bi.available_stock, bi.quantity, 0))::int
+         SELECT SUM(COALESCE(bi.available_stock, 0))::int
          FROM products p
          LEFT JOIN branch_inventory bi ON bi.product_id = p.id
          WHERE p.category_id = pc.category_id
@@ -198,7 +198,7 @@ export async function findCatalogInactivityCandidates(db, policies) {
      FROM product_categories pc
      WHERE COALESCE(pc.status, 'Active') = 'Active'
        AND COALESCE((
-         SELECT SUM(COALESCE(bi.available_stock, bi.quantity, 0))
+         SELECT SUM(COALESCE(bi.available_stock, 0))
          FROM products p
          LEFT JOIN branch_inventory bi ON bi.product_id = p.id
          WHERE p.category_id = pc.category_id

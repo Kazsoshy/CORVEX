@@ -746,7 +746,7 @@ async function verify(client, agentIds, inventoryBefore, movementsBefore) {
     WHERE ci.submitted_by = ANY($1::int[])
   `, [agentIds]);
 
-  const inventoryAfter = await q(client, `SELECT inventory_id, available_stock, quantity FROM branch_inventory ORDER BY inventory_id`);
+  const inventoryAfter = await q(client, `SELECT inventory_id, available_stock FROM branch_inventory ORDER BY inventory_id`);
   const movementsAfter = await count(client, `SELECT COUNT(*)::int AS c FROM stock_movements`);
   const productsAfter = await count(client, `SELECT COUNT(*)::int AS c FROM products`);
   const collectionsAfter = await count(client, `SELECT COUNT(*)::int AS c FROM collection_payment`);
@@ -814,7 +814,7 @@ async function main() {
     `);
 
     const inventoryBefore = await q(client, `
-      SELECT inventory_id, branch_id, product_id, available_stock, quantity, reorder_level, stock_status
+      SELECT inventory_id, branch_id, product_id, available_stock, reorder_level, stock_status
       FROM branch_inventory ORDER BY inventory_id
     `);
     const movementsBefore = await count(client, `SELECT COUNT(*)::int AS c FROM stock_movements`);

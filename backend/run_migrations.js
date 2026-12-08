@@ -122,6 +122,8 @@ const MIGRATIONS = [
   { file: '108_collection_case_workflow.sql', label: '108_collection_case_workflow.sql' },
   { file: '109_password_reset_requests.sql', label: '109_password_reset_requests.sql' },
   { file: '110_rename_inventory_staff_display.sql', label: '110_rename_inventory_staff_display.sql' },
+  { file: '111_normalization_expand.sql', label: '111_normalization_expand.sql' },
+  { file: '112_normalization_contract.sql', label: '112_normalization_contract.sql' },
 ];
 
 async function ensureMigrationsTable() {

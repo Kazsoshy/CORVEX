@@ -47,7 +47,7 @@ if (user.rows[0]) {
 await testQuery('customers join', `SELECT c.customer_id, c.first_name, ca.outstanding_balance FROM customers c LEFT JOIN customer_activity ca ON c.customer_id = ca.customer_id LIMIT 1`);
 await testQuery('territories', `SELECT territory_id, territory_name, branch_id FROM territories LIMIT 1`);
 
-await testQuery('territories join', `SELECT t.territory_id, b.name AS branch_name, u.full_name FROM territories t LEFT JOIN branches b ON b.id = t.branch_id LEFT JOIN users u ON u.id = t.assigned_user LIMIT 1`);
+await testQuery('territories join', `SELECT t.territory_id, b.name AS branch_name FROM territories t LEFT JOIN branches b ON b.id = t.branch_id LIMIT 1`);
 
 await testQuery('customers full', `SELECT c.customer_id, b.name AS branch_name, mgr.full_name AS account_manager_name, ca.outstanding_balance FROM customers c JOIN branches b ON b.id = c.branch_id LEFT JOIN customer_activity ca ON c.customer_id = ca.customer_id LEFT JOIN users mgr ON mgr.id = c.account_manager_id LIMIT 1`);
 

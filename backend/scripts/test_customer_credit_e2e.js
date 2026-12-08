@@ -236,14 +236,14 @@ async function main() {
     const stock = await pool.query(
       `SELECT bi.product_id,
               COALESCE(p.name, 'Product') AS product_name,
-              COALESCE(bi.available_stock, bi.quantity, 0)::float AS qty,
+              COALESCE(bi.available_stock, 0)::float AS qty,
               COALESCE(p.unit_price, 0)::float AS selling_price
        FROM branch_inventory bi
        JOIN products p ON p.id = bi.product_id AND p.status = 'Active'
        WHERE bi.branch_id = $1
-         AND COALESCE(bi.available_stock, bi.quantity, 0) > 0
+         AND COALESCE(bi.available_stock, 0) > 0
          AND COALESCE(p.unit_price, 0) > 0
-       ORDER BY COALESCE(bi.available_stock, bi.quantity, 0) DESC
+       ORDER BY COALESCE(bi.available_stock, 0) DESC
        LIMIT 1`,
       [branchId]
     );

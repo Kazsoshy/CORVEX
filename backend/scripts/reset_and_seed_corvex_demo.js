@@ -16,7 +16,6 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { SEED_PASSWORD, SEED_PASSWORD_HASH, DAVAO_CITY_BRANCH_LABEL } from '../lib/seedDefaults.js';
-import { deriveStockStatus } from '../lib/branchInventoryStock.js';
 import { manilaDateString } from '../lib/sawCollection.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -152,19 +151,17 @@ async function roleId(client, slug) {
 
 async function insertUser(client, { email, first, last, emp, roleSlug, branchId }) {
   const rid = await roleId(client, roleSlug);
-  const full = `${first} ${last}`;
   const r = await client.query(
     `INSERT INTO users (
-       email, username, first_name, last_name, full_name, password_hash, role_id, branch_id,
-       status, employee_id, contact_number, phone, must_change_password, created_at, updated_at
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'Active',$9,$10,$10,FALSE,NOW(),NOW())
+       email, username, first_name, last_name, password_hash, role_id, branch_id,
+       status, employee_id, phone, must_change_password, created_at, updated_at
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,'Active',$8,$9,FALSE,NOW(),NOW())
      RETURNING id`,
     [
       email,
       email.split('@')[0],
       first,
       last,
-      full,
       SEED_PASSWORD_HASH,
       rid,
       branchId,
@@ -219,10 +216,8 @@ async function clearOperationalData(client) {
       inventory_transfers,
       restock_lines,
       restock_headers,
-      restocks,
       stock_movements,
       branch_inventory,
-      central_inventory,
       notifications,
       notification_dedup,
       operational_alerts,
@@ -294,11 +289,10 @@ async function seedTerritories(client, davaoId, staff) {
     const r = await client.query(
       `INSERT INTO territories (
          territory_name, branch_id, coverage_area, status, latitude, longitude,
-         barangay_name, municipality_name, province_name,
-         default_collector_id, default_sales_agent_id, assigned_user
-       ) VALUES ($1,$2,$3,'Active',$4,$5,$6,'Davao City','Davao del Sur',$7,$8,$7)
+         barangay_name, municipality_name, province_name
+       ) VALUES ($1,$2,$3,'Active',$4,$5,$6,'Davao City','Davao del Sur')
        RETURNING territory_id`,
-      [t.name, davaoId, t.coverage, t.lat, t.lon, t.barangay, collectorId, salesId]
+      [t.name, davaoId, t.coverage, t.lat, t.lon, t.barangay]
     );
     const tid = r.rows[0].territory_id;
     terrIds.push(tid);
@@ -338,14 +332,13 @@ async function seedCatalog(client, davaoId, warehouseUserId) {
     const supplierId = supplierIds[i % supplierIds.length];
     const r = await client.query(
       `INSERT INTO products (
-         name, sku, category_id, category, unit_price, unit_type, status, supplier_id, reorder_point, description
-       ) VALUES ($1,$2,$3,$4,$5,$6,'Active',$7,$8,$9)
+         name, sku, category_id, unit_price, unit_type, status, supplier_id, reorder_point, description
+       ) VALUES ($1,$2,$3,$4,$5,'Active',$6,$7,$8)
        RETURNING id`,
       [
         p.name,
         p.sku,
         categoryIds[p.category],
-        p.category,
         p.price,
         p.unit,
         supplierId,
@@ -363,19 +356,11 @@ async function seedCatalog(client, davaoId, warehouseUserId) {
     else if (i === 2) stock = p.reorder;
     else stock = p.reorder * (4 + (i % 5));
 
-    const status = deriveStockStatus(stock, p.reorder);
     await client.query(
       `INSERT INTO branch_inventory (
-         branch_id, product_id, available_stock, quantity, reorder_level, status, stock_status, last_updated, updated_at, created_at
-       ) VALUES ($1,$2,$3,$3,$4,$5,$5,NOW(),NOW(),NOW())`,
-      [davaoId, productId, stock, p.reorder, status]
-    );
-    await client.query(
-      `INSERT INTO central_inventory (product_id, total_quantity, branch_count, updated_at)
-       VALUES ($1,$2,1,NOW())
-       ON CONFLICT (product_id) DO UPDATE
-         SET total_quantity = EXCLUDED.total_quantity, branch_count = 1, updated_at = NOW()`,
-      [productId, stock]
+         branch_id, product_id, available_stock, reorder_level, last_updated, updated_at, created_at
+       ) VALUES ($1,$2,$3,$4,NOW(),NOW(),NOW())`,
+      [davaoId, productId, stock, p.reorder]
     );
     if (stock > 0) {
       await client.query(

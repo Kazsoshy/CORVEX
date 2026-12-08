@@ -190,7 +190,7 @@ try {
   const missingPhones = await pool.query(
     `SELECT id, full_name, email, role_id
      FROM users
-     WHERE COALESCE(NULLIF(TRIM(phone), ''), NULLIF(TRIM(contact_number), '')) IS NULL
+     WHERE NULLIF(TRIM(phone), '') IS NULL
      ORDER BY id
      LIMIT 20`
   );

@@ -252,15 +252,13 @@ async function seedUsers(client, davaoId) {
 
   const created = { collectors: [], sales: [], warehouse: [], bm: null, om: null, sa: null };
   for (const s of specs) {
-    const full = `${s.first} ${s.last}`;
-    const initials = `${s.first[0]}${s.last[0]}`.toUpperCase();
     const ins = await client.query(
       `INSERT INTO users (
-         first_name, last_name, full_name, email, username, password_hash,
-         role_id, branch_id, status, must_change_password, phone, contact_number, avatar_initials
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'Active', FALSE, '09170000000', '09170000000', $9)
+         first_name, last_name, email, username, password_hash,
+         role_id, branch_id, status, must_change_password, phone
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,'Active', FALSE, '09170000000')
        RETURNING id, email`,
-      [s.first, s.last, full, s.email, s.user, SEED_PASSWORD_HASH, roles[s.role], s.branch, initials]
+      [s.first, s.last, s.email, s.user, SEED_PASSWORD_HASH, roles[s.role], s.branch]
     );
     const row = { id: ins.rows[0].id, email: ins.rows[0].email, ...s };
     if (s.role === 'collector') created.collectors.push(row);
@@ -279,23 +277,21 @@ async function seedUsers(client, davaoId) {
   return created;
 }
 
-async function seedTerritories(client, davaoId, collectors, salesAgents) {
+async function seedTerritories(client, davaoId, collectors) {
   const roleCollector = await roleId(client, 'collector');
   const rows = [];
   for (let i = 0; i < TERRITORIES.length; i += 1) {
     const t = TERRITORIES[i];
     const c1 = collectors[i % collectors.length];
     const c2 = collectors[(i + 1) % collectors.length];
-    const sa = salesAgents[i % salesAgents.length];
     const ins = await client.query(
       `INSERT INTO territories (
          territory_name, branch_id, coverage_area, status,
          latitude, longitude, radius_meters,
-         default_collector_id, default_sales_agent_id, assigned_user,
          barangay_name, municipality_name, province_name
-       ) VALUES ($1,$2,$3,'Active',$4,$5,2500,$6,$7,$6,$1,'Davao City','Davao del Sur')
+       ) VALUES ($1,$2,$3,'Active',$4,$5,2500,$1,'Davao City','Davao del Sur')
        RETURNING territory_id, territory_name`,
-      [t.name, davaoId, t.desc, t.lat, t.lon, c1.id, sa.id]
+      [t.name, davaoId, t.desc, t.lat, t.lon]
     );
     const territoryId = ins.rows[0].territory_id;
     for (const c of [c1, c2]) {
@@ -321,18 +317,15 @@ async function seedInventory(client, branchId, products, performerId) {
   for (let i = 0; i < products.length; i += 1) {
     const p = products[i];
     const qty = i === products.length - 1 ? 0 : i % 3 === 0 ? 4 : 40 + i * 3;
-    const status = qty === 0 ? 'Out of Stock' : qty <= 5 ? 'Low Stock' : 'Sufficient';
     await client.query(
       `INSERT INTO branch_inventory (
-         branch_id, product_id, available_stock, quantity, reorder_level, status, stock_status, last_updated
-       ) VALUES ($1, $2, $3, $3, 5, $4, $4, CURRENT_TIMESTAMP)
+         branch_id, product_id, available_stock, reorder_level, last_updated
+       ) VALUES ($1, $2, $3, 5, CURRENT_TIMESTAMP)
        ON CONFLICT (branch_id, product_id) DO UPDATE
          SET available_stock = EXCLUDED.available_stock,
-             quantity = EXCLUDED.quantity,
-             status = EXCLUDED.status,
-             stock_status = EXCLUDED.stock_status,
+             reorder_level = EXCLUDED.reorder_level,
              last_updated = CURRENT_TIMESTAMP`,
-      [branchId, p.id, qty, status]
+      [branchId, p.id, qty]
     );
     if (qty > 0) {
       await client.query(
@@ -671,7 +664,7 @@ async function main() {
     const staff = await seedUsers(client, davaoId);
 
     console.log('Seeding territories…');
-    const territories = await seedTerritories(client, davaoId, staff.collectors, staff.sales);
+    const territories = await seedTerritories(client, davaoId, staff.collectors);
 
     console.log('Seeding products / inventory…');
     const supplierId = await seedSupplier(client);

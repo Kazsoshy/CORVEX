@@ -259,7 +259,7 @@ router.post('/login', async (req, res) => {
          r.slug AS role_slug,
          b.id AS branch_id,
          b.name AS branch_name,
-         CONCAT(u.first_name, ' ', u.last_name) AS full_name,
+         u.full_name,
          c.customer_id,
          c.customer_code
        FROM users u
@@ -890,17 +890,6 @@ router.put('/me', requireAuth, async (req, res) => {
 
     if (!updates.length) {
       return res.status(400).json({ success: false, message: 'No fields to update.' });
-    }
-
-    if (changingIdentity) {
-      const nextFirst = first_name !== undefined ? String(first_name).trim() : current.first_name;
-      const nextMiddle = middle_name !== undefined
-        ? (middle_name ? String(middle_name).trim() : null)
-        : current.middle_name;
-      const nextLast = last_name !== undefined ? String(last_name).trim() : current.last_name;
-      const fullName = [nextFirst, nextMiddle, nextLast].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
-      updates.push(`full_name = $${pIdx++}`);
-      params.push(fullName || null);
     }
 
     params.push(userId);

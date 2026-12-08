@@ -28,6 +28,13 @@ export function displayName(row) {
     || `User #${row?.id}`;
 }
 
+export function avatarInitials(row) {
+  const first = String(row?.first_name || '').trim().charAt(0);
+  const last = String(row?.last_name || '').trim().charAt(0);
+  const initials = `${first}${last}`.toUpperCase();
+  return initials || null;
+}
+
 /** Serialises Branch Manager slot checks per branch for the current transaction. */
 export async function lockBranchManagerSlot(client, branchId) {
   await client.query('SELECT pg_advisory_xact_lock($1, $2)', [BM_SLOT_LOCK_NAMESPACE, Number(branchId)]);

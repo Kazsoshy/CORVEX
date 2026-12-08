@@ -36,10 +36,10 @@ try {
       pc.category_name,
       p.unit_price,
       p.status,
-      COALESCE(SUM(i.quantity), 0) AS total_quantity,
+      COALESCE(SUM(i.available_stock), 0) AS total_quantity,
       CASE
-        WHEN COALESCE(SUM(i.quantity), 0) = 0 THEN 'Out of Stock'
-        WHEN COALESCE(SUM(i.quantity), 0) <= 10 THEN 'Low Stock'
+        WHEN COALESCE(SUM(i.available_stock), 0) = 0 THEN 'Out of Stock'
+        WHEN COALESCE(SUM(i.available_stock), 0) <= 10 THEN 'Low Stock'
         ELSE 'Sufficient'
       END AS stock_status
     FROM products p

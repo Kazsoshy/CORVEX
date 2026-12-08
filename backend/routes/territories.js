@@ -766,11 +766,10 @@ router.post('/', async (req, res) => {
     const payload = validated.value;
       const result = await client.query(
       `INSERT INTO territories (
-         territory_name, branch_id, assigned_user, coverage_area, status,
+         territory_name, branch_id, coverage_area, status,
          latitude, longitude, radius_meters,
-         default_sales_agent_id, default_collector_id,
          barangay_code, barangay_name, municipality_name, province_name
-       ) VALUES ($1,$2,NULL,$3,$4,$5,$6,$7,NULL,NULL,$8,$9,$10,$11)
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
        RETURNING territory_id, territory_name, branch_id, coverage_area,
                  status, latitude, longitude, radius_meters,
                  barangay_code, barangay_name, municipality_name, province_name`,
@@ -877,14 +876,11 @@ router.put('/:id', async (req, res) => {
       `UPDATE territories SET
          territory_name = $1,
          branch_id = $2,
-         assigned_user = NULL,
          coverage_area = $3,
          status = $4,
          latitude = $5,
          longitude = $6,
          radius_meters = $7,
-         default_sales_agent_id = NULL,
-         default_collector_id = NULL,
          barangay_code = $8,
          barangay_name = $9,
          municipality_name = $10,
@@ -964,9 +960,6 @@ router.delete('/:id', async (req, res) => {
     await pool.query(
       `UPDATE territories
        SET status = 'Inactive',
-           default_sales_agent_id = NULL,
-           default_collector_id = NULL,
-           assigned_user = NULL,
            updated_at = CURRENT_TIMESTAMP
        WHERE territory_id = $1`,
       [territoryId]

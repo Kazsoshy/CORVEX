@@ -29,8 +29,7 @@ async function main() {
     WHERE table_name = 'territories'
       AND column_name IN (
         'status','latitude','longitude','radius_meters',
-        'barangay_code','barangay_name','municipality_name','province_name',
-        'default_sales_agent_id','default_collector_id'
+        'barangay_code','barangay_name','municipality_name','province_name'
       )
     ORDER BY column_name
   `);
@@ -75,15 +74,12 @@ async function main() {
   `);
   results.push(['active_territories_missing_barangay', 'INFO', String(activeMissingBarangay.rows[0].n)]);
 
-  // Defaults are legacy/nullable — Active territories must NOT require them.
-  const activeWithNullDefaults = await pool.query(`
+  const activeTerritories = await pool.query(`
     SELECT COUNT(*)::int AS n
     FROM territories
     WHERE COALESCE(status,'Active') = 'Active'
-      AND default_sales_agent_id IS NULL
-      AND default_collector_id IS NULL
   `);
-  results.push(['active_ok_without_defaults', 'PASS', String(activeWithNullDefaults.rows[0].n)]);
+  results.push(['active_territories', 'PASS', String(activeTerritories.rows[0].n)]);
 
   const policy = await pool.query(`
     SELECT setting_value FROM system_settings WHERE setting_key = 'territory_policies' LIMIT 1
