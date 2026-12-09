@@ -942,16 +942,16 @@ function PaymentDetailsModal({
               <div className="payment-modal-kpis">
                 <div className="payment-modal-kpi">
                   <span className="payment-modal-kpi__label">Previous Balance</span>
-                  <span className="payment-modal-kpi__value">{formatCurrency(record.previous_balance)}</span>
+                  <span className="payment-modal-kpi__value kpi-money">{formatCurrency(record.previous_balance)}</span>
                 </div>
                 <div className="payment-modal-kpi payment-modal-kpi--highlight">
                   <span className="payment-modal-kpi__label">Amount Paid</span>
-                  <span className="payment-modal-kpi__value">{formatCurrency(record.payment_amount)}</span>
+                  <span className="payment-modal-kpi__value kpi-money">{formatCurrency(record.payment_amount)}</span>
                 </div>
                 <div className="payment-modal-kpi">
                   <span className="payment-modal-kpi__label">Remaining Balance</span>
                   <span
-                    className={`payment-modal-kpi__value ${
+                    className={`payment-modal-kpi__value kpi-money ${
                       Number(record.remaining_balance) > 0 ? 'is-debt' : 'is-clear'
                     }`}
                   >

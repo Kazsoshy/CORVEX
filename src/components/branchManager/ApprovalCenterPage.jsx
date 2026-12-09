@@ -1901,7 +1901,7 @@ export function ApprovalCenterPage({
               </div>
               <div className="om-approval-kpi">
                 <span>Escalated Credit Value (₱)</span>
-                <strong>{formatCurrency(omKpis.escalatedValue)}</strong>
+                <strong className="kpi-money">{formatCurrency(omKpis.escalatedValue)}</strong>
               </div>
               <div className="om-approval-kpi">
                 <span>Pending Stock Transfers</span>

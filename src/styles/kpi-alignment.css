@@ -1,0 +1,96 @@
+/* KPI value alignment — single source of truth for every KPI card.
+   Loaded last (main.jsx) so it wins over the per-module card rules.
+
+   Monetary values carry `.kpi-money` (set from formatCurrency output):
+     -> center-right of the card.
+   All other KPI values (counts, percentages, scores, dates, text):
+     -> centered in the card.
+   Only the value moves. Labels, icons, deltas and sub-text keep their positions. */
+
+/* Stat cards: StatsGrid and collector summary */
+.stat-card > .stat-value {
+  grid-column: 1 / -1 !important;
+  justify-self: center !important;
+  text-align: center !important;
+}
+
+.stat-card > .stat-value.kpi-money {
+  grid-column: -2 / -1 !important;
+  justify-self: end !important;
+  text-align: right !important;
+}
+
+/* Inventory metric cards */
+.inv-metric-card > .inv-metric-value {
+  grid-column: 1 / -1 !important;
+  justify-self: center !important;
+  text-align: center !important;
+}
+
+.inv-metric-card > .inv-metric-value.kpi-money {
+  grid-column: -2 / -1 !important;
+  justify-self: end !important;
+  text-align: right !important;
+}
+
+/* Shared KPI strip (BM Dashboard, BM Reports, Org views) */
+.kpi-strip .kpi-strip__value {
+  text-align: center;
+}
+
+.kpi-strip .kpi-strip__value.kpi-money {
+  text-align: right;
+}
+
+/* BM / OM dashboard scorecards */
+.bm-kpi-card > .bm-kpi-card__value {
+  align-self: center;
+  text-align: center;
+}
+
+.bm-kpi-card > .bm-kpi-card__value.kpi-money {
+  align-self: flex-end;
+  text-align: right;
+}
+
+/* Sales dashboard KPI cards */
+.sa-kpi-card > .sa-kpi-copy {
+  flex: 1 1 auto;
+}
+
+.sa-kpi-card .sa-kpi-value {
+  text-align: center;
+}
+
+.sa-kpi-card .sa-kpi-value.kpi-money {
+  text-align: right;
+}
+
+/* OM approval and alert KPI strips */
+.om-approval-kpi strong,
+.om-alerts-kpi strong {
+  text-align: center;
+}
+
+.om-approval-kpi strong.kpi-money,
+.om-alerts-kpi strong.kpi-money {
+  text-align: right;
+}
+
+/* Credit payment modal KPIs (monetary) */
+.payment-modal-kpi__value.kpi-money {
+  text-align: right;
+}
+
+/* Customer dashboard payment summary cards */
+.customer-dash-summary-card .customer-dash-value--md {
+  grid-column: 1 / -1;
+  justify-self: center;
+  text-align: center;
+}
+
+.customer-dash-summary-card .customer-dash-value--md.kpi-money {
+  grid-column: 2;
+  justify-self: end;
+  text-align: right;
+}

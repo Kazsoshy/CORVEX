@@ -12,7 +12,7 @@ import {
   formatCompactGoalMoney,
   goalProgressPct,
 } from '../../utils/dashboardKpiTips.js';
-import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters.js';
+import { formatCurrency, formatDisplayDate, formatDisplayDateTime, isMonetaryKpiValue } from '../../utils/formatters.js';
 import {
   bmCiApprovalCeiling,
   filterEscalatedCreditInvestigations,
@@ -114,7 +114,7 @@ function KpiScorecard({ label, value, delta, meta, footer, band, title }) {
   return (
     <article className={`bm-kpi-card${band ? ` bm-kpi-card--${band}` : ''}`} title={title}>
       <span className="bm-kpi-card__label">{label}</span>
-      <strong className="bm-kpi-card__value">{value}</strong>
+      <strong className={`bm-kpi-card__value${isMonetaryKpiValue(value) ? ' kpi-money' : ''}`}>{value}</strong>
       {delta ? <div className="bm-kpi-card__delta">{delta}</div> : null}
       {meta ? <div className="bm-kpi-card__meta">{meta}</div> : null}
       {footer ? <div className="bm-kpi-card__footer">{footer}</div> : null}

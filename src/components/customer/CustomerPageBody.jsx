@@ -305,7 +305,7 @@ function HomePage({ navigate }) {
               </div>
               <div className="customer-dash-card__body">
                 <p className="customer-dash-kicker">{t('customer.outstandingBalance')}</p>
-                <p className="customer-dash-value customer-dash-value--md">{formatCurrency(outstanding)}</p>
+                <p className="customer-dash-value customer-dash-value--md kpi-money">{formatCurrency(outstanding)}</p>
               </div>
             </article>
             <article className="customer-dash-card customer-dash-summary-card">
@@ -314,7 +314,7 @@ function HomePage({ navigate }) {
               </div>
               <div className="customer-dash-card__body">
                 <p className="customer-dash-kicker">{t('customer.amountPaid')}</p>
-                <p className="customer-dash-value customer-dash-value--md">{formatCurrency(amountPaid)}</p>
+                <p className="customer-dash-value customer-dash-value--md kpi-money">{formatCurrency(amountPaid)}</p>
               </div>
             </article>
             <article className="customer-dash-card customer-dash-summary-card">

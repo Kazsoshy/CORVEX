@@ -565,7 +565,7 @@ function DashboardPage({
               }}
             >
               <div className="stat-card-icon" aria-hidden="true"><NavIcon name="philippine-peso" /></div>
-              <strong className="stat-value">{formatCurrency(amountCollectedToday)}</strong>
+              <strong className="stat-value kpi-money">{formatCurrency(amountCollectedToday)}</strong>
               <span className="stat-label">
                 {t('collector.kpi.collectedToday', { payments: paymentCountLabel })}
               </span>

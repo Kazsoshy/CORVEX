@@ -1,3 +1,5 @@
+import { isMonetaryKpiValue } from '../../utils/formatters.js';
+
 /**
  * Shared 4-column KPI strip used by BM Reports and BM Dashboard.
  * Keep styling aligned with `.ci-summary-strip` / `.ci-summary-item`.
@@ -15,7 +17,7 @@ export function KpiStrip({ items }) {
             {item.label}
             {item.info || null}
           </span>
-          <strong className="kpi-strip__value">{item.value}</strong>
+          <strong className={isMonetaryKpiValue(item.value) ? 'kpi-strip__value kpi-money' : 'kpi-strip__value'}>{item.value}</strong>
           {item.sub ? <div className="kpi-strip__sub">{item.sub}</div> : null}
         </div>
       ))}
