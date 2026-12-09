@@ -85,7 +85,7 @@ describe('/reports/operating-manager collection sums', { skip: conn ? false : 'd
     await pay('Pending', 40, '2020-02-10');
     await pay('Cancelled', 60, '2020-02-11');
 
-    // sales are untouched by this change: Confirmed + Pending Review count, Draft does not
+    // sales: only Confirmed invoices count (Pending Review and Draft do not)
     const inv = (status, amount) => q(
       `INSERT INTO sales_invoices (invoice_number, branch_id, customer_id, total_amount, payment_method_id, status, invoices_date, pay_type)
        VALUES ($1, $2, $3, $4, $5, $6, '2020-03-12', 'full')`,
@@ -118,7 +118,8 @@ describe('/reports/operating-manager collection sums', { skip: conn ? false : 'd
 
   it('does not change the sales figures', async () => {
     const { data } = await (await fetch(url())).json();
-    assert.equal(data.summary.totalSales, 1400);
-    assert.equal(data.branchSummary[0].totalSales, 1400);
+    // OM sales are Confirmed-only (same as the BM Sales KPI): Confirmed 1000, Pending Review 400 excluded
+    assert.equal(data.summary.totalSales, 1000);
+    assert.equal(data.branchSummary[0].totalSales, 1000);
   });
 });

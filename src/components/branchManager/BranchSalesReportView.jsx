@@ -15,6 +15,8 @@ import {
 } from 'recharts';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
 import { EmptyState } from '../shared/EmptyState.jsx';
+import { Pagination } from '../shared/Pagination.jsx';
+import { usePagination } from '../../hooks/usePagination.js';
 import { InfoTip } from '../shared/InfoTip.jsx';
 import { TrendText } from './ReportsShared.jsx';
 import './BranchCollectionReportView.css';
@@ -345,6 +347,7 @@ export default function BranchSalesReportView({
     () => sortedAgents.reduce((m, a) => Math.max(m, Number(a.revenue) || 0), 0),
     [sortedAgents]
   );
+  const pageAgents = usePagination(sortedAgents, 10);
 
   const splitTotal = useMemo(
     () => cashCredit.reduce((s, x) => s + (Number(x.amount) || 0), 0),
@@ -674,7 +677,7 @@ export default function BranchSalesReportView({
                   </tr>
                 </thead>
                 <tbody>
-                  {sortedAgents.map((a) => {
+                  {pageAgents.paginatedData.map((a) => {
                     const rev = Number(a.revenue) || 0;
                     const share = totalActual > 0 ? formatPct(rev, totalActual, 1) : 0;
                     const barWidth = maxAgentRev > 0 ? (rev / maxAgentRev) * 100 : 0;
@@ -709,6 +712,7 @@ export default function BranchSalesReportView({
                 </tbody>
               </table>
             </div>
+            <Pagination {...pageAgents} />
             <p className="bcr-agents-foot">
               {sortedAgents.length} {sortedAgents.length === 1 ? 'agent' : 'agents'}
             </p>

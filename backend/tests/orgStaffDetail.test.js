@@ -32,20 +32,21 @@ test('All branches views are one row per branch: no collector, agent or Scorecar
 
 test('the page renders the staff tables only in the single-branch layout', () => {
   const src = read('BranchReportsPage.jsx');
-  // org view first; the collector and agent tables live in the else-branch of the same conditional
+  // org view first; the single-branch collector and agent views render in the else-branch of the same conditional
   assert.match(src, /canPickBranch && !branchId && collectionData\?\.byBranch/);
   assert.match(src, /canPickBranch && !branchId && salesData\?\.byBranch/);
-  assert.ok(src.indexOf('<OrgCollectionsView') < src.indexOf('title="Collectors"'));
-  assert.ok(src.indexOf('<OrgSalesView') < src.indexOf('title="Sales agents"'));
+  assert.ok(src.indexOf('<OrgCollectionsView') < src.indexOf('<BranchCollectionReportView'));
+  assert.ok(src.indexOf('<OrgSalesView') < src.indexOf('<BranchSalesReportView'));
 });
 
-test('single-branch staff tables are paginated and carry a Branch column and one Scorecard link per row', () => {
-  const src = read('BranchReportsPage.jsx');
-  assert.match(src, /<Pagination \{\.\.\.pageCollectors\} \/>/);
-  assert.match(src, /<Pagination \{\.\.\.pageAgents\} \/>/);
-  assert.equal((src.match(/\{canPickBranch \? <th>Branch<\/th> : null\}/g) || []).length, 2);
-  assert.match(src, /<ScorecardLink name=\{c\.name\}/);
-  assert.match(src, /<ScorecardLink name=\{a\.name\}/);
+test('single-branch staff tables are paginated and carry one Scorecard link per row', () => {
+  const collectors = read('BranchCollectionReportView.jsx');
+  const agents = read('BranchSalesReportView.jsx');
+  assert.match(collectors, /<Pagination \{\.\.\.pageCollectors\} \/>/);
+  assert.match(agents, /<Pagination \{\.\.\.pageAgents\} \/>/);
+  // A single branch needs no Branch column, so the single-branch staff views do not show one
+  assert.match(collectors, /onOpenScorecard\('collector', c\.id\)/);
+  assert.match(agents, /onOpenScorecard\('sales', a\.id\)/);
 });
 
 test('Scorecard carries the branch and date range, and the scorecard page sends the branch back to the API', () => {

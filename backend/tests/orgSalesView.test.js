@@ -33,8 +33,8 @@ const data = {
 };
 const html = strip(renderToString(createElement(OrgSalesView, { data, onViewBranch: () => {}, onViewInvoices: () => {} })));
 
-test('KPI strip has four items: Confirmed sales, Invoices, Avg invoice, Trend', () => {
-  for (const label of ['Confirmed sales', 'Invoices', 'Avg invoice', 'Trend']) assert.match(html, new RegExp(`>${label}<`));
+test('KPI strip has four items: Confirmed sales, Invoices, Avg invoice (AOV), Invoice range', () => {
+  for (const label of ['Confirmed sales', 'Invoices', 'Avg invoice (AOV)', 'Invoice range']) assert.ok(html.includes(`>${label}<`), label);
   assert.match(html, /Confirmed invoices only/);
   assert.match(html, /₱1,105\.00/);
 });
@@ -59,5 +59,9 @@ test('by-branch table: No data, growth wording, total row, one link per branch, 
 test('the page shows the org view only to OM / Super Admin on All branches and adds Branch columns only for them', () => {
   const src = readFileSync(new URL('../../src/components/branchManager/BranchReportsPage.jsx', import.meta.url), 'utf8');
   assert.match(src, /canPickBranch && !branchId && salesData\?\.byBranch/);
-  assert.equal((src.match(/\{canPickBranch \? <th>Branch<\/th> : null\}/g) || []).length, 2); // collectors + sales agents
+  // Branch column lives in the collector and sales-agent dispatch pages, gated by isOrgScopeUser (OM / Super Admin only)
+  const dispatch = ['CollectorsDispatchPages.jsx', 'SalesAgentsDispatchPages.jsx']
+    .map((f) => readFileSync(new URL(`../../src/components/branchManager/${f}`, import.meta.url), 'utf8'));
+  for (const s of dispatch) assert.match(s, /includes\(user\?\.role\?\.slug\)/);
+  assert.equal(dispatch.reduce((n, s) => n + (s.match(/\{orgScope \? <th>Branch<\/th> : null\}/g) || []).length, 0), 2);
 });

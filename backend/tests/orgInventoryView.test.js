@@ -95,12 +95,13 @@ test('empty and error states', () => {
   assert.match(err, /Retry/);
 });
 
-test('the page uses the org view only for OM / Super Admin on All branches and hides Product movement', () => {
+test('the page uses the org view only for OM / Super Admin on All branches; OM gets the server-paged product movement', () => {
   const src = readFileSync(new URL('../../src/components/branchManager/BranchReportsPage.jsx', import.meta.url), 'utf8');
+  const orgInv = readFileSync(new URL('../../src/components/branchManager/OrgInventoryView.jsx', import.meta.url), 'utf8');
+  const bmInv = readFileSync(new URL('../../src/components/branchManager/BranchInventoryReportView.jsx', import.meta.url), 'utf8');
   assert.match(src, /canPickBranch && !branchId && inventoryData\?\.byBranch/);
-  assert.match(src, /Open Inventory Overview/);
   assert.doesNotMatch(src, /getReportInventoryMovement/);
-  assert.doesNotMatch(src, /OrgInventoryMovement/);
-  // BM Inventory still shows the in-page Product movement table
-  assert.match(src, /canPickBranch \? null : \([\s\S]*ReportCard title="Product movement"/);
+  // OM: one server-paged product movement table (OrgInventoryView); BM: the in-page Product movement card
+  assert.match(orgInv, /export function OrgInventoryMovement/);
+  assert.match(bmInv, /canPickBranch \? null : \([\s\S]*aria-label="Product movement"/);
 });

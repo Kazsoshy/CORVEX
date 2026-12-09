@@ -16,6 +16,8 @@ import {
 import { formatCurrency } from '../../utils/formatters.js';
 import { CHART_COLORS, TrendText } from './ReportsShared.jsx';
 import { EmptyState } from '../shared/EmptyState.jsx';
+import { Pagination } from '../shared/Pagination.jsx';
+import { usePagination } from '../../hooks/usePagination.js';
 import { InfoTip } from '../shared/InfoTip.jsx';
 import './BranchCollectionReportView.css';
 
@@ -354,6 +356,7 @@ export default function BranchCollectionReportView({
     () => sortedCollectors.reduce((m, c) => Math.max(m, Number(c.collected) || 0), 0),
     [sortedCollectors]
   );
+  const pageCollectors = usePagination(sortedCollectors, 10);
 
   const methodTotal = useMemo(
     () => methodSeries.reduce((s, m) => s + (Number(m.amount) || 0), 0),
@@ -665,7 +668,7 @@ export default function BranchCollectionReportView({
           <EmptyState title="No collectors" description="No active collectors for this branch." />
         ) : (
           <div className="bcr-collector-list">
-            {sortedCollectors.map((c) => {
+            {pageCollectors.paginatedData.map((c) => {
               const amt = Number(c.collected) || 0;
               const share = totalCollected > 0 ? formatPct(amt, totalCollected, 1) : 0;
               const barWidth = maxCollectorAmt > 0 ? (amt / maxCollectorAmt) * 100 : 0;
@@ -693,6 +696,7 @@ export default function BranchCollectionReportView({
             })}
           </div>
         )}
+        {sortedCollectors.length ? <Pagination {...pageCollectors} /> : null}
       </section>
     </div>
   );
