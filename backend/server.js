@@ -43,6 +43,7 @@ import { startSawDailyRefreshJob } from './lib/jobs/sawDailyRefreshJob.js';
 import { startSystemBackupJob } from './lib/jobs/systemBackupJob.js';
 import { createSecurityRequestInspector } from './lib/security/requestInspector.js';
 import { isMailConfigured } from './lib/mail.js';
+import { getMaintenanceState } from './lib/maintenanceMode.js';
 
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -99,8 +100,13 @@ const pool = new Pool({
   connectionTimeoutMillis: 5000,
 });
 
-// Make pool available to all routes via app.locals
+// Make pool and technical limits available to all routes via app.locals
 app.locals.pool = pool;
+app.locals.technicalLimits = {
+  requestBodyLimit: '2 MB',
+  dbPoolMax: 10,
+  dbConnectionTimeoutMs: 5000,
+};
 
 // Live request threat inspection (runs for all API traffic, including unauthenticated)
 app.use(createSecurityRequestInspector(pool));
@@ -178,10 +184,12 @@ app.use('/api/system', requireAuth, systemRouter);
 app.use('/api/sync', requireAuth, syncRouter);
 app.use('/api/security', requireAuth, securityRouter);
 
-app.get('/api/health', (req, res) => {
+app.get('/api/health', async (req, res) => {
+  const maintenance = await getMaintenanceState(pool);
   res.json({
     success: true,
-    message: 'CORVEX API is healthy.',
+    message: maintenance.enabled ? 'CORVEX API is in maintenance mode.' : 'CORVEX API is healthy.',
+    maintenanceMode: Boolean(maintenance.enabled),
     features: ['territories-assignable-users', 'users-middle-name', 'collector-saw-priority', 'collector-osrm-routing'],
   });
 });

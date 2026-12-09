@@ -32,7 +32,7 @@ p {
 
 .sidebar {
   border-right: 1px solid var(--palette-midnight, #0B2133) !important;
-  background-color: var(--sidebar-bg, #153450) !important;
+  background-color: var(--sidebar-bg, #02033a) !important;
   box-shadow: none !important;
   border-radius: 0 !important;
 }
@@ -5180,7 +5180,7 @@ input[type="search"]::-webkit-search-results-decoration {
 
 /* 1. Sidebar & Navigation — Deep Navy Blue (#153450), Midnight Blue (#0B2133), Soft White (#F5FAFC) */
 .sidebar {
-  background-color: var(--sidebar-bg, #153450) !important;
+  background-color: var(--sidebar-bg, #040434) !important;
   border-right: 1px solid var(--palette-midnight, #0B2133) !important;
   box-shadow: none !important;
 }
@@ -5209,7 +5209,7 @@ input[type="search"]::-webkit-search-results-decoration {
 }
 
 .sidebar-toggle-btn {
-  background: var(--sidebar-bg, #153450) !important;
+  background: var(--sidebar-bg, #040434) !important;
   border: 1px solid rgba(245, 250, 252, 0.28) !important;
   color: #F5FAFC !important;
   box-shadow: 0 1px 4px rgba(11, 33, 51, 0.25) !important;
@@ -5337,7 +5337,7 @@ input[type="search"]::-webkit-search-results-decoration {
 
 /* Sidebar Footer & Profile */
 .sidebar-footer {
-  background: var(--sidebar-bg, #153450) !important;
+  background: var(--sidebar-bg, #040434) !important;
   border-top: 1px solid rgba(245, 250, 252, 0.12) !important;
 }
 
@@ -5466,7 +5466,7 @@ input[type="search"]::-webkit-search-results-decoration {
   width: var(--sidebar-width-collapsed, 72px) !important;
   min-width: var(--sidebar-width-collapsed, 72px) !important;
   max-width: var(--sidebar-width-collapsed, 72px) !important;
-  background: var(--sidebar-bg, #153450) !important;
+  background: var(--sidebar-bg, #040434) !important;
   border-right: 1px solid var(--palette-midnight, #0B2133) !important;
 }
 

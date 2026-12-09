@@ -97,7 +97,7 @@ export function ReportBranchSelect({ currentUser, value, options, disabled, onCh
 
   return (
     <div className="report-branch-select" ref={rootRef}>
-      <span className="report-branch-select__label" id={`${listId}-label`}>Branch:</span>
+     
       <div className="report-branch-select__control">
         <button
           type="button"

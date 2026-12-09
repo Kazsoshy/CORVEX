@@ -1,8 +1,8 @@
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
-import { requirePermission } from '../middleware/auth.js';
-import { AUDIT_STATUS, writeAuditFromReq } from '../lib/auditLog.js';
+import { requirePermission, requireRole } from '../middleware/auth.js';
+import { AUDIT_STATUS, summarizeChanges, writeAuditFromReq } from '../lib/auditLog.js';
 import {
   BACKUP_DIR,
   DEFAULT_SETTINGS,
@@ -10,8 +10,25 @@ import {
   readSettings,
   writeSettings,
 } from '../lib/systemBackup.js';
+import { setMaintenanceState } from '../lib/maintenanceMode.js';
+import {
+  getIntegrationStatuses,
+  getTechnicalConfig,
+  sanitizeSettingsForResponse,
+  validateSystemSettingsInput,
+} from '../lib/systemConfig.js';
 
 const router = express.Router();
+const requireSuperAdmin = requireRole(['super_admin']);
+const SAFE_SETTINGS_AUDIT_FIELDS = [
+  'companyName',
+  'companyEmail',
+  'backupSchedule',
+  'smsEnabled',
+  'otpEnabled',
+  'notificationsEmail',
+  'notificationsSms',
+];
 
 router.use(requirePermission(
   'settings.view',
@@ -22,56 +39,150 @@ router.use(requirePermission(
   'backup.download',
 ));
 
-router.get('/settings', requirePermission('settings.view'), async (req, res) => {
+router.get('/config', requireSuperAdmin, requirePermission('settings.view'), async (req, res) => {
+  try {
+    const data = await getTechnicalConfig(req.app.locals.pool, req.app.locals.technicalLimits);
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    console.error('[System] GET /config error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load technical configuration.' });
+  }
+});
+
+router.get('/integrations', requireSuperAdmin, requirePermission('settings.view'), async (req, res) => {
+  try {
+    const data = await getIntegrationStatuses(req.app.locals.pool);
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    console.error('[System] GET /integrations error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to check integration statuses.' });
+  }
+});
+
+router.put('/maintenance', requireSuperAdmin, requirePermission('settings.update'), async (req, res) => {
+  try {
+    if (typeof req.body?.enabled !== 'boolean') {
+      return res.status(400).json({
+        success: false,
+        message: 'A boolean "enabled" flag is required to update maintenance mode.',
+      });
+    }
+    if (req.body.message !== undefined && typeof req.body.message !== 'string') {
+      return res.status(400).json({
+        success: false,
+        message: 'Maintenance message must be text.',
+      });
+    }
+
+    const pool = req.app.locals.pool;
+    const actorName = req.currentUser?.fullName || req.currentUser?.email || 'Super Admin';
+    const { before, after } = await setMaintenanceState(pool, {
+      enabled: req.body.enabled,
+      message: req.body.message,
+      updatedBy: actorName,
+    });
+
+    const action = after.enabled ? 'Enable Maintenance Mode' : 'Disable Maintenance Mode';
+    const changeDetail = summarizeChanges(
+      { enabled: before.enabled, message: before.message },
+      { enabled: after.enabled, message: after.message },
+      ['enabled', 'message'],
+    );
+
+    await writeAuditFromReq(pool, req, {
+      module: 'System Configuration',
+      activity: action,
+      action,
+      description: changeDetail
+        ? `${action}. Changes: ${changeDetail}`
+        : `${action} (state confirmed as ${after.enabled ? 'enabled' : 'disabled'}).`,
+      status: AUDIT_STATUS.UPDATED,
+      affectedRecord: 'system_settings:maintenance_mode',
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: after.enabled
+        ? 'Maintenance mode enabled. Non-Super-Admin requests now return HTTP 503.'
+        : 'Maintenance mode disabled. Normal platform access restored.',
+      data: after,
+    });
+  } catch (err) {
+    console.error('[System] PUT /maintenance error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to update maintenance mode.' });
+  }
+});
+
+router.get('/settings', requirePermission('settings.view', 'backup.view'), async (req, res) => {
   try {
     const settings = await readSettings(req.app.locals.pool);
-    return res.status(200).json({ success: true, data: settings });
+    return res.status(200).json({ success: true, data: sanitizeSettingsForResponse(settings) });
   } catch (err) {
     console.error('[System] GET /settings error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to load settings.' });
   }
 });
 
-router.put('/settings', requirePermission('settings.update'), async (req, res) => {
+router.put('/settings', requireSuperAdmin, requirePermission('settings.update'), async (req, res) => {
   try {
     const pool = req.app.locals.pool;
     const current = await readSettings(pool);
-    const next = { ...current };
-    for (const key of Object.keys(DEFAULT_SETTINGS)) {
-      if (req.body[key] !== undefined) next[key] = req.body[key] == null ? '' : String(req.body[key]);
+    const validated = validateSystemSettingsInput(req.body, current);
+    if (validated.error) {
+      return res.status(400).json({ success: false, message: validated.error });
     }
-    if (next.logoDataUrl && next.logoDataUrl.length > 200000) {
-      return res.status(400).json({ success: false, message: 'Logo must be smaller than 150 KB.' });
-    }
+    const next = validated.data;
     await writeSettings(pool, next);
+
+    const diffParts = [];
+    const fieldDiff = summarizeChanges(current, next, SAFE_SETTINGS_AUDIT_FIELDS);
+    if (fieldDiff) diffParts.push(fieldDiff);
+    if (String(current.logoDataUrl || '') !== String(next.logoDataUrl || '')) {
+      diffParts.push(`logo: ${next.logoDataUrl ? 'updated' : 'cleared'}`);
+    }
+
     await writeAuditFromReq(pool, req, {
       module: 'System Configuration',
       activity: 'Update Settings',
       action: 'Update Settings',
-      description: 'Updated system configuration settings.',
+      description: diffParts.length
+        ? `Updated system settings (${diffParts.join('; ')}).`
+        : 'Saved system configuration settings with no field changes.',
       status: AUDIT_STATUS.UPDATED,
-      affectedRecord: 'system:settings',
+      affectedRecord: 'system_settings:platform',
     });
-    return res.status(200).json({ success: true, message: 'Settings saved.', data: next });
+    return res.status(200).json({
+      success: true,
+      message: 'Settings saved.',
+      data: sanitizeSettingsForResponse(next),
+    });
   } catch (err) {
     console.error('[System] PUT /settings error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to save settings.' });
   }
 });
 
-router.post('/settings/reset', requirePermission('settings.update'), async (req, res) => {
+router.post('/settings/reset', requireSuperAdmin, requirePermission('settings.update'), async (req, res) => {
   try {
     const pool = req.app.locals.pool;
+    const current = await readSettings(pool);
     await writeSettings(pool, DEFAULT_SETTINGS);
+    const fieldDiff = summarizeChanges(current, DEFAULT_SETTINGS, SAFE_SETTINGS_AUDIT_FIELDS);
     await writeAuditFromReq(pool, req, {
       module: 'System Configuration',
       activity: 'Reset Settings',
       action: 'Reset Settings',
-      description: 'Restored system settings to defaults.',
+      description: fieldDiff
+        ? `Restored system settings to defaults (${fieldDiff}).`
+        : 'Restored system settings to defaults.',
       status: AUDIT_STATUS.RESTORED,
-      affectedRecord: 'system:settings',
+      affectedRecord: 'system_settings:platform',
     });
-    return res.status(200).json({ success: true, message: 'Settings restored to defaults.', data: { ...DEFAULT_SETTINGS } });
+    return res.status(200).json({
+      success: true,
+      message: 'Settings restored to defaults.',
+      data: sanitizeSettingsForResponse(DEFAULT_SETTINGS),
+    });
   } catch (err) {
     console.error('[System] POST /settings/reset error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to restore defaults.' });
@@ -176,7 +287,7 @@ router.post('/backups/:id/restore', requirePermission('backup.restore'), async (
     return res.status(200).json({
       success: true,
       message: 'Company settings restored from this backup. Transactions, users, and payments were not overwritten.',
-      data: next,
+      data: sanitizeSettingsForResponse(next),
     });
   } catch (err) {
     console.error('[System] POST /backups/:id/restore error:', err.message);

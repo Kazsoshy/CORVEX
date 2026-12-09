@@ -13,14 +13,15 @@ import { recordAuthFailureEvent } from '../lib/security/detectors.js';
 import { inspectUpload } from '../lib/security/malwareScanner.js';
 import { AUDIT_STATUS, writeAuditLog, clientIp as auditClientIp } from '../lib/auditLog.js';
 import { resolvePermissionCodes } from '../lib/permissions.js';
+import { getMaintenanceState, sendMaintenanceUnavailable } from '../lib/maintenanceMode.js';
 
 const router = express.Router();
 
 /** Unknown-email attempts still tracked in-memory by IP+email */
 const loginAttempts = new Map();
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
-const LOGIN_MAX_ATTEMPTS = 5;
-const LOCKOUT_MINUTES = 15;
+export const LOGIN_MAX_ATTEMPTS = 5;
+export const LOCKOUT_MINUTES = 15;
 
 function clientAddress(req) {
   return auditClientIp(req);
@@ -273,6 +274,14 @@ router.post('/login', async (req, res) => {
 
     loginAttempts.delete(attempt);
 
+    // During maintenance mode, only Super Admin accounts may sign in.
+    if (user.role_slug !== 'super_admin') {
+      const maintenance = await getMaintenanceState(pool);
+      if (maintenance.enabled) {
+        return sendMaintenanceUnavailable(res, maintenance);
+      }
+    }
+
     await pool.query(
       `UPDATE users
        SET last_login = NOW(),
@@ -352,6 +361,10 @@ router.post('/touch', requireAuth, (req, res) => {
 router.get('/portal/invitation/:token', async (req, res) => {
   try {
     const pool = req.app.locals.pool;
+    const maintenance = await getMaintenanceState(pool);
+    if (maintenance.enabled) {
+      return sendMaintenanceUnavailable(res, maintenance);
+    }
     const tokenHash = hashPortalToken(req.params.token);
     const result = await pool.query(
       `SELECT i.expires_at, i.activated_at, c.customer_code, c.first_name, c.last_name, u.email
@@ -389,6 +402,10 @@ router.get('/portal/invitation/:token', async (req, res) => {
 router.post('/portal/activate', async (req, res) => {
   try {
     const pool = req.app.locals.pool;
+    const maintenance = await getMaintenanceState(pool);
+    if (maintenance.enabled) {
+      return sendMaintenanceUnavailable(res, maintenance);
+    }
     const { token, password, confirm_password } = req.body;
     if (confirm_password !== undefined && password !== confirm_password) {
       return res.status(400).json({ success: false, message: 'Passwords do not match.' });

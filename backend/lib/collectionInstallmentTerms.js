@@ -256,3 +256,78 @@ export async function loadOpenInvoicesForCollectionTerms(pool, customerId) {
   );
   return result.rows;
 }
+
+function isInstallmentInvoiceRow(inv) {
+  const payType = String(inv?.pay_type || '').toLowerCase();
+  const arrangement = String(inv?.payment_arrangement || '').toLowerCase();
+  return payType === 'installment' || payType === 'monthly' || arrangement === 'installment';
+}
+
+function resolveInvoiceTotalFromItems(items) {
+  if (!Array.isArray(items) || !items.length) return 0;
+  return money(
+    items.reduce((sum, item) => {
+      const lineTotal = Number(item?.line_total);
+      if (Number.isFinite(lineTotal) && lineTotal > 0) return sum + lineTotal;
+      const qty = Number(item?.quantity || 0);
+      const price = Number(item?.unit_price || 0);
+      return sum + (Number.isFinite(qty * price) ? qty * price : 0);
+    }, 0)
+  );
+}
+
+/**
+ * Derive a customer's total monthly payment across all open installment invoices.
+ * Uses the recorded sales transaction (payment schedule, recorded monthly_amount,
+ * or line items / final_obligation minus down_payment divided by term_months).
+ * Spot Cash / non-installment invoices contribute 0.
+ */
+export function calculateCustomerMonthlyPayment(invoices = []) {
+  let totalMonthly = 0;
+  let openInstallmentInvoices = 0;
+
+  for (const inv of invoices || []) {
+    if (!isInstallmentInvoiceRow(inv)) continue;
+    const balance = money(inv.balance ?? inv.invoice_balance ?? inv.final_obligation ?? inv.total_amount ?? 0);
+    if (balance <= 0.009) continue;
+
+    openInstallmentInvoices += 1;
+
+    const schedule = Array.isArray(inv.installment_schedule) ? inv.installment_schedule : [];
+    const nextUnpaid = schedule.find((row) => {
+      const scheduled = money(row?.scheduled_amount ?? row?.amount ?? 0);
+      const paid = money(row?.paid_amount ?? 0);
+      const status = String(row?.status || '').toLowerCase();
+      return status !== 'paid' && scheduled > paid + 0.009;
+    });
+
+    if (nextUnpaid) {
+      const scheduled = money(nextUnpaid.scheduled_amount ?? nextUnpaid.amount ?? 0);
+      if (scheduled > 0) {
+        totalMonthly += scheduled;
+        continue;
+      }
+    }
+
+    const recordedMonthly = money(inv.monthly_amount);
+    if (recordedMonthly > 0) {
+      totalMonthly += recordedMonthly;
+      continue;
+    }
+
+    const itemsTotal = resolveInvoiceTotalFromItems(inv.items);
+    const grossTotal = money(inv.final_obligation ?? inv.total_amount ?? inv.original_total_amount ?? itemsTotal);
+    const downPayment = money(inv.down_payment);
+    const financed = Math.max(0, money(grossTotal - downPayment));
+    const termMonths = Number(inv.term_months) || determineInstallmentTerm(grossTotal) || 0;
+    if (financed > 0 && termMonths > 0) {
+      totalMonthly += money(financed / termMonths);
+    }
+  }
+
+  return {
+    monthlyAmount: money(totalMonthly),
+    openInstallmentInvoices,
+  };
+}
+
