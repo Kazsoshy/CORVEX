@@ -1,0 +1,147 @@
+/* Shared Customer Detail layout polish across Sales, Collector, BM, and OM */
+
+.customer-detail-shell {
+  max-width: 1180px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.customer-detail-shell__header {
+  background: #ffffff;
+  border: 1px solid #e4e7ec;
+  border-radius: 12px;
+  padding: 20px 24px 16px;
+  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.04);
+}
+
+.customer-detail-shell__identity {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  margin-bottom: 16px;
+}
+
+.customer-detail-shell__name {
+  font-size: 1.375rem;
+  font-weight: 700;
+  color: #101828;
+  letter-spacing: -0.01em;
+}
+
+.customer-detail-shell__meta {
+  color: #667085;
+  font-size: 0.875rem;
+  margin-top: 6px;
+}
+
+.customer-detail-shell__code {
+  font-weight: 600;
+  color: #344054;
+}
+
+.customer-detail-shell__money {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #eaecf0;
+  min-width: 168px;
+}
+
+.customer-detail-shell__money-label {
+  color: #667085;
+}
+
+.customer-detail-shell__money-value {
+  color: #0f2238;
+  font-size: 1.25rem;
+}
+
+.customer-detail-shell__toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid #f2f4f7;
+}
+
+.customer-detail-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.customer-detail-section {
+  background: #ffffff;
+  border: 1px solid #e4e7ec;
+  border-radius: 12px;
+  padding: 20px 24px;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.03);
+}
+
+.customer-detail-section__title {
+  margin: 0 0 14px;
+  font-size: 0.975rem;
+  font-weight: 700;
+  color: #101828;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #f2f4f7;
+}
+
+.customer-detail-section__hint {
+  margin: -6px 0 14px;
+  font-size: 0.825rem;
+  color: #667085;
+}
+
+.customer-detail-profile-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 28px;
+  margin: 0;
+}
+
+.customer-detail-profile-grid__item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.customer-detail-profile-grid__item dt {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: #667085;
+}
+
+.customer-detail-profile-grid__item dd {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #101828;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 680px) {
+  .customer-detail-shell__header,
+  .customer-detail-section {
+    padding: 16px;
+  }
+
+  .customer-detail-shell__identity {
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .customer-detail-shell__money {
+    width: 100%;
+    text-align: left;
+  }
+
+  .customer-detail-profile-grid {
+    grid-template-columns: 1fr;
+  }
+}

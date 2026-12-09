@@ -1,0 +1,141 @@
+/* Branch add/edit modal layout. Scoped to .branch-form-* and .branch-map-* classes. */
+
+.modal-content.branch-form-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(760px, 100%);
+  max-width: min(760px, 100%);
+  max-height: 90vh;
+  padding: 0;
+  overflow: hidden;
+}
+
+.branch-form-modal > form {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.branch-form-header {
+  flex: 0 0 auto;
+  padding: 22px 24px 14px;
+  border-bottom: 1px solid var(--border, #E2E8F0);
+}
+
+.branch-form-title {
+  margin: 0;
+  font-size: 1.5rem;
+  line-height: 1.25;
+  font-weight: 700;
+}
+
+.branch-form-subtitle {
+  margin: 6px 0 0;
+  color: var(--text-secondary, #475569);
+  font-size: 0.92rem;
+}
+
+.branch-form-body {
+  display: grid;
+  flex: 1 1 auto;
+  align-content: start;
+  gap: 16px;
+  min-height: 0;
+  padding: 18px 24px;
+  overflow-y: auto;
+}
+
+.branch-form-section {
+  margin: 0;
+  min-width: 0;
+  padding: 14px 16px 4px;
+  border: 1px solid var(--border, #E2E8F0);
+  border-radius: 10px;
+}
+
+.branch-form-section > legend {
+  padding: 0 6px;
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--navy, #0F172A);
+}
+
+.branch-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 16px;
+}
+
+.branch-form-span-2 {
+  grid-column: 1 / -1;
+}
+
+.branch-form-footer {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 14px 24px;
+  background: var(--surface, #FFFFFF);
+  border-top: 1px solid var(--border, #E2E8F0);
+}
+
+.branch-map-picker {
+  display: grid;
+  gap: 8px;
+  padding-bottom: 8px;
+}
+
+.branch-map-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 12px;
+}
+
+.branch-map-hint {
+  margin: 0;
+  color: var(--text-secondary, #475569);
+  font-size: 0.9rem;
+}
+
+.branch-map-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .modal-content.branch-form-modal {
+    padding: 0 !important;
+    max-height: calc(100vh - 24px);
+  }
+
+  .branch-form-header {
+    padding: 18px 16px 12px;
+  }
+
+  .branch-form-title {
+    font-size: 1.3rem;
+  }
+
+  .branch-form-body {
+    padding: 14px 16px;
+  }
+
+  .branch-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .branch-form-footer {
+    padding: 12px 16px;
+  }
+
+  .branch-form-footer > .button {
+    flex: 1 1 140px;
+    min-height: 44px;
+  }
+}

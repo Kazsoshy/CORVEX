@@ -1,3 +1,5 @@
+import { backfillMissingDigitalReceipts } from './digitalReceiptBackfill.js';
+
 /**
  * Applies lightweight schema fixes expected by API routes when migrations
  * have not been run yet. Safe to run on every startup (IF NOT EXISTS).
@@ -1119,5 +1121,14 @@ export async function ensureSchema(client) {
     `);
   } catch (err) {
     console.error('[ensureSchema] products supplier_id link:', err.message);
+  }
+
+  try {
+    const inserted = await backfillMissingDigitalReceipts(client);
+    if (inserted > 0) {
+      console.info(`[ensureSchema] digital_receipts backfill: inserted ${inserted} missing rows`);
+    }
+  } catch (err) {
+    console.error('[ensureSchema] digital_receipts backfill:', err.message);
   }
 }

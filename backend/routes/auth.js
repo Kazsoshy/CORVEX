@@ -42,8 +42,8 @@ router.get('/public-config', (_req, res) => {
 /** Unknown-email attempts still tracked in-memory by IP+email */
 const loginAttempts = new Map();
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
-const LOGIN_MAX_ATTEMPTS = 5;
-const LOCKOUT_MINUTES = 15;
+export const LOGIN_MAX_ATTEMPTS = 5;
+export const LOCKOUT_MINUTES = 15;
 
 /** Public forgot-password throttle by IP (DB also cooldowns by identifier). */
 const passwordResetAttempts = new Map();

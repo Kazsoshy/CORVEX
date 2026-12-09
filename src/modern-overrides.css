@@ -1458,15 +1458,13 @@ button.outline-btn:hover {
 
   .log-sale-mobile-summary {
     display: block;
-    position: sticky;
-    bottom: 0;
-    z-index: 20;
+    position: static;
     margin-top: 12px;
     padding-bottom: env(safe-area-inset-bottom, 0);
   }
 
   .log-sale-summary-card--mobile {
-    box-shadow: 0 -6px 24px rgba(15, 30, 45, 0.12);
+    box-shadow: 0 1px 3px rgba(15, 30, 45, 0.06);
   }
 
   .log-sale-customer-facts {
@@ -4625,7 +4623,12 @@ input[type="search"]::-webkit-search-results-decoration {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
   gap: 12px;
-  align-items: start;
+  align-items: stretch;
+}
+
+.sa-review-grid > .panel {
+  height: 100%;
+  margin: 0;
 }
 
 .sa-review-feed {

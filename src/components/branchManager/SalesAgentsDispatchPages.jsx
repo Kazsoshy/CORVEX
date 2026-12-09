@@ -441,10 +441,10 @@ export function SalesAgentDispatchDetailPage({
       ...prev,
       territory_id: String(territory.territory_id || territory.id),
       area_name: territory.territory_name || territory.name || '',
-      coverage_notes: prev.coverage_notes || territory.coverage_area || '',
+      coverage_notes: prev.coverage_notes,
       latitude: lat != null && Number.isFinite(Number(lat)) ? String(lat) : '',
       longitude: lng != null && Number.isFinite(Number(lng)) ? String(lng) : '',
-      radius_meters: String(territory.radius_meters || prev.radius_meters || 800),
+      radius_meters: String(territory.radius_meters || 800),
     }));
   }
 
@@ -775,122 +775,172 @@ export function SalesAgentDispatchDetailPage({
       ) : null}
 
       {showAssignForm && !showReadOnly ? (
-        <section className="panel content-panel relative overflow-hidden mb-4">
-          <div className="list-section-header">
-            <div>
-              <h3>Assign Canvass Area</h3>
-              <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
-                Territory sets the canvassing location. Pin follows the territory and is not freely overridden.
-              </p>
-            </div>
-            <button className="button ghost" type="button" onClick={() => setShowAssignForm(false)}>Cancel</button>
-          </div>
-
-          <div className="grid gap-4 md:grid-cols-2">
-            <label className="flex flex-col gap-1 text-sm">
-              Territory (Active only)
-              <select
-                className="filter-select"
-                value={form.territory_id}
-                onChange={(e) => applyTerritoryToForm(e.target.value)}
+        <div
+          className="modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="assign-canvass-title"
+          onClick={() => { if (!assigning) setShowAssignForm(false); }}
+        >
+          <div
+            className="modal-content"
+            style={{
+              maxWidth: 720,
+              maxHeight: '92vh',
+              padding: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+              borderRadius: 14,
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, padding: '20px 24px 14px', borderBottom: '1px solid #f2f4f7' }}>
+              <div>
+                <h3 id="assign-canvass-title" style={{ margin: 0, fontSize: '1.2rem', fontWeight: 700, color: '#101828' }}>
+                  Assign Canvass Area
+                </h3>
+                <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
+                  Territory sets the canvassing location, radius, and map pin.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close modal"
+                disabled={assigning}
+                onClick={() => setShowAssignForm(false)}
+                style={{ background: 'transparent', border: 'none', color: '#667085', cursor: 'pointer', padding: 4, borderRadius: 6 }}
               >
-                <option value="">Select territory</option>
-                {activeTerritories.map((t) => (
-                  <option key={t.territory_id || t.id} value={String(t.territory_id || t.id)}>
-                    {t.territory_name || t.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex flex-col gap-1 text-sm">
-              Area name
-              <input className="filter-input" value={form.area_name} readOnly />
-            </label>
-            <label className="flex flex-col gap-1 text-sm">
-              Start date
-              <input
-                type="date"
-                className="filter-input"
-                value={form.work_date}
-                onChange={(e) => {
-                  const next = e.target.value;
-                  setForm((prev) => ({
-                    ...prev,
-                    work_date: next,
-                    end_date: prev.end_date < next ? next : prev.end_date,
-                  }));
-                }}
-              />
-            </label>
-            <label className="flex flex-col gap-1 text-sm">
-              End date
-              <input
-                type="date"
-                className="filter-input"
-                value={form.end_date}
-                min={form.work_date}
-                onChange={(e) => setForm((prev) => ({ ...prev, end_date: e.target.value }))}
-              />
-            </label>
-            <label className="flex flex-col gap-1 text-sm md:col-span-2">
-              Notes
-              <textarea
-                className="filter-input"
-                rows={3}
-                value={form.coverage_notes}
-                onChange={(e) => setForm((prev) => ({ ...prev, coverage_notes: e.target.value }))}
-              />
-            </label>
-            <label className="flex flex-col gap-1 text-sm">
-              Coverage radius (meters)
-              <input
-                className="filter-input"
-                type="number"
-                min={100}
-                max={20000}
-                value={form.radius_meters}
-                onChange={(e) => setForm((prev) => ({ ...prev, radius_meters: e.target.value }))}
-              />
-            </label>
-            <div className="text-sm muted" style={{ alignSelf: 'end' }}>
-              Location: {formHasPin ? `${form.latitude}, ${form.longitude}` : 'Territory has no coordinates yet'}
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
+              </button>
+            </div>
+
+            <div style={{ padding: '18px 24px 20px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 18 }}>
+              <div style={{ border: '1px solid #e4e7ec', borderRadius: 10, padding: 16, display: 'flex', flexDirection: 'column', gap: 14 }}>
+                <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#344054', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                  Territory &amp; Schedule
+                </div>
+                <div className="grid gap-4 md:grid-cols-2">
+                  <label className="flex flex-col gap-1 text-sm">
+                    Territory (Active only) *
+                    <select
+                      className="filter-select"
+                      value={form.territory_id}
+                      onChange={(e) => applyTerritoryToForm(e.target.value)}
+                    >
+                      <option value="">Select territory</option>
+                      {activeTerritories.map((t) => (
+                        <option key={t.territory_id || t.id} value={String(t.territory_id || t.id)}>
+                          {t.territory_name || t.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-1 text-sm">
+                    Area name
+                    <input className="filter-input" value={form.area_name} readOnly disabled placeholder="Auto-filled from territory" />
+                  </label>
+                </div>
+                <div className="grid gap-4 md:grid-cols-3">
+                  <label className="flex flex-col gap-1 text-sm">
+                    Start date *
+                    <input
+                      type="date"
+                      className="filter-input"
+                      value={form.work_date}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setForm((prev) => ({
+                          ...prev,
+                          work_date: next,
+                          end_date: prev.end_date < next ? next : prev.end_date,
+                        }));
+                      }}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1 text-sm">
+                    End date *
+                    <input
+                      type="date"
+                      className="filter-input"
+                      value={form.end_date}
+                      min={form.work_date}
+                      onChange={(e) => setForm((prev) => ({ ...prev, end_date: e.target.value }))}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1 text-sm">
+                    Coverage radius (m)
+                    <input
+                      className="filter-input"
+                      type="number"
+                      value={form.radius_meters}
+                      readOnly
+                      disabled
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div style={{ border: '1px solid #e4e7ec', borderRadius: 10, padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <label className="flex flex-col gap-1 text-sm" style={{ margin: 0 }}>
+                  <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#344054', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                    Notes for Sales Agent
+                  </span>
+                  <textarea
+                    className="filter-input"
+                    rows={3}
+                    value={form.coverage_notes}
+                    onChange={(e) => setForm((prev) => ({ ...prev, coverage_notes: e.target.value }))}
+                    placeholder="Instructions or notes for the sales agent..."
+                  />
+                </label>
+              </div>
+
+              <div style={{ border: '1px solid #e4e7ec', borderRadius: 10, padding: 16 }}>
+                <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#344054', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: 10 }}>
+                  Coverage Map Preview
+                </div>
+                {formHasPin ? (
+                  <LeafletMap
+                    center={formMapCenter}
+                    zoom={14}
+                    height={230}
+                    markers={[{
+                      id: 'territory-pin',
+                      position: formMapCenter,
+                      label: 'T',
+                      color: '#153450',
+                      popup: form.area_name || 'Territory location',
+                    }]}
+                    circles={[{
+                      id: 'radius',
+                      center: formMapCenter,
+                      radius: Number(form.radius_meters) || 800,
+                      color: '#153450',
+                    }]}
+                  />
+                ) : (
+                  <EmptyState
+                    title="No territory selected"
+                    description="Select an Active territory with map coordinates to preview the canvass pin and radius."
+                  />
+                )}
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 10, padding: '14px 24px 18px', borderTop: '1px solid #f2f4f7', background: '#ffffff' }}>
+              <button className="button ghost" type="button" disabled={assigning} onClick={() => setShowAssignForm(false)}>
+                Cancel
+              </button>
+              <button className="button" type="button" disabled={assigning} onClick={() => handleAssign()}>
+                {assigning ? 'Assigning…' : 'Confirm Assignment'}
+              </button>
             </div>
           </div>
-
-          <div style={{ marginTop: 16 }}>
-            {formHasPin ? (
-              <LeafletMap
-                center={formMapCenter}
-                zoom={14}
-                height={280}
-                markers={[{
-                  id: 'territory-pin',
-                  position: formMapCenter,
-                  label: 'T',
-                  color: '#153450',
-                  popup: form.area_name || 'Territory location',
-                }]}
-                circles={[{
-                  id: 'radius',
-                  center: formMapCenter,
-                  radius: Number(form.radius_meters) || 800,
-                  color: '#153450',
-                }]}
-              />
-            ) : (
-              <EmptyState
-                title="No territory coordinates"
-                description="Select an Active territory that has map coordinates. The canvass pin always follows the territory."
-              />
-            )}
-          </div>
-
-          <div className="flex justify-end gap-2 mt-4">
-            <button className="button" type="button" disabled={assigning} onClick={() => handleAssign()}>
-              {assigning ? 'Assigning…' : 'Confirm Assignment'}
-            </button>
-          </div>
-        </section>
+        </div>
       ) : null}
 
       {selectedAssignment ? (

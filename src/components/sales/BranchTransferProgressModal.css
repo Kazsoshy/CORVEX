@@ -1,0 +1,350 @@
+/* Scoped Customer Branch Transfer Progress Modal (.btp-*) */
+
+.btp-modal {
+  background: #ffffff;
+  border-radius: 14px;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.18);
+  width: 100%;
+  max-width: 600px;
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+
+.btp-topbar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 10px 14px;
+  border-bottom: 1px solid #f2f4f7;
+}
+
+.btp-close {
+  background: transparent;
+  border: none;
+  color: #667085;
+  cursor: pointer;
+  padding: 4px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.btp-close:hover {
+  background: #f2f4f7;
+  color: #101828;
+}
+
+.btp-body {
+  padding: 18px 24px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.btp-title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.btp-title {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: #101828;
+  line-height: 1.3;
+}
+
+.btp-subtitle {
+  margin: 6px 0 0;
+  font-size: 0.85rem;
+  color: #667085;
+  line-height: 1.45;
+}
+
+.btp-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  white-space: nowrap;
+  background: #fef3e8;
+  color: #b54708;
+}
+
+.btp-status-pill--approved {
+  background: #ecfdf3;
+  color: #027a48;
+}
+
+.btp-status-pill--rejected {
+  background: #fef3f2;
+  color: #b42318;
+}
+
+.btp-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* Source -> Target flow card */
+.btp-flow-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px;
+  border-radius: 10px;
+  border: 1px solid #e4e7ec;
+  background: #f8fafc;
+}
+
+.btp-flow-side {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.btp-flow-side--right {
+  text-align: right;
+}
+
+.btp-flow-branch {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: #101828;
+}
+
+.btp-flow-label {
+  font-size: 0.78rem;
+  color: #667085;
+}
+
+.btp-flow-arrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #98a2b3;
+}
+
+/* Two-column metadata grid */
+.btp-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 24px;
+}
+
+.btp-meta-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.btp-meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.btp-meta-label {
+  font-size: 0.8rem;
+  color: #667085;
+}
+
+.btp-meta-value {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #101828;
+  line-height: 1.4;
+}
+
+/* Transfer Progress vertical stepper */
+.btp-progress-heading {
+  margin: 0 0 12px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #344054;
+}
+
+.btp-stepper {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.btp-step {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding-bottom: 16px;
+}
+
+.btp-step:last-child {
+  padding-bottom: 0;
+}
+
+.btp-step-track {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex-shrink: 0;
+  width: 20px;
+}
+
+.btp-step:not(:last-child) .btp-step-track::after {
+  content: '';
+  position: absolute;
+  top: 20px;
+  bottom: -16px;
+  width: 2px;
+  background: #e4e7ec;
+}
+
+.btp-step--completed:not(:last-child) .btp-step-track::after {
+  background: #16a34a;
+}
+
+.btp-step--active:not(:last-child) .btp-step-track::after {
+  background: transparent;
+  border-left: 2px dashed #cbd5e1;
+  width: 0;
+}
+
+.btp-step-icon {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  z-index: 1;
+  background: #ffffff;
+  border: 2px solid #cbd5e1;
+  box-sizing: border-box;
+}
+
+.btp-step--completed .btp-step-icon {
+  background: #16a34a;
+  border-color: #16a34a;
+  color: #ffffff;
+}
+
+.btp-step--active .btp-step-icon {
+  background: #dbeafe;
+  border-color: #dbeafe;
+}
+
+.btp-step--active .btp-step-icon::after {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #2563eb;
+}
+
+.btp-step--rejected .btp-step-icon {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #ffffff;
+}
+
+.btp-step-text {
+  font-size: 0.875rem;
+  line-height: 1.35;
+  padding-top: 1px;
+  color: #101828;
+}
+
+.btp-step-label {
+  font-weight: 600;
+  color: #101828;
+}
+
+.btp-step-state {
+  color: #667085;
+  font-weight: 400;
+}
+
+/* Footer */
+.btp-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 14px 24px 18px;
+  border-top: 1px solid #f2f4f7;
+  background: #ffffff;
+}
+
+.btp-btn {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid #d0d5dd;
+  background: #ffffff;
+  color: #344054;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.btp-btn:hover:not(:disabled) {
+  background: #f9fafb;
+  border-color: #98a2b3;
+}
+
+.btp-btn--primary {
+  background: #0f2238;
+  border-color: #0f2238;
+  color: #ffffff;
+}
+
+.btp-btn--primary:hover:not(:disabled) {
+  background: #1a3350;
+}
+
+@media (max-width: 560px) {
+  .btp-body {
+    padding: 16px 18px;
+  }
+
+  .btp-flow-card {
+    grid-template-columns: 1fr;
+    text-align: left;
+  }
+
+  .btp-flow-side--right {
+    text-align: left;
+  }
+
+  .btp-meta-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .btp-footer {
+    padding: 12px 18px 16px;
+  }
+}

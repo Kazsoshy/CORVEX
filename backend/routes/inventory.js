@@ -48,9 +48,35 @@ const TRANSFER_APPROVER_ROLES = new Set(['branch_manager', 'operating_manager', 
  *  OM/BM approve designated documents; they do not create routine warehouse receipts. */
 const INVENTORY_WRITER_ROLES = ['inventory_staff', 'super_admin'];
 const INVENTORY_APPROVER_ROLES = ['branch_manager', 'operating_manager', 'super_admin'];
+/** FR-25 Option B: Warehouse may read cross-branch availability; writes stay on assigned branch. */
+const BRANCH_AVAILABILITY_ROLES = ['inventory_staff', 'branch_manager'];
 
 const router = express.Router();
 router.use(requireRole(ROLE_SETS.inventory), requireAssignedBranch);
+
+/**
+ * Reject stock writes that name a foreign branch.
+ * requireBranchScope already blocks mismatched body.branch_id; this keeps the rule local to writers.
+ */
+function rejectForeignInventoryWrite(req, res) {
+  const user = req.currentUser;
+  if (!user || isUnscoped(user)) return false;
+  const raw = req.body?.branch_id;
+  if (raw == null || raw === '') return false;
+  const requested = Number(raw);
+  if (!Number.isFinite(requested)) {
+    res.status(400).json({ success: false, message: 'Invalid branch_id.' });
+    return true;
+  }
+  if (requested !== Number(user.branchId)) {
+    res.status(403).json({
+      success: false,
+      message: 'Access denied: you can only update inventory for your assigned branch.',
+    });
+    return true;
+  }
+  return false;
+}
 
 router.get('/catalog-policies', requireAuth, requireRole(ROLE_SETS.org), async (req, res) => {
   try {
@@ -942,6 +968,86 @@ router.get('/restocks', requireAuth, async (req, res) => {
 // Returns the full branch_inventory table with all schema columns,
 // joined with product name and branch name. Branch-scoped for non-OM roles.
 // ──────────────────────────────────────────────────────────────────────────────
+// GET /api/inventory/branch-availability — Warehouse read-only cross-branch stock (FR-25 Option B).
+// Uses for_branch_id (not branch_id) because requireBranchScope injects/blocks branch_id for scoped roles.
+router.get('/branch-availability', requireAuth, requireRole(BRANCH_AVAILABILITY_ROLES), async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const ownBranchId = user.branchId != null ? Number(user.branchId) : null;
+
+    const conditions = [
+      `COALESCE(p.status, 'Active') = 'Active'`,
+      `b.status = 'Active'`,
+    ];
+    const params = [];
+    let pIdx = 1;
+
+    const forBranchId = req.query.for_branch_id != null && req.query.for_branch_id !== ''
+      ? Number(req.query.for_branch_id)
+      : null;
+    if (forBranchId != null) {
+      if (!Number.isFinite(forBranchId)) {
+        return res.status(400).json({ success: false, message: 'Invalid for_branch_id.' });
+      }
+      conditions.push(`bi.branch_id = $${pIdx++}`);
+      params.push(forBranchId);
+    }
+
+    const search = String(req.query.search || req.query.q || '').trim();
+    if (search) {
+      conditions.push(`(p.name ILIKE $${pIdx} OR p.sku ILIKE $${pIdx})`);
+      params.push(`%${search}%`);
+      pIdx += 1;
+    }
+
+    const status = String(req.query.status || '').trim();
+    if (status && status !== 'All') {
+      conditions.push(`bi.stock_status = $${pIdx++}`);
+      params.push(status);
+    }
+
+    const result = await pool.query(
+      `SELECT
+         bi.branch_id,
+         b.name AS branch_name,
+         bi.product_id,
+         p.name AS product_name,
+         p.sku,
+         bi.available_stock,
+         bi.stock_status
+       FROM branch_inventory bi
+       JOIN branches b ON b.id = bi.branch_id
+       JOIN products p ON p.id = bi.product_id
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY p.name, b.name`,
+      params
+    );
+
+    const data = result.rows.map((row) => ({
+      branch_id: row.branch_id,
+      branch_name: row.branch_name,
+      product_id: row.product_id,
+      product_name: row.product_name,
+      sku: row.sku,
+      available_stock: Number(row.available_stock) || 0,
+      stock_status: row.stock_status,
+      is_own_branch: ownBranchId != null && Number(row.branch_id) === ownBranchId,
+    }));
+
+    return res.status(200).json({
+      success: true,
+      data,
+      count: data.length,
+      read_only: true,
+      own_branch_id: ownBranchId,
+    });
+  } catch (err) {
+    console.error('[Inventory] GET /branch-availability error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load branch availability.' });
+  }
+});
+
 router.get('/branch-inventory', requireAuth, async (req, res) => {
   try {
     const pool = req.app.locals.pool;
@@ -1654,6 +1760,8 @@ router.get('/restocks/:id', requireAuth, async (req, res) => {
 
 // POST /api/inventory/restocks — create Draft (or submit immediately). Does NOT post stock.
 router.post('/restocks', requireAuth, requireRole(INVENTORY_WRITER_ROLES), async (req, res) => {
+  if (rejectForeignInventoryWrite(req, res)) return;
+
   const pool = req.app.locals.pool;
   const user = req.currentUser;
   const branchId = user.branchId;
@@ -2107,6 +2215,8 @@ router.get('/stock-counts/:id', requireAuth, async (req, res) => {
 
 // POST /api/inventory/stock-counts — multi-product session (legacy single SKU still accepted)
 router.post('/stock-counts', requireAuth, requireRole(INVENTORY_WRITER_ROLES), async (req, res) => {
+  if (rejectForeignInventoryWrite(req, res)) return;
+
   const pool = req.app.locals.pool;
   const user = req.currentUser;
   const branchId = user.branchId;
@@ -2247,6 +2357,8 @@ router.post('/stock-counts', requireAuth, requireRole(INVENTORY_WRITER_ROLES), a
 
 // POST /api/inventory/transfers — multi-line document (also accepts legacy single SKU)
 router.post('/transfers', requireAuth, requireRole(INVENTORY_WRITER_ROLES), async (req, res) => {
+  if (rejectForeignInventoryWrite(req, res)) return;
+
   const pool = req.app.locals.pool;
   const user = req.currentUser;
   const branchId = user.branchId;

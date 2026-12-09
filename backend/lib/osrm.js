@@ -191,3 +191,60 @@ export async function osrmDrivingTable(waypointsLonLat) {
   return { distancesKm, durationsMin };
 }
 
+/**
+ * Safely checks OSRM routing service configuration and availability.
+ * Never returns raw URLs with embedded credentials or query tokens.
+ */
+export async function checkOsrmIntegration({ timeoutMs = 3500 } = {}) {
+  const isCustom = Boolean(process.env.OSRM_BASE_URL && String(process.env.OSRM_BASE_URL).trim());
+  const mode = isCustom ? 'Custom endpoint' : 'Default public OSRM';
+  const probeUrl = `${baseUrl()}/route/v1/driving/125.6128,7.0731;125.6135,7.0738?overview=false`;
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(probeUrl, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    const latencyMs = Date.now() - startedAt;
+    if (!res.ok) {
+      return {
+        configured: true,
+        operational: false,
+        status: 'Unreachable',
+        latencyMs,
+        detail: `${mode} responded with HTTP ${res.status}.`,
+      };
+    }
+    const json = await res.json();
+    if (json?.code === 'Ok') {
+      return {
+        configured: true,
+        operational: true,
+        status: 'Operational',
+        latencyMs,
+        detail: `${mode} responded normally.`,
+      };
+    }
+    return {
+      configured: true,
+      operational: false,
+      status: 'Degraded',
+      latencyMs,
+      detail: `${mode} returned an unexpected routing response.`,
+    };
+  } catch {
+    return {
+      configured: true,
+      operational: false,
+      status: 'Unreachable',
+      latencyMs: Date.now() - startedAt,
+      detail: `${mode} could not be reached within ${timeoutMs} ms.`,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+

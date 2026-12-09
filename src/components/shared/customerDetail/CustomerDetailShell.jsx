@@ -15,6 +15,7 @@ import {
   overdueTone,
 } from '../../../utils/customerDetailModel.js';
 import { normalizeCustomerDetailTab, tabsForRole } from './customerDetailTabs.js';
+import './CustomerDetail.css';
 
 function ActionButtons({ actions, className, stretch = false }) {
   if (!actions.length) return null;
@@ -92,8 +93,9 @@ export function CustomerDetailShell({
   const days = customerDaysOverdue(customer);
   const tone = overdueTone(days);
   const deadline = customerDeadlineDate(customer);
-  // OM customer records: balance lives under the Money tab — omit header outstanding block.
-  const showHeaderMoney = role !== CUSTOMER_DETAIL_ROLES.operating_manager;
+  // Hide header outstanding for OM (balance is in Money tab) and Sales (SA does not manage credit/balances).
+  const showHeaderMoney = role !== CUSTOMER_DETAIL_ROLES.operating_manager
+    && role !== CUSTOMER_DETAIL_ROLES.sales;
   const panel = {
     overview,
     money,

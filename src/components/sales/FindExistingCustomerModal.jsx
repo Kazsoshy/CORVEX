@@ -19,6 +19,7 @@ import {
   persistOpenTransferId,
   readPersistedOpenTransferId,
 } from './BranchTransferProgressModal';
+import './FindExistingCustomerModal.css';
 
 function customerDisplayName(match) {
   return match?.display_name
@@ -74,6 +75,13 @@ function isOtherBranchMatch(match, agentBranchId) {
   return false;
 }
 
+function customerInitials(name) {
+  const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'CU';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
 function PossibleMatchProfileDrawer({
   open,
   loading,
@@ -85,93 +93,131 @@ function PossibleMatchProfileDrawer({
 }) {
   if (!open) return null;
   const name = customerDisplayName(profile);
+  const statusText = profile?.status || 'Active';
+  const statusLower = String(statusText).toLowerCase();
+  const pillMod = statusLower === 'active'
+    ? ''
+    : (statusLower.includes('pending') ? ' fec-status-pill--warn' : ' fec-status-pill--inactive');
+  const addressText = profile
+    ? (profile.address
+      || [profile.address_street, profile.address_barangay, profile.address_city, profile.address_province]
+        .filter(Boolean)
+        .join(', ')
+      || '—')
+    : '—';
+  const matchIndicators = profile
+    ? (profile.match_reasons || [profile.match_reason]).filter(Boolean).join(', ')
+    : '';
+
   return (
-    <div className="modal-overlay" role="dialog" aria-modal="true" onClick={onClose} style={{ zIndex: 1100 }}>
-      <div
-        className="modal-content"
-        style={{ maxWidth: 720, maxHeight: '90vh', overflow: 'auto' }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {loading || !profile ? (
-          <p className="muted">Loading customer profile…</p>
-        ) : (
-          <>
-            <div className="flex flex-wrap justify-between gap-2 items-start">
-              <div>
-                <h3 style={{ marginTop: 0, marginBottom: 4 }}>Customer Profile</h3>
-                <p className="muted" style={{ margin: 0 }}>
-                  Read-only. Viewing does not clear the possible-match block or create a registration.
-                </p>
-              </div>
-              <StatusBadge status={profile.status || 'Active'} />
+    <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="fec-profile-title" onClick={onClose} style={{ zIndex: 1100 }}>
+      <div className="fec-profile-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="fec-header">
+          <div>
+            <h3 id="fec-profile-title" className="fec-title">Customer Profile</h3>
+            <div className="fec-profile-notice">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10" />
+                <line x1="12" y1="16" x2="12" y2="12" />
+                <line x1="12" y1="8" x2="12.01" y2="8" />
+              </svg>
+              <span>Read-only. Viewing does not clear the possible-match block or create a registration.</span>
             </div>
-            <dl className="account-detail-grid two-up" style={{ marginTop: 16 }}>
-              <div>
-                <dt className="muted">Customer</dt>
-                <dd style={{ margin: 0 }}><strong>{name}</strong></dd>
-              </div>
-              <div>
-                <dt className="muted">Customer code</dt>
-                <dd style={{ margin: 0 }}>{profile.customer_code || '—'}</dd>
-              </div>
-              <div>
-                <dt className="muted">Mobile</dt>
-                <dd style={{ margin: 0 }}>{profile.contact_phone_masked || profile.contact_phone || '—'}</dd>
-              </div>
-              <div>
-                <dt className="muted">Home branch</dt>
-                <dd style={{ margin: 0 }}>{profile.branch_name || '—'}</dd>
-              </div>
-              <div>
-                <dt className="muted">Territory</dt>
-                <dd style={{ margin: 0 }}>{profile.territory_name || '—'}</dd>
-              </div>
-              <div>
-                <dt className="muted">Registered</dt>
-                <dd style={{ margin: 0 }}>{formatDisplayDateTime(profile.created_at) || '—'}</dd>
-              </div>
-              <div style={{ gridColumn: '1 / -1' }}>
-                <dt className="muted">Address</dt>
-                <dd style={{ margin: 0 }}>
-                  {profile.address
-                    || [profile.address_street, profile.address_barangay, profile.address_city, profile.address_province]
-                      .filter(Boolean)
-                      .join(', ')
-                    || '—'}
-                </dd>
-              </div>
-              {(profile.match_reasons || [profile.match_reason]).filter(Boolean).length ? (
-                <div style={{ gridColumn: '1 / -1' }}>
-                  <dt className="muted">Match indicators</dt>
-                  <dd style={{ margin: 0 }}>
-                    {(profile.match_reasons || [profile.match_reason]).filter(Boolean).join(', ')}
-                  </dd>
-                </div>
-              ) : null}
-              {profile.activity?.outstanding_balance != null ? (
+          </div>
+          <button type="button" className="fec-close" onClick={onClose} aria-label="Close modal">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+
+        <div className="fec-body">
+          {loading || !profile ? (
+            <p className="muted">Loading customer profile…</p>
+          ) : (
+            <>
+              <div className="fec-profile-hero">
+                <span className="fec-profile-avatar" aria-hidden="true">{customerInitials(name)}</span>
                 <div>
-                  <dt className="muted">Outstanding balance</dt>
-                  <dd style={{ margin: 0 }}>
-                    {formatCurrency(Number(profile.activity.outstanding_balance))}
-                  </dd>
+                  <div className="fec-profile-name-row">
+                    <h4 className="fec-profile-name">{name}</h4>
+                    <span className={`fec-status-pill${pillMod}`}>
+                      <span className="fec-status-dot" aria-hidden="true" />
+                      {statusText}
+                    </span>
+                  </div>
+                  <p className="fec-profile-code">Customer Code: {profile.customer_code || '—'}</p>
                 </div>
-              ) : null}
-            </dl>
-            <div className="modal-actions" style={{ marginTop: 16 }}>
-              <button className="button ghost" type="button" onClick={onClose}>Back to Possible Matches</button>
-              {showTransferAction ? (
-                <button
-                  className="button"
-                  type="button"
-                  disabled={transferBusy}
-                  onClick={() => onRequestTransfer?.(profile)}
-                >
-                  Request Branch Transfer
-                </button>
-              ) : null}
-            </div>
-          </>
-        )}
+              </div>
+
+              <div className="fec-profile-grid">
+                <div className="fec-profile-col">
+                  <div className="fec-profile-item">
+                    <span className="fec-profile-label">Customer Code</span>
+                    <span className="fec-profile-value">{profile.customer_code || '—'}</span>
+                  </div>
+                  <div className="fec-profile-item">
+                    <span className="fec-profile-label">Mobile Number</span>
+                    <span className="fec-profile-value">{profile.contact_phone_masked || profile.contact_phone || '—'}</span>
+                  </div>
+                  <div className="fec-profile-item">
+                    <span className="fec-profile-label">Home Branch</span>
+                    <span className="fec-profile-value">{profile.branch_name || '—'}</span>
+                  </div>
+                  <div className="fec-profile-item">
+                    <span className="fec-profile-label">Territory</span>
+                    <span className="fec-profile-value">{profile.territory_name || '—'}</span>
+                  </div>
+                  <div className="fec-profile-item">
+                    <span className="fec-profile-label">Registered</span>
+                    <span className="fec-profile-value">{formatDisplayDateTime(profile.created_at) || '—'}</span>
+                  </div>
+                </div>
+
+                <div className="fec-profile-col">
+                  <div className="fec-profile-item">
+                    <span className="fec-profile-label">Address</span>
+                    <span className="fec-profile-value">{addressText}</span>
+                  </div>
+                  {matchIndicators ? (
+                    <div className="fec-profile-item">
+                      <span className="fec-profile-label">Match Indicators</span>
+                      <span className="fec-profile-chip">{matchIndicators}</span>
+                    </div>
+                  ) : null}
+                  {profile.activity?.outstanding_balance != null ? (
+                    <div className="fec-profile-item">
+                      <span className="fec-profile-label">Outstanding Balance</span>
+                      <span className="fec-profile-value">
+                        {formatCurrency(Number(profile.activity.outstanding_balance))}
+                      </span>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="fec-footer">
+          <button className="fec-btn-back" type="button" onClick={onClose}>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <polyline points="15 18 9 12 15 6" />
+            </svg>
+            Back to Possible Matches
+          </button>
+          {showTransferAction ? (
+            <button
+              className="fec-btn-continue"
+              type="button"
+              disabled={transferBusy}
+              onClick={() => onRequestTransfer?.(profile)}
+            >
+              Request Branch Transfer
+            </button>
+          ) : null}
+        </div>
       </div>
     </div>
   );
@@ -428,160 +474,236 @@ export function FindExistingCustomerModal({
   };
 
   return (
-    <div className="modal-overlay" role="dialog" aria-modal="true" onClick={onClose}>
-      <div
-        className="modal-content"
-        style={{ maxWidth: lookupSummary === 'possible' ? 820 : 640 }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h3 style={{ marginTop: 0 }}>Find Existing Customer</h3>
-        <p className="muted">
-          Search before registering. This prevents duplicate accounts across branches.
-        </p>
-
-        <div className="account-detail-grid two-up">
-          <div className="form-group">
-            <label>Mobile number</label>
-            <input
-              value={findQuery.phone}
-              onChange={(e) => setFindQuery((prev) => ({ ...prev, phone: e.target.value }))}
-              placeholder="09XXXXXXXXX"
-            />
+    <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="fec-modal-title" onClick={onClose}>
+      <div className="fec-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="fec-header">
+          <div>
+            <h3 id="fec-modal-title" className="fec-title">Find Existing Customer</h3>
+            <p className="fec-subtitle">
+              Search before registering. This prevents duplicate accounts across branches.
+            </p>
           </div>
-          <div className="form-group">
-            <label>First name</label>
-            <input
-              value={findQuery.first_name}
-              onChange={(e) => setFindQuery((prev) => ({ ...prev, first_name: e.target.value }))}
-              placeholder="Juan"
-            />
-          </div>
-          <div className="form-group">
-            <label>Middle name</label>
-            <input
-              value={findQuery.middle_name}
-              onChange={(e) => setFindQuery((prev) => ({ ...prev, middle_name: e.target.value }))}
-              placeholder="Optional"
-            />
-          </div>
-          <div className="form-group">
-            <label>Last name</label>
-            <input
-              value={findQuery.last_name}
-              onChange={(e) => setFindQuery((prev) => ({ ...prev, last_name: e.target.value }))}
-              placeholder="Dela Cruz"
-            />
-          </div>
+          <button type="button" className="fec-close" onClick={onClose} aria-label="Close modal">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
         </div>
 
-        <button className="button" type="button" disabled={findLoading} onClick={runFindLookup}>
-          {findLoading ? 'Searching…' : 'Search'}
-        </button>
+        <div className="fec-body">
+          <div className="fec-field fec-mobile-row">
+            <label className="fec-label" htmlFor="fec-mobile">Mobile number</label>
+            <div className="fec-icon-input">
+              <span className="fec-icon-input__icon" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
+                </svg>
+              </span>
+              <input
+                id="fec-mobile"
+                type="tel"
+                inputMode="numeric"
+                maxLength={11}
+                className="fec-input"
+                value={findQuery.phone}
+                onChange={(e) => {
+                  const digitsOnly = e.target.value.replace(/\D/g, '').slice(0, 11);
+                  setFindQuery((prev) => ({ ...prev, phone: digitsOnly }));
+                }}
+                placeholder="09XXXXXXXXX"
+              />
+            </div>
+          </div>
 
-        {lookupSummary === 'no_match' ? (
-          <div style={{ marginTop: 16 }}>
+          <div className="fec-name-grid">
+            <div className="fec-field">
+              <label className="fec-label" htmlFor="fec-first-name">First name</label>
+              <input
+                id="fec-first-name"
+                className="fec-input"
+                value={findQuery.first_name}
+                onChange={(e) => setFindQuery((prev) => ({ ...prev, first_name: e.target.value }))}
+                placeholder="Juan"
+              />
+            </div>
+            <div className="fec-field">
+              <label className="fec-label" htmlFor="fec-middle-name">Middle name</label>
+              <input
+                id="fec-middle-name"
+                className="fec-input"
+                value={findQuery.middle_name}
+                onChange={(e) => setFindQuery((prev) => ({ ...prev, middle_name: e.target.value }))}
+                placeholder="Optional"
+              />
+            </div>
+            <div className="fec-field">
+              <label className="fec-label" htmlFor="fec-last-name">Last name</label>
+              <input
+                id="fec-last-name"
+                className="fec-input"
+                value={findQuery.last_name}
+                onChange={(e) => setFindQuery((prev) => ({ ...prev, last_name: e.target.value }))}
+                placeholder="Dela Cruz"
+              />
+            </div>
+          </div>
+
+          <button className="fec-search-btn" type="button" disabled={findLoading} onClick={runFindLookup}>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8" />
+              <line x1="21" y1="21" x2="16.65" y2="16.65" />
+            </svg>
+            {findLoading ? 'Searching…' : 'Search'}
+          </button>
+
+          {lookupSummary === 'no_match' ? (
             <EmptyState
               title="No existing customer found"
               description="Registration can proceed with your assigned branch and territory."
             />
-          </div>
-        ) : null}
+          ) : null}
 
-        {lookupSummary === 'exact' && exactSameBranch ? (
-          <div style={{ marginTop: 16 }}>
-            <p className="form-error">
-              Exact match in your branch. Opening the existing customer profile — do not create a duplicate.
-            </p>
-            {exactMatches.filter((m) => m.same_branch).map((m) => (
-              <MatchCard
-                key={m.customer_id}
-                match={m}
-                onOpen={() => openExistingProfile(m.customer_id)}
-              />
-            ))}
-          </div>
-        ) : null}
+          {lookupSummary === 'exact' && exactSameBranch ? (
+            <>
+              <div className="fec-alert" role="alert">
+                <span className="fec-alert__icon" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                    <line x1="12" y1="9" x2="12" y2="13" />
+                    <line x1="12" y1="17" x2="12.01" y2="17" />
+                  </svg>
+                </span>
+                <div>
+                  <p className="fec-alert__title">Exact match in your branch.</p>
+                  <p className="fec-alert__text">Opening the existing customer profile — do not create a duplicate.</p>
+                </div>
+              </div>
+              {exactMatches.filter((m) => m.same_branch).map((m) => (
+                <MatchCard
+                  key={m.customer_id}
+                  match={m}
+                  onOpen={() => openExistingProfile(m.customer_id)}
+                />
+              ))}
+            </>
+          ) : null}
 
-        {lookupSummary === 'exact' && !exactSameBranch && exactCrossBranch ? (
-          <div style={{ marginTop: 16 }}>
-            <p className="form-error">
-              This customer already has an account under another branch.
-              Request a branch transfer — do not create another customer record.
-            </p>
-            {(transferTarget ? [transferTarget] : exactMatches.filter((m) => m.cross_branch || m.same_branch === false)).map((m) => (
-              <MatchCard
-                key={m.customer_id}
-                match={m}
-                action={(
-                  <button
-                    className="button"
-                    type="button"
-                    disabled={transferBusy}
-                    onClick={() => beginTransferRequest(m)}
-                  >
-                    Request Branch Transfer
-                  </button>
-                )}
-              />
-            ))}
-          </div>
-        ) : null}
+          {lookupSummary === 'exact' && !exactSameBranch && exactCrossBranch ? (
+            <>
+              <div className="fec-alert" role="alert">
+                <span className="fec-alert__icon" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                    <line x1="12" y1="9" x2="12" y2="13" />
+                    <line x1="12" y1="17" x2="12.01" y2="17" />
+                  </svg>
+                </span>
+                <div>
+                  <p className="fec-alert__title">Customer already exists under another branch.</p>
+                  <p className="fec-alert__text">Request a branch transfer — do not create another customer record.</p>
+                </div>
+              </div>
+              {(transferTarget ? [transferTarget] : exactMatches.filter((m) => m.cross_branch || m.same_branch === false)).map((m) => (
+                <MatchCard
+                  key={m.customer_id}
+                  match={m}
+                  action={(
+                    <button
+                      className="button"
+                      type="button"
+                      disabled={transferBusy}
+                      onClick={() => beginTransferRequest(m)}
+                    >
+                      Request Branch Transfer
+                    </button>
+                  )}
+                />
+              ))}
+            </>
+          ) : null}
 
-        {lookupSummary === 'possible' ? (
-          <div style={{ marginTop: 16 }}>
-            <p className="form-error">
-              Possible matches found. Registration cannot continue. Review the profiles below —
-              if one is the same person at another branch, use Request Branch Transfer. Do not create a duplicate.
-            </p>
-            <div className="table-wrap" style={{ marginTop: 8 }}>
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Code</th>
-                    <th>Mobile</th>
-                    <th>Home Branch</th>
-                    <th>Status</th>
-                    <th aria-label="Actions" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {possibleMatches.map((m) => (
-                    <tr key={m.customer_id}>
-                      <td>{customerDisplayName(m)}</td>
-                      <td>{m.customer_code || '—'}</td>
-                      <td>{m.contact_phone_masked || m.contact_phone || '—'}</td>
-                      <td>{m.branch_name || '—'}{m.cross_branch ? ' (other)' : ''}</td>
-                      <td><StatusBadge status={m.status || 'Active'} /></td>
-                      <td>
-                        <RowActionMenu
-                          label={`Actions for ${customerDisplayName(m)}`}
-                          items={[
-                            {
-                              key: 'view',
-                              label: 'View Profile',
-                              onSelect: () => viewPossibleProfile(m),
-                            },
-                            ...(isOtherBranchMatch(m, receivingBranchId) ? [{
-                              key: 'transfer',
-                              label: 'Request Branch Transfer',
-                              onSelect: () => beginTransferRequest(m),
-                            }] : []),
-                          ]}
-                        />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        ) : null}
+          {lookupSummary === 'possible' ? (
+            <>
+              <div className="fec-alert" role="alert">
+                <span className="fec-alert__icon" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                    <line x1="12" y1="9" x2="12" y2="13" />
+                    <line x1="12" y1="17" x2="12.01" y2="17" />
+                  </svg>
+                </span>
+                <div>
+                  <p className="fec-alert__title">Possible matches found. Registration cannot continue.</p>
+                  <p className="fec-alert__text">
+                    Review the profile below — if this is the same person at another branch, use Request Branch Transfer. Do not create a duplicate.
+                  </p>
+                </div>
+              </div>
+              <div className="fec-table-card">
+                <div className="fec-table-scroll">
+                  <table className="fec-table">
+                    <thead>
+                      <tr>
+                        <th>Name</th>
+                        <th>Code</th>
+                        <th>Mobile</th>
+                        <th>Home Branch</th>
+                        <th>Status</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {possibleMatches.map((m) => {
+                        const statusText = m.status || 'Active';
+                        const statusLower = String(statusText).toLowerCase();
+                        const pillMod = statusLower === 'active'
+                          ? ''
+                          : (statusLower.includes('pending') ? ' fec-status-pill--warn' : ' fec-status-pill--inactive');
+                        return (
+                          <tr key={m.customer_id}>
+                            <td>{customerDisplayName(m)}</td>
+                            <td>{m.customer_code || '—'}</td>
+                            <td>{m.contact_phone_masked || m.contact_phone || '—'}</td>
+                            <td>{m.branch_name || '—'}</td>
+                            <td>
+                              <span className={`fec-status-pill${pillMod}`}>
+                                <span className="fec-status-dot" aria-hidden="true" />
+                                {statusText}
+                              </span>
+                            </td>
+                            <td>
+                              <RowActionMenu
+                                label={`Actions for ${customerDisplayName(m)}`}
+                                items={[
+                                  {
+                                    key: 'view',
+                                    label: 'View Profile',
+                                    onSelect: () => viewPossibleProfile(m),
+                                  },
+                                  ...(isOtherBranchMatch(m, receivingBranchId) ? [{
+                                    key: 'transfer',
+                                    label: 'Request Branch Transfer',
+                                    onSelect: () => beginTransferRequest(m),
+                                  }] : []),
+                                ]}
+                              />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          ) : null}
+        </div>
 
-        <div className="modal-actions" style={{ marginTop: 20 }}>
-          <button className="button ghost" type="button" onClick={onClose}>Cancel</button>
+        <div className="fec-footer">
+          <button className="fec-btn-cancel" type="button" onClick={onClose}>Cancel</button>
           <button
-            className="button"
+            className="fec-btn-continue"
             type="button"
             disabled={!canContinue}
             onClick={continueToRegister}

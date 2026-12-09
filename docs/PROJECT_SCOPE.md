@@ -18,7 +18,7 @@
 | REQ-OBJ-02 | Map-based field operations with Leaflet + **SAW** prioritized daily collection list and route visualization for collectors.                                                    |
 | REQ-OBJ-03 | Offline-capable Field Portal (React) for collectors/sales agents with digital recording and auto-sync when online.                                                             |
 | REQ-OBJ-04 | Inventory Centralization (PostgreSQL) for accurate multi-branch stock.                                                                                                         |
-| REQ-OBJ-05 | Centralized customer payment monitoring for **authorized management** credit verification/decisions.                                                                           |
+| REQ-OBJ-05 | Centralized customer payment monitoring for **authorized management** credit verification/decisions (OM always; Branch Head during active credit evaluation — CONTRA-02).     |
 | REQ-OBJ-06 | Inventory and Sales Dashboard with **descriptive analytics** (collection, sales, inventory, payments, credit, branch records).                                                 |
 
 ---
@@ -30,7 +30,7 @@ Manuscript six roles:
 | ID          | Role                | Essence                                                                                          |
 | ----------- | ------------------- | ------------------------------------------------------------------------------------------------ |
 | REQ-ROLE-01 | Operating Manager   | Enterprise-wide monitoring, payment verification, users/branches, credit investigation approvals |
-| REQ-ROLE-02 | Branch Head         | Branch supervision, field personnel, branch inventory/reports                                    |
+| REQ-ROLE-02 | Branch Head         | Branch supervision, field personnel, branch inventory/reports; consolidated payment/credit verification during credit decisions (CONTRA-02) |
 | REQ-ROLE-03 | Collector           | SAW assignments, collections, receipts, maps/routes, sync                                        |
 | REQ-ROLE-04 | Sales Agent         | Territory canvassing, sales recording, FARs, sync                                                |
 | REQ-ROLE-05 | Warehouse Personnel | Stock movements, transfers, availability, restock history                                        |

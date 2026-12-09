@@ -2616,10 +2616,6 @@ router.post('/:id/portal/resend', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Portal email is required to send an invitation.' });
     }
 
-    if (!isMailConfigured()) {
-      return res.status(503).json({ success: false, message: PORTAL_EMAIL_NOT_CONFIGURED });
-    }
-
     await client.query('BEGIN');
 
     if (customer.portal_status === 'active') {

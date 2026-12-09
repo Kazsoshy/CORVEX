@@ -3,6 +3,7 @@ import { useLocation } from 'react-router-dom';
 import {
   fetchCreditInvestigations,
   fetchCreditInvestigationById,
+  fetchCiConsolidatedVerification,
   patchCreditInvestigation,
 } from '../../api/approvalsService.js';
 import { fetchCustomerById, fetchSalesCreditInvestigationById } from '../../api/salesService.js';
@@ -14,6 +15,7 @@ import { RowActionMenu } from '../shared/RowActionMenu';
 import { InfoHint } from '../shared/InfoHint';
 import { ConfirmModal } from '../shared/ConfirmModal';
 import { CreditReviewRequestModal } from '../shared/CreditReviewRequestModal';
+import { ConsolidatedObligationsPanel } from '../shared/ConsolidatedObligationsPanel.jsx';
 import { StatusBadge } from '../StatusBadge';
 import { useServerPagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePagination';
 import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters.js';
@@ -691,6 +693,10 @@ export function CreditInvestigationDetailPage({
   const [modalCustomer, setModalCustomer] = useState(null);
   const [openingRequest, setOpeningRequest] = useState(false);
   const [reviseAutoOpened, setReviseAutoOpened] = useState(false);
+  const [consolidated, setConsolidated] = useState(null);
+  const [consolidatedLoading, setConsolidatedLoading] = useState(false);
+  const [consolidatedError, setConsolidatedError] = useState('');
+  const [crossBranchAck, setCrossBranchAck] = useState(false);
 
   async function reload() {
     const res = await loadInvestigation(ciId);
@@ -716,8 +722,26 @@ export function CreditInvestigationDetailPage({
         ?? res.data.live?.financial?.payment_due_day
         ?? '';
       setPaymentDueDay(duePrefill !== '' && duePrefill != null ? String(duePrefill) : '');
+
+      if (!isSalesView) {
+        setConsolidatedLoading(true);
+        setConsolidatedError('');
+        setCrossBranchAck(false);
+        const cons = await fetchCiConsolidatedVerification(ciId);
+        if (cons.success) {
+          setConsolidated(cons.data || null);
+        } else {
+          setConsolidated(null);
+          setConsolidatedError(cons.message || 'Failed to load consolidated verification.');
+        }
+        setConsolidatedLoading(false);
+      } else {
+        setConsolidated(null);
+        setConsolidatedError('');
+      }
     } else {
       setReview(null);
+      setConsolidated(null);
       showToast?.(res.message || 'Credit investigation not found.', 'error');
     }
   }
@@ -743,6 +767,17 @@ export function CreditInvestigationDetailPage({
       showToast?.('Select a payment due day (1–28) before approving.', 'error');
       return;
     }
+    if (
+      status === 'Approved'
+      && consolidated?.summary?.requires_acknowledgment
+      && !crossBranchAck
+    ) {
+      showToast?.(
+        'Acknowledge unsettled obligations on linked other-branch records before approving.',
+        'error'
+      );
+      return;
+    }
     if ((status === 'Rejected' || status === 'Revision Requested') && !remarks.trim()) {
       showToast?.(
         status === 'Rejected'
@@ -766,10 +801,14 @@ export function CreditInvestigationDetailPage({
       approved_payment_due_day: status === 'Approved' ? Number(paymentDueDay) : undefined,
       rejection_reason: status === 'Rejected' ? remarks.trim() : undefined,
       decision_remarks: remarks.trim() || undefined,
+      cross_branch_obligations_acknowledged: status === 'Approved' ? Boolean(crossBranchAck) : undefined,
     });
     setDeciding(false);
     if (!res.success) {
       showToast?.(res.message || 'Decision failed.', 'error');
+      if (res.code === 'CROSS_BRANCH_ACK_REQUIRED') {
+        setCrossBranchAck(false);
+      }
       return;
     }
     setPendingDecision(null);
@@ -1492,6 +1531,17 @@ export function CreditInvestigationDetailPage({
               </section>
           </>
         ) : null}
+
+          {!isSalesView ? (
+            <ConsolidatedObligationsPanel
+              loading={consolidatedLoading}
+              error={consolidatedError}
+              data={consolidated}
+              acknowledged={crossBranchAck}
+              onAcknowledgeChange={setCrossBranchAck}
+              showAcknowledge={canDecide}
+            />
+          ) : null}
 
           {!isSalesView ? (
             <div className="ci-decision-mobile">

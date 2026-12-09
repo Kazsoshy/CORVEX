@@ -1,0 +1,328 @@
+/* Scoped Register Customer page styles (.crf-*) */
+
+.crf-page {
+  max-width: 1180px;
+  margin: 0 auto;
+}
+
+.crf-header {
+  margin-bottom: 18px;
+}
+
+.crf-title {
+  margin: 0;
+  font-size: 1.35rem;
+  font-weight: 700;
+  color: #101828;
+  line-height: 1.3;
+}
+
+/* Horizontal numbered stepper */
+.crf-stepper {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 14px 0 22px;
+}
+
+.crf-step-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: transparent;
+  border: none;
+  padding: 4px 2px;
+  cursor: pointer;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: #667085;
+  transition: color 0.15s ease;
+}
+
+.crf-step-btn:hover {
+  color: #101828;
+}
+
+.crf-step-btn.is-active {
+  color: #101828;
+  font-weight: 700;
+}
+
+.crf-step-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.78rem;
+  font-weight: 700;
+  border: 1px solid #d0d5dd;
+  background: #ffffff;
+  color: #667085;
+  flex-shrink: 0;
+}
+
+.crf-step-btn.is-active .crf-step-num {
+  background: #0f2238;
+  border-color: #0f2238;
+  color: #ffffff;
+}
+
+.crf-step-btn.is-done .crf-step-num {
+  background: #ecfdf3;
+  border-color: #a6f4c5;
+  color: #027a48;
+}
+
+.crf-step-line {
+  width: 36px;
+  height: 1px;
+  background: #d0d5dd;
+  flex-shrink: 0;
+}
+
+/* White container card behind step content */
+.crf-card {
+  background: #ffffff;
+  border: 1px solid #e4e7ec;
+  border-radius: 12px;
+  padding: 24px 28px 26px;
+  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.04);
+}
+
+.crf-section-title {
+  margin: 0 0 18px;
+  font-size: 1rem;
+  font-weight: 700;
+  color: #101828;
+}
+
+.crf-name-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.crf-contact-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.crf-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.crf-label {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: #344054;
+}
+
+.crf-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.crf-input-icon {
+  position: absolute;
+  left: 11px;
+  color: #98a2b3;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.crf-input,
+.crf-select {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px !important;
+  border: 1px solid #d0d5dd !important;
+  border-radius: 8px !important;
+  font-size: 0.875rem !important;
+  color: #101828 !important;
+  background: #ffffff !important;
+  box-sizing: border-box;
+}
+
+.crf-input--with-icon {
+  padding-left: 34px !important;
+}
+
+.crf-input--with-pill {
+  padding-right: 98px !important;
+}
+
+.crf-input--locked {
+  background: #f8fafc !important;
+  border-color: #e4e7ec !important;
+  color: #667085 !important;
+  cursor: not-allowed;
+}
+
+.crf-verify-pill {
+  position: absolute;
+  right: 7px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid #d0d5dd;
+  background: #f9fafb;
+  color: #344054;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.crf-verify-pill.is-verified {
+  background: #ecfdf3;
+  border-color: #abefc6;
+  color: #067647;
+}
+
+.crf-email-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.crf-email-row .crf-input-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.crf-send-btn {
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid #d0d5dd;
+  background: #ffffff;
+  color: #344054;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.crf-send-btn:hover:not(:disabled) {
+  background: #f9fafb;
+  border-color: #98a2b3;
+}
+
+.crf-send-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.crf-hint {
+  margin: 0;
+  font-size: 0.78rem;
+  color: #667085;
+  line-height: 1.45;
+}
+
+.crf-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 24px;
+  padding-top: 18px;
+  border-top: 1px solid #f2f4f7;
+}
+
+/* Step 3: Review & Register summary */
+.crf-review-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.crf-review-box {
+  border: 1px solid #e4e7ec;
+  border-radius: 10px;
+  padding: 18px 20px;
+  background: #f9fafb;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.crf-review-box-title {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: #344054;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #e4e7ec;
+}
+
+.crf-review-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.crf-review-label {
+  font-size: 0.78rem;
+  color: #667085;
+}
+
+.crf-review-value {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #101828;
+  line-height: 1.45;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.crf-review-sub {
+  font-size: 0.8rem;
+  font-weight: 400;
+  color: #667085;
+}
+
+@media (max-width: 780px) {
+  .crf-review-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 960px) {
+  .crf-name-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .crf-card {
+    padding: 18px 16px 20px;
+  }
+
+  .crf-name-grid,
+  .crf-contact-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .crf-step-line {
+    width: 16px;
+  }
+}

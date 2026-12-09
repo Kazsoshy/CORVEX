@@ -60,6 +60,7 @@ import {
 } from './approvalCenterHelpers.js';
 import { InvoiceReviewDrawer } from './InvoiceReviewDrawer.jsx';
 import { useI18n } from '../../i18n/I18nProvider.jsx';
+import './ReviewTransferModal.css';
 
 function staffDisplayName(user) {
   return [user?.first_name, user?.last_name].filter(Boolean).join(' ')
@@ -229,6 +230,124 @@ function invoiceAmountDisplay(inv) {
 function QueueSummaryModal({ open, title, rows = [], onClose }) {
   const { t } = useI18n();
   if (!open) return null;
+
+  const byLabel = Object.fromEntries((rows || []).map((r) => [r.label, r.value]));
+  const isBranchTransfer = Boolean(byLabel['From → Receiving']);
+
+  if (isBranchTransfer) {
+    const [fromBranch = '—', toBranch = '—'] = String(byLabel['From → Receiving'] || '').split('→').map((s) => s.trim());
+    const refCode = String(title || '').replace(/^Branch transfer\s*/i, '').trim();
+    const statusText = byLabel['Status'] || '';
+    const statusLower = String(statusText).toLowerCase();
+    const statusMod = statusLower === 'active' || statusLower === 'approved'
+      ? ''
+      : (statusLower.includes('reject') || statusLower.includes('return') || statusLower.includes('cancel')
+        ? ' rtm-status-pill--rejected'
+        : ' rtm-status-pill--pending');
+    const customerName = byLabel['Customer'] || '—';
+
+    return (
+      <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="queue-summary-title" onClick={onClose}>
+        <div className="rtm-modal" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '12px 16px 0' }}>
+            <button type="button" className="rtm-close" onClick={onClose} aria-label="Close modal">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            </button>
+          </div>
+
+          <div className="rtm-body" style={{ paddingTop: 6 }}>
+            <div>
+              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                <h3 id="queue-summary-title" className="rtm-title">{title || t('approval.details')}</h3>
+                {statusText ? (
+                  <span className={`rtm-status-pill${statusMod}`}>
+                    <span className="rtm-status-dot" aria-hidden="true" />
+                    {statusText}
+                  </span>
+                ) : null}
+              </div>
+              <p className="rtm-subtitle" style={{ marginTop: 6 }}>
+                Review details and routing for branch transfer request{refCode ? ` ${refCode}` : ''}.
+              </p>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto minmax(0, 1fr)', alignItems: 'center', gap: 12 }}>
+              <div className="rtm-route-col">
+                <span className="rtm-route-branch">{fromBranch}</span>
+                <span className="rtm-route-label">From / Source</span>
+              </div>
+              <span className="rtm-route-arrow" aria-hidden="true">
+                <svg width="44" height="18" viewBox="0 0 48 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="2" y1="9" x2="14" y2="9" />
+                  <path d="M20 6h8m0 0-2.5-2.5M28 6l-2.5 2.5" />
+                  <path d="M28 12h-8m0 0 2.5-2.5M20 12l2.5 2.5" />
+                  <line x1="34" y1="9" x2="45" y2="9" />
+                  <path d="M41.5 5.5 45 9l-3.5 3.5" />
+                </svg>
+              </span>
+              <div className="rtm-route-col">
+                <span className="rtm-route-branch">{toBranch}</span>
+                <span className="rtm-route-label">Receiving Branch</span>
+              </div>
+            </div>
+
+            <div className="rtm-grid" style={{ paddingTop: 4 }}>
+              <div className="rtm-col">
+                <div className="rtm-item">
+                  <span className="rtm-label">Customer</span>
+                  <span className="rtm-value" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span>{customerName}</span>
+                    {customerName !== '—' ? (
+                      <span style={{ padding: '2px 6px', borderRadius: 4, background: '#f2f4f7', color: '#344054', fontSize: '0.7rem', fontWeight: 700 }}>
+                        {profileInitials(customerName)}
+                      </span>
+                    ) : null}
+                  </span>
+                </div>
+                <div className="rtm-item">
+                  <span className="rtm-label">Customer ID</span>
+                  <span className="rtm-value">{byLabel['Customer ID'] ?? '—'}</span>
+                </div>
+                <div className="rtm-item">
+                  <span className="rtm-label">Requested by</span>
+                  <span className="rtm-value">{byLabel['Requested by'] ?? '—'}</span>
+                </div>
+                <div className="rtm-item">
+                  <span className="rtm-label">Territory</span>
+                  <span className="rtm-value">{byLabel['Territory'] ?? '—'}</span>
+                </div>
+              </div>
+
+              <div className="rtm-col">
+                <div className="rtm-item">
+                  <span className="rtm-label">Location</span>
+                  <span className="rtm-value">{byLabel['Location'] ?? '—'}</span>
+                </div>
+                <div className="rtm-item">
+                  <span className="rtm-label">Reason</span>
+                  <span className="rtm-value">{byLabel['Reason'] ?? '—'}</span>
+                </div>
+                <div className="rtm-item">
+                  <span className="rtm-label">Source release note</span>
+                  <span className="rtm-value">{byLabel['Source release note'] ?? '—'}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="rtm-footer" style={{ justifyContent: 'flex-end', borderTop: 'none', paddingTop: 6 }}>
+            <button className="rtm-btn rtm-btn--primary" type="button" onClick={onClose}>
+              {t('action.close')}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="modal-overlay" role="dialog" aria-modal="true" onClick={onClose}>
       <div className="modal-content" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
@@ -249,6 +368,13 @@ function QueueSummaryModal({ open, title, rows = [], onClose }) {
   );
 }
 
+function profileInitials(name) {
+  const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'CU';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
 function CustomerProfileDrawer({
   open,
   loading,
@@ -263,167 +389,240 @@ function CustomerProfileDrawer({
   const name = customerDisplayName(profile);
   const isLimited = limited || Boolean(profile?.limited);
   const isOmReview = Boolean(profile?.omReview);
+  const statusText = profile?.status || profile?.transfer_status || 'Active';
+  const statusLower = String(statusText).toLowerCase();
+  const statusMod = statusLower === 'active' || statusLower === 'approved'
+    ? ''
+    : (statusLower.includes('reject') || statusLower.includes('return') || statusLower.includes('cancel')
+      ? ' rtm-status-pill--rejected'
+      : ' rtm-status-pill--pending');
+  const addressText = profile
+    ? (profile.address
+      || [profile.address_street, profile.address_barangay, profile.address_city, profile.address_province]
+        .filter(Boolean)
+        .join(', ')
+      || '—')
+    : '—';
+  const subtitleText = isLimited
+    ? 'Limited cross-branch preview for Receiving BM. Sensitive account data stays hidden until ownership transfers.'
+    : isOmReview
+      ? 'Review transfer details, then approve or reject ownership change.'
+      : 'Read-only — viewing does not approve or change the record.';
+
   return (
-    <div className="modal-overlay" role="dialog" aria-modal="true" onClick={busy ? undefined : onClose}>
-      <div
-        className="modal-content"
-        style={{ maxWidth: 720, maxHeight: '90vh', overflow: 'auto' }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {loading || !profile ? (
-          <LoadingState message="Loading customer profile…" />
-        ) : (
-          <>
-            <div className="flex flex-wrap justify-between gap-2 items-start">
-              <div>
-                <h3 style={{ marginTop: 0, marginBottom: 4 }}>{title}</h3>
-                <p className="muted" style={{ margin: 0 }}>
-                  {isLimited
-                    ? 'Limited cross-branch preview for Receiving BM. Sensitive account data stays hidden until ownership transfers.'
-                    : isOmReview
-                      ? 'Review transfer details, then approve or reject ownership change.'
-                      : 'Read-only — viewing does not approve or change the record.'}
-                </p>
+    <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="rtm-modal-title" onClick={busy ? undefined : onClose}>
+      <div className="rtm-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="rtm-header">
+          <div>
+            <h3 id="rtm-modal-title" className="rtm-title">{title}</h3>
+            <p className="rtm-subtitle">
+              <span>{subtitleText}</span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10" />
+                <line x1="12" y1="16" x2="12" y2="12" />
+                <line x1="12" y1="8" x2="12.01" y2="8" />
+              </svg>
+            </p>
+          </div>
+          <button type="button" className="rtm-close" disabled={busy} onClick={onClose} aria-label="Close modal">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+
+        <div className="rtm-body">
+          {loading || !profile ? (
+            <LoadingState message="Loading customer profile…" />
+          ) : (
+            <>
+              <div className="rtm-hero">
+                <div className="rtm-hero-left">
+                  <span className="rtm-avatar" aria-hidden="true">{profileInitials(name)}</span>
+                  <div>
+                    <h4 className="rtm-name">{name}</h4>
+                    <p className="rtm-submeta">
+                      Customer ID: {formatCustomerDisplayId(profile)}
+                      {profile.transfer_ref ? `  •  Transfer Ref: ${profile.transfer_ref}` : ''}
+                    </p>
+                  </div>
+                </div>
+                <span className={`rtm-status-pill${statusMod}`}>
+                  <span className="rtm-status-dot" aria-hidden="true" />
+                  {statusText}
+                </span>
               </div>
-              <StatusBadge status={profile.transfer_status || profile.status || 'Active'} />
-            </div>
-            <dl className="account-detail-grid two-up" style={{ marginTop: 16 }}>
-              <div>
-                <dt className="muted">Customer</dt>
-                <dd style={{ margin: 0 }}><strong>{name}</strong></dd>
-              </div>
-              <div>
-                <dt className="muted">Customer ID</dt>
-                <dd style={{ margin: 0 }}>{formatCustomerDisplayId(profile)}</dd>
-              </div>
-              <div>
-                <dt className="muted">Mobile</dt>
-                <dd style={{ margin: 0 }}>{profile.contact_phone_masked || (isLimited ? 'Hidden' : (profile.contact_phone || '—'))}</dd>
-              </div>
-              <div>
-                <dt className="muted">Home branch</dt>
-                <dd style={{ margin: 0 }}>{profile.branch_name || profile.source_branch_name || '—'}</dd>
-              </div>
+
               {(isLimited || isOmReview) ? (
-                <>
-                  <div>
-                    <dt className="muted">Transfer ref</dt>
-                    <dd style={{ margin: 0 }}>{profile.transfer_ref || '—'}</dd>
+                <div className="rtm-route">
+                  <div className="rtm-route-col">
+                    <span className="rtm-route-label">Source</span>
+                    <span className="rtm-route-branch">{profile.branch_name || profile.source_branch_name || '—'}</span>
                   </div>
-                  <div>
-                    <dt className="muted">Receiving branch</dt>
-                    <dd style={{ margin: 0 }}>{profile.receiving_branch_name || '—'}</dd>
+                  <span className="rtm-route-arrow" aria-hidden="true">
+                    <svg width="20" height="16" viewBox="0 0 20 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                      <line x1="2" y1="8" x2="17" y2="8" />
+                      <polyline points="12 3 17 8 12 13" />
+                    </svg>
+                  </span>
+                  <div className="rtm-route-col">
+                    <span className="rtm-route-label">Receiving</span>
+                    <span className="rtm-route-branch">{profile.receiving_branch_name || '—'}</span>
                   </div>
-                  <div>
-                    <dt className="muted">{isOmReview ? 'Confirmed territory' : 'Proposed territory'}</dt>
-                    <dd style={{ margin: 0 }}>{profile.proposed_territory_name || 'Pending confirmation'}</dd>
+                </div>
+              ) : null}
+
+              <div className="rtm-grid">
+                <div className="rtm-col">
+                  <div className="rtm-item">
+                    <span className="rtm-label">Customer ID</span>
+                    <span className="rtm-value">{formatCustomerDisplayId(profile)}</span>
                   </div>
+                  {(isLimited || isOmReview) ? (
+                    <div className="rtm-item">
+                      <span className="rtm-label">Transfer Request Reference</span>
+                      <span className="rtm-value">{profile.transfer_ref || '—'}</span>
+                    </div>
+                  ) : null}
+                  <div className="rtm-item">
+                    <span className="rtm-label">Mobile Number</span>
+                    {isLimited && !profile.contact_phone_masked ? (
+                      <span className="rtm-hidden-val">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                          <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                        </svg>
+                        Hidden until ownership transfer completes
+                      </span>
+                    ) : (
+                      <span className="rtm-value">{profile.contact_phone_masked || profile.contact_phone || '—'}</span>
+                    )}
+                  </div>
+                  <div className="rtm-item">
+                    <span className="rtm-label">{(isLimited || isOmReview) ? 'Source Branch' : 'Home Branch'}</span>
+                    <span className="rtm-value">{profile.branch_name || profile.source_branch_name || '—'}</span>
+                  </div>
+                  {(isLimited || isOmReview) ? (
+                    <div className="rtm-item">
+                      <span className="rtm-label">Receiving Branch</span>
+                      <span className="rtm-value">{profile.receiving_branch_name || '—'}</span>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="rtm-item">
+                        <span className="rtm-label">Territory</span>
+                        <span className="rtm-value">{profile.territory_name || '—'}</span>
+                      </div>
+                      <div className="rtm-item">
+                        <span className="rtm-label">Registered</span>
+                        <span className="rtm-value">{formatDisplayDateTime(profile.created_at) || '—'}</span>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                <div className="rtm-col">
+                  {(isLimited || isOmReview) ? (
+                    <div className="rtm-item">
+                      <span className="rtm-label">{isOmReview ? 'Confirmed Territory' : 'Proposed Territory'}</span>
+                      <span className="rtm-value">{profile.proposed_territory_name || 'Pending confirmation'}</span>
+                    </div>
+                  ) : null}
+                  <div className="rtm-item">
+                    <span className="rtm-label">{(isLimited || isOmReview) ? 'Current Location (from transfer)' : 'Address'}</span>
+                    <span className="rtm-value">{addressText}</span>
+                  </div>
+                  {(isLimited || isOmReview) && profile.transfer_reason ? (
+                    <div className="rtm-item">
+                      <span className="rtm-label">Transfer Reason</span>
+                      <span className="rtm-value">{profile.transfer_reason}</span>
+                    </div>
+                  ) : null}
                   {isOmReview ? (
                     <>
-                      <div>
-                        <dt className="muted">Receiving Sales Agent</dt>
-                        <dd style={{ margin: 0 }}>{profile.proposed_sales_agent_name || '—'}</dd>
+                      <div className="rtm-item">
+                        <span className="rtm-label">Receiving Sales Agent</span>
+                        <span className="rtm-value">{profile.proposed_sales_agent_name || '—'}</span>
                       </div>
-                      <div>
-                        <dt className="muted">Receiving Collector</dt>
-                        <dd style={{ margin: 0 }}>{profile.proposed_account_manager_name || '—'}</dd>
+                      <div className="rtm-item">
+                        <span className="rtm-label">Receiving Collector</span>
+                        <span className="rtm-value">{profile.proposed_account_manager_name || '—'}</span>
                       </div>
-                      <div>
-                        <dt className="muted">Source release note</dt>
-                        <dd style={{ margin: 0 }}>{profile.source_release_note || '—'}</dd>
+                      {profile.source_release_note ? (
+                        <div className="rtm-item">
+                          <span className="rtm-label">Source Release Note</span>
+                          <span className="rtm-value">{profile.source_release_note}</span>
+                        </div>
+                      ) : null}
+                    </>
+                  ) : null}
+                  {profile.revision_note ? (
+                    <div className="rtm-item">
+                      <span className="rtm-label">Return Note</span>
+                      <span className="rtm-value form-error">{profile.revision_note}</span>
+                    </div>
+                  ) : null}
+                  {!isLimited && (profile.match_reasons || []).length ? (
+                    <div className="rtm-item">
+                      <span className="rtm-label">Match Indicators</span>
+                      <span className="rtm-value">{(profile.match_reasons || []).join(', ')}</span>
+                    </div>
+                  ) : null}
+                  {!isLimited && (profile.activity || profile.credit) ? (
+                    <>
+                      <div className="rtm-item">
+                        <span className="rtm-label">Outstanding Balance</span>
+                        <span className="rtm-value">
+                          {profile.activity?.outstanding_balance != null
+                            ? formatCurrency(Number(profile.activity.outstanding_balance))
+                            : '—'}
+                        </span>
+                      </div>
+                      <div className="rtm-item">
+                        <span className="rtm-label">Credit</span>
+                        <span className="rtm-value">
+                          {profile.credit
+                            ? `${profile.credit.credit_status || '—'} · limit ${formatMoneyOrNA(profile.credit.credit_limit)}`
+                            : '—'}
+                        </span>
                       </div>
                     </>
                   ) : null}
-                </>
-              ) : (
-                <>
-                  <div>
-                    <dt className="muted">Territory</dt>
-                    <dd style={{ margin: 0 }}>{profile.territory_name || '—'}</dd>
-                  </div>
-                  <div>
-                    <dt className="muted">Registered</dt>
-                    <dd style={{ margin: 0 }}>{formatDisplayDateTime(profile.created_at)}</dd>
-                  </div>
-                </>
-              )}
-              <div style={{ gridColumn: '1 / -1' }}>
-                <dt className="muted">{(isLimited || isOmReview) ? 'Current location (from transfer)' : 'Address'}</dt>
-                <dd style={{ margin: 0 }}>
-                  {profile.address
-                    || [profile.address_street, profile.address_barangay, profile.address_city, profile.address_province]
-                      .filter(Boolean)
-                      .join(', ')
-                    || '—'}
-                </dd>
+                  {!isLimited ? (
+                    <>
+                      <div className="rtm-item">
+                        <span className="rtm-label">ID Verification</span>
+                        <span className="rtm-value">{profile.id_verification_status || '—'}</span>
+                      </div>
+                      <div className="rtm-item">
+                        <span className="rtm-label">Phone Verification</span>
+                        <span className="rtm-value">{profile.phone_verification_status || '—'}</span>
+                      </div>
+                    </>
+                  ) : null}
+                </div>
               </div>
-              {(isLimited || isOmReview) && profile.transfer_reason ? (
-                <div style={{ gridColumn: '1 / -1' }}>
-                  <dt className="muted">Transfer reason</dt>
-                  <dd style={{ margin: 0 }}>{profile.transfer_reason}</dd>
-                </div>
-              ) : null}
-              {profile.revision_note ? (
-                <div style={{ gridColumn: '1 / -1' }}>
-                  <dt className="muted">Return note</dt>
-                  <dd style={{ margin: 0 }} className="form-error">{profile.revision_note}</dd>
-                </div>
-              ) : null}
-              {!isLimited && (profile.match_reasons || []).length ? (
-                <div style={{ gridColumn: '1 / -1' }}>
-                  <dt className="muted">Match indicators</dt>
-                  <dd style={{ margin: 0 }}>{(profile.match_reasons || []).join(', ')}</dd>
-                </div>
-              ) : null}
-              {!isLimited && (profile.activity || profile.credit) ? (
-                <>
-                  <div>
-                    <dt className="muted">Outstanding balance</dt>
-                    <dd style={{ margin: 0 }}>
-                      {profile.activity?.outstanding_balance != null
-                        ? formatCurrency(Number(profile.activity.outstanding_balance))
-                        : '—'}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="muted">Credit</dt>
-                    <dd style={{ margin: 0 }}>
-                      {profile.credit
-                        ? `${profile.credit.credit_status || '—'} · limit ${formatMoneyOrNA(profile.credit.credit_limit)}`
-                        : '—'}
-                    </dd>
-                  </div>
-                </>
-              ) : null}
-              {!isLimited ? (
-                <>
-                  <div>
-                    <dt className="muted">ID verification</dt>
-                    <dd style={{ margin: 0 }}>{profile.id_verification_status || '—'}</dd>
-                  </div>
-                  <div>
-                    <dt className="muted">Phone verification</dt>
-                    <dd style={{ margin: 0 }}>{profile.phone_verification_status || '—'}</dd>
-                  </div>
-                </>
-              ) : null}
-            </dl>
-            <div className="modal-actions" style={{ marginTop: 16, flexWrap: 'wrap', gap: 8 }}>
-              <button className="button ghost" type="button" disabled={busy} onClick={onClose}>Close</button>
-              {(actions || []).map((action) => (
-                <button
-                  key={action.key}
-                  className={action.variant === 'ghost' ? 'button ghost' : 'button'}
-                  type="button"
-                  disabled={busy || action.disabled}
-                  onClick={action.onClick}
-                >
-                  {action.label}
-                </button>
-              ))}
-            </div>
-          </>
-        )}
+            </>
+          )}
+        </div>
+
+        <div className="rtm-footer">
+          <button className="rtm-btn" type="button" disabled={busy} onClick={onClose}>Close</button>
+          <div className="rtm-footer-right">
+            {(actions || []).map((action) => (
+              <button
+                key={action.key}
+                className={action.variant === 'ghost' ? 'rtm-btn' : 'rtm-btn rtm-btn--primary'}
+                type="button"
+                disabled={busy || action.disabled}
+                onClick={action.onClick}
+              >
+                {action.label}
+              </button>
+            ))}
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -433,6 +632,7 @@ function ReasonDialog({
   open,
   title,
   description,
+  presets = [],
   confirmLabel,
   value,
   onChange,
@@ -441,8 +641,19 @@ function ReasonDialog({
   busy = false,
 }) {
   const { t, tu } = useI18n();
+  const [selectedPreset, setSelectedPreset] = useState('');
   const resolvedConfirm = confirmLabel || t('action.confirm');
   if (!open) return null;
+
+  const handlePresetChange = (preset) => {
+    setSelectedPreset(preset);
+    if (preset === '__other__') {
+      onChange('');
+    } else {
+      onChange(preset);
+    }
+  };
+
   return (
     <div
       className="modal-overlay"
@@ -451,9 +662,67 @@ function ReasonDialog({
       aria-labelledby="approval-reason-title"
       onClick={onCancel}
     >
-      <div className="modal-content" style={{ maxWidth: 480 }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal-content" style={{ maxWidth: 500 }} onClick={(e) => e.stopPropagation()}>
         <h3 id="approval-reason-title" style={{ marginTop: 0 }}>{title}</h3>
         {description ? <p className="muted">{description}</p> : null}
+        {presets.length > 0 ? (
+          <fieldset style={{ border: 'none', padding: 0, margin: '0 0 14px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <legend style={{ fontSize: '0.85rem', fontWeight: 600, color: '#344054', marginBottom: 6 }}>
+              Select a reason
+            </legend>
+            {presets.map((preset) => (
+              <label
+                key={preset}
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: 8,
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  border: `1px solid ${selectedPreset === preset ? '#0f2238' : '#e4e7ec'}`,
+                  background: selectedPreset === preset ? '#f8fafc' : '#ffffff',
+                  cursor: 'pointer',
+                  fontSize: '0.85rem',
+                  color: '#101828',
+                }}
+              >
+                <input
+                  type="radio"
+                  name="approval-reason-preset"
+                  checked={selectedPreset === preset}
+                  onChange={() => handlePresetChange(preset)}
+                  disabled={busy}
+                  style={{ marginTop: 2 }}
+                />
+                <span>{preset}</span>
+              </label>
+            ))}
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: 8,
+                padding: '8px 10px',
+                borderRadius: 8,
+                border: `1px solid ${selectedPreset === '__other__' ? '#0f2238' : '#e4e7ec'}`,
+                background: selectedPreset === '__other__' ? '#f8fafc' : '#ffffff',
+                cursor: 'pointer',
+                fontSize: '0.85rem',
+                color: '#101828',
+              }}
+            >
+              <input
+                type="radio"
+                name="approval-reason-preset"
+                checked={selectedPreset === '__other__'}
+                onChange={() => handlePresetChange('__other__')}
+                disabled={busy}
+                style={{ marginTop: 2 }}
+              />
+              <span>Other (specify below)</span>
+            </label>
+          </fieldset>
+        ) : null}
         <div className="form-group">
           <label htmlFor="approval-reason-input">Reason *</label>
           <textarea
@@ -480,6 +749,8 @@ function ConfirmDialog({
   open,
   title,
   description,
+  route = null,
+  columns = null,
   details = [],
   confirmLabel,
   cancelLabel,
@@ -499,24 +770,95 @@ function ConfirmDialog({
       aria-labelledby="approval-confirm-title"
       onClick={busy ? undefined : onCancel}
     >
-      <div className="modal-content" style={{ maxWidth: 480 }} onClick={(e) => e.stopPropagation()}>
-        <h3 id="approval-confirm-title" style={{ marginTop: 0 }}>{title}</h3>
-        {description ? <p className="muted">{description}</p> : null}
-        {details.length ? (
-          <dl className="account-detail-grid two-up" style={{ margin: '12px 0 0' }}>
-            {details.map((row) => (
-              <div key={row.label} style={row.fullWidth ? { gridColumn: '1 / -1' } : undefined}>
-                <dt className="muted">{row.label}</dt>
-                <dd style={{ margin: 0 }}>{row.value ?? '—'}</dd>
+      <div className="rtm-modal" style={{ maxWidth: route || columns ? 540 : 480 }} onClick={(e) => e.stopPropagation()}>
+        <div className="rtm-header" style={{ background: '#ffffff', borderBottom: 'none', paddingBottom: 8 }}>
+          <div>
+            <h3 id="approval-confirm-title" className="rtm-title">{title}</h3>
+            {description ? (
+              <p className="rtm-subtitle">
+                <span>{description}</span>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="10" />
+                  <line x1="12" y1="16" x2="12" y2="12" />
+                  <line x1="12" y1="8" x2="12.01" y2="8" />
+                </svg>
+              </p>
+            ) : null}
+          </div>
+          <button type="button" className="rtm-close" disabled={busy} onClick={onCancel} aria-label="Close modal">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+
+        <div className="rtm-body" style={{ paddingTop: 10 }}>
+          {route ? (
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto minmax(0, 1fr)', alignItems: 'center', gap: 12 }}>
+              <div className="rtm-route-col">
+                <span className="rtm-route-branch">{route.fromBranch || '—'}</span>
+                <span className="rtm-route-label">{route.fromLabel || 'From / Source'}</span>
               </div>
-            ))}
-          </dl>
-        ) : null}
-        <div className="modal-actions" style={{ marginTop: 16 }}>
-          <button className="button ghost" type="button" disabled={busy} onClick={onCancel}>
+              <span className="rtm-route-arrow" aria-hidden="true">
+                <svg width="44" height="18" viewBox="0 0 48 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="2" y1="9" x2="14" y2="9" />
+                  <path d="M20 6h8m0 0-2.5-2.5M28 6l-2.5 2.5" />
+                  <path d="M28 12h-8m0 0 2.5-2.5M20 12l2.5 2.5" />
+                  <line x1="34" y1="9" x2="45" y2="9" />
+                  <path d="M41.5 5.5 45 9l-3.5 3.5" />
+                </svg>
+              </span>
+              <div className="rtm-route-col">
+                <span className="rtm-route-branch">{route.toBranch || '—'}</span>
+                <span className="rtm-route-label">{route.toLabel || 'Receiving Branch'}</span>
+              </div>
+            </div>
+          ) : null}
+
+          {columns ? (
+            <div className="rtm-grid" style={{ paddingTop: 4 }}>
+              <div className="rtm-col">
+                {(columns.left || []).map((row) => (
+                  <div key={row.label} className="rtm-item">
+                    <span className="rtm-label">{row.label}</span>
+                    <span className="rtm-value" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span>{row.value ?? '—'}</span>
+                      {row.badge ? (
+                        <span style={{ width: 22, height: 22, borderRadius: '50%', background: '#f2f4f7', color: '#344054', fontSize: '0.7rem', fontWeight: 700, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+                          {row.badge}
+                        </span>
+                      ) : null}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <div className="rtm-col">
+                {(columns.right || []).map((row) => (
+                  <div key={row.label} className="rtm-item">
+                    <span className="rtm-label">{row.label}</span>
+                    <span className="rtm-value" style={{ overflowWrap: 'anywhere' }}>{row.value ?? '—'}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : details.length ? (
+            <dl className="account-detail-grid two-up" style={{ margin: '4px 0 0' }}>
+              {details.map((row) => (
+                <div key={row.label} style={row.fullWidth ? { gridColumn: '1 / -1' } : undefined}>
+                  <dt className="muted">{row.label}</dt>
+                  <dd style={{ margin: 0 }}>{row.value ?? '—'}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : null}
+        </div>
+
+        <div className="rtm-footer" style={{ justifyContent: 'flex-end', borderTop: 'none', paddingTop: 6 }}>
+          <button className="rtm-btn" type="button" disabled={busy} onClick={onCancel}>
             {resolvedCancel}
           </button>
-          <button className="button" type="button" disabled={busy} onClick={onConfirm}>
+          <button className="rtm-btn rtm-btn--primary" type="button" disabled={busy} onClick={onConfirm}>
             {busy ? tu('Submitting…') : resolvedConfirm}
           </button>
         </div>
@@ -1540,10 +1882,54 @@ export function ApprovalCenterPage({
     });
   };
 
-  const loadTerritoriesForTransfer = async (transferId) => {
+  const suggestTerritoryFromOptions = (transfer, options = []) => {
+    if (!transfer || !options.length) return null;
+    if (transfer.proposed_territory_id) {
+      const exact = options.find((t) => Number(t.territory_id) === Number(transfer.proposed_territory_id));
+      if (exact) return exact.territory_id;
+    }
+    const barangay = String(transfer.address_barangay || '').trim().toLowerCase();
+    const city = String(transfer.address_city || '').trim().toLowerCase();
+    const fullAddr = [transfer.address_street, transfer.address_barangay, transfer.address_city, transfer.address_province, transfer.address]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    const byBarangay = barangay && options.find((t) => (
+      String(t.barangay_name || '').trim().toLowerCase() === barangay
+      || String(t.territory_name || '').trim().toLowerCase().includes(barangay)
+    ));
+    if (byBarangay) return byBarangay.territory_id;
+    const byAddress = fullAddr && options.find((t) => {
+      const b = String(t.barangay_name || '').trim().toLowerCase();
+      const n = String(t.territory_name || '').trim().toLowerCase();
+      return (b && fullAddr.includes(b)) || (n && fullAddr.includes(n));
+    });
+    if (byAddress) return byAddress.territory_id;
+    const byCity = city && options.find((t) => String(t.municipality_name || '').trim().toLowerCase() === city);
+    return byCity ? byCity.territory_id : null;
+  };
+
+  const loadTerritoriesForTransfer = async (transferId, transferObj = null) => {
     const res = await fetchBranchTransferTargetTerritories(transferId);
     const rows = res.success ? (res.data || []) : [];
     setTargetTerritoryOptionsByTransfer((prev) => ({ ...prev, [transferId]: rows }));
+    const target = transferObj || (branchTransfers || []).find((bt) => Number(bt.transfer_id) === Number(transferId));
+    if (target && rows.length) {
+      const suggestedId = suggestTerritoryFromOptions(target, rows);
+      if (suggestedId) {
+        setTransferDrafts((prev) => {
+          const current = prev[transferId] || {};
+          if (current.target_territory_id || target.target_territory_id) return prev;
+          return {
+            ...prev,
+            [transferId]: {
+              ...current,
+              target_territory_id: String(suggestedId),
+            },
+          };
+        });
+      }
+    }
   };
 
   const loadReceivingStaffOptions = async () => {
@@ -1615,17 +2001,31 @@ export function ApprovalCenterPage({
     const collectorName = staffDisplayName(
       receivingCollectors.find((u) => Number(u.id) === collectorId)
     ) || transfer.proposed_account_manager_name || `#${collectorId}`;
+    const customerName = customerDisplayName(transfer);
     setConfirmDialog({
       key: `xfer-recv-confirm-${transfer.transfer_id}`,
       title: 'Confirm territory and staffing?',
       description: 'This validates location for your branch, assigns receiving SA + Collector, and sends the request to Source BM for ownership release.',
       confirmLabel: 'Confirm Territory & Staffing',
-      details: transferConfirmDetails(transfer, [
-        { label: 'Territory', value: territoryName, fullWidth: true },
-        { label: 'Sales Agent', value: saName },
-        { label: 'Collector', value: collectorName },
-        { label: 'Location', value: transferLocationLabel(transfer), fullWidth: true },
-      ]),
+      route: {
+        fromBranch: transfer.source_branch_name || transfer.branch_name || '—',
+        fromLabel: 'From / Source',
+        toBranch: transfer.receiving_branch_name || transfer.target_branch_name || '—',
+        toLabel: 'Receiving Branch',
+      },
+      columns: {
+        left: [
+          { label: 'Customer', value: customerName, badge: profileInitials(customerName) },
+          { label: 'Customer ID', value: formatCustomerDisplayId(transfer) },
+          { label: 'Transfer ref', value: transfer.transfer_ref || `CBT-${transfer.transfer_id}` },
+          { label: 'Territory', value: territoryName },
+        ],
+        right: [
+          { label: 'Sales Agent', value: saName },
+          { label: 'Collector', value: collectorName },
+          { label: 'Location', value: transferLocationLabel(transfer) },
+        ],
+      },
       onConfirm: async () => {
         setBusyKey(`xfer-recv-${transfer.transfer_id}`);
         const result = await receivingSubmitBranchTransfer(transfer.transfer_id, {
@@ -1688,12 +2088,6 @@ export function ApprovalCenterPage({
           label: 'Confirm Territory & Staffing',
           onClick: () => submitReceivingTransfer(transfer),
         },
-        {
-          key: 'return-sa',
-          label: 'Return to SA',
-          variant: 'ghost',
-          onClick: () => returnReceivingTransfer(transfer),
-        },
       ],
     });
   };
@@ -1702,18 +2096,28 @@ export function ApprovalCenterPage({
     const receivingBranch = transfer.receiving_branch_name
       || transfer.target_branch_name
       || 'receiving branch';
+    const customerName = customerDisplayName(transfer);
     setConfirmDialog({
       key: `xfer-source-release-${transfer.transfer_id}`,
       title: 'Release ownership?',
       description: `Confirm releasing this customer to ${receivingBranch}. Ownership moves to Operating Manager for final approval.`,
       confirmLabel: 'Release Ownership',
-      details: transferConfirmDetails(transfer, [
-        {
-          label: 'Territory',
-          value: transfer.target_territory_name || transfer.proposed_territory_name || '—',
-          fullWidth: true,
-        },
-      ]),
+      route: {
+        fromBranch: transfer.source_branch_name || transfer.branch_name || '—',
+        fromLabel: 'From / Source',
+        toBranch: receivingBranch,
+        toLabel: 'Receiving Branch',
+      },
+      columns: {
+        left: [
+          { label: 'Customer', value: customerName, badge: profileInitials(customerName) },
+          { label: 'Customer ID', value: formatCustomerDisplayId(transfer) },
+        ],
+        right: [
+          { label: 'Transfer ref', value: transfer.transfer_ref || `CBT-${transfer.transfer_id}` },
+          { label: 'Territory', value: transfer.target_territory_name || transfer.proposed_territory_name || '—' },
+        ],
+      },
       onConfirm: async () => {
         setBusyKey(`xfer-source-${transfer.transfer_id}`);
         const result = await sourceSubmitBranchTransfer(transfer.transfer_id, {
@@ -1741,6 +2145,12 @@ export function ApprovalCenterPage({
       title: 'Reject ownership release',
       description: 'Customer remains in the source branch. This permanently stops the transfer.',
       confirmLabel: 'Reject Transfer',
+      presets: [
+        'Customer has unsettled overdue balance or active installment plan',
+        'Customer still operates or resides within the source branch territory',
+        'Open field collection or credit dispute in progress',
+        'Pending account verification or unresolved documentation',
+      ],
       onSubmit: async (reason) => {
         const result = await sourceSubmitBranchTransfer(transfer.transfer_id, {
           decision: 'reject',
@@ -1760,25 +2170,31 @@ export function ApprovalCenterPage({
 
   const decideOmTransfer = (transfer, decision = 'reject') => {
     if (decision === 'approve') {
+      const customerName = customerDisplayName(transfer);
       setConfirmDialog({
         key: `xfer-om-approve-${transfer.transfer_id}`,
         title: 'Approve branch transfer?',
         description: 'This moves the customer into the receiving branch, applies territory, address, receiving Sales Agent and Collector, and preserves outstanding balances on the same customer ID.',
         confirmLabel: 'Approve Transfer',
-        details: transferConfirmDetails(transfer, [
-          {
-            label: 'Territory',
-            value: transfer.target_territory_name || transfer.proposed_territory_name || '—',
-            fullWidth: true,
-          },
-          { label: 'Sales Agent', value: transfer.proposed_sales_agent_name || '—' },
-          { label: 'Collector', value: transfer.proposed_account_manager_name || '—' },
-          {
-            label: 'Location',
-            value: transferLocationLabel(transfer),
-            fullWidth: true,
-          },
-        ]),
+        route: {
+          fromBranch: transfer.source_branch_name || transfer.branch_name || '—',
+          fromLabel: 'From / Source',
+          toBranch: transfer.receiving_branch_name || transfer.target_branch_name || '—',
+          toLabel: 'Receiving Branch',
+        },
+        columns: {
+          left: [
+            { label: 'Customer', value: customerName, badge: profileInitials(customerName) },
+            { label: 'Customer ID', value: formatCustomerDisplayId(transfer) },
+            { label: 'Transfer ref', value: transfer.transfer_ref || `CBT-${transfer.transfer_id}` },
+            { label: 'Territory', value: transfer.target_territory_name || transfer.proposed_territory_name || '—' },
+          ],
+          right: [
+            { label: 'Sales Agent', value: transfer.proposed_sales_agent_name || '—' },
+            { label: 'Collector', value: transfer.proposed_account_manager_name || '—' },
+            { label: 'Location', value: transferLocationLabel(transfer) },
+          ],
+        },
         onConfirm: async () => {
           setBusyKey(`xfer-om-${transfer.transfer_id}`);
           const result = await omDecideBranchTransfer(transfer.transfer_id, { decision: 'approve' });
@@ -1801,6 +2217,12 @@ export function ApprovalCenterPage({
       title: 'Reject branch transfer',
       description: 'Customer remains in the source branch. Location returns stay with Receiving BM; OM reject ends the transfer.',
       confirmLabel: 'Reject Transfer',
+      presets: [
+        'Receiving branch does not cover the customer\'s confirmed territory',
+        'Receiving branch staffing or territory assignment is incomplete',
+        'Transfer does not meet cross-branch policy requirements',
+        'Conflicting or insufficient transfer justification',
+      ],
       onSubmit: async (reason) => {
         const result = await omDecideBranchTransfer(transfer.transfer_id, {
           decision: 'reject',
@@ -1893,26 +2315,6 @@ export function ApprovalCenterPage({
               </button>
             ))}
           </div>
-          {omKpis ? (
-            <div className="om-approval-kpi-strip" aria-label="Approval KPIs">
-              <div className="om-approval-kpi">
-                <span>Pending OM Action</span>
-                <strong>{omKpis.pending}</strong>
-              </div>
-              <div className="om-approval-kpi">
-                <span>Escalated Credit Value (₱)</span>
-                <strong className="kpi-money">{formatCurrency(omKpis.escalatedValue)}</strong>
-              </div>
-              <div className="om-approval-kpi">
-                <span>Pending Stock Transfers</span>
-                <strong>{omKpis.pendingStock}</strong>
-              </div>
-              <div className="om-approval-kpi">
-                <span>Oldest Waiting</span>
-                <strong>{omKpis.oldestLabel || '—'}</strong>
-              </div>
-            </div>
-          ) : null}
         </section>
       ) : null}
 
@@ -2800,22 +3202,21 @@ export function ApprovalCenterPage({
                     if (isOm) {
                       return (
                         <tr key={transfer.transfer_id}>
-                          <td><strong>{transferRefLabel(transfer)}</strong></td>
-                          <td>
+                          <td style={{ whiteSpace: 'nowrap' }}><strong>{transferRefLabel(transfer)}</strong></td>
+                          <td style={{ whiteSpace: 'normal', maxWidth: 220 }}>
                             {transfer.source_branch_name || transfer.source_branch_id}
                             {' → '}
                             {transfer.target_branch_name || transfer.target_branch_id}
                           </td>
                           <td>{transfer.requester_name || '—'}</td>
-                          <td>
+                          <td style={{ whiteSpace: 'normal', maxWidth: 200 }}>
                             <div>{transferCustomerLabel(transfer)}</div>
                             <div className="muted" style={{ fontSize: '0.8rem' }}>
                               {formatCustomerDisplayId(transfer)}
-                              {transfer.reason ? ` · ${transfer.reason}` : ''}
                             </div>
                           </td>
-                          <td>Cross-branch transfer reached Pending OM after branch confirmations</td>
-                          <td>{waitingLabel(transfer.created_at || transfer.updated_at) || '—'}</td>
+                          <td style={{ whiteSpace: 'normal', maxWidth: 180 }}>Branch confirmations complete</td>
+                          <td style={{ whiteSpace: 'nowrap' }}>{waitingLabel(transfer.created_at || transfer.updated_at) || '—'}</td>
                           <td className="table-actions" onClick={(e) => e.stopPropagation()}>
                             <RowActionMenu
                               label={`Actions for branch transfer ${transferRefLabel(transfer)}`}
@@ -2899,7 +3300,7 @@ export function ApprovalCenterPage({
                                 className="filter-select"
                                 value={draft.target_territory_id || transfer.target_territory_id || transfer.proposed_territory_id || ''}
                                 onFocus={() => {
-                                  loadTerritoriesForTransfer(transfer.transfer_id);
+                                  loadTerritoriesForTransfer(transfer.transfer_id, transfer);
                                   loadReceivingStaffOptions();
                                 }}
                                 onChange={(e) => setTransferDrafts((prev) => ({
@@ -2911,11 +3312,18 @@ export function ApprovalCenterPage({
                                 }))}
                               >
                                 <option value="">Confirm receiving territory</option>
-                                {(targetTerritoryOptionsByTransfer[transfer.transfer_id] || []).map((t) => (
-                                  <option key={t.territory_id} value={t.territory_id}>
-                                    {t.territory_name}
-                                  </option>
-                                ))}
+                                {(() => {
+                                  const opts = targetTerritoryOptionsByTransfer[transfer.transfer_id] || [];
+                                  const suggestedId = suggestTerritoryFromOptions(transfer, opts);
+                                  return opts.map((t) => {
+                                    const isSuggested = suggestedId && Number(t.territory_id) === Number(suggestedId);
+                                    return (
+                                      <option key={t.territory_id} value={t.territory_id}>
+                                        {t.territory_name}{isSuggested ? ' (Suggested)' : ''}
+                                      </option>
+                                    );
+                                  });
+                                })()}
                               </select>
                               <select
                                 className="filter-select"
@@ -3010,12 +3418,6 @@ export function ApprovalCenterPage({
                                 label: 'Confirm Territory & Staffing',
                                 disabled: Boolean(busyKey),
                                 onSelect: () => submitReceivingTransfer(transfer),
-                              },
-                              needsReceiving && isReceivingBm && {
-                                key: 'return-sa',
-                                label: 'Return to SA',
-                                disabled: Boolean(busyKey),
-                                onSelect: () => returnReceivingTransfer(transfer),
                               },
                               needsSource && isSourceBm && {
                                 key: 'view-profile',
@@ -3204,6 +3606,7 @@ export function ApprovalCenterPage({
         open={Boolean(reasonDialog)}
         title={reasonDialog?.title || 'Reason required'}
         description={reasonDialog?.description}
+        presets={reasonDialog?.presets || []}
         confirmLabel={reasonDialog?.confirmLabel || 'Confirm'}
         value={reasonText}
         onChange={setReasonText}
@@ -3216,6 +3619,8 @@ export function ApprovalCenterPage({
         open={Boolean(confirmDialog)}
         title={confirmDialog?.title || 'Confirm'}
         description={confirmDialog?.description}
+        route={confirmDialog?.route || null}
+        columns={confirmDialog?.columns || null}
         details={confirmDialog?.details || []}
         confirmLabel={confirmDialog?.confirmLabel || 'Confirm'}
         onCancel={() => {

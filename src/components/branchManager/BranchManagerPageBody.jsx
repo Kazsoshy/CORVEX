@@ -1085,8 +1085,6 @@ const AUDIT_CATEGORY_TABS = [
   { key: 'all', label: 'All' },
   { key: 'collections', label: 'Collections' },
   { key: 'credit', label: 'Credit' },
-  { key: 'approvals', label: 'Approvals' },
-  { key: 'invoices', label: 'Invoices' },
   { key: 'inventory', label: 'Inventory' },
   { key: 'field_operations', label: 'Field Operations' },
   { key: 'users', label: 'Users' },
@@ -1636,7 +1634,7 @@ export function BranchManagerPageBody({
               <DigitalReceiptsPage
                 showToast={showToast}
                 embedded
-                lockedBranchId={currentUser?.branch?.id}
+                lockedBranchId={currentUser?.branchId ?? currentUser?.branch?.id}
                 navigate={navigate}
                 ledgerPath={BM_LEDGER_PATH}
                 customerBasePath={`${opsBase}/customers`}

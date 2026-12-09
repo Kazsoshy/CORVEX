@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
+import './UserForm.css';
 import apiClient from '../../api/apiClient';
 import { Pagination } from '../shared/Pagination';
 import { useServerPagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePagination';
@@ -20,7 +21,7 @@ const BM_FIELD_ROLE_SLUGS = ['collector', 'sales_staff', 'inventory_staff'];
 const BRANCH_ROLE_SLUGS = new Set(['branch_manager', 'inventory_staff', 'sales_staff', 'collector']);
 const NON_ASSIGNABLE_ROLE_SLUGS = new Set(['super_admin', 'operating_manager', 'customer', 'client']);
 
-export const EMAIL_LOCKED_MESSAGE = 'Email address is managed through the account security process and cannot be modified from User Management.';
+export const EMAIL_LOCKED_MESSAGE = 'Email cannot be edited.';
 export const PASSWORD_LOCKED_MESSAGE = 'Password management is handled through the secure account recovery process.';
 
 function fullName(user) {
@@ -258,14 +259,53 @@ function DisableUserModal({ user, onClose, onDone, showToast }) {
     }
   };
 
+  const initials = fullName(user).split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]).join('').toUpperCase() || '?';
+  const isActive = user.status === 'Active';
+
   return (
     <ModalOverlay onDismiss={() => !submitting && onClose()}>
-      <div className="modal-content" style={{ maxWidth: 620 }} role="dialog" aria-modal="true" aria-labelledby="disable-user-title" onClick={(e) => e.stopPropagation()}>
-        <h3 id="disable-user-title" style={{ marginTop: 0 }}>Disable Account</h3>
-        <UserIdentityHeader user={user} />
-        <p className="text-ink/70" style={{ fontSize: '0.88rem' }}>
-          Disabling blocks sign-in immediately and ends every active session. The email address, sales, collections, approvals, and audit history are kept. The account can be enabled again later.
-        </p>
+      <div className="modal-content um-action-modal" style={{ maxWidth: 620 }} role="dialog" aria-modal="true" aria-labelledby="disable-user-title" onClick={(e) => e.stopPropagation()}>
+        <div className="um-modal-header">
+          <div className="um-modal-title-row">
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true" style={{ color: '#b91c1c' }}>
+              <path d="M10 2.2 3.5 5v4.6c0 4.1 2.8 7.6 6.5 8.6 3.7-1 6.5-4.5 6.5-8.6V5L10 2.2Z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+              <path d="M10 6.8v3.6M10 13.1h.01" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+            </svg>
+            <h3 id="disable-user-title" className="um-modal-title">Disable Account</h3>
+          </div>
+          <button type="button" className="um-modal-close" aria-label="Close" disabled={submitting} onClick={onClose}>×</button>
+        </div>
+
+        <div className="um-id-card">
+          <div className="um-id-left">
+            <span className="um-id-avatar" aria-hidden="true">
+              {initials}
+              <span className={`um-id-dot${isActive ? '' : ' is-inactive'}`} />
+            </span>
+            <div>
+              <p className="um-id-name">{fullName(user)}</p>
+              {user.employee_id ? <span className="um-id-emp">{user.employee_id}</span> : null}
+            </div>
+          </div>
+          <div className="um-id-right">
+            {roleName(user.role) ? <span className="um-id-pill">{roleName(user.role)}</span> : null}
+            <span className="um-id-branch">{user.branch?.name || 'Head Office'}</span>
+          </div>
+        </div>
+
+        <div className="um-callout um-callout--danger">
+          <svg className="um-callout-icon" width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M10 3 2.5 16.5h15L10 3Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+            <path d="M10 8v3.8M10 14.3h.01" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+          </svg>
+          <div>
+            <p className="um-callout-title">Disabling blocks sign-in immediately and ends every active session.</p>
+            <p style={{ margin: '3px 0 0' }}>
+              The email address, sales, collections, approvals, and audit history are kept. The account can be enabled again later.
+            </p>
+          </div>
+        </div>
+
         {loading ? <LoadingState message="Checking open work..." /> : (
           <DependencyPanel
             user={user}
@@ -277,22 +317,28 @@ function DisableUserModal({ user, onClose, onDone, showToast }) {
             onAcknowledge={setAcknowledged}
           />
         )}
-        <div className="form-group" style={{ marginTop: 12 }}>
+
+        <div className="uf-field" style={{ marginTop: 14 }}>
           <label htmlFor="disable-reason">Reason <span className="required">*</span></label>
           <textarea
             id="disable-reason"
             rows={3}
-            maxLength={500}
+            maxLength={250}
             value={reason}
             onChange={(e) => setReason(e.target.value)}
             placeholder="e.g. Resigned effective Nov 30; transferred to another company"
+            style={{ width: '100%', padding: '10px 12px', border: '1px solid #d0d5dd', borderRadius: 8, font: 'inherit', fontSize: '0.9rem' }}
           />
-          <small className="text-ink/70">Recorded in the audit log and shown in the account details.</small>
+          <div className="um-reason-meta">
+            <span>Recorded in the audit log and shown in the account details.</span>
+            <span>{reason.length} / 250</span>
+          </div>
         </div>
+
         {error ? <p className="form-error">{error}</p> : null}
-        <div className="modal-actions">
-          <button className="button secondary" type="button" disabled={submitting} onClick={onClose}>Cancel</button>
-          <button className="button danger" type="button" disabled={!ready || submitting} onClick={submit}>
+        <div className="modal-actions" style={{ marginTop: 18 }}>
+          <button className="uf-btn-cancel" type="button" disabled={submitting} onClick={onClose}>Cancel</button>
+          <button className="um-btn-danger" type="button" disabled={!ready || submitting} onClick={submit}>
             {submitting ? 'Disabling…' : 'Disable Account'}
           </button>
         </div>
@@ -417,22 +463,86 @@ function TemporaryPasswordModal({ user, onClose, showToast }) {
     }
   };
 
+  const initials = fullName(user).split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]).join('').toUpperCase() || '?';
+  const isActive = user.status === 'Active';
+
   return (
     <ModalOverlay onDismiss={() => !submitting && onClose()}>
-      <div className="modal-content" style={{ maxWidth: 520 }} role="dialog" aria-modal="true" aria-labelledby="temp-pw-title" onClick={(e) => e.stopPropagation()}>
-        <h3 id="temp-pw-title" style={{ marginTop: 0 }}>Issue Temporary Password</h3>
-        <UserIdentityHeader user={user} />
-        <p className="text-ink/70" style={{ fontSize: '0.88rem' }}>
-          Use this only when the employee cannot sign in (forgotten password or lost initial credentials). Their current password stops working, all their sessions end, and they must set a new password at next sign-in. This action is audited.
-        </p>
-        <div className="form-group">
-          <label htmlFor="temp-pw-reason">Reason <span className="required">*</span></label>
-          <input id="temp-pw-reason" maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Employee forgot password; identity verified in person" />
+      <div className="modal-content um-action-modal" style={{ maxWidth: 560 }} role="dialog" aria-modal="true" aria-labelledby="temp-pw-title" onClick={(e) => e.stopPropagation()}>
+        <div className="um-modal-header">
+          <div className="um-modal-title-row">
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true" style={{ color: '#0f2238' }}>
+              <circle cx="12.5" cy="7.5" r="3.5" stroke="currentColor" strokeWidth="1.6" />
+              <path d="M9.8 10.2 3.5 16.5M6 14l2 2" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+            </svg>
+            <h3 id="temp-pw-title" className="um-modal-title">Issue Temporary Password</h3>
+          </div>
+          <button type="button" className="um-modal-close" aria-label="Close" disabled={submitting} onClick={onClose}>×</button>
         </div>
+
+        <div className="um-id-card">
+          <div className="um-id-left">
+            <span className="um-id-avatar" aria-hidden="true">
+              {initials}
+              <span className={`um-id-dot${isActive ? '' : ' is-inactive'}`} />
+            </span>
+            <div>
+              <p className="um-id-name">{fullName(user)}</p>
+              {user.employee_id ? <span className="um-id-emp">{user.employee_id}</span> : null}
+            </div>
+          </div>
+          <div className="um-id-right">
+            {roleName(user.role) ? <span className="um-id-pill">{roleName(user.role)}</span> : null}
+            <span className="um-id-branch">{user.branch?.name || 'Head Office'}</span>
+            <span className="um-id-pill">Status: {isActive ? 'Active' : 'Inactive'}</span>
+          </div>
+        </div>
+
+        <div className="um-callout um-callout--info">
+          <svg className="um-callout-icon" width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <circle cx="10" cy="10" r="7.5" stroke="currentColor" strokeWidth="1.5" />
+            <path d="M10 9v4.2M10 6.5h.01" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+          </svg>
+          <div>
+            <p className="um-callout-title">Use this only when the employee cannot sign in (forgotten password or lost initial credentials).</p>
+            <ul className="um-callout-list">
+              <li>Current password stops working immediately</li>
+              <li>All active sessions will be terminated</li>
+              <li>Employee must set a new password at next sign-in</li>
+              <li>This action is audited and logged</li>
+            </ul>
+          </div>
+        </div>
+
+        <div className="uf-field">
+          <label htmlFor="temp-pw-reason">Reason <span className="required">*</span></label>
+          <input
+            id="temp-pw-reason"
+            maxLength={250}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="e.g. Employee forgot password; identity verified in person"
+          />
+          <div className="um-reason-meta">
+            <span>Recorded in the audit log and visible in account details.</span>
+            <span>{reason.length} / 250</span>
+          </div>
+        </div>
+
         {error ? <p className="form-error">{error}</p> : null}
-        <div className="modal-actions">
-          <button className="button secondary" type="button" disabled={submitting} onClick={onClose}>Cancel</button>
-          <button className="button" type="button" disabled={submitting || reason.trim().length < 5} onClick={submit}>
+        <div className="modal-actions" style={{ marginTop: 18 }}>
+          <button className="uf-btn-cancel" type="button" disabled={submitting} onClick={onClose}>Cancel</button>
+          <button
+            className="uf-btn-submit"
+            type="button"
+            disabled={submitting || reason.trim().length < 5}
+            onClick={submit}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}
+          >
+            <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <circle cx="12.5" cy="7.5" r="3.5" stroke="currentColor" strokeWidth="1.7" />
+              <path d="M9.8 10.2 3.5 16.5M6 14l2 2" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+            </svg>
             {submitting ? 'Issuing…' : 'Issue Temporary Password'}
           </button>
         </div>
@@ -696,29 +806,150 @@ export function UserListPage({
         )}
       </section>
 
-      {viewingUser ? (
-        <ModalOverlay onDismiss={() => !viewLoading && setViewingUser(null)}>
-          <div className="modal-content" style={{ maxWidth: 560 }} role="dialog" aria-modal="true" aria-labelledby="user-view-title" onClick={(e) => e.stopPropagation()}>
-            <h3 id="user-view-title" style={{ marginTop: 0 }}>Employee Details</h3>
-            {viewLoading ? <LoadingState message="Loading user details..." /> : <DetailRowsTable rows={buildUserDetailRows(viewingUser)} />}
-            <div className="modal-actions" style={{ marginTop: 16 }}>
-              <button className="button secondary" type="button" disabled={viewLoading} onClick={() => setViewingUser(null)}>Close</button>
-              <button
-                className="button"
-                type="button"
-                disabled={viewLoading}
-                onClick={() => { const id = viewingUser.user_id; setViewingUser(null); setEditingUserId(id); }}
-              >
-                Edit User
-              </button>
+      {viewingUser ? (() => {
+        const viewName = fullName(viewingUser);
+        const viewInitials = viewName.split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]).join('').toUpperCase() || '?';
+        const viewActive = viewingUser.status === 'Active';
+        const viewPhone = formatPhone(viewingUser.contact_number || viewingUser.phone);
+        const viewRole = roleName(viewingUser.role) || 'Staff';
+        const viewBranch = viewingUser.branch?.name || 'Head Office';
+        return (
+          <ModalOverlay onDismiss={() => !viewLoading && setViewingUser(null)}>
+            <div className="modal-content um-action-modal" style={{ maxWidth: 640 }} role="dialog" aria-modal="true" aria-labelledby="user-view-title" onClick={(e) => e.stopPropagation()}>
+              <div className="um-modal-header">
+                <h3 id="user-view-title" className="um-modal-title">Employee Details</h3>
+                <button type="button" className="um-modal-close" aria-label="Close" disabled={viewLoading} onClick={() => setViewingUser(null)}>×</button>
+              </div>
+
+              {viewLoading ? <LoadingState message="Loading user details..." /> : (
+                <>
+                  <div className="um-id-card">
+                    <div className="um-id-left">
+                      <span className="um-id-avatar" style={{ width: 52, height: 52, fontSize: '1.05rem' }} aria-hidden="true">
+                        {viewInitials}
+                        <span className={`um-id-dot${viewActive ? '' : ' is-inactive'}`} />
+                      </span>
+                      <div>
+                        <p className="um-id-name" style={{ fontSize: '1.08rem' }}>{viewName}</p>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+                          {viewingUser.employee_id ? <span className="um-id-emp" style={{ marginTop: 0 }}>{viewingUser.employee_id}</span> : null}
+                          <span className="um-id-pill" style={{ background: '#e0f2fe', color: '#0369a1' }}>{viewRole}</span>
+                        </div>
+                        <span className="um-id-branch" style={{ marginTop: 5 }}>{viewBranch}</span>
+                      </div>
+                    </div>
+                    <span className={`uf-status-pill${viewActive ? '' : ' is-inactive'}`}>
+                      <span className="uf-status-dot" aria-hidden="true" />
+                      {viewActive ? 'Active' : 'Inactive'}
+                    </span>
+                  </div>
+
+                  <div className="um-detail-sections">
+                    <fieldset className="uf-section">
+                      <legend>Personal &amp; Contact</legend>
+                      <div className="um-detail-grid-2">
+                        <div>
+                          <span className="um-detail-label">Employee ID</span>
+                          <span className="um-detail-val">
+                            {viewingUser.employee_id || 'Unassigned'}
+                            {viewingUser.employee_id ? (
+                              <button
+                                type="button"
+                                className="um-copy-btn"
+                                title="Copy Employee ID"
+                                aria-label="Copy Employee ID"
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(viewingUser.employee_id);
+                                  showToast('Employee ID copied.', 'success');
+                                }}
+                              >
+                                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                                  <rect x="5" y="5" width="8" height="9" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
+                                  <path d="M3 10.5V3.5A1.5 1.5 0 0 1 4.5 2H10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                                </svg>
+                              </button>
+                            ) : null}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="um-detail-label">Full Name</span>
+                          <span className="um-detail-val">{viewName}</span>
+                        </div>
+                        <div>
+                          <span className="um-detail-label">Email</span>
+                          <span className="um-detail-val">{viewingUser.email || 'None'}</span>
+                        </div>
+                        <div>
+                          <span className="um-detail-label">Contact Number</span>
+                          <span className="um-detail-val">{viewPhone !== '—' ? viewPhone : 'None'}</span>
+                        </div>
+                      </div>
+                    </fieldset>
+
+                    <fieldset className="uf-section">
+                      <legend>Organizational Assignment</legend>
+                      <div className="um-detail-grid-2">
+                        <div>
+                          <span className="um-detail-label">Role</span>
+                          <span className="um-id-pill">{viewRole}</span>
+                        </div>
+                        <div>
+                          <span className="um-detail-label">Branch</span>
+                          <span className="um-detail-val">{viewBranch}</span>
+                        </div>
+                      </div>
+                    </fieldset>
+
+                    <fieldset className="uf-section">
+                      <legend>Account &amp; Security</legend>
+                      <div className="um-detail-grid-3">
+                        <div>
+                          <span className="um-detail-label">Password</span>
+                          <span className="um-detail-val">
+                            {viewingUser.must_change_password ? 'Temporary (change at sign-in)' : 'Set by employee'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="um-detail-label">Last Sign-in</span>
+                          <span className={`um-detail-val${viewingUser.last_login ? '' : ' is-muted'}`}>
+                            {viewingUser.last_login ? formatDisplayDateTime(viewingUser.last_login) : 'Never signed in'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="um-detail-label">Date Created</span>
+                          <span className="um-detail-val">{formatDisplayDate(viewingUser.created_at)}</span>
+                        </div>
+                      </div>
+                      {!viewActive && viewingUser.status_reason ? (
+                        <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid #e4e7ec' }}>
+                          <span className="um-detail-label">Disable Reason</span>
+                          <span className="um-detail-val" style={{ fontWeight: 500 }}>{viewingUser.status_reason}</span>
+                        </div>
+                      ) : null}
+                    </fieldset>
+                  </div>
+                </>
+              )}
+
+              <div className="modal-actions" style={{ marginTop: 18 }}>
+                <button className="uf-btn-cancel" type="button" disabled={viewLoading} onClick={() => setViewingUser(null)}>Close</button>
+                <button
+                  className="uf-btn-submit"
+                  type="button"
+                  disabled={viewLoading}
+                  onClick={() => { const id = viewingUser.user_id; setViewingUser(null); setEditingUserId(id); }}
+                >
+                  Edit User
+                </button>
+              </div>
             </div>
-          </div>
-        </ModalOverlay>
-      ) : null}
+          </ModalOverlay>
+        );
+      })() : null}
 
       {showAddUserModal ? (
         <ModalOverlay>
-          <div className="modal-content modal-content--wide">
+          <div className="modal-content modal-content--wide uf-modal-content">
             <UserFormPage
               navigate={navigate}
               showToast={showToast}
@@ -737,7 +968,7 @@ export function UserListPage({
 
       {editingUserId ? (
         <ModalOverlay>
-          <div className="modal-content modal-content--wide">
+          <div className="modal-content modal-content--wide uf-modal-content">
             <UserFormPage
               userId={editingUserId}
               navigate={navigate}
@@ -1077,6 +1308,7 @@ export function UserFormPage({
     }
   };
 
+  const [territorySearch, setTerritorySearch] = useState('');
   const cancel = () => (onCancel ? onCancel() : navigate(usersPath));
 
   if (createdNotice) {
@@ -1095,144 +1327,225 @@ export function UserFormPage({
   }
 
   const title = isEdit ? 'Edit User' : 'Add New User';
+  const statusText = isEdit && original ? (original.status === 'Active' ? 'Active' : 'Inactive') : 'Active';
+  const filteredTerritories = branchTerritories.filter((t) => {
+    const q = territorySearch.trim().toLowerCase();
+    return !q || String(t.territory_name || '').toLowerCase().includes(q);
+  });
+
   return (
-    <div className={isModal ? '' : 'page'}>
-      <section className={isModal ? '' : 'panel form-panel content-panel'}>
-        <h3 style={{ marginTop: 0 }}>{title}</h3>
-        {isEdit && original ? (
-          <p className="text-ink/70" style={{ margin: '-4px 0 12px', fontSize: '0.85rem' }}>
-            Current status: <StatusBadge status={original.status === 'Active' ? 'Active' : 'Inactive'} /> — change it with Disable or Enable from the actions menu.
-          </p>
-        ) : (
-          <p className="text-ink/70" style={{ margin: '-4px 0 12px', fontSize: '0.85rem' }}>
-            New accounts start as Active. A temporary password is generated and shown once after saving; the employee must change it at first sign-in.
-          </p>
-        )}
-
-        <fieldset className="user-form-section">
-          <legend>Personal &amp; Contact</legend>
-          <div className="grid two-up">
-            <div className="form-group">
-              <label htmlFor="uf-emp">Employee ID</label>
-              <input id="uf-emp" value={original?.employee_id || ''} readOnly disabled placeholder="Assigned automatically when saved" />
-              <small className="text-ink/70">System-generated and permanent.</small>
-            </div>
-            <div className="form-group">
-              <label htmlFor="uf-email">Email {isEdit ? null : <span className="required">*</span>}</label>
-              <input
-                id="uf-email"
-                type="email"
-                value={form.email}
-                readOnly={isEdit}
-                disabled={isEdit}
-                onChange={(e) => update('email', e.target.value)}
-                placeholder="name@corvex.ph"
-                autoComplete="off"
-              />
-              {isEdit ? <small className="text-ink/70">{EMAIL_LOCKED_MESSAGE}</small> : <small className="text-ink/70">Used to sign in. Must be unique.</small>}
-              {errors.email ? <p className="form-error">{errors.email}</p> : null}
-            </div>
-            <div className="form-group">
-              <label htmlFor="uf-first">First Name <span className="required">*</span></label>
-              <input id="uf-first" maxLength={50} value={form.first_name} onChange={(e) => update('first_name', e.target.value)} />
-              {errors.first_name ? <p className="form-error">{errors.first_name}</p> : null}
-            </div>
-            <div className="form-group">
-              <label htmlFor="uf-middle">Middle Name</label>
-              <input id="uf-middle" maxLength={50} value={form.middle_name} onChange={(e) => update('middle_name', e.target.value)} placeholder="Optional" />
-            </div>
-            <div className="form-group">
-              <label htmlFor="uf-last">Last Name <span className="required">*</span></label>
-              <input id="uf-last" maxLength={50} value={form.last_name} onChange={(e) => update('last_name', e.target.value)} />
-              {errors.last_name ? <p className="form-error">{errors.last_name}</p> : null}
-            </div>
-            <div className="form-group">
-              <label htmlFor="uf-contact">Contact Number</label>
-              <input id="uf-contact" inputMode="tel" maxLength={20} value={form.contact_number} onChange={(e) => update('contact_number', e.target.value)} placeholder="09XX XXX XXXX" />
-              {errors.contact_number ? <p className="form-error">{errors.contact_number}</p> : null}
-            </div>
+    <div className={isModal ? 'uf-shell' : 'page'}>
+      <div className={isModal ? 'uf-shell' : 'uf-shell uf-shell--page'}>
+        <header className="uf-header">
+          <div className="uf-header-top">
+            <h3 className="uf-title">{title}</h3>
+            <span className={`uf-status-pill${statusText !== 'Active' ? ' is-inactive' : ''}`}>
+              <span className="uf-status-label">Status:</span>
+              <span className="uf-status-dot" aria-hidden="true" />
+              {statusText}
+            </span>
           </div>
-        </fieldset>
+          <p className="uf-info-banner">
+            <svg className="uf-info-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="8" r="6.5" stroke="currentColor" strokeWidth="1.4" />
+              <path d="M8 7.2v3.6M8 5.2h.01" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+            <span>
+              {isEdit && original
+                ? 'Change account status with Disable or Enable from the actions menu.'
+                : 'New accounts start as Active. A temporary password is generated and shown once after saving; the employee must change it at first sign-in.'}
+            </span>
+          </p>
+        </header>
 
-        <fieldset className="user-form-section">
-          <legend>Organizational Assignment</legend>
-          <div className="grid two-up">
-            <div className="form-group">
-              <label htmlFor="uf-role">Role <span className="required">*</span></label>
-              <select
-                id="uf-role"
-                className="filter-select"
-                value={form.role_id}
-                onChange={(e) => update('role_id', e.target.value)}
-                disabled={!assignableRoles.length}
-              >
-                <option value="">{assignableRoles.length ? 'Select role' : 'No roles available'}</option>
-                {assignableRoles.map((r) => (
-                  <option key={String(roleId(r))} value={String(roleId(r))}>{roleName(r)}</option>
-                ))}
-              </select>
-              {!assignableRoles.length ? (
-                <p className="form-error">Roles could not be loaded. Close and reopen this form, or refresh the page.</p>
-              ) : null}
-              {errors.role_id ? <p className="form-error">{errors.role_id}</p> : null}
-            </div>
-            <div className="form-group">
-              <label htmlFor="uf-branch">Branch {needsBranch ? <span className="required">*</span> : null}</label>
-              {branchLocked ? (
+        <div className="uf-body">
+          <fieldset className="uf-section">
+            <legend>Personal &amp; Contact</legend>
+            <div className="uf-grid">
+              <div className="uf-field">
+                <label htmlFor="uf-emp">Employee ID</label>
+                <input id="uf-emp" value={original?.employee_id || ''} readOnly disabled placeholder="Assigned automatically when saved" />
+                <small className="uf-hint">System-generated and permanent.</small>
+              </div>
+              <div className="uf-field">
+                <label htmlFor="uf-email">Email {isEdit ? null : <span className="required">*</span>}</label>
                 <input
-                  id="uf-branch"
-                  className="filter-input"
-                  value={branches.find((b) => String(branchId(b)) === String(lockedBranchId))
-                    ? branchName(branches.find((b) => String(branchId(b)) === String(lockedBranchId)))
-                    : `Branch #${lockedBranchId}`}
-                  disabled
-                  readOnly
+                  id="uf-email"
+                  type="email"
+                  value={form.email}
+                  readOnly={isEdit}
+                  disabled={isEdit}
+                  onChange={(e) => update('email', e.target.value)}
+                  placeholder="name@corvex.ph"
+                  autoComplete="off"
                 />
+                {isEdit ? <small className="uf-hint">{EMAIL_LOCKED_MESSAGE}</small> : <small className="uf-hint">Used to sign in. Must be unique.</small>}
+                {errors.email ? <p className="form-error">{errors.email}</p> : null}
+              </div>
+              <div className="uf-field">
+                <label htmlFor="uf-first">First Name <span className="required">*</span></label>
+                <input id="uf-first" maxLength={50} value={form.first_name} onChange={(e) => update('first_name', e.target.value)} placeholder="Enter first name" />
+                {errors.first_name ? <p className="form-error">{errors.first_name}</p> : null}
+              </div>
+              <div className="uf-field">
+                <label htmlFor="uf-middle">Middle Name</label>
+                <input id="uf-middle" maxLength={50} value={form.middle_name} onChange={(e) => update('middle_name', e.target.value)} placeholder="Optional" />
+              </div>
+              <div className="uf-field">
+                <label htmlFor="uf-last">Last Name <span className="required">*</span></label>
+                <input id="uf-last" maxLength={50} value={form.last_name} onChange={(e) => update('last_name', e.target.value)} placeholder="Enter last name" />
+                {errors.last_name ? <p className="form-error">{errors.last_name}</p> : null}
+              </div>
+              <div className="uf-field">
+                <label htmlFor="uf-contact">Contact Number</label>
+                <input id="uf-contact" inputMode="tel" maxLength={20} value={form.contact_number} onChange={(e) => update('contact_number', e.target.value)} placeholder="09XX XXX XXXX" />
+                {errors.contact_number ? <p className="form-error">{errors.contact_number}</p> : null}
+              </div>
+            </div>
+          </fieldset>
+
+          <fieldset className="uf-section">
+            <legend>Organizational Assignment</legend>
+            <div className="uf-grid">
+              <div className="uf-field">
+                <label htmlFor="uf-role">Role <span className="required">*</span></label>
+                <select
+                  id="uf-role"
+                  value={form.role_id}
+                  onChange={(e) => update('role_id', e.target.value)}
+                  disabled={!assignableRoles.length}
+                >
+                  <option value="">{assignableRoles.length ? 'Select role' : 'No roles available'}</option>
+                  {assignableRoles.map((r) => (
+                    <option key={String(roleId(r))} value={String(roleId(r))}>{roleName(r)}</option>
+                  ))}
+                </select>
+                {!assignableRoles.length ? (
+                  <p className="form-error">Roles could not be loaded. Close and reopen this form, or refresh the page.</p>
+                ) : null}
+                {errors.role_id ? <p className="form-error">{errors.role_id}</p> : null}
+              </div>
+              <div className="uf-field">
+                <label htmlFor="uf-branch">Branch {needsBranch ? <span className="required">*</span> : null}</label>
+                {branchLocked ? (
+                  <input
+                    id="uf-branch"
+                    value={branches.find((b) => String(branchId(b)) === String(lockedBranchId))
+                      ? branchName(branches.find((b) => String(branchId(b)) === String(lockedBranchId)))
+                      : `Branch #${lockedBranchId}`}
+                    disabled
+                    readOnly
+                  />
+                ) : (
+                  <select
+                    id="uf-branch"
+                    value={needsBranch ? form.branch_id : ''}
+                    onChange={(e) => update('branch_id', e.target.value)}
+                    disabled={!needsBranch}
+                  >
+                    <option value="">{needsBranch ? 'Select branch' : 'Select a role first'}</option>
+                    {needsBranch ? branches.map((b) => {
+                      const occupant = isBranchManagerRole ? branchOccupant(branchId(b)) : null;
+                      const inactive = b.status && b.status !== 'Active';
+                      return (
+                        <option key={String(branchId(b))} value={String(branchId(b))} disabled={Boolean(occupant) || inactive}>
+                          {branchName(b)}
+                          {occupant ? ` (managed by ${occupant.name}${occupant.employeeId ? `, ${occupant.employeeId}` : ''})` : ''}
+                          {inactive ? ' (inactive)' : ''}
+                        </option>
+                      );
+                    }) : null}
+                  </select>
+                )}
+                {isBranchManagerRole ? (
+                  <small className="uf-hint">Each branch has one active Branch Manager. Branches that already have one are unavailable.</small>
+                ) : !needsBranch && form.role_id ? (
+                  <small className="uf-hint">This role is not tied to a single branch.</small>
+                ) : (
+                  <small className="uf-hint">Branch staff roles require a home branch.</small>
+                )}
+                {errors.branch_id ? <p className="form-error">{errors.branch_id}</p> : null}
+              </div>
+            </div>
+
+            {assignmentChanged && original?.status === 'Active' ? (
+              <div style={{ marginTop: 12 }}>
+                <p style={{ margin: '0 0 8px', fontSize: '0.88rem' }}>
+                  <strong>Role or branch change.</strong> Open work tied to the current assignment is checked first, and the employee is signed out so the new access applies at their next sign-in.
+                </p>
+                {depsLoading ? <LoadingState message="Checking open work..." /> : (
+                  <DependencyPanel
+                    user={original}
+                    dependencies={dependencies}
+                    candidates={candidates}
+                    reassignTo={reassignTo}
+                    onReassignTo={setReassignTo}
+                    acknowledged={acknowledged}
+                    onAcknowledge={setAcknowledged}
+                    actionLabel="changing this assignment"
+                  />
+                )}
+              </div>
+            ) : null}
+          </fieldset>
+
+          {isCollectorRole && form.branch_id ? (
+            <fieldset className="uf-section">
+              <legend>Collection Territories (Zones)</legend>
+              <p className="uf-zones-desc">
+                Select one or more territories this collector covers. Primary customer ownership is still set per customer.
+              </p>
+              {!branchTerritories.length ? (
+                <p className="uf-hint" style={{ margin: 0 }}>
+                  No Active territories in this branch yet. Create territories first, or assign zones later from Territories.
+                </p>
               ) : (
-              <select
-                id="uf-branch"
-                className="filter-select"
-                value={needsBranch ? form.branch_id : ''}
-                onChange={(e) => update('branch_id', e.target.value)}
-                disabled={!needsBranch}
-              >
-                <option value="">{needsBranch ? 'Select branch' : 'Select a role first'}</option>
-                {needsBranch ? branches.map((b) => {
-                  const occupant = isBranchManagerRole ? branchOccupant(branchId(b)) : null;
-                  const inactive = b.status && b.status !== 'Active';
-                  return (
-                    <option key={String(branchId(b))} value={String(branchId(b))} disabled={Boolean(occupant) || inactive}>
-                      {branchName(b)}
-                      {occupant ? ` — managed by ${occupant.name}${occupant.employeeId ? ` (${occupant.employeeId})` : ''}` : ''}
-                      {inactive ? ' — inactive' : ''}
-                    </option>
-                  );
-                }) : null}
-              </select>
-              )}
-              {isBranchManagerRole ? (
-                <small className="text-ink/70">Each branch has one active Branch Manager. Branches that already have one are unavailable.</small>
-              ) : !needsBranch && form.role_id ? (
-                <small className="text-ink/70">This role is not tied to a single branch.</small>
-              ) : (
-                <small className="text-ink/70">Branch staff roles require a home branch.</small>
-              )}
-              {errors.branch_id ? <p className="form-error">{errors.branch_id}</p> : null}
-              {isCollectorRole && form.branch_id ? (
-                <div className="form-group" style={{ gridColumn: '1 / -1' }}>
-                  <label>Collection territories (zones)</label>
-                  <p className="muted" style={{ margin: '4px 0 8px', fontSize: '0.85rem' }}>
-                    Select one or more territories this collector covers. Primary customer ownership is still set per customer.
-                  </p>
-                  {!branchTerritories.length ? (
-                    <p className="muted">No Active territories in this branch yet. Create territories first, or assign zones later from Territories.</p>
-                  ) : (
-                    <div style={{ maxHeight: 180, overflow: 'auto', border: '1px solid var(--border-color, #ddd)', padding: 8 }}>
-                      {branchTerritories.map((t) => {
+                <div className="uf-zones-box">
+                  <div className="uf-zones-toolbar">
+                    <div className="uf-zones-search">
+                      <svg className="uf-zones-search-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <circle cx="7" cy="7" r="5" stroke="currentColor" strokeWidth="1.5" />
+                        <path d="M11 11l3 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                      </svg>
+                      <input
+                        type="search"
+                        aria-label="Search territories"
+                        placeholder="Search territories..."
+                        value={territorySearch}
+                        onChange={(e) => setTerritorySearch(e.target.value)}
+                      />
+                    </div>
+                    <div className="uf-zones-bulk">
+                      <button
+                        type="button"
+                        className="uf-zones-bulk-btn"
+                        onClick={() => {
+                          setForm((prev) => {
+                            const set = new Set(prev.territory_ids || []);
+                            filteredTerritories.forEach((t) => set.add(Number(t.territory_id)));
+                            return { ...prev, territory_ids: [...set] };
+                          });
+                        }}
+                      >
+                        Select All
+                      </button>
+                      <span className="uf-zones-bulk-sep" aria-hidden="true">|</span>
+                      <button
+                        type="button"
+                        className="uf-zones-bulk-btn"
+                        onClick={() => setForm((prev) => ({ ...prev, territory_ids: [] }))}
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+                  {filteredTerritories.length ? (
+                    <div className="uf-zones-grid">
+                      {filteredTerritories.map((t) => {
                         const tid = Number(t.territory_id);
                         const checked = (form.territory_ids || []).includes(tid);
                         return (
-                          <label key={tid} style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '4px 0' }}>
+                          <label key={tid} className="uf-zone-item">
                             <input
                               type="checkbox"
                               checked={checked}
@@ -1250,50 +1563,33 @@ export function UserFormPage({
                         );
                       })}
                     </div>
+                  ) : (
+                    <p className="uf-hint" style={{ margin: '4px 0' }}>No territories match your search.</p>
                   )}
                 </div>
-              ) : null}
-            </div>
-          </div>
-
-          {assignmentChanged && original?.status === 'Active' ? (
-            <div style={{ marginTop: 8 }}>
-              <p style={{ margin: '0 0 8px', fontSize: '0.88rem' }}>
-                <strong>Role or branch change.</strong> Open work tied to the current assignment is checked first, and the employee is signed out so the new access applies at their next sign-in.
-              </p>
-              {depsLoading ? <LoadingState message="Checking open work..." /> : (
-                <DependencyPanel
-                  user={original}
-                  dependencies={dependencies}
-                  candidates={candidates}
-                  reassignTo={reassignTo}
-                  onReassignTo={setReassignTo}
-                  acknowledged={acknowledged}
-                  onAcknowledge={setAcknowledged}
-                  actionLabel="changing this assignment"
-                />
               )}
-            </div>
+            </fieldset>
           ) : null}
-        </fieldset>
 
-        {isEdit ? (
-          <fieldset className="user-form-section">
-            <legend>Account Security</legend>
-            <p className="text-ink/70" style={{ margin: 0, fontSize: '0.88rem' }}>{PASSWORD_LOCKED_MESSAGE}</p>
-            <p className="text-ink/70" style={{ margin: '6px 0 0', fontSize: '0.85rem' }}>
-              If the employee cannot sign in, use <strong>Issue Temporary Password</strong> from the actions menu.
-            </p>
-          </fieldset>
-        ) : null}
+          {isEdit ? (
+            <fieldset className="uf-section">
+              <legend>Account Security</legend>
+              <p className="uf-zones-desc" style={{ marginBottom: 4 }}>{PASSWORD_LOCKED_MESSAGE}</p>
+              <p className="uf-hint" style={{ margin: 0 }}>
+                If the employee cannot sign in, use <strong>Issue Temporary Password</strong> from the actions menu.
+              </p>
+            </fieldset>
+          ) : null}
 
-        {serverError ? <p className="form-error" role="alert">{serverError}</p> : null}
-      </section>
-      <div className={isModal ? 'modal-actions' : 'flex justify-end gap-2 mt-2'}>
-        <button className="button secondary" type="button" disabled={submitting} onClick={cancel}>Cancel</button>
-        <button className="button" type="button" disabled={submitting || depsBlocking} onClick={handleSubmit}>
-          {submitting ? 'Saving…' : isEdit ? 'Save Changes' : 'Create Account'}
-        </button>
+          {serverError ? <p className="form-error" role="alert">{serverError}</p> : null}
+        </div>
+
+        <footer className="uf-footer">
+          <button className="uf-btn-cancel" type="button" disabled={submitting} onClick={cancel}>Cancel</button>
+          <button className="uf-btn-submit" type="button" disabled={submitting || depsBlocking} onClick={handleSubmit}>
+            {submitting ? 'Saving…' : isEdit ? 'Save Changes' : 'Create Account'}
+          </button>
+        </footer>
       </div>
     </div>
   );

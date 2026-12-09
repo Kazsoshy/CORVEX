@@ -218,3 +218,26 @@ export async function resolveAddressSelection(parts = {}) {
     barangayName: barangay?.brgyName || String(parts.address_barangay || '').trim(),
   };
 }
+
+/**
+ * Branch form only: HUCs are real cities, so they are listed under their parent province
+ * (City of Davao → Davao del Sur, City of General Santos → South Cotabato).
+ */
+const HUC_PARENT_PROVINCE = { '307': '024', '308': '063' };
+
+export function getProvincesForBranchForm(regCode) {
+  return getProvinces(regCode).filter((row) => !HUC_PARENT_PROVINCE[String(row.provCode)]);
+}
+
+export async function resolveBranchAddressSelection(parts = {}) {
+  const resolved = await resolveAddressSelection(parts);
+  const parentCode = HUC_PARENT_PROVINCE[String(resolved.provCode)];
+  if (!parentCode) return { ...resolved, mappedFromHuc: false };
+  const parent = provinces.find((row) => row.provCode === parentCode);
+  return {
+    ...resolved,
+    provCode: parentCode,
+    provinceName: parent?.provName || resolved.provinceName,
+    mappedFromHuc: true,
+  };
+}
