@@ -29,7 +29,7 @@ import { RowActionMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
 import { formatDisplayDate, formatDisplayDateTime, formatPhone } from '../../utils/formatters.js';
 import { UserSettingsPanel } from '../shared/UserSettingsPanel';
-import { brand, chartMuted, textMuted } from '../../theme/palette.js';
+import { brand, themeChartMuted, themeTextMuted } from '../../theme/palette.js';
 import { can, MANAGE_IMPLIES_VIEW } from '../../utils/permissions.js';
 import { getCurrentUser, refreshSessionPermissions } from '../../api/authService.js';
 function btn(v) {
@@ -97,12 +97,12 @@ function MetricBar({
       }}>{label}</span>
         <span style={{
         fontSize: '0.88rem',
-        color: textMuted
+        color: themeTextMuted()
       }}>{value}{max === 100 ? '%' : ' ms'}</span>
       </div>
       <div style={{
       height: 8,
-      background: chartMuted,
+      background: themeChartMuted(),
       borderRadius: 999,
       overflow: 'hidden'
     }}>
@@ -2050,16 +2050,16 @@ function SecurityMonitoringPage({ showToast }) {
                   <td><StatusBadge status={e.severity} /></td>
                   <td>
                     <strong>{e.title}</strong>
-                    <div style={{ fontSize: '0.78rem', color: textMuted, marginTop: 2 }}>
+                    <div style={{ fontSize: '0.78rem', color: themeTextMuted(), marginTop: 2 }}>
                       {e.detection_method}
                     </div>
-                    <div style={{ fontSize: '0.78rem', color: textMuted }} title={e.description}>
+                    <div style={{ fontSize: '0.78rem', color: themeTextMuted() }} title={e.description}>
                       {String(e.description || '').slice(0, 120)}{String(e.description || '').length > 120 ? '…' : ''}
                     </div>
                   </td>
                   <td>
                     {e.source_ip || '—'}
-                    {e.user_name ? <div style={{ fontSize: '0.75rem', color: textMuted }}>{e.user_name}</div> : null}
+                    {e.user_name ? <div style={{ fontSize: '0.75rem', color: themeTextMuted() }}>{e.user_name}</div> : null}
                   </td>
                   <td>{e.auto_action || '—'}</td>
                   <td><StatusBadge status={e.status} /></td>

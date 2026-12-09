@@ -24,9 +24,10 @@ import { saveOfflineRecord } from '../../offline/db.js';
 import { isSalesOfflineEnabled } from '../../offline/prefs.js';
 import LeafletMap from '../common/LeafletMap';
 import { LoadingState } from '../shared/LoadingState';
+import { PrivacyNoticeModal } from '../shared/PrivacyNoticeModal';
 import { StatusBadge } from '../StatusBadge';
+import { PRIVACY_NOTICE_VERSION } from '../../privacy/privacyNotice.js';
 
-const PRIVACY_VERSION = 'corvex-privacy-2026';
 const NAME_SUFFIXES = ['Jr', 'Sr', 'II', 'III', 'IV', 'V'];
 
 const CREATE_STEPS = [
@@ -213,6 +214,7 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
   const [emailVerificationToken, setEmailVerificationToken] = useState('');
   const [emailOtpSending, setEmailOtpSending] = useState(false);
   const [emailOtpVerifying, setEmailOtpVerifying] = useState(false);
+  const [privacyNoticeOpen, setPrivacyNoticeOpen] = useState(false);
 
   const currentUser = getCurrentUser();
   const isSalesAgent = [
@@ -494,7 +496,7 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
     territory_override_note: form.territory_override_note.trim() || null,
     source_assignment_id: form.source_assignment_id ? Number(form.source_assignment_id) : null,
     privacy_notice_acknowledged: Boolean(form.privacy_notice_acknowledged),
-    privacy_notice_version: PRIVACY_VERSION,
+    privacy_notice_version: PRIVACY_NOTICE_VERSION,
     marketing_opt_in: Boolean(form.marketing_opt_in),
     registration_profile: {
       cash_registration: !isEdit,
@@ -1373,12 +1375,27 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
                     onChange={(e) => updateField('privacy_notice_acknowledged', e.target.checked)}
                   />
                   <span>
-                    I acknowledge the CORVEX Privacy Notice ({PRIVACY_VERSION}). *
+                    I acknowledge the{' '}
+                    <button
+                      type="button"
+                      className="link-button"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setPrivacyNoticeOpen(true);
+                      }}
+                    >
+                      CORVEX Privacy Notice
+                    </button>
+                    {' '}({PRIVACY_NOTICE_VERSION}). *
                     {errors.privacy_notice_acknowledged
                       ? <span className="form-error"> Required</span>
                       : null}
                   </span>
                 </label>
+                <p className="muted registration-consent-hint">
+                  Open the notice before acknowledging. It explains what we collect, who can see credit and payment data across branches, and how to request access or corrections.
+                </p>
                 <label className="registration-consent-row">
                   <input
                     type="checkbox"
@@ -1451,6 +1468,12 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
           </div>
         </div>
       </section>
+
+      <PrivacyNoticeModal
+        open={privacyNoticeOpen}
+        onClose={() => setPrivacyNoticeOpen(false)}
+        onAcknowledge={() => updateField('privacy_notice_acknowledged', true)}
+      />
     </div>
   );
 }

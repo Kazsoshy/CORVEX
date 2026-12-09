@@ -357,14 +357,14 @@ function DashboardPage({
           {/* Sales Growth Rate (Equation 7) */}
           <div style={{
           padding: 16,
-          background: '#eef0f4',
+          background: 'var(--surface-2)',
           borderRadius: 10,
-          border: '1px solid #E2E8F0'
+          border: '1px solid var(--border)'
         }}>
             <span style={{
             fontSize: '0.78rem',
             fontWeight: 700,
-            color: '#5F7385',
+            color: 'var(--text-secondary)',
             textTransform: 'uppercase',
             letterSpacing: '0.06em'
           }}>
@@ -374,7 +374,7 @@ function DashboardPage({
             fontSize: '1.6rem',
             fontWeight: 800,
             margin: '6px 0 4px',
-            color: '#0B2133'
+            color: 'var(--text)'
           }}>
               {data.salesGrowthRate !== null ? `${data.salesGrowthRate >= 0 ? '+' : ''}${data.salesGrowthRate}%` : '—'}
             </div>
@@ -389,14 +389,14 @@ function DashboardPage({
           {/* Collection Growth */}
           <div style={{
           padding: 16,
-          background: '#eef0f4',
+          background: 'var(--surface-2)',
           borderRadius: 10,
-          border: '1px solid #E2E8F0'
+          border: '1px solid var(--border)'
         }}>
             <span style={{
             fontSize: '0.78rem',
             fontWeight: 700,
-            color: '#5F7385',
+            color: 'var(--text-secondary)',
             textTransform: 'uppercase',
             letterSpacing: '0.06em'
           }}>
@@ -406,7 +406,7 @@ function DashboardPage({
             fontSize: '1.6rem',
             fontWeight: 800,
             margin: '6px 0 4px',
-            color: '#0B2133'
+            color: 'var(--text)'
           }}>
               {data.collectionGrowthRate !== null ? `${data.collectionGrowthRate >= 0 ? '+' : ''}${data.collectionGrowthRate}%` : '—'}
             </div>
@@ -421,14 +421,14 @@ function DashboardPage({
           {/* Total Customers */}
           <div style={{
           padding: 16,
-          background: '#eef0f4',
+          background: 'var(--surface-2)',
           borderRadius: 10,
-          border: '1px solid #E2E8F0'
+          border: '1px solid var(--border)'
         }}>
             <span style={{
             fontSize: '0.78rem',
             fontWeight: 700,
-            color: '#5F7385',
+            color: 'var(--text-secondary)',
             textTransform: 'uppercase',
             letterSpacing: '0.06em'
           }}>
@@ -438,7 +438,7 @@ function DashboardPage({
             fontSize: '1.6rem',
             fontWeight: 800,
             margin: '6px 0 4px',
-            color: '#0B2133'
+            color: 'var(--text)'
           }}>
               {data.totalCustomers}
             </div>
@@ -457,14 +457,14 @@ function DashboardPage({
           {/* Inventory Health */}
           <div style={{
           padding: 16,
-          background: '#eef0f4',
+          background: 'var(--surface-2)',
           borderRadius: 10,
-          border: '1px solid #E2E8F0'
+          border: '1px solid var(--border)'
         }}>
             <span style={{
             fontSize: '0.78rem',
             fontWeight: 700,
-            color: '#5F7385',
+            color: 'var(--text-secondary)',
             textTransform: 'uppercase',
             letterSpacing: '0.06em'
           }}>
@@ -474,7 +474,7 @@ function DashboardPage({
             fontSize: '1.6rem',
             fontWeight: 800,
             margin: '6px 0 4px',
-            color: '#0B2133'
+            color: 'var(--text)'
           }}>
               {data.inventoryHealth}%
             </div>
@@ -498,7 +498,7 @@ function DashboardPage({
         <ChartCard title={t('om.dash.collectionTrend', { period: periodLabel })} subtitle={t('om.dash.collectionTrendSub')}>
           <ResponsiveContainer width="100%" height={220}>
             <AreaChart data={data.collectionTrend}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
               <XAxis dataKey="label" tick={{
               fontSize: 12
             }} />
@@ -507,7 +507,7 @@ function DashboardPage({
             }} tickFormatter={v => `${(v / 1000).toFixed(0)}k`} />
               <Tooltip formatter={v => formatCurrency(v)} />
               <Legend />
-              <Area type="monotone" dataKey="target" name={t('om.dash.chart.target')} stroke="#E2E8F0" fill="#E2E8F0" strokeWidth={2} strokeDasharray="5 5" />
+              <Area type="monotone" dataKey="target" name={t('om.dash.chart.target')} stroke="var(--border)" fill="var(--border)" strokeWidth={2} strokeDasharray="5 5" />
               <Area type="monotone" dataKey="amount" name={t('om.dash.chart.collected')} stroke="#153450" fill="#153450" fillOpacity={0.12} strokeWidth={2} />
             </AreaChart>
           </ResponsiveContainer>
@@ -516,7 +516,7 @@ function DashboardPage({
         <ChartCard title={t('om.dash.salesTrend', { period: periodLabel })} subtitle={t('om.dash.salesTrendSub')}>
           <ResponsiveContainer width="100%" height={220}>
             <AreaChart data={data.salesTrend}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
               <XAxis dataKey="label" tick={{
               fontSize: 12
             }} />
@@ -525,7 +525,7 @@ function DashboardPage({
             }} tickFormatter={v => `${(v / 1000).toFixed(0)}k`} />
               <Tooltip formatter={v => formatCurrency(v)} />
               <Legend />
-              <Area type="monotone" dataKey="target" name={t('om.dash.chart.target')} stroke="#E2E8F0" fill="#E2E8F0" strokeWidth={2} strokeDasharray="5 5" />
+              <Area type="monotone" dataKey="target" name={t('om.dash.chart.target')} stroke="var(--border)" fill="var(--border)" strokeWidth={2} strokeDasharray="5 5" />
               <Area type="monotone" dataKey="amount" name={t('om.dash.chart.sales')} stroke="#0B2133" fill="#0B2133" fillOpacity={0.12} strokeWidth={2} />
             </AreaChart>
           </ResponsiveContainer>
@@ -541,7 +541,7 @@ function DashboardPage({
           Sales: b.totalSales,
           Outstanding: b.totalOutstanding
         }))}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
               <XAxis dataKey="name" tick={{
             fontSize: 12
           }} />
@@ -585,7 +585,7 @@ function DashboardPage({
             <tbody>
               {data.branchSummary.length === 0 ? <tr><td colSpan={6} style={{
                 textAlign: 'center',
-                color: '#5F7385'
+                color: 'var(--text-secondary)'
               }}>No branch data available.</td></tr> : data.branchSummary.map(b => {
               const inv = data.inventoryByBranch.find(i => i.branchId === b.branchId);
               return <tr key={b.branchId}>
@@ -706,14 +706,14 @@ function DashboardPage({
           source: 'sales_invoices: due date before today and still unpaid'
         }].map(m => <div key={m.label} style={{
           padding: 14,
-          background: '#eef0f4',
+          background: 'var(--surface-2)',
           borderRadius: 10,
-          border: '1px solid #E2E8F0'
+          border: '1px solid var(--border)'
         }}>
               <span style={{
             fontSize: '0.75rem',
             fontWeight: 700,
-            color: '#5F7385',
+            color: 'var(--text-secondary)',
             textTransform: 'uppercase',
             letterSpacing: '0.05em',
             display: 'block'
@@ -803,7 +803,7 @@ function PerformanceHistoryPanel() {
       </div>
       <ResponsiveContainer width="100%" height={260}>
         <LineChart data={chartData}>
-          <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+          <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
           <XAxis dataKey="period" tick={{
           fontSize: 11
         }} />
@@ -965,7 +965,7 @@ function BranchDetailPage({
         <ChartCard title="KPI Profile" subtitle="Live metrics for the selected period">
           <ResponsiveContainer width="100%" height={240}>
             <RadarChart data={kpiData}>
-              <PolarGrid stroke="#E2E8F0" />
+              <PolarGrid stroke="var(--border)" />
               <PolarAngleAxis dataKey="metric" tick={{ fontSize: 12 }} />
               <Radar name={branchName} dataKey="value" stroke="#153450" fill="#153450" fillOpacity={0.18} />
               <Tooltip formatter={(v) => `${v}%`} />
@@ -980,7 +980,7 @@ function BranchDetailPage({
               { name: 'Sales', amount: sales },
               { name: 'Outstanding', amount: outstanding },
             ]}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
               <XAxis dataKey="name" tick={{ fontSize: 12 }} />
               <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`} />
               <Tooltip formatter={(v) => formatCurrency(v)} />
@@ -1672,7 +1672,7 @@ function LiveHistoricalTrendsPage() {
             ...point,
             previous: data.trends.collectionsPrevious[index]?.amount ?? 0
           }))}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
               <XAxis dataKey="label" tick={{
               fontSize: 12
             }} />
@@ -1692,7 +1692,7 @@ function LiveHistoricalTrendsPage() {
             ...point,
             previous: data.trends.salesPrevious[index]?.amount ?? 0
           }))}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
               <XAxis dataKey="label" tick={{
               fontSize: 12
             }} />

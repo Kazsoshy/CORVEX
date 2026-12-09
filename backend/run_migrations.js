@@ -119,6 +119,7 @@ const MIGRATIONS = [
   { file: '105_field_visit_dispatch_snapshot.sql', label: '105_field_visit_dispatch_snapshot.sql' },
   { file: '106_resolve_non_urgent_operational_alerts.sql', label: '106_resolve_non_urgent_operational_alerts.sql' },
   { file: '107_alerts_refused_dispatch_only.sql', label: '107_alerts_refused_dispatch_only.sql' },
+  { file: '108_credit_consent.sql', label: '108_credit_consent.sql' },
 ];
 
 async function ensureMigrationsTable() {

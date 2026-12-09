@@ -7184,22 +7184,22 @@ select {
 .customer-dash-priority-card__center {
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  align-items: center;
   justify-content: center;
   gap: 8px;
-  text-align: right;
+  text-align: center;
   min-height: 64px;
   width: 100%;
 }
 
 .customer-dash-priority-card .customer-dash-value {
-  text-align: right;
-  justify-self: end;
+  text-align: center;
+  justify-self: center;
 }
 
 .customer-dash-priority-card .customer-dash-hint {
   max-width: 28ch;
-  text-align: right;
+  text-align: center;
 }
 
 .customer-dash-priority-card > .customer-dash-kicker {
@@ -9379,9 +9379,9 @@ table td.table-actions > .button:not(:first-child) {
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  border: 1px solid rgba(21, 52, 80, 0.35);
-  background: #fff;
-  color: #153450;
+  border: 1px solid var(--border-strong, rgba(21, 52, 80, 0.35));
+  background: var(--surface);
+  color: var(--brand);
   font-size: 0.7rem;
   font-weight: 700;
   line-height: 1;
@@ -9393,7 +9393,7 @@ table td.table-actions > .button:not(:first-child) {
 }
 .info-hint__trigger:hover,
 .info-hint__trigger:focus-visible {
-  background: rgba(21, 52, 80, 0.08);
+  background: var(--accent-soft, rgba(21, 52, 80, 0.08));
   outline: none;
 }
 .info-hint__popover {
@@ -11088,17 +11088,17 @@ table td.table-actions > .button:not(:first-child) {
   box-sizing: border-box;
   padding: 7px 12px;
   border-radius: 8px;
-  border: 1px solid rgba(21, 52, 80, 0.14);
-  background: #fff;
-  color: #153450;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--brand);
   font-size: 0.82rem;
   font-weight: 600;
   cursor: pointer;
   transition: border-color 0.15s ease, background 0.15s ease;
 }
 .bm-quick-action:hover {
-  border-color: #153450;
-  background: rgba(21, 52, 80, 0.04);
+  border-color: var(--brand);
+  background: var(--accent-soft, rgba(21, 52, 80, 0.04));
 }
 .bm-count-pill {
   display: inline-flex;
@@ -11835,13 +11835,11 @@ table td.table-actions > .button:not(:first-child) {
     max-width: none;
   }
 }
-@media (prefers-color-scheme: dark) {
-  .report-branch-select__trigger,
-  .report-branch-select__list {
-    background: var(--surface, #FFFFFF);
-    color: var(--text, #0B2133);
-    border-color: var(--border-strong, #CBD5E1);
-  }
+html[data-theme="dark"] .report-branch-select__trigger,
+html[data-theme="dark"] .report-branch-select__list {
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--border-strong, var(--border));
 }
 .bm-reports-card__title {
   margin: 0;
@@ -12060,20 +12058,21 @@ table td.table-actions > .button:not(:first-child) {
   width: 100%;
   padding: 12px 12px;
   border-radius: 8px;
-  border: 1px solid rgba(21, 52, 80, 0.12);
-  background: #fff;
+  border: 1px solid var(--border);
+  background: var(--surface);
   text-align: left;
   cursor: pointer;
   transition: border-color 0.15s ease, background 0.15s ease;
+  color: var(--text);
 }
 .om-queue-row:hover {
-  border-color: #153450;
-  background: rgba(21, 52, 80, 0.03);
+  border-color: var(--brand);
+  background: var(--accent-soft, rgba(21, 52, 80, 0.03));
 }
 .om-queue-row__label {
   font-size: 0.86rem;
   font-weight: 600;
-  color: #153450;
+  color: var(--brand);
   line-height: 1.35;
 }
 .om-queue-row__meta {
@@ -12081,7 +12080,7 @@ table td.table-actions > .button:not(:first-child) {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
-  color: #5F7385;
+  color: var(--text-secondary);
 }
 .om-queue-row__meta svg {
   width: 16px;
@@ -12103,6 +12102,43 @@ table td.table-actions > .button:not(:first-child) {
   width: 100%;
   margin: 0;
 }
+.alerts-filter-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 100%;
+  width: 100%;
+  min-width: 0;
+}
+
+.alerts-filter-row > .filter-select {
+  flex: 0 1 180px;
+  min-width: 140px;
+  width: auto;
+  max-width: 220px;
+}
+
+.alerts-filter-row > .filter-input.search {
+  flex: 1 1 220px;
+  min-width: 180px;
+  width: auto;
+}
+
+@media (max-width: 700px) {
+  .alerts-filter-row {
+    flex-wrap: wrap;
+  }
+
+  .alerts-filter-row > .filter-select,
+  .alerts-filter-row > .filter-input.search {
+    flex: 1 1 100%;
+    min-width: 0;
+    max-width: none;
+    width: 100%;
+  }
+}
+
 .om-approval-kpi-strip,
 .om-alerts-kpi-strip {
   display: grid;

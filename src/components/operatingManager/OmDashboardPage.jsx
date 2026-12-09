@@ -510,7 +510,7 @@ export function OmDashboardPage({ navigate, showToast }) {
                 );
               }}
             >
-              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
               <XAxis dataKey="label" tick={{ fill: '#5F7385', fontSize: 11 }} tickLine={false} minTickGap={28} />
               <YAxis
                 width={72}
@@ -570,7 +570,7 @@ export function OmDashboardPage({ navigate, showToast }) {
                 );
               }}
             >
-              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
               <XAxis dataKey="label" tick={{ fill: '#5F7385', fontSize: 11 }} tickLine={false} minTickGap={28} />
               <YAxis
                 width={72}
@@ -615,7 +615,7 @@ export function OmDashboardPage({ navigate, showToast }) {
                 }))}
                 margin={{ left: 12, right: 8, top: 8, bottom: 0 }}
               >
-                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
                 <XAxis dataKey="name" tick={{ fill: '#5F7385', fontSize: 11 }} tickLine={false} />
                 <YAxis
                   width={72}

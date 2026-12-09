@@ -18,6 +18,7 @@ import { startIdleSessionWatch } from './api/sessionActivity.js';
 import logo from './assets/corvex-logo.png';
 import { LoginPage } from './components/auth/LoginPage';
 import { LandingPage } from './components/landing/LandingPage';
+import { PrivacyNoticePage } from './components/privacy/PrivacyNoticePage';
 import { ActivatePortalPage } from './components/auth/ActivatePortalPage';
 import { NavIcon } from './navIcons';
 import { StatusBadge } from './components/StatusBadge';
@@ -191,6 +192,7 @@ function App() {
   return (
     <Routes>
       <Route path="/" element={<LandingPage />} />
+      <Route path="/privacy" element={<PrivacyNoticePage />} />
       <Route path="/login" element={<LoginPage />} />
       <Route path="/activate-account" element={<ActivatePortalPage />} />
       <Route path="/collector" element={<Navigate to={collectorRole.entryPath} replace />} />

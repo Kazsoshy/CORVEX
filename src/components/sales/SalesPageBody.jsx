@@ -1050,7 +1050,6 @@ export function SalesHistoryPage({
       <section className="panel content-panel relative overflow-hidden">
         {!embedded ? (
           <div className="list-section-header">
-            <h3>Sales Transactions</h3>
           </div>
         ) : null}
         <div className="list-section-toolbar suppliers-toolbar audit-logs-toolbar">

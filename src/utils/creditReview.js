@@ -274,5 +274,9 @@ export function mapCreditReviewRow(row) {
     paymentHistory: Array.isArray(snapObj?.financial?.payment_history)
       ? snapObj.financial.payment_history
       : (Array.isArray(row.paymentHistory) ? row.paymentHistory : []),
+    creditConsentVersion: row.credit_consent_version || row.creditConsentVersion || null,
+    creditConsentAcknowledgedAt: row.credit_consent_acknowledged_at
+      || row.creditConsentAcknowledgedAt
+      || null,
   };
 }

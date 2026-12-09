@@ -120,12 +120,12 @@ export function TerritoryPoliciesPanel({ showToast, navigate }) {
       links={[
         {
           key: 'territories',
-          label: 'Manage Territories →',
+          label: 'Manage Territories ',
           onClick: () => navigate?.('/operating-manager/territories'),
         },
         {
           key: 'map',
-          label: 'Open Network Map →',
+          label: 'Open Network Map ',
           onClick: () => navigate?.('/operating-manager/leaflet'),
         },
       ]}

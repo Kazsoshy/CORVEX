@@ -287,7 +287,7 @@ export function VisitOutcomeDrawer({ stop, onClose, onSaved, showToast }) {
         </div>
 
         {stopAlreadyClosed ? (
-          <div role="status" style={{ padding: '12px 14px', borderRadius: 8, border: '1px solid #86efac', background: '#f0fdf4' }}>
+          <div role="status" style={{ padding: '12px 14px', borderRadius: 8, border: '1px solid var(--success)', background: 'var(--green-soft)' }}>
             <strong>
               Stop closed ·
               {' '}

@@ -569,7 +569,7 @@ export function BranchManagerDashboardPage({
                 <>
                   <ResponsiveContainer width="100%" height={240}>
                     <LineChart data={trends.collections.series || []} margin={{ left: 8, right: 8, top: 8, bottom: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                      <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
                       <XAxis dataKey="day" tick={{ fontSize: 11 }} tickFormatter={(v) => formatDisplayDate(v)} />
                       <YAxis
                         width={72}
@@ -605,7 +605,7 @@ export function BranchManagerDashboardPage({
                 <>
                   <ResponsiveContainer width="100%" height={240}>
                     <LineChart data={trends.sales.series || []} margin={{ left: 8, right: 8, top: 8, bottom: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                      <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
                       <XAxis dataKey="day" tick={{ fontSize: 11 }} tickFormatter={(v) => formatDisplayDate(v)} />
                       <YAxis
                         width={72}

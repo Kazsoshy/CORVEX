@@ -178,7 +178,7 @@ export function OrgLeafletPage({
       <section className="panel content-panel relative overflow-hidden">
         <div className="org-leaflet-filter-bar">
           <div>
-            <h3 style={{ margin: 0 }}>Network Map</h3>
+          
             <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
               Multi-branch territory coverage and delinquency risk
             </p>

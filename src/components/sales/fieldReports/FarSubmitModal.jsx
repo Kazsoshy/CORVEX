@@ -149,7 +149,7 @@ export function FarSubmitModal({
         <div style={{ overflowY: 'auto', padding: '4px 2px 8px 2px' }}>
           <p className="muted" style={{ margin: '0 0 10px 0' }}>* Required</p>
 
-          <section style={{ paddingBottom: 20, borderBottom: '1px solid rgba(15, 23, 42, 0.12)' }}>
+          <section style={{ paddingBottom: 20, borderBottom: '1px solid var(--border)' }}>
             <p className="muted" style={{ margin: '0 0 12px 0', letterSpacing: 0.6, fontSize: 12, fontWeight: 700 }}>ASSIGNMENT</p>
             <div className="form-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 16 }}>
               <div className="form-field">
@@ -193,7 +193,7 @@ export function FarSubmitModal({
             </div>
           </section>
 
-          <section style={{ padding: '22px 0 20px 0', borderBottom: '1px solid rgba(15, 23, 42, 0.12)' }}>
+          <section style={{ padding: '22px 0 20px 0', borderBottom: '1px solid var(--border)' }}>
             <p className="muted" style={{ margin: '0 0 12px 0', letterSpacing: 0.6, fontSize: 12, fontWeight: 700 }}>SUMMARY</p>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: 10 }}>
               {[
@@ -218,7 +218,7 @@ export function FarSubmitModal({
             </div>
           </section>
 
-          <section style={{ padding: '22px 0 20px 0', borderBottom: '1px solid rgba(15, 23, 42, 0.12)' }}>
+          <section style={{ padding: '22px 0 20px 0', borderBottom: '1px solid var(--border)' }}>
             <p className="muted" style={{ margin: '0 0 12px 0', letterSpacing: 0.6, fontSize: 12, fontWeight: 700 }}>REPORT DETAILS</p>
             <div className="form-field">
               <label htmlFor="far-remarks">Remarks *</label>
@@ -354,7 +354,7 @@ export function FarSubmitModal({
 
         <div
           className="modal-actions"
-          style={{ marginTop: 0, borderTop: '1px solid rgba(15, 23, 42, 0.12)', paddingTop: 12, position: 'sticky', bottom: 0, background: '#fff' }}
+          style={{ marginTop: 0, borderTop: '1px solid var(--border)', paddingTop: 12, position: 'sticky', bottom: 0, background: 'var(--surface)' }}
         >
           <p className="muted" style={{ margin: 0, marginRight: 'auto' }}>
             {editingId

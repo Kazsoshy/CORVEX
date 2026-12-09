@@ -133,12 +133,12 @@ export function UserPoliciesPanel({ showToast, navigate }) {
       links={[
         {
           key: 'users',
-          label: 'Manage Users →',
+          label: 'Manage Users ',
           onClick: () => navigate?.('/operating-manager/admin/users'),
         },
         {
           key: 'audit',
-          label: 'Open Audit Logs →',
+          label: 'Open Audit Logs ',
           onClick: () => navigate?.('/operating-manager/admin/audit-logs'),
         },
       ]}

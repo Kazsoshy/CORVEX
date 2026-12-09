@@ -2139,14 +2139,24 @@ html[data-theme="dark"] .sidebar-toggle-btn {
 }
 
 html[data-theme="dark"] .recharts-cartesian-grid-horizontal line,
-html[data-theme="dark"] .recharts-cartesian-grid-vertical line {
-  stroke: var(--border);
+html[data-theme="dark"] .recharts-cartesian-grid-vertical line,
+html[data-theme="dark"] .recharts-polar-grid-angle-line,
+html[data-theme="dark"] .recharts-polar-grid-concentric-circle,
+html[data-theme="dark"] .recharts-polar-grid-concentric-polygon {
+  stroke: var(--border) !important;
 }
 
 html[data-theme="dark"] .recharts-text,
-html[data-theme="dark"] .recharts-legend-item-text {
+html[data-theme="dark"] .recharts-legend-item-text,
+html[data-theme="dark"] .recharts-label {
   fill: var(--text-secondary) !important;
   color: var(--text-secondary) !important;
+}
+
+html[data-theme="dark"] .recharts-tooltip-wrapper .recharts-default-tooltip {
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+  color: var(--text) !important;
 }
 
 html[data-theme="dark"] .leaflet-map-control-btn,
@@ -2181,5 +2191,144 @@ html[data-theme="dark"] .login-field input:-webkit-autofill:focus {
   -webkit-text-fill-color: var(--text);
   box-shadow: 0 0 0 30px var(--surface-2) inset;
   transition: background-color 99999s ease-in-out 0s;
+}
+
+/* Extended dark safety net — feature surfaces that previously hardcoded light colors */
+html[data-theme="dark"] .bm-reports-page {
+  background: var(--bg) !important;
+}
+
+html[data-theme="dark"] .bm-reports-card,
+html[data-theme="dark"] .bm-quick-action,
+html[data-theme="dark"] .om-queue-row,
+html[data-theme="dark"] .log-sale-draft-banner,
+html[data-theme="dark"] .log-sale-undo-bar,
+html[data-theme="dark"] .log-sale-gcash-proof-preview,
+html[data-theme="dark"] .payment-proof-thumb,
+html[data-theme="dark"] .invoice-review-drawer,
+html[data-theme="dark"] .invoice-review-drawer__footer,
+html[data-theme="dark"] .user-row-menu,
+html[data-theme="dark"] .row-action-menu,
+html[data-theme="dark"] .modal-actions,
+html[data-theme="dark"] .drawer-panel,
+html[data-theme="dark"] .side-drawer,
+html[data-theme="dark"] .confirm-modal,
+html[data-theme="dark"] .sa-kpi-card,
+html[data-theme="dark"] .sa-alert-banner,
+html[data-theme="dark"] .collector-dash-hero,
+html[data-theme="dark"] .report-branch-select__trigger,
+html[data-theme="dark"] .report-branch-select__list,
+html[data-theme="dark"] .info-hint__trigger {
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+  color: var(--text) !important;
+}
+
+html[data-theme="dark"] .bm-quick-action,
+html[data-theme="dark"] .om-queue-row__label,
+html[data-theme="dark"] .info-hint__trigger {
+  color: var(--brand) !important;
+}
+
+html[data-theme="dark"] .om-queue-row__meta,
+html[data-theme="dark"] .bm-reports-card__subtitle {
+  color: var(--text-secondary) !important;
+}
+
+html[data-theme="dark"] .bm-quick-action:hover,
+html[data-theme="dark"] .om-queue-row:hover {
+  background: var(--surface-2) !important;
+  border-color: var(--brand) !important;
+}
+
+html[data-theme="dark"] .button.ghost,
+html[data-theme="dark"] .user-row-menu-trigger,
+html[data-theme="dark"] .row-action-trigger {
+  color: var(--text);
+}
+
+html[data-theme="dark"] .status-chip,
+html[data-theme="dark"] .chip,
+html[data-theme="dark"] .badge,
+html[data-theme="dark"] .count-pill:not(.bm-count-pill) {
+  border-color: var(--border);
+}
+
+html[data-theme="dark"] .table-actions .button.ghost,
+html[data-theme="dark"] .list-section-header .button.ghost {
+  color: var(--brand);
+}
+
+html[data-theme="dark"] .modal-overlay,
+html[data-theme="dark"] .drawer-overlay {
+  background: rgba(0, 0, 0, 0.55);
+}
+
+html[data-theme="dark"] .warning-banner,
+html[data-theme="dark"] .alert-warning,
+html[data-theme="dark"] .invoice-review-warning {
+  background: var(--amber-soft) !important;
+  border-color: var(--warning) !important;
+  color: var(--text) !important;
+}
+
+html[data-theme="dark"] .success-banner,
+html[data-theme="dark"] .alert-success {
+  background: var(--green-soft) !important;
+  border-color: var(--success) !important;
+  color: var(--text) !important;
+}
+
+html[data-theme="dark"] .sidebar {
+  background-color: var(--sidebar-bg) !important;
+  border-right-color: var(--palette-midnight) !important;
+}
+
+html[data-theme="dark"] .topbar,
+html[data-theme="dark"] .app-header,
+html[data-theme="dark"] .page-header {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+html[data-theme="dark"] .filter-chip,
+html[data-theme="dark"] .segmented-control button,
+html[data-theme="dark"] .settings-choice-btn {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+html[data-theme="dark"] .segmented-control button.is-active,
+html[data-theme="dark"] .settings-choice-btn.is-active,
+html[data-theme="dark"] .settings-choice-btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--brand);
+  color: var(--text);
+}
+
+html[data-theme="dark"] .corvex-table tbody tr:nth-child(even),
+html[data-theme="dark"] .data-table tbody tr:nth-child(even) {
+  background: var(--mint-08);
+}
+
+html[data-theme="dark"] .progress-bar,
+html[data-theme="dark"] .collector-dash-kpi-progress {
+  background: var(--surface-3);
+}
+
+html[data-theme="dark"] .progress-fill {
+  background: var(--brand);
+}
+
+html[data-theme="dark"] .nav-link,
+html[data-theme="dark"] .sidebar a {
+  color: inherit;
+}
+
+html[data-theme="dark"] .danger-text,
+html[data-theme="dark"] .user-row-menu-item.danger-text {
+  color: var(--danger) !important;
 }
 

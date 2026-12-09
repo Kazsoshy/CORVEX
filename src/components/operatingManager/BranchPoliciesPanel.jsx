@@ -152,12 +152,12 @@ export function BranchPoliciesPanel({ showToast, navigate }) {
       links={[
         {
           key: 'branches',
-          label: 'Manage Branches →',
+          label: 'Manage Branches ',
           onClick: () => navigate?.('/operating-manager/admin/branches'),
         },
         {
           key: 'approval',
-          label: 'Open Approval Center →',
+          label: 'Open Approval Center ',
           onClick: () => navigate?.('/operating-manager/operations/approval-center'),
         },
       ]}

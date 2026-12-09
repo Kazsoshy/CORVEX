@@ -17,6 +17,7 @@ import {
   listCreditRecommendations,
   updateRecommendationStatus,
 } from '../lib/creditRecommendations.js';
+import { requireCreditConsent } from '../lib/creditConsent.js';
 import { notifyCreditInvestigationSubmitted } from '../lib/creditInvestigationNotifications.js';
 import { upsertBranchInventoryStock, insertStockMovement } from '../lib/branchInventoryStock.js';
 import { reverseCustomerSaleCharge } from '../lib/salesInvoiceWrite.js';
@@ -1747,6 +1748,13 @@ router.post('/credit-recommendations/:id/convert', async (req, res) => {
     const creditProfile = req.body?.credit_profile && typeof req.body.credit_profile === 'object'
       ? req.body.credit_profile
       : null;
+    let creditConsent;
+    try {
+      creditConsent = requireCreditConsent(req.body);
+    } catch (consentErr) {
+      await client.query('ROLLBACK');
+      return res.status(consentErr.status || 400).json({ success: false, message: consentErr.message });
+    }
     const converted = await convertRecommendationToCi(client, {
       recommendationId,
       branchId: isUnscoped(user) ? null : user.branchId,
@@ -1755,6 +1763,7 @@ router.post('/credit-recommendations/:id/convert', async (req, res) => {
       requestedCreditLimit: req.body?.requested_credit_limit,
       requestRemarks: req.body?.request_remarks || null,
       creditProfile,
+      creditConsent,
     });
     await client.query('COMMIT');
 
@@ -1765,11 +1774,12 @@ router.post('/credit-recommendations/:id/convert', async (req, res) => {
       customerName,
       submitterName: user.fullName || user.email || 'Branch Manager',
     });
+    const consentVersion = converted.created.row.credit_consent_version || creditConsent.version;
     await writeAuditFromReq(req.app.locals.pool, req, {
       module: 'Credit Approvals',
       activity: 'Convert Credit Recommendation',
       action: 'Convert Credit Recommendation',
-      description: `Converted recommendation #${recommendationId} into CI #${converted.created.row.ci_id} for ${customerName}.`,
+      description: `Converted recommendation #${recommendationId} into CI #${converted.created.row.ci_id} for ${customerName} (credit consent ${consentVersion}).`,
       status: AUDIT_STATUS.CREATED,
       affectedRecord: `credit_investigation:${converted.created.row.ci_id}`,
     });
