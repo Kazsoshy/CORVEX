@@ -136,11 +136,25 @@ function withoutStandaloneProfileNav(links = []) {
   return links.filter((link) => !isSidebarUtilityNavLink(link));
 }
 
+function navPathKey(to) {
+  return String(to || '').split('?')[0];
+}
+
+function dedupeNavItems(items = []) {
+  const seen = new Set();
+  return items.filter((link) => {
+    const key = navPathKey(link.to);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 function sidebarSectionsWithoutProfile(sections = []) {
   return sections
     .map((section) => ({
       ...section,
-      items: withoutStandaloneProfileNav(section.items || []),
+      items: dedupeNavItems(withoutStandaloneProfileNav(section.items || [])),
     }))
     .filter((section) => section.items.length > 0);
 }
@@ -606,7 +620,7 @@ function PrototypeShell() {
                             <div className="nav-group-items">
                               {section.items.map((link) => (
                                 <Link
-                                  key={link.to}
+                                  key={`${section.title}:${link.to}`}
                                   to={link.to}
                                   onClick={closeMobileSidebar}
                                   className={isNavItemActive(link.to) ? 'nav-link active' : 'nav-link'}
