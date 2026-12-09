@@ -29,6 +29,8 @@ export const CREDIT_INVESTIGATION_SELECT = `
   ci.delinquency_flags_json,
   ci.revision_history_json,
   ci.resubmitted_at,
+  ci.credit_consent_acknowledged_at,
+  ci.credit_consent_version,
   ci.created_at,
   ci.updated_at,
   c.first_name || ' ' || c.last_name AS customer_name,

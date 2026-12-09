@@ -6,7 +6,6 @@ import { fetchMyProfile, updateMyProfile } from '../../api/profileService';
 import { confirmAction } from './confirmAction.jsx';
 import { formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters';
 import { LoadingState } from './LoadingState';
-import { StatusBadge } from '../StatusBadge';
 import { ProfilePhotoEditor } from './ProfilePhoto';
 import { UserSettingsPanel } from './UserSettingsPanel';
 import { describeIdlePolicy, IDLE_TIMEOUT_MS } from '../../api/sessionActivity';
@@ -56,7 +55,7 @@ function fullNameFrom(profile) {
 export function AccountProfilePanel({
   showToast,
   title = 'Profile',
-  subtitle = 'View and update your personal account details.',
+  subtitle = '',
   extraActions = null,
   settingsRole = 'personal',
   settings = null,
@@ -222,11 +221,6 @@ export function AccountProfilePanel({
             <h2>{displayName}</h2>
             <p className="muted">{subtitle}</p>
           </div>
-        </div>
-        <div className="settings-hero-meta">
-          <StatusBadge status={profile.status || '—'} />
-          <span className="settings-pill">{profile.role?.name || 'Staff'}</span>
-          <span className="settings-pill">{profile.branch?.name || 'Head Office'}</span>
         </div>
       </header>
 

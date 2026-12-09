@@ -13,8 +13,10 @@ import { loadCollectionReport } from '../lib/branchReports.js';
 import { loadStaffPerformance } from '../lib/staffPerformance.js';
 import { resolveReportsRange } from '../lib/reportsDateRange.js';
 
-const OM = { id: 2, roleSlug: 'operating_manager', branchId: null };
-const BM = (branchId) => ({ id: 3, roleSlug: 'branch_manager', branchId });
+// OM / BM are real users created inside the test transaction (hard-coded ids may not exist in the database)
+let OM = null;
+let bmUserId = null;
+const BM = (branchId) => ({ id: bmUserId, roleSlug: 'branch_manager', branchId });
 const round2 = (n) => Math.round(n * 100) / 100;
 
 describe('loadCollectionByBranch Unassigned row (fake pool)', () => {
@@ -63,10 +65,12 @@ describe('All branches Collections over real routes', { skip: conn ? false : 'da
 
   before(async () => {
     await conn.client.query('BEGIN');
-    harness = await startReportsServer(conn.client);
     const kit = fixtureKit(conn.client, `cb${Date.now()}`);
+    OM = { id: await kit.user('operating_manager', null, 'om'), roleSlug: 'operating_manager', branchId: null };
+    harness = await startReportsServer(conn.client);
     const pm = await kit.paymentMethod();
     ids.a = await kit.branch('A');
+    bmUserId = await kit.user('branch_manager', ids.a, 'bma');
     ids.b = await kit.branch('B'); // active, nothing recorded
     ids.c = await kit.branch('C', 'Inactive'); // deactivated, still has history
     const collectorA = await kit.user('collector', ids.a, 'collA');
@@ -151,7 +155,9 @@ describe('All branches Collections over real routes', { skip: conn ? false : 'da
         const resolved = resolveReportsRange({ from, to, preset: 'custom' });
         const { status } = await spy.call(OM, `collection?from=${from}&to=${to}&preset=custom`);
         assert.equal(status, 200);
-        const allowed = new Set([resolved.start, resolved.end, resolved.previousStart, resolved.previousEnd]);
+        // Today is an as-of cutoff, not a range value: stop visits before today count as "missed", the rest "not yet due".
+        const todayManila = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date());
+        const allowed = new Set([resolved.start, resolved.end, resolved.previousStart, resolved.previousEnd, todayManila]);
         const stray = [...seen].filter((d) => !allowed.has(d));
         assert.deepEqual(stray, [], `dates outside the selected range or its previous period: ${stray}`);
         assert.ok(seen.has(resolved.start) && seen.has(resolved.end));

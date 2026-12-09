@@ -8,6 +8,7 @@ import {
   loadCustomerDashboard,
   summarizeBalances,
 } from '../lib/customerPortalData.js';
+import { calculateCustomerMonthlyPayment } from '../lib/collectionInstallmentTerms.js';
 
 const router = express.Router();
 
@@ -70,6 +71,7 @@ const CUSTOMER_INVOICE_SELECT = `
   si.payment_arrangement,
   si.term_months,
   si.monthly_amount,
+  si.down_payment,
   si.first_due_date::text AS first_due_date,
   si.discount_rate,
   si.discount_amount,
@@ -150,7 +152,7 @@ async function loadCustomerInvoices(pool, customerId, { invoiceId = null } = {})
 async function loadPaymentDeadlineSummary(pool, customer) {
   const customerId = customer.customer_id;
   const outstanding = Number(customer.outstanding_balance || 0);
-  const [overdueRes, earliestDueRes, monthlyRes] = await Promise.all([
+  const [overdueRes, earliestDueRes, customerInvoices] = await Promise.all([
     pool.query(
       `SELECT EXISTS (
          SELECT 1
@@ -182,21 +184,10 @@ async function loadPaymentDeadlineSummary(pool, customer) {
          AND COALESCE(ip.paid, 0) < COALESCE(si.final_obligation, si.total_amount)`,
       [customerId]
     ),
-    pool.query(
-      `SELECT COALESCE(SUM(si.monthly_amount), 0)::float AS monthly_amount,
-              COUNT(*)::int AS open_installment_invoices
-       FROM sales_invoices si
-       LEFT JOIN (
-         SELECT sales_id, COALESCE(SUM(payment_amount), 0) AS paid
-         FROM credit_history WHERE sales_id IS NOT NULL GROUP BY sales_id
-       ) ip ON ip.sales_id = si.sales_invoices_id
-       WHERE si.customer_id = $1
-         AND si.status IN ('Pending Review', 'Confirmed')
-         AND LOWER(COALESCE(si.pay_type, '')) IN ('installment', 'monthly')
-         AND COALESCE(ip.paid, 0) < COALESCE(si.final_obligation, si.total_amount)`,
-      [customerId]
-    ),
+    loadCustomerInvoices(pool, customerId),
   ]);
+
+  const { monthlyAmount, openInstallmentInvoices } = calculateCustomerMonthlyPayment(customerInvoices);
 
   const hasOverdueInvoice = Boolean(overdueRes.rows[0]?.has_overdue);
   const earliestDueDate = earliestDueRes.rows[0]?.earliest_due_date || null;
@@ -228,8 +219,8 @@ async function loadPaymentDeadlineSummary(pool, customer) {
     days_overdue: daysOverdue,
     days_until_due: daysUntilDue,
     payment_status: paymentStatus,
-    monthly_amount: Number(monthlyRes.rows[0]?.monthly_amount || 0),
-    open_installment_invoices: Number(monthlyRes.rows[0]?.open_installment_invoices || 0),
+    monthly_amount: monthlyAmount,
+    open_installment_invoices: openInstallmentInvoices,
   };
 }
 

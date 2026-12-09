@@ -12,11 +12,17 @@ import {
   updateRequestedPaymentDueDay,
 } from '../lib/creditReview.js';
 import {
+  assertConsolidatedVerificationAccess,
+  auditTouchedIds,
+  buildConsolidatedCreditVerification,
+} from '../lib/consolidatedCreditVerification.js';
+import {
   convertRecommendationToCi,
   evaluateBranchCreditRecommendations,
   listCreditRecommendations,
   updateRecommendationStatus,
 } from '../lib/creditRecommendations.js';
+import { requireCreditConsent } from '../lib/creditConsent.js';
 import { notifyCreditInvestigationSubmitted } from '../lib/creditInvestigationNotifications.js';
 import { upsertBranchInventoryStock, insertStockMovement } from '../lib/branchInventoryStock.js';
 import { reverseCustomerSaleCharge } from '../lib/salesInvoiceWrite.js';
@@ -244,6 +250,128 @@ router.get('/credit-investigations', async (req, res) => {
   }
 });
 
+/**
+ * GET /api/approvals/credit-investigations/:id/consolidated-verification
+ * Controlled cross-branch obligations for the CI customer (BM+OM only; CI supplies BM context).
+ * Registered before /:id so nested paths are not shadowed.
+ */
+router.get('/credit-investigations/:id/consolidated-verification', async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const ciId = Number(req.params.id);
+    if (!Number.isFinite(ciId)) {
+      return res.status(400).json({ success: false, message: 'Invalid credit investigation id.' });
+    }
+
+    const scope = branchFilter(user, 'ci', 2);
+    const ciRes = await pool.query(
+      `SELECT ci.ci_id, ci.customer_id, ci.branch_id, ci.status
+       FROM credit_investigations ci
+       WHERE ci.ci_id = $1 AND ${scope.sql}`,
+      [ciId, ...scope.params]
+    );
+    if (!ciRes.rows.length) {
+      return res.status(404).json({ success: false, message: 'Credit review not found.' });
+    }
+    const ci = ciRes.rows[0];
+
+    const access = await assertConsolidatedVerificationAccess(pool, user, {
+      customerId: ci.customer_id,
+      ciId: ci.ci_id,
+    });
+    if (!access.ok) {
+      return res.status(access.status).json({ success: false, message: access.message });
+    }
+
+    const payload = await buildConsolidatedCreditVerification(pool, ci.customer_id, {
+      actorBranchId: isUnscoped(user) ? null : user.branchId,
+    });
+    if (!payload) {
+      return res.status(404).json({ success: false, message: 'Customer not found.' });
+    }
+
+    const touched = auditTouchedIds(payload);
+    await writeAuditFromReq(pool, req, {
+      module: 'Credit Approvals',
+      activity: 'View Consolidated Verification',
+      action: 'View Consolidated Verification',
+      description: `Viewed consolidated payment/credit verification for CI #${ciId}; customers [${touched.customer_ids.join(', ')}]; branches [${touched.branch_ids.join(', ')}].`,
+      status: AUDIT_STATUS.SUCCESS,
+      affectedRecord: `credit_investigation:${ciId}`,
+      branchId: ci.branch_id ?? null,
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        ...payload,
+        ci_id: ci.ci_id,
+        ci_status: ci.status,
+      },
+    });
+  } catch (err) {
+    console.error('[Approvals] GET /credit-investigations/:id/consolidated-verification error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load consolidated verification.' });
+  }
+});
+
+/**
+ * GET /api/approvals/customers/:customerId/consolidated-verification?ci_id=
+ * Same payload by customer; BM must pass an active CI context (or have one on their branch).
+ */
+router.get('/customers/:customerId/consolidated-verification', async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const customerId = Number(req.params.customerId);
+    const ciId = req.query.ci_id != null && req.query.ci_id !== ''
+      ? Number(req.query.ci_id)
+      : null;
+
+    if (!Number.isFinite(customerId)) {
+      return res.status(400).json({ success: false, message: 'Invalid customer id.' });
+    }
+
+    const access = await assertConsolidatedVerificationAccess(pool, user, {
+      customerId,
+      ciId: Number.isFinite(ciId) ? ciId : null,
+    });
+    if (!access.ok) {
+      return res.status(access.status).json({ success: false, message: access.message });
+    }
+
+    const payload = await buildConsolidatedCreditVerification(pool, customerId, {
+      actorBranchId: isUnscoped(user) ? null : user.branchId,
+    });
+    if (!payload) {
+      return res.status(404).json({ success: false, message: 'Customer not found.' });
+    }
+
+    const touched = auditTouchedIds(payload);
+    await writeAuditFromReq(pool, req, {
+      module: 'Credit Approvals',
+      activity: 'View Consolidated Verification',
+      action: 'View Consolidated Verification',
+      description: `Viewed consolidated payment/credit verification for customer #${customerId}${ciId ? ` via CI #${ciId}` : ''}; customers [${touched.customer_ids.join(', ')}]; branches [${touched.branch_ids.join(', ')}].`,
+      status: AUDIT_STATUS.SUCCESS,
+      affectedRecord: `customer:${customerId}`,
+      branchId: isUnscoped(user) ? null : user.branchId,
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        ...payload,
+        ci_id: access.ci?.ci_id ?? (Number.isFinite(ciId) ? ciId : null),
+      },
+    });
+  } catch (err) {
+    console.error('[Approvals] GET /customers/:customerId/consolidated-verification error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load consolidated verification.' });
+  }
+});
+
 router.get('/credit-investigations/:id', async (req, res) => {
   try {
     const pool = req.app.locals.pool;
@@ -335,7 +463,38 @@ router.patch('/credit-investigations/:id', async (req, res) => {
       decision_remarks: decisionRemarks,
       approved_credit_limit: approvedCreditLimit,
       approved_payment_due_day: approvedPaymentDueDay,
+      cross_branch_obligations_acknowledged: crossBranchAck,
     } = req.body;
+
+    // Soft gate: Approve requires acknowledgment when linked other-branch records are unsettled.
+    // Reject / revision do not require it. We do not hard-block approval forever — only until ack.
+    if (status === 'Approved') {
+      const scope = branchFilter(user, 'ci', 2);
+      const ciRes = await client.query(
+        `SELECT ci.ci_id, ci.customer_id, ci.branch_id, ci.status
+         FROM credit_investigations ci
+         WHERE ci.ci_id = $1 AND ${scope.sql}`,
+        [ciId, ...scope.params]
+      );
+      if (!ciRes.rows.length) {
+        return res.status(404).json({ success: false, message: 'Credit review not found.' });
+      }
+      const consolidated = await buildConsolidatedCreditVerification(client, ciRes.rows[0].customer_id, {
+        actorBranchId: isUnscoped(user) ? null : user.branchId,
+      });
+      if (consolidated?.summary?.requires_acknowledgment && !crossBranchAck) {
+        return res.status(400).json({
+          success: false,
+          code: 'CROSS_BRANCH_ACK_REQUIRED',
+          message: 'Linked other-branch customer records have unsettled obligations. Acknowledge them before approving.',
+          data: {
+            requires_acknowledgment: true,
+            summary: consolidated.summary,
+            cross_branch_links: consolidated.cross_branch_links,
+          },
+        });
+      }
+    }
 
     await client.query('BEGIN');
     const decided = await applyCreditReviewDecision(client, {
@@ -367,11 +526,14 @@ router.patch('/credit-investigations/:id', async (req, res) => {
       : status === 'Rejected'
         ? AUDIT_STATUS.REJECTED
         : AUDIT_STATUS.UPDATED;
+    const ackNote = status === 'Approved' && crossBranchAck
+      ? ' Cross-branch unsettled obligations were acknowledged before approval.'
+      : '';
     await writeAuditFromReq(req.app.locals.pool, req, {
       module: 'Credit Approvals',
       activity: `Credit ${status}`,
       action: `Credit ${status}`,
-      description: `${status} credit investigation #${ciId}${decided.customerName ? ` for ${decided.customerName}` : ''}${status === 'Rejected' && rejectionReason ? `. Reason: ${rejectionReason}` : ''}${status === 'Approved' && decided.approvedLimit != null ? `. Limit set to ₱${Number(decided.approvedLimit).toLocaleString('en-PH', { minimumFractionDigits: 2 })}` : ''}.`,
+      description: `${status} credit investigation #${ciId}${decided.customerName ? ` for ${decided.customerName}` : ''}${status === 'Rejected' && rejectionReason ? `. Reason: ${rejectionReason}` : ''}${status === 'Approved' && decided.approvedLimit != null ? `. Limit set to ₱${Number(decided.approvedLimit).toLocaleString('en-PH', { minimumFractionDigits: 2 })}` : ''}.${ackNote}`,
       status: auditStatus,
       affectedRecord: `credit_investigation:${ciId}`,
       branchId: decided.branchId ?? null,
@@ -1763,6 +1925,13 @@ router.post('/credit-recommendations/:id/convert', async (req, res) => {
     const creditProfile = req.body?.credit_profile && typeof req.body.credit_profile === 'object'
       ? req.body.credit_profile
       : null;
+    let creditConsent;
+    try {
+      creditConsent = requireCreditConsent(req.body);
+    } catch (consentErr) {
+      await client.query('ROLLBACK');
+      return res.status(consentErr.status || 400).json({ success: false, message: consentErr.message });
+    }
     const converted = await convertRecommendationToCi(client, {
       recommendationId,
       branchId: isUnscoped(user) ? null : user.branchId,
@@ -1771,6 +1940,7 @@ router.post('/credit-recommendations/:id/convert', async (req, res) => {
       requestedCreditLimit: req.body?.requested_credit_limit,
       requestRemarks: req.body?.request_remarks || null,
       creditProfile,
+      creditConsent,
     });
     await client.query('COMMIT');
 
@@ -1781,11 +1951,12 @@ router.post('/credit-recommendations/:id/convert', async (req, res) => {
       customerName,
       submitterName: user.fullName || user.email || 'Branch Manager',
     });
+    const consentVersion = converted.created.row.credit_consent_version || creditConsent.version;
     await writeAuditFromReq(req.app.locals.pool, req, {
       module: 'Credit Approvals',
       activity: 'Convert Credit Recommendation',
       action: 'Convert Credit Recommendation',
-      description: `Converted recommendation #${recommendationId} into CI #${converted.created.row.ci_id} for ${customerName}.`,
+      description: `Converted recommendation #${recommendationId} into CI #${converted.created.row.ci_id} for ${customerName} (credit consent ${consentVersion}).`,
       status: AUDIT_STATUS.CREATED,
       affectedRecord: `credit_investigation:${converted.created.row.ci_id}`,
     });

@@ -469,9 +469,6 @@ export function CustomersPage({ navigate, showToast }) {
                 Refresh
               </button>
             </div>
-            <p className="muted" style={{ fontSize: '0.85rem', marginTop: 0 }}>
-              Open requests only (Receiving BM → Source BM → OM). Closed transfers stay off this list.
-            </p>
             {openTransfers.length ? (
             <div className="corvex-table-wrapper">
               <table className="corvex-table">
@@ -523,11 +520,6 @@ export function CustomersPage({ navigate, showToast }) {
                                     setResubmitTransfer(t);
                                     setTransferFormOpen(true);
                                   },
-                                } : null,
-                                t.customer_id ? {
-                                  key: 'profile',
-                                  label: 'Open customer',
-                                  onSelect: () => navigate(`/sales/customers/${t.customer_id}?from=customers`),
                                 } : null,
                               ].filter(Boolean)}
                             />
@@ -611,6 +603,7 @@ export function CustomerDetailPage({
     const [latestCi, setLatestCi] = useState(null);
     const [inviteOpen, setInviteOpen] = useState(false);
     const [inviteEmail, setInviteEmail] = useState('');
+    const [inviteLink, setInviteLink] = useState('');
     const [portalBusy, setPortalBusy] = useState(false);
 
   useEffect(() => {
@@ -715,7 +708,7 @@ export function CustomerDetailPage({
                   <input
                     id="portal-invite-email"
                     type="email"
-                    style={{ flex: 1, minWidth: 200 }}
+                    className="customer-reg-grow-input"
                     value={inviteEmail}
                     disabled={portalBusy}
                     onChange={(e) => setInviteEmail(e.target.value)}
@@ -746,6 +739,7 @@ export function CustomerDetailPage({
                       setPortalBusy(false);
                       if (inviteRes.success) {
                         showToast?.(inviteRes.message || 'Portal invitation sent.', 'success');
+                        setInviteLink(inviteRes.portal?.activationUrl || '');
                         setInviteOpen(false);
                         setInviteEmail('');
                         const refreshed = await fetchCustomerById(customerId);
@@ -772,6 +766,42 @@ export function CustomerDetailPage({
                 </div>
               </div>
             )}
+            {inviteLink ? (
+              <div style={{ marginTop: 10, padding: '10px 12px', background: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: 8 }}>
+                <p className="muted" style={{ margin: '0 0 6px', fontSize: 12 }}>
+                  Email delivery is not configured on this server. Share or open this activation link to set the customer password:
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value={inviteLink}
+                    className="customer-reg-grow-input"
+                    onFocus={(e) => e.target.select()}
+                  />
+                  <button
+                    className="button secondary"
+                    type="button"
+                    style={{ minHeight: 38 }}
+                    onClick={() => {
+                      navigator.clipboard?.writeText(inviteLink);
+                      showToast?.('Activation link copied.', 'success');
+                    }}
+                  >
+                    Copy link
+                  </button>
+                  <a
+                    className="button"
+                    href={inviteLink}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ minHeight: 38, display: 'inline-flex', alignItems: 'center' }}
+                  >
+                    Open activation page
+                  </a>
+                </div>
+              </div>
+            ) : null}
           </div>
         ) : null}
         {customer.id_photo ? (
@@ -802,14 +832,8 @@ export function CustomerDetailPage({
             },
             ...(latestCi?.ci_id ? [
               { label: 'CI Reference', value: `CI #${latestCi.ci_id}` },
-              ...(latestCi.requested_credit_limit != null
-                ? [{ label: 'Requested Limit', value: formatCurrency(latestCi.requested_credit_limit) }]
-              : []),
             ] : []),
             ...(ciStatus === 'Approved' ? [
-              { label: 'Approved Credit Limit', value: formatCurrency(ciApprovedLimit) },
-              { label: 'Outstanding', value: formatCurrency(outstanding) },
-              { label: 'Available Credit', value: formatCurrency(ciAvailable) },
               ...(ciDecidedAt ? [{ label: 'Approved On', value: formatDisplayDate(ciDecidedAt) }] : []),
               ...(ciDecidedBy ? [{ label: 'Approved By', value: ciDecidedBy }] : []),
             ] : []),

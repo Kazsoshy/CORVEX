@@ -4,6 +4,7 @@ import {
   amountDueThisPeriod,
   buildCollectionTermsPayload,
   buildEarlySettlementInfo,
+  calculateCustomerMonthlyPayment,
   selectPrimaryOpenInstallment,
   validateCollectorGCashFields,
 } from '../lib/collectionInstallmentTerms.js';
@@ -163,3 +164,69 @@ test('GCash validation requires reference and configured QR; proof is optional',
   assert.equal(validateCollectorGCashFields({ reference: 'ABC123456', settingsConfigured: false }).ok, false);
   assert.ok(validateCollectorGCashFields({ reference: '', settingsConfigured: true }).errors.gcashReference);
 });
+
+test('calculateCustomerMonthlyPayment returns 0 for Spot Cash only accounts', () => {
+  const result = calculateCustomerMonthlyPayment([
+    {
+      sales_invoices_id: 1,
+      pay_type: 'full',
+      payment_arrangement: 'spot_cash',
+      total_amount: 28500,
+      balance: 28500,
+      monthly_amount: null,
+      installment_schedule: [],
+    },
+  ]);
+  assert.equal(result.monthlyAmount, 0);
+  assert.equal(result.openInstallmentInvoices, 0);
+});
+
+test('calculateCustomerMonthlyPayment uses next unpaid schedule row when present', () => {
+  const result = calculateCustomerMonthlyPayment([
+    {
+      sales_invoices_id: 2,
+      pay_type: 'installment',
+      payment_arrangement: 'installment',
+      balance: 12000,
+      monthly_amount: 3000,
+      installment_schedule: [
+        { installment_number: 1, scheduled_amount: 3000, paid_amount: 3000, status: 'Paid' },
+        { installment_number: 2, scheduled_amount: 3000, paid_amount: 0, status: 'Scheduled' },
+      ],
+    },
+  ]);
+  assert.equal(result.monthlyAmount, 3000);
+  assert.equal(result.openInstallmentInvoices, 1);
+});
+
+test('calculateCustomerMonthlyPayment derives from items, down_payment, and term_months when monthly_amount is absent', () => {
+  const result = calculateCustomerMonthlyPayment([
+    {
+      sales_invoices_id: 3,
+      pay_type: 'installment',
+      balance: 8000,
+      monthly_amount: null,
+      down_payment: 2000,
+      term_months: 4,
+      items: [{ quantity: 2, unit_price: 5000, line_total: 10000 }],
+      installment_schedule: [],
+    },
+  ]);
+  assert.equal(result.monthlyAmount, 2000);
+  assert.equal(result.openInstallmentInvoices, 1);
+});
+
+test('calculateCustomerMonthlyPayment ignores fully paid installment invoices', () => {
+  const result = calculateCustomerMonthlyPayment([
+    {
+      sales_invoices_id: 4,
+      pay_type: 'installment',
+      balance: 0,
+      monthly_amount: 2500,
+      installment_schedule: [],
+    },
+  ]);
+  assert.equal(result.monthlyAmount, 0);
+  assert.equal(result.openInstallmentInvoices, 0);
+});
+

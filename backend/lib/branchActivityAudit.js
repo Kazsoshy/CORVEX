@@ -12,24 +12,14 @@ export const BM_ACTIVITY_MODULE_GROUPS = {
   all: null,
   collections: {
     label: 'Collections',
-    modules: ['Collections and Payments', 'Collections', 'Payments', 'Payment History'],
-    affectedPrefixes: ['collection_payment:', 'payment:', 'receipt:'],
+    modules: ['Collections and Payments', 'Collections', 'Payments', 'Payment History', 'Sales', 'Invoices'],
+    affectedPrefixes: ['collection_payment:', 'payment:', 'receipt:', 'invoice:', 'sales_invoices:'],
+    activityLike: ['%Invoice%'],
   },
   credit: {
     label: 'Credit',
-    modules: ['Credit Approvals', 'Credit'],
-    affectedPrefixes: ['credit_investigation:', 'credit_review:', 'credit_recommendation:', 'credit_history:'],
-  },
-  approvals: {
-    label: 'Approvals',
-    modules: ['Approvals'],
-    affectedPrefixes: ['invoice:', 'restock:', 'stock_count:', 'transfer:', 'customer_change_request:'],
-  },
-  invoices: {
-    label: 'Invoices',
-    modules: ['Sales', 'Invoices'],
-    affectedPrefixes: ['invoice:', 'sales_invoices:'],
-    activityLike: ['%Invoice%'],
+    modules: ['Credit Approvals', 'Credit', 'Approvals'],
+    affectedPrefixes: ['credit_investigation:', 'credit_review:', 'credit_recommendation:', 'credit_history:', 'customer_change_request:'],
   },
   inventory: {
     label: 'Inventory',
@@ -189,7 +179,8 @@ export async function listBranchActivity(pool, opts = {}) {
     idx += 1;
   }
 
-  const allowUserManagement = String(moduleGroup || '').toLowerCase() === 'users';
+  const normalizedGroup = String(moduleGroup || 'all').toLowerCase();
+  const allowUserManagement = normalizedGroup === 'all' || normalizedGroup === 'users';
   idx = pushExcludedModules(conditions, params, idx, { allowUserManagement });
 
   const group = BM_ACTIVITY_MODULE_GROUPS[moduleGroup];
@@ -214,7 +205,7 @@ export async function listBranchActivity(pool, opts = {}) {
       conditions.push(`(${parts.join(' OR ')})`);
     }
   } else {
-    // "All" — operational/financial modules + field ops (Users only via Users tab).
+    // "All" — operational/financial modules, field ops, and human User Management actions.
     conditions.push(`(
       COALESCE(a.module, '') ILIKE '%Credit%'
       OR COALESCE(a.module, '') ILIKE '%Approval%'
@@ -227,7 +218,8 @@ export async function listBranchActivity(pool, opts = {}) {
       OR COALESCE(a.module, '') ILIKE '%Field%'
       OR COALESCE(a.module, '') ILIKE '%Branch Manager%'
       OR COALESCE(a.module, '') ILIKE '%Territor%'
-      OR COALESCE(a.affected_record, '') ~ '^(credit_investigation|invoice|sales_invoices|collection_payment|payment|alert|restock|stock_count|customer|transfer|field_report|field_activity_reports|unavailability|coverage):'
+      OR COALESCE(a.module, '') ILIKE '%User Management%'
+      OR COALESCE(a.affected_record, '') ~ '^(credit_investigation|invoice|sales_invoices|collection_payment|payment|alert|restock|stock_count|customer|transfer|field_report|field_activity_reports|unavailability|coverage|user):'
     )`);
   }
 

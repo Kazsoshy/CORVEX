@@ -12,9 +12,8 @@ export function ActivityPanel({
 }) {
   const sales = customer?.recentSales || [];
   const payments = customer?.paymentHistory || [];
-  const showPayments = !hidePayments
-    && role !== CUSTOMER_DETAIL_ROLES.operating_manager;
-  const lightOm = role === CUSTOMER_DETAIL_ROLES.operating_manager;
+  const showPayments = !hidePayments;
+  const isOm = role === CUSTOMER_DETAIL_ROLES.operating_manager;
   const isCollector = role === CUSTOMER_DETAIL_ROLES.collector;
   const activity = customer?.activity || {};
   const lastCollection = activity.last_collection_date
@@ -23,24 +22,27 @@ export function ActivityPanel({
   const lastSalesVisit = activity.last_sales_visit || null;
   const caseTimeline = buildCollectionCaseTimeline(customer?.collectionCases || []);
 
-  if (lightOm) {
-    return (
-      <section className="panel content-panel customer-detail-section">
-        <h3 className="customer-detail-section__title">Activity</h3>
-        <p className="muted" style={{ marginTop: 0 }}>
-          Last collection {activity.last_collection_date ? formatDisplayDate(activity.last_collection_date) : '—'}
-          {' · '}
-          Last sales visit {activity.last_sales_visit ? formatDisplayDate(activity.last_sales_visit) : '—'}
-        </p>
-        <p className="muted" style={{ fontSize: '0.85rem', marginBottom: 0 }}>
-          Purchase volume {formatCurrency(Number(activity.purchase_volume || 0))}
-        </p>
-      </section>
-    );
-  }
-
   return (
     <div className="customer-detail-stack">
+      {isOm ? (
+        <section className="panel content-panel customer-detail-section">
+          <h3 className="customer-detail-section__title">Activity summary</h3>
+          <dl className="customer-detail-profile-grid">
+            <div className="customer-detail-profile-grid__item">
+              <dt>Last collection</dt>
+              <dd>{lastCollection ? formatDisplayDate(lastCollection) : '—'}</dd>
+            </div>
+            <div className="customer-detail-profile-grid__item">
+              <dt>Last sales visit</dt>
+              <dd>{lastSalesVisit ? formatDisplayDate(lastSalesVisit) : '—'}</dd>
+            </div>
+            <div className="customer-detail-profile-grid__item">
+              <dt>Purchase volume</dt>
+              <dd>{formatCurrency(Number(activity.purchase_volume || 0))}</dd>
+            </div>
+          </dl>
+        </section>
+      ) : null}
       {isCollector ? (
         <section className="panel content-panel customer-detail-section">
           <h3 className="customer-detail-section__title">Field activity</h3>

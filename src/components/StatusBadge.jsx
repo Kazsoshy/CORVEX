@@ -14,7 +14,7 @@ const STATUS_MARKS = {
 const ERROR_TERMS = [
   'inactive', 'cancelled', 'canceled', 'rejected', 'failed',
   'failure', 'critical', 'high', 'out of stock', 'out of balance', 'overdue', 'late',
-  'offline', 'declined', 'denied', 'void', 'error', 'unpaid', 'unavailable',
+  'offline', 'declined', 'denied', 'void', 'error', 'unpaid', 'unavailable', 'unreachable',
   'returned', 'reversed', 'degraded', 'deleted', 'locked', 'unauthorized',
 ];
 
@@ -24,6 +24,7 @@ const WARNING_TERMS = [
   'due', 'open', 'needs alignment', 'misaligned', 'investigating', 'archived', 'assigned',
   'incomplete', 'not started', 'needs attention', 'needs bm', 'needs decision', 'needs more info',
   'needs follow-up', 'follow-up', 'revision requested', 'promise to pay',
+  'not configured', 'maintenance',
 ];
 
 const SUCCESS_TERMS = [
@@ -31,7 +32,7 @@ const SUCCESS_TERMS = [
   'sufficient', 'paid', 'collected', 'early settlement', 'early discount', 'delivered', 'resolved', 'synced', 'read', 'online',
   'posted', 'confirmed', 'accepted', 'clear', 'verified', 'current', 'healthy',
   'received', 'aligned', 'created', 'restored', 'unlocked', 'allowed', 'done',
-  'reviewed', 'acknowledged', 'settled',
+  'reviewed', 'acknowledged', 'settled', 'operational', 'configured',
 ];
 
 const INFO_TERMS = ['shipped', 'informational', 'info', 'updated', 'exported', 'imported', 'password'];

@@ -11,10 +11,13 @@ import {
   createSystemBackup,
   downloadSystemBackup,
   fetchSystemBackups,
+  fetchSystemConfig,
+  fetchSystemIntegrations,
   fetchSystemSettings,
   resetSystemSettings,
   restoreSystemBackup,
   saveSystemSettings,
+  updateMaintenanceMode,
 } from '../../api/systemService';
 import {
   fetchSecuritySummary,
@@ -22,6 +25,7 @@ import {
   updateSecurityEventStatus,
   runSecuritySweep,
 } from '../../api/securityService.js';
+import { ConfirmModal } from '../shared/ConfirmModal';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
@@ -29,7 +33,7 @@ import { RowActionMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
 import { formatDisplayDate, formatDisplayDateTime, formatPhone } from '../../utils/formatters.js';
 import { UserSettingsPanel } from '../shared/UserSettingsPanel';
-import { brand, chartMuted, textMuted } from '../../theme/palette.js';
+import { brand, themeChartMuted, themeTextMuted } from '../../theme/palette.js';
 import { can, MANAGE_IMPLIES_VIEW } from '../../utils/permissions.js';
 import { getCurrentUser, refreshSessionPermissions } from '../../api/authService.js';
 function btn(v) {
@@ -97,12 +101,12 @@ function MetricBar({
       }}>{label}</span>
         <span style={{
         fontSize: '0.88rem',
-        color: textMuted
+        color: themeTextMuted()
       }}>{value}{max === 100 ? '%' : ' ms'}</span>
       </div>
       <div style={{
       height: 8,
-      background: chartMuted,
+      background: themeChartMuted(),
       borderRadius: 999,
       overflow: 'hidden'
     }}>
@@ -158,7 +162,6 @@ function DashboardPage({
   return <div className="page">
       <section className="panel dashboard-greeting">
         <div className="flex flex-col gap-1">
-          <p className="text-[0.82rem] font-bold tracking-widest uppercase text-navy/60 m-0">Super Admin</p>
           <h2>System Overview</h2>
           <p className="text-ink/70">Full system control &amp; infrastructure</p>
         </div>
@@ -993,26 +996,68 @@ function SettingsPage({
   showToast
 }) {
   const [settings, setSettings] = useState(null);
+  const [config, setConfig] = useState(null);
+  const [integrations, setIntegrations] = useState([]);
+  const [integrationsCheckedAt, setIntegrationsCheckedAt] = useState(null);
+  const [integrationsLoading, setIntegrationsLoading] = useState(true);
+  const [integrationsError, setIntegrationsError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [maintenanceBusy, setMaintenanceBusy] = useState(false);
+  const [maintenanceMessage, setMaintenanceMessage] = useState('');
+  const [confirmAction, setConfirmAction] = useState(null);
+  const [settingsArea, setSettingsArea] = useState('system');
+
   const set = (k, v) => setSettings(p => ({
     ...p,
     [k]: v
   }));
-  const [confirmReset, setConfirmReset] = useState(false);
-  const [settingsArea, setSettingsArea] = useState('company');
-  useEffect(() => {
-    let active = true;
-    async function load() {
-      const result = await fetchSystemSettings();
-      if (!active) return;
-      if (result.success) setSettings(result.data);
-      else showToast(result.message || 'Failed to load settings.', 'error');
-      setLoading(false);
+
+  const loadIntegrations = useCallback(async ({ silent = false } = {}) => {
+    setIntegrationsLoading(true);
+    setIntegrationsError('');
+    const result = await fetchSystemIntegrations();
+    setIntegrationsLoading(false);
+    if (result.success && result.data) {
+      setIntegrations(result.data.integrations || []);
+      setIntegrationsCheckedAt(result.data.checkedAt || null);
+    } else {
+      const message = result.message || 'Failed to check integration statuses.';
+      setIntegrationsError(message);
+      if (!silent) showToast(message, 'error');
     }
-    load();
-    return () => { active = false; };
   }, [showToast]);
+
+  const loadSystemConfiguration = useCallback(async () => {
+    setLoading(true);
+    setLoadError('');
+    const [settingsRes, configRes] = await Promise.all([
+      fetchSystemSettings(),
+      fetchSystemConfig(),
+    ]);
+    if (settingsRes.success) {
+      setSettings(settingsRes.data);
+    } else {
+      setLoadError(settingsRes.message || 'Failed to load system settings.');
+      showToast(settingsRes.message || 'Failed to load settings.', 'error');
+    }
+    if (configRes.success && configRes.data) {
+      setConfig(configRes.data);
+      setMaintenanceMessage(configRes.data.maintenance?.message || '');
+    } else if (!settingsRes.success) {
+      setLoadError(configRes.message || 'Failed to load technical configuration.');
+    } else {
+      showToast(configRes.message || 'Failed to load technical configuration.', 'error');
+    }
+    setLoading(false);
+  }, [showToast]);
+
+  useEffect(() => {
+    loadSystemConfiguration();
+    loadIntegrations({ silent: true });
+  }, [loadSystemConfiguration, loadIntegrations]);
+
   const onLogo = (file) => {
     if (!file) return;
     if (file.size > 150000) {
@@ -1023,81 +1068,408 @@ function SettingsPage({
     reader.onload = () => set('logoDataUrl', String(reader.result || ''));
     reader.readAsDataURL(file);
   };
-  const save = async () => {
+
+  const executeSaveSettings = async () => {
+    if (!settings) return;
     setSaving(true);
     const result = await saveSystemSettings({
-      ...settings,
+      companyName: settings.companyName,
+      companyEmail: settings.companyEmail,
+      backupSchedule: settings.backupSchedule,
+      logoDataUrl: settings.logoDataUrl,
       smsEnabled: String(asBool(settings.smsEnabled)),
       otpEnabled: String(asBool(settings.otpEnabled)),
       notificationsEmail: String(asBool(settings.notificationsEmail)),
       notificationsSms: String(asBool(settings.notificationsSms)),
     });
     setSaving(false);
+    setConfirmAction(null);
     if (result.success) {
       setSettings(result.data);
-      showToast('Settings saved.', 'success');
-    } else showToast(result.message || 'Failed to save settings.', 'error');
+      showToast(result.message || 'Settings saved.', 'success');
+    } else {
+      showToast(result.message || 'Failed to save settings.', 'error');
+    }
   };
-  if (loading) return <LoadingState message="Loading settings..." />;
-  if (!settings) return <EmptyState title="Settings unavailable" description="Company settings could not be loaded." />;
+
+  const executeResetSettings = async () => {
+    setSaving(true);
+    const result = await resetSystemSettings();
+    setSaving(false);
+    setConfirmAction(null);
+    if (result.success) {
+      setSettings(result.data);
+      showToast(result.message || 'Settings restored to defaults.', 'success');
+    } else {
+      showToast(result.message || 'Failed to restore defaults.', 'error');
+    }
+  };
+
+  const executeMaintenanceToggle = async () => {
+    if (!config) return;
+    const nextEnabled = !config.maintenance?.enabled;
+    setMaintenanceBusy(true);
+    const result = await updateMaintenanceMode({
+      enabled: nextEnabled,
+      message: maintenanceMessage,
+    });
+    setMaintenanceBusy(false);
+    setConfirmAction(null);
+    if (result.success && result.data) {
+      setMaintenanceMessage(result.data.message || '');
+      setConfig((prev) => prev ? {
+        ...prev,
+        maintenance: result.data,
+        application: {
+          ...prev.application,
+          maintenanceMode: Boolean(result.data.enabled),
+          status: !prev.application?.databaseConnected
+            ? 'Degraded'
+            : (result.data.enabled ? 'Maintenance Mode' : 'Operational'),
+        },
+      } : prev);
+      showToast(result.message || 'Maintenance mode updated.', 'success');
+    } else {
+      showToast(result.message || 'Failed to update maintenance mode.', 'error');
+    }
+  };
+
+  if (loading) return <LoadingState message="Loading system configuration..." />;
+  if (!settings && !config) {
+    return (
+      <EmptyState
+        title="System configuration unavailable"
+        description={loadError || 'Technical configuration could not be loaded.'}
+      />
+    );
+  }
+
+  const canUpdate = can('settings.update');
+  const maintenanceEnabled = Boolean(config?.maintenance?.enabled);
+  const appMeta = config?.application || {};
+  const sessionMeta = config?.session || {};
+  const limitsMeta = config?.limits || {};
+
   return <div className="page settings-system">
-      <div className="settings-tabs" role="tablist" aria-label="System settings">
-        <button className={settingsArea === 'company' ? 'settings-tab active' : 'settings-tab'} type="button" role="tab" aria-selected={settingsArea === 'company'} onClick={() => setSettingsArea('company')}>Company</button>
-        <button className={settingsArea === 'preferences' ? 'settings-tab active' : 'settings-tab'} type="button" role="tab" aria-selected={settingsArea === 'preferences'} onClick={() => setSettingsArea('preferences')}>Accessibility & display</button>
+      <div className="settings-tabs" role="tablist" aria-label="System configuration sections">
+        <button
+          className={settingsArea === 'system' ? 'settings-tab active' : 'settings-tab'}
+          type="button"
+          role="tab"
+          aria-selected={settingsArea === 'system'}
+          onClick={() => setSettingsArea('system')}
+        >
+          System Configuration
+        </button>
+        <button
+          className={settingsArea === 'preferences' ? 'settings-tab active' : 'settings-tab'}
+          type="button"
+          role="tab"
+          aria-selected={settingsArea === 'preferences'}
+          onClick={() => setSettingsArea('preferences')}
+        >
+          Accessibility &amp; display
+        </button>
       </div>
+
       {settingsArea === 'preferences' ? <UserSettingsPanel role="personal" showToast={showToast} /> : null}
-      {settingsArea === 'company' ? <>
-      <fieldset disabled={!can('settings.update')} style={{ border: 0, margin: 0, padding: 0 }}>
-      <section className="panel form-panel content-panel">
-        <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4"><h3>Company Information</h3></div>
-        <div className="grid two-up">
-          <div className="form-group"><label>Company Name</label><input value={settings.companyName} onChange={e => set('companyName', e.target.value)} /></div>
-          <div className="form-group"><label>Company Email</label><input type="email" value={settings.companyEmail} onChange={e => set('companyEmail', e.target.value)} /></div>
-          <div className="form-group"><label>Logo Upload</label><input type="file" accept="image/*" onChange={(e) => onLogo(e.target.files?.[0])} />{settings.logoDataUrl ? <img src={settings.logoDataUrl} alt="Company logo" style={{ marginTop: 8, maxHeight: 48 }} /> : null}</div>
-        </div>
-      </section>
 
-      <section className="panel form-panel content-panel">
-        <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4"><h3>Integrations & API</h3></div>
-        <div className="grid two-up">
-          <div className="form-group"><label>Leaflet API Key</label><input value={settings.leafletApiKey} onChange={e => set('leafletApiKey', e.target.value)} /></div>
-          <div className="form-group"><label>Backup Schedule</label><input value={settings.backupSchedule} onChange={e => set('backupSchedule', e.target.value)} /></div>
-        </div>
-      </section>
-      </fieldset>
-
-      {confirmReset && <section className="panel content-panel relative overflow-hidden" style={{
-      borderColor: '#fca5a5',
-      background: 'rgba(220,38,38,0.04)'
-    }}>
-          <p>Restore all settings to factory defaults? This cannot be undone.</p>
-          <div style={{
-        display: 'flex',
-        gap: 10,
-        marginTop: 12
-      }}>
-            <button className="button danger" type="button" onClick={async () => {
-          const result = await resetSystemSettings();
-          if (result.success) {
-            setSettings(result.data);
-            showToast('Settings restored to defaults.', 'success');
-          } else showToast(result.message || 'Failed to restore defaults.', 'error');
-          setConfirmReset(false);
-        }}>Confirm Reset</button>
-            <button className="button secondary" type="button" onClick={() => setConfirmReset(false)}>Cancel</button>
+      {settingsArea === 'system' ? <>
+        {/* 1. Application Metadata & Technical Limits */}
+        <section className="panel content-panel">
+          <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4">
+            <div>
+              <h3>Application Metadata &amp; Technical Limits</h3>
+              <p className="text-ink/70" style={{ margin: '2px 0 0', fontSize: '0.85rem' }}>
+                Runtime identity, backend-enforced session timeout, and active technical guardrails.
+              </p>
+            </div>
+            <StatusBadge status={appMeta.status || 'Unknown'} />
           </div>
-        </section>}
 
-      <div className="settings-system-footer">
-        {can('settings.update') ? (
+          <dl className="confirm-modal-details" style={{ margin: 0 }}>
+            <div className="confirm-modal-details__row">
+              <dt>Application</dt>
+              <dd>{appMeta.name || 'CORVEX'} v{appMeta.version || '0.1.0'}</dd>
+            </div>
+            <div className="confirm-modal-details__row">
+              <dt>Environment</dt>
+              <dd style={{ textTransform: 'capitalize' }}>{appMeta.environment || 'development'}</dd>
+            </div>
+            <div className="confirm-modal-details__row">
+              <dt>Session Idle Timeout</dt>
+              <dd>
+                <strong>{sessionMeta.idleTimeoutMinutes ?? 15} minutes</strong>
+                {' '}({sessionMeta.warningGraceSeconds ?? 30}s warning grace, backend-enforced)
+              </dd>
+            </div>
+            <div className="confirm-modal-details__row">
+              <dt>Max Session Lifetime</dt>
+              <dd>{sessionMeta.maxLifetimeHours ?? 12} hours</dd>
+            </div>
+            <div className="confirm-modal-details__row">
+              <dt>API Request Body Limit</dt>
+              <dd>{limitsMeta.requestBodyLimit || '2 MB'}</dd>
+            </div>
+            <div className="confirm-modal-details__row">
+              <dt>Database Pool Limit</dt>
+              <dd>{limitsMeta.dbPoolMax ?? 10} max connections ({limitsMeta.dbConnectionTimeoutMs ?? 5000} ms timeout)</dd>
+            </div>
+            <div className="confirm-modal-details__row">
+              <dt>Login Lockout Policy</dt>
+              <dd>{limitsMeta.loginMaxAttempts ?? 5} failed attempts / {limitsMeta.loginLockoutMinutes ?? 15} minutes</dd>
+            </div>
+            <div className="confirm-modal-details__row">
+              <dt>Logo Upload Limit</dt>
+              <dd>{limitsMeta.logoMaxKb ?? 150} KB</dd>
+            </div>
+          </dl>
+        </section>
+
+        {/* 2. Maintenance Mode Management */}
+        <section
+          className="panel form-panel content-panel"
+          style={maintenanceEnabled ? { borderColor: '#f59e0b', background: 'rgba(245, 158, 11, 0.05)' } : undefined}
+        >
+          <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4">
+            <div>
+              <h3>Maintenance Mode</h3>
+              <p className="text-ink/70" style={{ margin: '2px 0 0', fontSize: '0.85rem' }}>
+                When enabled, non-Super-Admin requests are blocked at the backend with HTTP 503 Service Unavailable. Super Admin access remains active.
+              </p>
+            </div>
+            <StatusBadge status={maintenanceEnabled ? 'Maintenance Mode' : 'Operational'} />
+          </div>
+
+          <div className="form-group" style={{ marginBottom: 14 }}>
+            <label htmlFor="sys-maintenance-message">Maintenance Notice Message</label>
+            <input
+              id="sys-maintenance-message"
+              type="text"
+              maxLength={300}
+              disabled={!canUpdate || maintenanceBusy}
+              value={maintenanceMessage}
+              onChange={(e) => setMaintenanceMessage(e.target.value)}
+              placeholder="CORVEX is currently undergoing scheduled maintenance. Please try again later."
+            />
+          </div>
+
+          <div className="flex flex-col md:flex-row justify-between gap-3 items-start md:items-center">
+            <p className="text-ink/70" style={{ margin: 0, fontSize: '0.84rem' }}>
+              {config?.maintenance?.updatedAt
+                ? `Last updated ${formatDisplayDateTime(config.maintenance.updatedAt)}${config.maintenance.updatedBy ? ` by ${config.maintenance.updatedBy}` : ''}.`
+                : 'No maintenance mode changes recorded yet.'}
+            </p>
+            {canUpdate ? (
+              <button
+                type="button"
+                className={maintenanceEnabled ? 'button secondary' : 'button danger'}
+                disabled={maintenanceBusy}
+                onClick={() => setConfirmAction('maintenance')}
+              >
+                {maintenanceBusy
+                  ? 'Updating...'
+                  : (maintenanceEnabled ? 'Disable Maintenance Mode' : 'Enable Maintenance Mode')}
+              </button>
+            ) : null}
+          </div>
+        </section>
+
+        {/* 3. Integration Status Monitoring (Read-Only) */}
+        <section className="panel content-panel">
+          <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4">
+            <div>
+              <h3>Integration Status</h3>
+              <p className="text-ink/70" style={{ margin: '2px 0 0', fontSize: '0.85rem' }}>
+                Read-only configuration and live availability checks. Credentials, passwords, and keys are never exposed.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="button secondary"
+              disabled={integrationsLoading}
+              onClick={() => loadIntegrations()}
+            >
+              {integrationsLoading ? 'Checking...' : 'Re-check Integrations'}
+            </button>
+          </div>
+
+          {integrationsLoading && !integrations.length ? (
+            <LoadingState message="Checking integration status..." />
+          ) : integrationsError && !integrations.length ? (
+            <EmptyState title="Integration check failed" description={integrationsError} />
+          ) : (
+            <>
+              <div className="corvex-table-wrapper">
+                <table className="corvex-table">
+                  <thead>
+                    <tr>
+                      <th>Integration</th>
+                      <th>Purpose</th>
+                      <th>Configuration</th>
+                      <th>Availability</th>
+                      <th>Details</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {integrations.map((item) => (
+                      <tr key={item.key}>
+                        <td><strong>{item.name}</strong></td>
+                        <td>{item.purpose}</td>
+                        <td><StatusBadge status={item.configStatus} /></td>
+                        <td><StatusBadge status={item.operationalStatus} /></td>
+                        <td>{item.detail}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {integrationsCheckedAt ? (
+                <p className="text-ink/70" style={{ margin: '10px 0 0', fontSize: '0.82rem' }}>
+                  Last verified: {formatDisplayDateTime(integrationsCheckedAt)}
+                </p>
+              ) : null}
+            </>
+          )}
+        </section>
+
+        {/* 4. Existing Platform Identity & Automated Backup Schedule */}
+        {settings ? (
           <>
-            <button className="button secondary" type="button" onClick={() => setConfirmReset(true)}>Restore Defaults</button>
-            <button className="button" type="button" onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save Settings'}</button>
+            <fieldset disabled={!canUpdate || saving} style={{ border: 0, margin: 0, padding: 0 }}>
+              <section className="panel form-panel content-panel">
+                <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4">
+                  <div>
+                    <h3>Platform Identity &amp; Backup Schedule</h3>
+                    <p className="text-ink/70" style={{ margin: '2px 0 0', fontSize: '0.85rem' }}>
+                      Organization branding and automated snapshot schedule used by Backup &amp; Restore.
+                    </p>
+                  </div>
+                </div>
+                <div className="grid two-up">
+                  <div className="form-group">
+                    <label htmlFor="sys-company-name">Company Name</label>
+                    <input
+                      id="sys-company-name"
+                      value={settings.companyName || ''}
+                      onChange={e => set('companyName', e.target.value)}
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label htmlFor="sys-company-email">Company Email</label>
+                    <input
+                      id="sys-company-email"
+                      type="email"
+                      value={settings.companyEmail || ''}
+                      onChange={e => set('companyEmail', e.target.value)}
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label htmlFor="sys-backup-schedule">Backup Schedule</label>
+                    <input
+                      id="sys-backup-schedule"
+                      value={settings.backupSchedule || ''}
+                      onChange={e => set('backupSchedule', e.target.value)}
+                      placeholder="Daily at 02:00 AM"
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label htmlFor="sys-logo-upload">Logo Upload (max 150 KB)</label>
+                    <input
+                      id="sys-logo-upload"
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      onChange={(e) => onLogo(e.target.files?.[0])}
+                    />
+                    {settings.logoDataUrl ? (
+                      <img
+                        src={settings.logoDataUrl}
+                        alt="Company logo"
+                        width={120}
+                        height={48}
+                        style={{ marginTop: 8, maxHeight: 48, width: 'auto', objectFit: 'contain' }}
+                      />
+                    ) : null}
+                  </div>
+                </div>
+              </section>
+            </fieldset>
+
+            <div className="settings-system-footer">
+              {canUpdate ? (
+                <>
+                  <button
+                    className="button secondary"
+                    type="button"
+                    disabled={saving}
+                    onClick={() => setConfirmAction('reset')}
+                  >
+                    Restore Defaults
+                  </button>
+                  <button
+                    className="button"
+                    type="button"
+                    disabled={saving}
+                    onClick={() => setConfirmAction('save')}
+                  >
+                    {saving ? 'Saving...' : 'Save Settings'}
+                  </button>
+                </>
+              ) : (
+                <p className="text-ink/70" style={{ margin: 0, fontSize: '0.88rem' }}>
+                  View-only access. You cannot update system settings.
+                </p>
+              )}
+            </div>
           </>
-        ) : (
-          <p className="text-ink/70" style={{ margin: 0, fontSize: '0.88rem' }}>View-only access. You cannot update system settings.</p>
-        )}
-      </div>
+        ) : null}
+
+        <ConfirmModal
+          open={confirmAction === 'maintenance'}
+          title={maintenanceEnabled ? 'Disable Maintenance Mode' : 'Enable Maintenance Mode'}
+          description={
+            maintenanceEnabled
+              ? 'Restoring normal platform access will allow all non-Super-Admin users to sign in and send API requests again.'
+              : 'Enabling maintenance mode will immediately block all non-Super-Admin API requests and sign-ins with HTTP 503 Service Unavailable. Super Admin access remains active.'
+          }
+          details={[
+            { label: 'Current State', value: maintenanceEnabled ? 'Maintenance Mode' : 'Operational' },
+            { label: 'New State', value: maintenanceEnabled ? 'Operational' : 'Maintenance Mode' },
+            { label: 'Notice Message', value: maintenanceMessage || 'Default maintenance notice', fullWidth: true },
+          ]}
+          confirmLabel={maintenanceEnabled ? 'Disable Maintenance Mode' : 'Enable Maintenance Mode'}
+          confirmTone={maintenanceEnabled ? 'primary' : 'danger'}
+          busy={maintenanceBusy}
+          onConfirm={executeMaintenanceToggle}
+          onCancel={() => setConfirmAction(null)}
+        />
+
+        <ConfirmModal
+          open={confirmAction === 'save'}
+          title="Save System Configuration"
+          description="Confirm saving changes to platform identity and automated backup schedule settings. This action will be recorded in the audit log."
+          details={[
+            { label: 'Company Name', value: settings?.companyName || '-' },
+            { label: 'Company Email', value: settings?.companyEmail || '-' },
+            { label: 'Backup Schedule', value: settings?.backupSchedule || '-' },
+          ]}
+          confirmLabel="Save Settings"
+          confirmTone="primary"
+          busy={saving}
+          onConfirm={executeSaveSettings}
+          onCancel={() => setConfirmAction(null)}
+        />
+
+        <ConfirmModal
+          open={confirmAction === 'reset'}
+          title="Restore Default Settings"
+          description="Restore company identity and backup schedule settings to factory defaults? Maintenance mode is not changed. This action will be recorded in the audit log."
+          confirmLabel="Confirm Reset"
+          confirmTone="danger"
+          busy={saving}
+          onConfirm={executeResetSettings}
+          onCancel={() => setConfirmAction(null)}
+        />
       </> : null}
     </div>;
 }
@@ -2050,16 +2422,16 @@ function SecurityMonitoringPage({ showToast }) {
                   <td><StatusBadge status={e.severity} /></td>
                   <td>
                     <strong>{e.title}</strong>
-                    <div style={{ fontSize: '0.78rem', color: textMuted, marginTop: 2 }}>
+                    <div style={{ fontSize: '0.78rem', color: themeTextMuted(), marginTop: 2 }}>
                       {e.detection_method}
                     </div>
-                    <div style={{ fontSize: '0.78rem', color: textMuted }} title={e.description}>
+                    <div style={{ fontSize: '0.78rem', color: themeTextMuted() }} title={e.description}>
                       {String(e.description || '').slice(0, 120)}{String(e.description || '').length > 120 ? '…' : ''}
                     </div>
                   </td>
                   <td>
                     {e.source_ip || '—'}
-                    {e.user_name ? <div style={{ fontSize: '0.75rem', color: textMuted }}>{e.user_name}</div> : null}
+                    {e.user_name ? <div style={{ fontSize: '0.75rem', color: themeTextMuted() }}>{e.user_name}</div> : null}
                   </td>
                   <td>{e.auto_action || '—'}</td>
                   <td><StatusBadge status={e.status} /></td>

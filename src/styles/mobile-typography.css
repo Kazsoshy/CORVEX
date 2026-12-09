@@ -1,0 +1,420 @@
+/* CORVEX mobile typography system
+   ------------------------------------------------------------------
+   One type scale for phone-sized screens (max-width: 767px).
+   Every rule sits inside the media query, so desktop and tablet
+   typography are unchanged. Loaded last (main.jsx) because earlier
+   layers (styles.css, modern-overrides.css, role pages) set the same
+   text with !important in many places.
+
+   Scale (rem, 16px root, so the user text-scale preference still applies)
+   Role                        Size  Weight  Line height
+   Page title (H1)             20px  700     1.25   login heading, page titles
+   Section heading (H2)        16px  700     1.3    section headers, modal titles,
+                                                    app bar title (phone chrome)
+   Card title (H3, H4)         15px  600     1.35
+   Body, navigation items      14px  400/500 1.5
+   Buttons                     14px  600     1.2
+   Description, table cell,    13px  400     1.4
+     muted text
+   Field label                 13px  600     1.35
+   Caption                     11px  600     1.3    overlines, table headers,
+                                                    KPI labels, badges, tab bar
+   KPI value                   18px  700     1.2
+   Input text                  16px  400     -      (iOS does not zoom at 16px)
+
+   Weights used: 400 regular, 500 medium, 600 semibold, 700 bold.
+   Line height is not forced with !important so the Line spacing
+   preference in accessibility.css still applies.
+   Scope: .app-shell, .modal-overlay, .login-page. The public landing
+   site (.cvx-site) is not affected.
+   Text set through inline styles (JSX style={{ fontSize }}) is not covered.
+*/
+
+@media (max-width: 767px) {
+  :root {
+    --type-m-display: 1.25rem;
+    --type-m-section: 1rem;
+    --type-m-card: 0.9375rem;
+    --type-m-body: 0.875rem;
+    --type-m-small: 0.8125rem;
+    --type-m-caption: 0.6875rem;
+    --type-m-value: 1.125rem;
+    --type-m-input: 1rem;
+
+    --type-w-regular: 400;
+    --type-w-medium: 500;
+    --type-w-semibold: 600;
+    --type-w-bold: 700;
+  }
+
+  /* Base size for everything inside the app shell, modals and login.
+     Line height is left to the accessibility preferences. */
+  :is(.app-shell, .modal-overlay, .login-page) {
+    font-size: var(--type-m-body);
+  }
+
+  /* Page titles */
+  :is(.app-shell, .login-page) h1,
+  .page-title,
+  .topbar h1 {
+    font-size: var(--type-m-display) !important;
+    font-weight: var(--type-w-bold) !important;
+    line-height: 1.25;
+    letter-spacing: -0.01em;
+  }
+
+  /* App bar title */
+  .app-shell .top-navbar__title {
+    font-size: var(--type-m-section) !important;
+    font-weight: var(--type-w-bold) !important;
+    line-height: 1.3;
+  }
+
+  /* Card titles (H3/H4 and the named card headings) */
+  :is(.app-shell, .modal-overlay, .login-page) h3,
+  :is(.app-shell, .modal-overlay, .login-page) h4,
+  .panel h3,
+  .content-panel h3,
+  .form-panel h3,
+  .dashboard-panel h3,
+  .dashboard-panel-heading,
+  .subsection-title,
+  .customer-detail-section__title,
+  .payment-modal-section__title,
+  .payment-receipt-group__title,
+  .collection-settlement-card__title {
+    font-size: var(--type-m-card) !important;
+    font-weight: var(--type-w-semibold) !important;
+    line-height: 1.35;
+  }
+
+  /* Section headings (H2, list and page section headers, modal titles) */
+  :is(.app-shell, .modal-overlay, .login-page) h2,
+  .page-toolbar h1,
+  .page-toolbar h2,
+  .page-toolbar h3,
+  .list-section-header h2,
+  .list-section-header h3,
+  .page-header h2,
+  .page-header h3,
+  .modal-header h2,
+  .modal-header h3,
+  .modal-title,
+  .dialog-title,
+  .brand-title {
+    font-size: var(--type-m-section) !important;
+    font-weight: var(--type-w-bold) !important;
+    line-height: 1.3;
+    letter-spacing: -0.01em;
+  }
+
+  /* Descriptions and muted helper text */
+  .muted,
+  .modal-content .muted,
+  .list-section-subtitle,
+  .section-text {
+    font-size: var(--type-m-small) !important;
+    font-weight: var(--type-w-regular) !important;
+    line-height: 1.4;
+  }
+
+  /* Body copy inside modals and confirmations */
+  .modal-content p,
+  .modal-body p,
+  .modal-confirm-copy {
+    font-size: var(--type-m-body) !important;
+    font-weight: var(--type-w-regular) !important;
+    line-height: 1.5;
+  }
+
+  /* Form labels */
+  .form-group label,
+  label.form-group > span:first-child,
+  .form-panel label,
+  .role-switcher label,
+  .field-label,
+  .login-label {
+    font-size: var(--type-m-small) !important;
+    font-weight: var(--type-w-semibold) !important;
+    line-height: 1.35;
+  }
+
+  /* Inputs stay at 16px so iOS Safari does not zoom on focus */
+  :is(.app-shell, .modal-overlay, .login-page)
+    :is(
+      input:not(
+        [type='checkbox'],
+        [type='radio'],
+        [type='range'],
+        [type='file'],
+        [type='color'],
+        [type='submit'],
+        [type='button']
+      ),
+      select,
+      textarea
+    ) {
+    font-size: var(--type-m-input) !important;
+    font-weight: var(--type-w-regular) !important;
+  }
+
+  /* Login */
+  .login-subtitle {
+    font-size: var(--type-m-body) !important;
+    font-weight: var(--type-w-regular) !important;
+    line-height: 1.5;
+  }
+
+  .login-link {
+    font-size: var(--type-m-small) !important;
+    font-weight: var(--type-w-semibold) !important;
+    line-height: 1.4;
+  }
+
+  .login-language-btn {
+    font-size: var(--type-m-caption) !important;
+    font-weight: var(--type-w-bold) !important;
+    line-height: 1.2;
+  }
+
+  /* Buttons (dashboard quick-action tiles and login CTA follow the button role) */
+  .button,
+  .cvx-btn,
+  .cvx-btn-light,
+  .bm-quick-action,
+  .login-submit-button {
+    font-size: var(--type-m-body) !important;
+    font-weight: var(--type-w-semibold) !important;
+    line-height: 1.2;
+  }
+
+  /* Analysis callouts (insight boxes) read as body copy */
+  .analysis-box p,
+  .analysis-box-blue p {
+    font-size: var(--type-m-body) !important;
+    font-weight: var(--type-w-regular) !important;
+    line-height: 1.5;
+  }
+
+  .om-queue-row__label {
+    font-size: var(--type-m-small) !important;
+    font-weight: var(--type-w-semibold) !important;
+    line-height: 1.35;
+  }
+
+  .bm-info-tip,
+  .info-tip__button {
+    font-size: var(--type-m-caption) !important;
+    font-weight: var(--type-w-bold) !important;
+    line-height: 1;
+  }
+
+  .top-navbar__avatar-initials {
+    font-size: var(--type-m-small) !important;
+    font-weight: var(--type-w-bold) !important;
+    line-height: 1;
+  }
+
+  /* Branch dashboard: action queue, breakdown panels, KPI card labels */
+  .bm-action-queue__title {
+    font-size: var(--type-m-body) !important;
+    font-weight: var(--type-w-semibold) !important;
+    line-height: 1.35;
+  }
+
+  .bm-action-queue__label,
+  .bm-breakdown__right {
+    font-size: var(--type-m-small) !important;
+    font-weight: var(--type-w-semibold) !important;
+    line-height: 1.35;
+  }
+
+  .bm-breakdown__heading,
+  .bm-kpi-card__label {
+    font-size: var(--type-m-caption) !important;
+    font-weight: var(--type-w-semibold) !important;
+    line-height: 1.3;
+    letter-spacing: 0.02em;
+  }
+
+  /* Customer detail header: account code and balance summary */
+  .customer-detail-shell__dot,
+  .customer-detail-shell__code,
+  .customer-detail-shell__money-d,
+  .customer-detail-mono {
+    font-size: var(--type-m-small) !important;
+    font-weight: var(--type-w-regular) !important;
+    line-height: 1.4;
+  }
+
+  .customer-detail-shell__money-t {
+    font-size: var(--type-m-small) !important;
+    font-weight: var(--type-w-semibold) !important;
+    line-height: 1.35;
+  }
+
+  .customer-detail-shell__money-l {
+    font-size: var(--type-m-caption) !important;
+    font-weight: var(--type-w-semibold) !important;
+    line-height: 1.3;
+    letter-spacing: 0.02em;
+  }
+
+  .customer-detail-shell__money-v {
+    font-size: var(--type-m-value) !important;
+    font-weight: var(--type-w-bold) !important;
+    line-height: 1.2;
+  }
+
+  /* Report filters: field label above the selected value */
+  .report-branch-select__label {
+    font-size: var(--type-m-small) !important;
+    font-weight: var(--type-w-semibold) !important;
+    line-height: 1.35;
+  }
+
+  .report-branch-select__value {
+    font-size: var(--type-m-body) !important;
+    font-weight: var(--type-w-regular) !important;
+    line-height: 1.4;
+  }
+
+  /* Tables */
+  :is(.app-shell, .modal-overlay) :is(td),
+  .corvex-table td,
+  .table-shell td {
+    font-size: var(--type-m-small) !important;
+    font-weight: var(--type-w-regular) !important;
+    line-height: 1.4;
+  }
+
+  :is(.app-shell, .modal-overlay) :is(th),
+  .corvex-table th,
+  .table-shell th {
+    font-size: var(--type-m-caption) !important;
+    font-weight: var(--type-w-semibold) !important;
+    line-height: 1.3;
+    letter-spacing: 0.02em;
+  }
+
+  /* Key / value rows (receipts, details) */
+  .payment-receipt-row__label,
+  .confirm-modal-details__row {
+    font-size: var(--type-m-small) !important;
+    font-weight: var(--type-w-regular) !important;
+    line-height: 1.4;
+  }
+
+  .payment-receipt-row__value {
+    font-size: var(--type-m-body) !important;
+    font-weight: var(--type-w-semibold) !important;
+    line-height: 1.4;
+  }
+
+  /* KPI values and labels */
+  .stat-value,
+  .sa-kpi-value,
+  .customer-dash-value,
+  .bm-kpi-card__value {
+    font-size: var(--type-m-value) !important;
+    font-weight: var(--type-w-bold) !important;
+    line-height: 1.2;
+  }
+
+  .stat-label,
+  .sa-kpi-label,
+  .bm-kpi-card__label-row {
+    font-size: var(--type-m-caption) !important;
+    font-weight: var(--type-w-semibold) !important;
+    line-height: 1.3;
+    letter-spacing: 0.02em;
+  }
+
+  .bm-kpi-card__goal-line {
+    font-size: var(--type-m-small) !important;
+    font-weight: var(--type-w-regular) !important;
+    line-height: 1.4;
+  }
+
+  /* Overlines, badges and count pills */
+  .dashboard-eyebrow,
+  .eyebrow,
+  .bm-pill,
+  .bm-count-pill,
+  .settings-pill,
+  .status-pill,
+  .role-inline-badge,
+  .waiting-age,
+  .badge {
+    font-size: var(--type-m-caption) !important;
+    font-weight: var(--type-w-semibold) !important;
+    line-height: 1.3;
+    letter-spacing: 0.02em;
+  }
+
+  .top-navbar__badge {
+    font-size: var(--type-m-caption) !important;
+    font-weight: var(--type-w-bold) !important;
+    line-height: 1.3;
+  }
+
+  /* Navigation: drawer links and the bottom tab bar */
+  .nav-link-text {
+    font-size: var(--type-m-body) !important;
+    font-weight: var(--type-w-medium) !important;
+    line-height: 1.4;
+  }
+
+  .nav-group-summary span:first-child {
+    font-size: var(--type-m-body) !important;
+    font-weight: var(--type-w-semibold) !important;
+    line-height: 1.4;
+  }
+
+  .sidebar-branch-name {
+    font-size: var(--type-m-small) !important;
+    font-weight: var(--type-w-semibold) !important;
+    line-height: 1.35;
+  }
+
+  .mobile-bottom-nav__label {
+    font-size: var(--type-m-caption) !important;
+    font-weight: var(--type-w-semibold) !important;
+    line-height: 1.2;
+  }
+
+  /* Chart text (axis ticks and legends) */
+  .recharts-text,
+  .recharts-text tspan {
+    font-size: var(--type-m-caption) !important;
+  }
+
+  .recharts-legend-item-text {
+    font-size: var(--type-m-small) !important;
+  }
+
+  /* Tailwind text utilities map onto the same scale */
+  .text-xs {
+    font-size: var(--type-m-caption) !important;
+  }
+
+  .text-sm {
+    font-size: var(--type-m-small) !important;
+  }
+
+  .text-base {
+    font-size: var(--type-m-body) !important;
+  }
+
+  .text-lg {
+    font-size: var(--type-m-section) !important;
+  }
+
+  .text-xl {
+    font-size: var(--type-m-value) !important;
+  }
+
+  .text-2xl {
+    font-size: var(--type-m-display) !important;
+  }
+}

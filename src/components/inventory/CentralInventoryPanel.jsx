@@ -4,16 +4,10 @@ import { cleanBranchAddress, formatSupplierCode, productStockUrgency } from '../
 import { usePagination } from '../../hooks/usePagination';
 import { NavIcon } from '../../navIcons';
 import { EmptyState } from '../shared/EmptyState';
+import { InfoHint } from '../shared/InfoHint';
 import { LoadingState } from '../shared/LoadingState';
 import { Pagination } from '../shared/Pagination';
 import { StatusBadge } from '../StatusBadge';
-
-const METRIC_DEFS = [
-  { key: 'totalStock', label: 'Total Stock', icon: 'package', filter: null },
-  { key: 'productsTracked', label: 'Products Tracked', icon: 'box', filter: null },
-  { key: 'lowStock', label: 'Low Stock', icon: 'alert-triangle', filter: 'low' },
-  { key: 'outOfStock', label: 'Out of Stock', icon: 'package-x', filter: 'out' },
-];
 
 export function CentralInventoryPanel({
   title = 'Inventory Overview',
@@ -91,49 +85,20 @@ export function CentralInventoryPanel({
   });
   const paginatedMatrixRows = matrixPagination.paginatedData;
 
-  const metrics = useMemo(() => ({
-    totalStock: summary?.totalStock ?? 0,
-    productsTracked: summary?.productsTracked ?? summary?.products ?? 0,
-    lowStock: summary?.lowStock ?? 0,
-    outOfStock: summary?.outOfStock ?? 0,
-  }), [summary]);
-
   if (loading) return <LoadingState variant="dashboard" message="Loading inventory overview…" />;
   if (error && !summary) return <EmptyState title="Inventory overview unavailable" description={error} />;
 
   return (
     <div className="inv-central page">
-      <section className="inv-metric-strip" aria-label="Inventory KPIs">
-        {METRIC_DEFS.map((metric) => {
-          const value = Number(metrics[metric.key] || 0);
-          let tone = 'neutral';
-          if (metric.key === 'lowStock') tone = value > 0 ? 'warn' : 'neutral';
-          if (metric.key === 'outOfStock') tone = value > 0 ? 'danger' : 'neutral';
-          const clickable = Boolean(metric.filter);
-          const active = clickable && statusFilter === metric.filter;
-          const Tag = clickable ? 'button' : 'article';
-          return (
-            <Tag
-              key={metric.key}
-              type={clickable ? 'button' : undefined}
-              className={`inv-metric-card tone-${tone}${active ? ' is-active' : ''}${clickable ? ' is-clickable' : ''}`}
-              onClick={clickable ? () => setStatusFilter((prev) => (prev === metric.filter ? 'all' : metric.filter)) : undefined}
-              aria-pressed={clickable ? active : undefined}
-            >
-              <div className="inv-metric-icon" aria-hidden="true">
-                <NavIcon name={metric.icon} />
-              </div>
-              <strong className="inv-metric-value">{value.toLocaleString()}</strong>
-              <span className="inv-metric-label">{metric.label}</span>
-            </Tag>
-          );
-        })}
-      </section>
-
       <section className="panel content-panel relative overflow-hidden inv-branch-panel">
         <div className="list-section-header">
           <div>
-            <h3>Inventory by Branch</h3>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <h3 style={{ margin: 0 }}>Inventory by Branch</h3>
+              <InfoHint label="About Inventory by Branch">
+                Shows how total company stock is distributed across active branches. Use this to spot imbalanced stock levels, identify branches running low, and plan restocks or transfers before shortages happen.
+              </InfoHint>
+            </div>
             <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
               Share of company stock held at each active branch
             </p>

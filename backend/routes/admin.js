@@ -134,11 +134,13 @@ router.get('/audit-logs', async (req, res) => {
          a.status_details,
          a.ip_address,
          a.affected_record,
+         COALESCE(b.name, 'Head Office') AS branch_name,
          a.created_at,
          (a.created_at::date) AS activity_date
        FROM audit_logs a
        LEFT JOIN users u ON a.user_id = u.id
        LEFT JOIN roles r ON u.role_id = r.role_id
+       LEFT JOIN branches b ON b.id = COALESCE(a.branch_id, u.branch_id)
        ${whereSql}
        ORDER BY a.created_at DESC
        LIMIT $${idx}`,

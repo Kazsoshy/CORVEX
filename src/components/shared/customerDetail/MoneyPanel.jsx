@@ -4,6 +4,8 @@ import { EmptyState } from '../EmptyState';
 import { RowActionMenu } from '../RowActionMenu';
 import { StatusBadge } from '../../StatusBadge';
 import { formatCurrency, formatDisplayDate } from '../../../utils/formatters.js';
+import { normalizePaymentDueDay } from '../../../utils/calculateSale.js';
+import { formatEveryNthOfMonth } from '../../../utils/creditReview.js';
 import {
   CUSTOMER_DETAIL_ROLES,
   customerAvailableCredit,
@@ -72,8 +74,8 @@ export function MoneyPanel({
   const invoices = Array.isArray(customer?.recentSales) ? customer.recentSales : [];
   const openCount = invoices.filter((sale) => Number(sale.balance) > 0).length;
   const showFullCredit = role === CUSTOMER_DETAIL_ROLES.branch_manager
-    || role === CUSTOMER_DETAIL_ROLES.operating_manager
-    || role === CUSTOMER_DETAIL_ROLES.sales;
+    || role === CUSTOMER_DETAIL_ROLES.operating_manager;
+  const isSales = role === CUSTOMER_DETAIL_ROLES.sales;
   const showInvoices = !hideInvoices
     && role !== CUSTOMER_DETAIL_ROLES.operating_manager;
 
@@ -89,7 +91,9 @@ export function MoneyPanel({
   );
 
   const balanceRows = [
-    { label: 'Outstanding balance', value: <strong>{formatCurrency(outstanding)}</strong> },
+    !isSales
+      ? { label: 'Outstanding balance', value: <strong>{formatCurrency(outstanding)}</strong> }
+      : null,
     isCollector && invoices.length
       ? { label: 'Total amount paid', value: formatCurrency(invoicePaidTotal) }
       : null,
@@ -102,10 +106,18 @@ export function MoneyPanel({
     { label: 'Payment standing', value: <StatusBadge status={standing} /> },
   ].filter(Boolean);
 
+  const dueDay = normalizePaymentDueDay(
+    customer?.creditInfo?.payment_due_day
+    ?? customer?.payment_due_day
+    ?? customer?.credit_info?.payment_due_day
+  );
+
   const paymentRows = [
     deadline
       ? { label: 'Deadline date', value: <strong>{formatDisplayDate(deadline)}</strong> }
-      : { label: 'Deadline date', value: '—' },
+      : dueDay != null
+        ? { label: 'Deadline date', value: <strong>{formatEveryNthOfMonth(dueDay)}</strong> }
+        : { label: 'Deadline date', value: '—' },
     {
       label: 'Overdue status',
       value: <strong style={{ color: tone.color }}>{tone.label}</strong>,
@@ -117,7 +129,7 @@ export function MoneyPanel({
       { label: 'Credit limit', value: limit > 0 ? formatCurrency(limit) : 'No credit line' },
       { label: 'Available credit', value: available == null ? '—' : formatCurrency(available) },
     );
-    if (!isCollector && customer.creditInfo) {
+    if (customer.creditInfo) {
       balanceRows.push(
         {
           label: 'Monthly income',
@@ -127,25 +139,15 @@ export function MoneyPanel({
         },
         { label: 'Credit score', value: customer.creditInfo.credit_score || '—' },
         { label: 'Employment', value: customer.creditInfo.employment_status || '—' },
+        { label: 'Approved by', value: customer.creditInfo.approved_by_name || '—' },
+        {
+          label: 'Approved date',
+          value: customer.creditInfo.approved_date
+            ? formatDisplayDate(customer.creditInfo.approved_date)
+            : '—',
+        },
       );
-      if (role === CUSTOMER_DETAIL_ROLES.branch_manager
-        || role === CUSTOMER_DETAIL_ROLES.operating_manager) {
-        balanceRows.push(
-          { label: 'Approved by', value: customer.creditInfo.approved_by_name || '—' },
-          {
-            label: 'Approved date',
-            value: customer.creditInfo.approved_date
-              ? formatDisplayDate(customer.creditInfo.approved_date)
-              : '—',
-          },
-        );
-      }
     }
-  } else if (limit > 0) {
-    balanceRows.push(
-      { label: 'Credit limit', value: formatCurrency(limit) },
-      { label: 'Available credit', value: available == null ? '—' : formatCurrency(available) },
-    );
   }
 
   return (

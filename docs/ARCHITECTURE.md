@@ -44,6 +44,7 @@ Code aliases: `branch_manager`, `sales_staff`, `inventory_staff`; extra shell: S
 - Schema evolves via `backend/migrations/*.sql` listed in `run_migrations.js`.
 - `ensureSchema.js` may patch critical structures at boot — check both before adding columns.
 - Branch-scoped operational data; OM (and some unscoped roles) may query cross-branch.
+- Consolidated payment/credit verification (CONTRA-02): OM/super_admin always; Branch Manager only inside an active credit investigation context via `/api/approvals/.../consolidated-verification`. Field roles keep assigned-customer payment access only.
 
 ## Maps and field ops
 

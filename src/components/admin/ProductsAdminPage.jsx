@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import './ProductForm.css';
 import apiClient from '../../api/apiClient';
 import { deleteProductImage, uploadProductImage } from '../../api/inventoryService';
 import { formatCategoryCode, formatSupplierCode } from '../../utils/catalogCodes.js';
@@ -32,6 +33,10 @@ export function ProductsAdminPage({ showToast }) {
   const [imageUrl, setImageUrl] = useState('');
   const [imageFile, setImageFile] = useState(null);
   const [imageRemoved, setImageRemoved] = useState(false);
+  const [catSearch, setCatSearch] = useState('');
+  const [showAllCats, setShowAllCats] = useState(false);
+  const [supSearch, setSupSearch] = useState('');
+  const [showAllSups, setShowAllSups] = useState(false);
   const [confirmProductAction, setConfirmProductAction] = useState(null);
   const [archiveBlocked, setArchiveBlocked] = useState(null);
 
@@ -224,7 +229,6 @@ export function ProductsAdminPage({ showToast }) {
                     <th>Category</th>
                     <th>Supplier</th>
                     <th>Unit Price</th>
-                    <th>Stock</th>
                     <th>Status</th>
                     <th>Actions</th>
                   </tr>
@@ -232,7 +236,7 @@ export function ProductsAdminPage({ showToast }) {
                 <tbody>
                   {!rows.length ? (
                     <tr>
-                      <td colSpan={8}>
+                      <td colSpan={7}>
                         <EmptyState title="No products" description="Add a product with one primary supplier." />
                       </td>
                     </tr>
@@ -262,7 +266,6 @@ export function ProductsAdminPage({ showToast }) {
                           ) : null}
                         </td>
                         <td>{product.unit_price != null ? formatCurrency(Number(product.unit_price)) : '—'}</td>
-                        <td>{product.total_quantity ?? product.quantity ?? '—'}</td>
                         <td><StatusBadge status={product.status || product.stock_status} /></td>
                         <td className="table-actions">
                           <RowActionMenu
@@ -270,13 +273,15 @@ export function ProductsAdminPage({ showToast }) {
                               { key: 'edit', label: 'Edit', onSelect: () => openEditProduct(product) },
                               String(product.status) === 'Inactive'
                                 ? { key: 'restore', label: 'Restore', onSelect: () => handleRestoreProduct(product) }
-                                : {
-                                  key: 'archive',
-                                  label: 'Archive',
-                                  danger: true,
-                                  onSelect: () => setConfirmProductAction({ type: 'archive', product }),
-                                },
-                            ]}
+                                : (Number(product.total_quantity ?? product.quantity ?? 0) === 0 && product.can_archive !== false
+                                  ? {
+                                    key: 'archive',
+                                    label: 'Archive',
+                                    danger: true,
+                                    onSelect: () => setConfirmProductAction({ type: 'archive', product }),
+                                  }
+                                  : null),
+                            ].filter(Boolean)}
                           />
                         </td>
                       </tr>
@@ -324,109 +329,201 @@ export function ProductsAdminPage({ showToast }) {
         </div>
       ) : null}
 
-      {showProductForm ? (
-        <div className="modal-overlay" onClick={() => setShowProductForm(false)}>
-          <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 520 }}>
-            <h3>{editingProductId ? 'Edit Product' : 'Add Product'}</h3>
-            <form onSubmit={handleProductSubmit}>
-              <ProductImagePicker
-                currentUrl={imageUrl}
-                file={imageFile}
-                removed={imageRemoved}
-                showToast={showToast}
-                onFile={(next) => {
-                  setImageFile(next);
-                  setImageRemoved(false);
-                }}
-                onRemove={() => {
-                  setImageFile(null);
-                  setImageRemoved(true);
-                }}
-              />
-              <div className="form-group">
-                <label>Product Name <span className="required">*</span></label>
-                <input
-                  type="text"
-                  value={productForm.name}
-                  onChange={(e) => setProductForm((prev) => ({ ...prev, name: e.target.value }))}
-                  placeholder="e.g. Sofa"
-                />
+      {showProductForm ? (() => {
+        const filteredCats = categories.filter((c) => {
+          const q = catSearch.trim().toLowerCase();
+          return !q || `${formatCategoryCode(c.category_id)} ${c.category_name}`.toLowerCase().includes(q);
+        });
+        const visibleCats = showAllCats || catSearch.trim() ? filteredCats : filteredCats.slice(0, 5);
+        const hiddenCatCount = Math.max(0, filteredCats.length - visibleCats.length);
+
+        const filteredSups = supplierOptions.filter((s) => {
+          const q = supSearch.trim().toLowerCase();
+          return !q || `${formatSupplierCode(s.suppliers_id)} ${s.supplier_name} ${s.suppliers_id}`.toLowerCase().includes(q);
+        });
+        const visibleSups = showAllSups || supSearch.trim() ? filteredSups : filteredSups.slice(0, 4);
+        const hiddenSupCount = Math.max(0, filteredSups.length - visibleSups.length);
+
+        return (
+          <div className="modal-overlay" onClick={() => setShowProductForm(false)}>
+            <div className="modal-content pf-modal-content" role="dialog" aria-modal="true" aria-labelledby="pf-modal-title" onClick={(e) => e.stopPropagation()}>
+              <div className="pf-header">
+                <h3 id="pf-modal-title" className="pf-title">{editingProductId ? 'Edit Product' : 'Add Product'}</h3>
+                <button type="button" className="pf-close" aria-label="Close" onClick={() => setShowProductForm(false)}>×</button>
               </div>
-              <div className="form-group">
-                <label>SKU <span className="required">*</span></label>
-                <input
-                  type="text"
-                  value={productForm.sku}
-                  onChange={(e) => setProductForm((prev) => ({ ...prev, sku: e.target.value }))}
-                  placeholder="SOFA-123"
-                  disabled={Boolean(editingProductId)}
-                />
-              </div>
-              <div className="form-group">
-                <label>Category</label>
-                <select
-                  className="filter-select"
-                  value={productForm.category_id}
-                  onChange={(e) => setProductForm((prev) => ({ ...prev, category_id: e.target.value }))}
-                >
-                  <option value="">No category</option>
-                  {categories.map((category) => (
-                    <option key={category.category_id} value={category.category_id}>
-                      {formatCategoryCode(category.category_id)} · {category.category_name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="form-group">
-                <label>Primary Supplier <span className="required">*</span></label>
-                <select
-                  className="filter-select"
-                  value={productForm.supplier_id}
-                  onChange={(e) => setProductForm((prev) => ({ ...prev, supplier_id: e.target.value }))}
-                  required
-                >
-                  <option value="">Select supplier</option>
-                  {supplierOptions.map((supplier) => (
-                    <option key={supplier.suppliers_id} value={supplier.suppliers_id}>
-                      {formatSupplierCode(supplier.suppliers_id)} · {supplier.supplier_name}
-                    </option>
-                  ))}
-                </select>
-                <p className="muted" style={{ margin: '6px 0 0', fontSize: '0.8rem' }}>
-                  One supplier per product. Warehouse restocks use this assignment.
-                </p>
-              </div>
-              <div className="form-group">
-                <label>Unit Price</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={productForm.unit_price}
-                  onChange={(e) => setProductForm((prev) => ({ ...prev, unit_price: e.target.value }))}
-                />
-              </div>
-              {editingProductId ? (
-                <div className="form-group">
-                  <label>Status</label>
-                  <select
-                    className="filter-select"
-                    value={productForm.status}
-                    onChange={(e) => setProductForm((prev) => ({ ...prev, status: e.target.value }))}
-                  >
-                    <option value="Active">Active</option>
-                    <option value="Inactive">Inactive</option>
-                  </select>
+              <form onSubmit={handleProductSubmit}>
+                <div className="pf-body">
+                  <ProductImagePicker
+                    currentUrl={imageUrl}
+                    file={imageFile}
+                    removed={imageRemoved}
+                    showToast={showToast}
+                    onFile={(next) => {
+                      setImageFile(next);
+                      setImageRemoved(false);
+                    }}
+                    onRemove={() => {
+                      setImageFile(null);
+                      setImageRemoved(true);
+                    }}
+                  />
+
+                  <div className="pf-grid-2">
+                    <div className="pf-field">
+                      <label htmlFor="pf-name">Product Name <span className="required">*</span></label>
+                      <input
+                        id="pf-name"
+                        type="text"
+                        value={productForm.name}
+                        onChange={(e) => setProductForm((prev) => ({ ...prev, name: e.target.value }))}
+                        placeholder="e.g. Sofa"
+                      />
+                    </div>
+                    <div className="pf-field">
+                      <label htmlFor="pf-sku">SKU <span className="required">*</span></label>
+                      <input
+                        id="pf-sku"
+                        type="text"
+                        value={productForm.sku}
+                        onChange={(e) => setProductForm((prev) => ({ ...prev, sku: e.target.value }))}
+                        placeholder="SOFA-123"
+                        disabled={Boolean(editingProductId)}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="pf-grid-2">
+                    <div className="pf-field">
+                      <label htmlFor="pf-price">Unit Price</label>
+                      <div className="pf-currency-wrap">
+                        <span className="pf-currency-prefix" aria-hidden="true">₱</span>
+                        <input
+                          id="pf-price"
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          placeholder="0.00"
+                          value={productForm.unit_price}
+                          onChange={(e) => setProductForm((prev) => ({ ...prev, unit_price: e.target.value }))}
+                        />
+                      </div>
+                    </div>
+                    {editingProductId ? (
+                      <div className="pf-field">
+                        <label htmlFor="pf-status">Status</label>
+                        <select
+                          id="pf-status"
+                          value={productForm.status}
+                          onChange={(e) => setProductForm((prev) => ({ ...prev, status: e.target.value }))}
+                        >
+                          <option value="Active">Active</option>
+                          <option value="Inactive">Inactive</option>
+                        </select>
+                      </div>
+                    ) : null}
+                  </div>
+
+                  <fieldset className="pf-section">
+                    <legend>Classification &amp; Sourcing</legend>
+
+                    <div className="pf-field">
+                      <label htmlFor="pf-cat-search">Category</label>
+                      <div className="pf-search-row">
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" style={{ color: '#667085', flexShrink: 0 }}>
+                          <circle cx="7" cy="7" r="5" stroke="currentColor" strokeWidth="1.5" />
+                          <path d="M11 11l3 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                        </svg>
+                        <input
+                          id="pf-cat-search"
+                          type="search"
+                          placeholder="Search or type category..."
+                          value={catSearch}
+                          onChange={(e) => setCatSearch(e.target.value)}
+                        />
+                        <button type="button" className="pf-browse-btn" onClick={() => setShowAllCats((v) => !v)}>
+                          {showAllCats ? 'Show Less' : 'Browse All'}
+                        </button>
+                      </div>
+                      <div className="pf-chips" role="group" aria-label="Categories">
+                        {visibleCats.map((category) => {
+                          const selected = String(productForm.category_id) === String(category.category_id);
+                          return (
+                            <button
+                              key={category.category_id}
+                              type="button"
+                              className={`pf-chip${selected ? ' is-selected' : ''}`}
+                              onClick={() => setProductForm((prev) => ({
+                                ...prev,
+                                category_id: selected ? '' : String(category.category_id),
+                              }))}
+                            >
+                              {category.category_name}
+                            </button>
+                          );
+                        })}
+                        {hiddenCatCount > 0 ? (
+                          <button type="button" className="pf-chip pf-chip--more" onClick={() => setShowAllCats(true)}>
+                            + Browse {hiddenCatCount} Categories
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    <div className="pf-field">
+                      <label htmlFor="pf-sup-search">Primary Supplier <span className="required">*</span></label>
+                      <div className="pf-search-row">
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" style={{ color: '#667085', flexShrink: 0 }}>
+                          <circle cx="7" cy="7" r="5" stroke="currentColor" strokeWidth="1.5" />
+                          <path d="M11 11l3 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                        </svg>
+                        <input
+                          id="pf-sup-search"
+                          type="search"
+                          placeholder="Search suppliers by name, code, or ID..."
+                          value={supSearch}
+                          onChange={(e) => setSupSearch(e.target.value)}
+                        />
+                        <button type="button" className="pf-browse-btn" onClick={() => setShowAllSups((v) => !v)}>
+                          {showAllSups ? 'Show Less' : 'Browse All'}
+                        </button>
+                      </div>
+                      <div className="pf-chips" role="group" aria-label="Suppliers">
+                        {visibleSups.map((supplier) => {
+                          const selected = String(productForm.supplier_id) === String(supplier.suppliers_id);
+                          return (
+                            <button
+                              key={supplier.suppliers_id}
+                              type="button"
+                              className={`pf-chip${selected ? ' is-selected' : ''}`}
+                              onClick={() => setProductForm((prev) => ({
+                                ...prev,
+                                supplier_id: String(supplier.suppliers_id),
+                              }))}
+                            >
+                              {supplier.supplier_name}
+                            </button>
+                          );
+                        })}
+                        {hiddenSupCount > 0 ? (
+                          <button type="button" className="pf-chip pf-chip--more" onClick={() => setShowAllSups(true)}>
+                            + Browse {hiddenSupCount} Suppliers
+                          </button>
+                        ) : null}
+                      </div>
+                      <p className="pf-hint">One supplier per product. Warehouse restocks use this assignment.</p>
+                    </div>
+                  </fieldset>
                 </div>
-              ) : null}
-              <div className="modal-actions">
-                <button type="button" className="button secondary" onClick={() => setShowProductForm(false)}>Cancel</button>
-                <button type="submit" className="button">{editingProductId ? 'Save Changes' : 'Create Product'}</button>
-              </div>
-            </form>
+
+                <div className="pf-footer">
+                  <button type="button" className="pf-btn-cancel" onClick={() => setShowProductForm(false)}>Cancel</button>
+                  <button type="submit" className="pf-btn-submit">{editingProductId ? 'Save Changes' : 'Create Product'}</button>
+                </div>
+              </form>
+            </div>
           </div>
-        </div>
-      ) : null}
+        );
+      })() : null}
     </div>
   );
 }

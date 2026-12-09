@@ -78,12 +78,12 @@ export function CreditPoliciesPanel({ showToast, navigate }) {
       links={[
         {
           key: 'approval',
-          label: 'Open Approval Center →',
+          label: 'Open Approval Center ',
           onClick: () => navigate?.('/operating-manager/operations/approval-center?tab=ci'),
         },
         {
           key: 'customers',
-          label: 'Customer Records →',
+          label: 'Customer Records ',
           onClick: () => navigate?.('/operating-manager/customers'),
         },
       ]}

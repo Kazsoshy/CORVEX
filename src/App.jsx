@@ -19,6 +19,7 @@ import logo from './assets/corvex-logo.png';
 import { LoginPage } from './components/auth/LoginPage';
 import { PasswordResetPage } from './components/auth/PasswordResetPage';
 import { LandingPage } from './components/landing/LandingPage';
+import { PrivacyNoticePage } from './components/privacy/PrivacyNoticePage';
 import { ActivatePortalPage } from './components/auth/ActivatePortalPage';
 import { NavIcon } from './navIcons';
 import { StatusBadge } from './components/StatusBadge';
@@ -222,6 +223,7 @@ function App() {
     <IdleSessionMonitor />
     <Routes>
       <Route path="/" element={<LandingPage />} />
+      <Route path="/privacy" element={<PrivacyNoticePage />} />
       <Route path="/login" element={<LoginPage />} />
       <Route path="/activate-account" element={<ActivatePortalPage />} />
       <Route path="/collector" element={<Navigate to={collectorRole.entryPath} replace />} />
@@ -819,7 +821,11 @@ function PrototypeShell() {
         </Routes>
 
         {mobileTabItems.length ? (
-          <nav className="mobile-bottom-nav" aria-label="Primary mobile navigation">
+          <nav
+            className="mobile-bottom-nav"
+            aria-label="Primary mobile navigation"
+            style={{ '--mobile-bottom-nav-cols': mobileTabItems.length + 1 }}
+          >
             {mobileTabItems.map((link) => {
               const active = isNavItemActive(link.to);
               return (

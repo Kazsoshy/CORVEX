@@ -11,10 +11,20 @@
 
 import crypto from 'crypto';
 import { resolvePermissionCodes, userHasPermission } from '../lib/permissions.js';
+import {
+  getMaintenanceState,
+  isMaintenanceExemptRequest,
+  sendMaintenanceUnavailable,
+} from '../lib/maintenanceMode.js';
 
-const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
-/** Matches the client idle policy: 5 minutes inactive, then 60 seconds to stay signed in. */
-const IDLE_TTL_MS = (5 * 60 * 1000) + (60 * 1000);
+export const SESSION_MAX_TTL_HOURS = 12;
+export const SESSION_IDLE_TIMEOUT_MINUTES = 15;
+export const SESSION_IDLE_GRACE_SECONDS = 30;
+
+export const TOKEN_TTL_MS = SESSION_MAX_TTL_HOURS * 60 * 60 * 1000;
+/** 15 minutes of inactivity + 30s client warning grace before hard reject. */
+export const IDLE_TTL_MS =
+  (SESSION_IDLE_TIMEOUT_MINUTES * 60 * 1000) + (SESSION_IDLE_GRACE_SECONDS * 1000);
 
 export const UNSCOPED_ROLES = ['super_admin', 'operating_manager'];
 
@@ -38,7 +48,10 @@ export const ROLE_SETS = {
   reportsBranch: ['super_admin', 'operating_manager', 'branch_manager', 'inventory_staff'],
   reportsOrg: ['super_admin', 'operating_manager'],
   // Customer payment ledger — not warehouse inventory access.
+  // Collectors keep assigned-customer payment history; consolidated cross-branch is separate.
   creditHistory: ['super_admin', 'operating_manager', 'branch_manager', 'collector'],
+  /** Consolidated cross-branch payment/credit verification (CONTRA-02 → BM + OM). */
+  consolidatedCreditVerification: ['super_admin', 'operating_manager', 'branch_manager'],
   inventory: ['super_admin', 'operating_manager', 'branch_manager', 'inventory_staff'],
   branchOps: ['super_admin', 'operating_manager', 'branch_manager'],
   /** Branch goals (cash / sales per week or month) are set by the Branch Manager only; the OM reads them. */
@@ -193,6 +206,15 @@ export async function requireAuth(req, res, next) {
       tokenIat: session.iat,
       tokenLa: session.la,
     };
+
+    // Enforce backend maintenance mode for all non-Super-Admin requests.
+    if (!isMaintenanceExemptRequest(req)) {
+      const maintenance = await getMaintenanceState(pool);
+      if (maintenance.enabled) {
+        return sendMaintenanceUnavailable(res, maintenance);
+      }
+    }
+
     // Preserve last-activity unless /auth/touch refreshes it — background API
     // calls must not reset the inactivity clock.
     res.setHeader('X-Session-Token', issueSessionToken(user.id, session.iat, session.la));

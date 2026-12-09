@@ -115,6 +115,7 @@ export function getApiErrorMessage(error, fallback = 'Request failed.') {
   if (status === 401) return 'Your session expired. Sign in again.';
   if (status === 403) return 'You do not have permission to access this data.';
   if (status === 404) return 'The requested record was not found.';
+  if (status === 503) return 'CORVEX is currently undergoing scheduled maintenance. Please try again later.';
   if (status >= 500) return 'The server could not load this data. Try again shortly.';
 
   if (error?.code === 'ECONNABORTED') {

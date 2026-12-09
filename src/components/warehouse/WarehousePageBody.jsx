@@ -313,6 +313,21 @@ function InventoryPage({
   const [loading, setLoading] = useState(true);
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
+  const [viewProductId, setViewProductId] = useState(null);
+
+  useEffect(() => {
+    if (viewProductId == null) return undefined;
+    const onKey = (event) => {
+      if (event.key === 'Escape') setViewProductId(null);
+    };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [viewProductId]);
   const applyProductSearch = () => {
     setSearch(searchInput.trim());
     setPage(1);
@@ -496,7 +511,7 @@ function InventoryPage({
                       <tr
                         key={product.product_id}
                         className="clickable-row"
-                        onClick={() => navigate(`/warehouse/product/${product.product_id}`)}
+                        onClick={() => setViewProductId(product.product_id)}
                       >
                         <td className="cell-image">
                           <ProductThumb src={product.image_url} alt={product.product_name || ''} />
@@ -515,7 +530,7 @@ function InventoryPage({
                           <RowActionMenu
                             label={`Actions for ${product.product_name || 'product'}`}
                             items={[
-                              { key: 'view', label: 'View', onSelect: () => navigate(`/warehouse/product/${product.product_id}`) },
+                              { key: 'view', label: 'View', onSelect: () => setViewProductId(product.product_id) },
                             ]}
                           />
                         </td>
@@ -552,13 +567,37 @@ function InventoryPage({
           />
         )}
       </section>
+
+      {viewProductId != null ? (
+        <div
+          className="modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Product details"
+          onClick={() => setViewProductId(null)}
+        >
+          <div
+            className="modal-content"
+            style={{ maxWidth: 920, width: 'min(920px, 100%)', maxHeight: 'calc(100vh - 48px)', overflowY: 'auto' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <ProductDetailPage
+              productId={viewProductId}
+              navigate={navigate}
+              showToast={showToast}
+              onClose={() => setViewProductId(null)}
+            />
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
 function ProductDetailPage({
   productId,
   navigate,
-  showToast
+  showToast,
+  onClose = null,
 }) {
   const user = getCurrentUser();
   const branchName = user?.branch?.name || 'your branch';
@@ -598,15 +637,32 @@ function ProductDetailPage({
   const pagination_movements = usePagination(movements);
   const paginated_movements = pagination_movements.paginatedData;
 
-  if (loading) return <LoadingState message="Loading product…" />;
+  const goAction = (path) => {
+    onClose?.();
+    navigate(path);
+  };
+
+  if (loading) {
+    return onClose
+      ? (
+        <div>
+          <div className="modal-header" style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start' }}>
+            <h3 style={{ margin: 0 }}>Product details</h3>
+            <button type="button" className="button ghost" aria-label="Close" onClick={onClose} style={{ width: 36, height: 36, minWidth: 36, padding: 0, fontSize: '1.25rem', lineHeight: 1 }}>×</button>
+          </div>
+          <LoadingState message="Loading product…" />
+        </div>
+      )
+      : <LoadingState message="Loading product…" />;
+  }
   const product = productData;
   if (!product) {
     return (
       <EmptyState
         title={loadError || 'Product not found'}
         description="This product may not exist in the company catalog."
-        actionLabel="Back to Products"
-        onAction={() => navigate('/warehouse/products')}
+        actionLabel={onClose ? 'Close' : 'Back to Products'}
+        onAction={() => (onClose ? onClose() : navigate('/warehouse/products'))}
       />
     );
   }
@@ -628,15 +684,22 @@ function ProductDetailPage({
   const canTransfer = availableToTransfer > 0;
   const showAlertBadge = ['Low Stock', 'Critical Stock', 'Out of Stock', 'Never Stocked'].includes(stockStatusLabel);
 
-  return (
-    <div className="page">
-      <section className="panel content-panel relative overflow-hidden">
+  const detailBody = (
+    <>
+      {onClose ? (
+        <div className="modal-header" style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start', marginBottom: 16 }}>
+          <h3 style={{ margin: 0 }}>{productName}</h3>
+          <button type="button" className="button ghost" aria-label="Close" onClick={onClose} style={{ width: 36, height: 36, minWidth: 36, padding: 0, fontSize: '1.25rem', lineHeight: 1 }}>×</button>
+        </div>
+      ) : null}
+
+      <section className={onClose ? undefined : 'panel content-panel relative overflow-hidden'} style={onClose ? { marginBottom: 16 } : undefined}>
         <div className="grid gap-5 md:grid-cols-2 items-start">
           <div className="flex gap-4 items-start">
             <ProductThumb src={product.image_url} alt={productName} size={96} />
             <div style={{ minWidth: 0 }}>
-              <h3 style={{ margin: 0 }}>{productName}</h3>
-              <p className="text-ink/70" style={{ margin: '8px 0 0', fontSize: '0.9rem' }}>
+              {onClose ? null : <h3 style={{ margin: 0 }}>{productName}</h3>}
+              <p className="text-ink/70" style={{ margin: onClose ? 0 : '8px 0 0', fontSize: '0.9rem' }}>
                 <span className="mono-cell">{sku}</span>
               </p>
               <p className="text-ink/70" style={{ margin: '6px 0 0', fontSize: '0.88rem' }}>
@@ -699,14 +762,14 @@ function ProductDetailPage({
               <button
                 className="button"
                 type="button"
-                onClick={() => navigate(`/warehouse/restock-history/new?product=${productId}`)}
+                onClick={() => goAction(`/warehouse/restock-history/new?product=${productId}`)}
               >
                 Restock
               </button>
               <button
                 className="button secondary"
                 type="button"
-                onClick={() => navigate(`/warehouse/stock-counts/new?product=${productId}`)}
+                onClick={() => goAction(`/warehouse/stock-counts/new?product=${productId}`)}
               >
                 Stock Count
               </button>
@@ -715,7 +778,7 @@ function ProductDetailPage({
                 type="button"
                 disabled={!canTransfer}
                 title={canTransfer ? 'Transfer stock' : 'No units available to transfer'}
-                onClick={() => navigate(`/warehouse/transfers/new?product=${productId}`)}
+                onClick={() => goAction(`/warehouse/transfers/new?product=${productId}`)}
               >
                 Transfer
               </button>
@@ -724,7 +787,7 @@ function ProductDetailPage({
         </div>
       </section>
 
-      <section className="panel content-panel relative overflow-hidden">
+      <section className={onClose ? undefined : 'panel content-panel relative overflow-hidden'}>
         <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4">
           <div>
             <h3 style={{ margin: 0 }}>Recent stock movements</h3>
@@ -735,7 +798,7 @@ function ProductDetailPage({
           <button
             className="button ghost"
             type="button"
-            onClick={() => navigate(`/warehouse/movements?product=${productId}`)}
+            onClick={() => goAction(`/warehouse/movements?product=${productId}`)}
           >
             View all
           </button>
@@ -786,15 +849,25 @@ function ProductDetailPage({
       </section>
 
       <div className="flex flex-wrap justify-end gap-2 mt-4">
-        <button className="button ghost" type="button" onClick={() => navigate('/warehouse/branch-stock')}>
-          Back to Branch Stock
-        </button>
-        <button className="button secondary" type="button" onClick={() => navigate('/warehouse/products')}>
-          Back to Products
-        </button>
+        {onClose ? (
+          <button className="button secondary" type="button" onClick={onClose}>
+            Close
+          </button>
+        ) : (
+          <>
+            <button className="button ghost" type="button" onClick={() => navigate('/warehouse/branch-stock')}>
+              Back to Branch Stock
+            </button>
+            <button className="button secondary" type="button" onClick={() => navigate('/warehouse/products')}>
+              Back to Products
+            </button>
+          </>
+        )}
       </div>
-    </div>
+    </>
   );
+
+  return onClose ? detailBody : <div className="page">{detailBody}</div>;
 }
 function EditProductPage({
   productId,
@@ -1533,6 +1606,21 @@ function MovementsPage({
   const [error, setError] = useState('');
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
+  const [viewMovementId, setViewMovementId] = useState(null);
+
+  useEffect(() => {
+    if (viewMovementId == null) return undefined;
+    const onKey = (event) => {
+      if (event.key === 'Escape') setViewMovementId(null);
+    };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [viewMovementId]);
 
   const applyMovementSearch = () => {
     const next = productSearchInput.trim();
@@ -1705,7 +1793,7 @@ function MovementsPage({
                       <tr
                         key={txn.group_key || detailId}
                         className="clickable-row"
-                        onClick={() => detailId && navigate(`/warehouse/movements/${detailId}`)}
+                        onClick={() => detailId && setViewMovementId(detailId)}
                       >
                         <td>
                           <span className="mono-cell">{reference}</span>
@@ -1738,7 +1826,7 @@ function MovementsPage({
                                 key: 'view',
                                 label: 'View',
                                 disabled: !detailId,
-                                onSelect: () => detailId && navigate(`/warehouse/movements/${detailId}`),
+                                onSelect: () => detailId && setViewMovementId(detailId),
                               },
                             ]}
                           />
@@ -1764,13 +1852,36 @@ function MovementsPage({
           />
         )}
       </section>
+
+      {viewMovementId != null ? (
+        <div
+          className="modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Movement transaction details"
+          onClick={() => setViewMovementId(null)}
+        >
+          <div
+            className="modal-content"
+            style={{ maxWidth: 920, width: 'min(920px, 100%)', maxHeight: 'calc(100vh - 48px)', overflowY: 'auto' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <MovementDetailPage
+              movementId={viewMovementId}
+              navigate={navigate}
+              onClose={() => setViewMovementId(null)}
+            />
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
 
 function MovementDetailPage({
   movementId,
-  navigate
+  navigate,
+  onClose = null,
 }) {
   const [txn, setTxn] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -1791,13 +1902,30 @@ function MovementDetailPage({
     load();
   }, [movementId]);
 
-  if (loading) return <LoadingState message="Loading transaction…" />;
+  const goAction = (path) => {
+    onClose?.();
+    navigate(path);
+  };
+
+  if (loading) {
+    return onClose
+      ? (
+        <div>
+          <div className="modal-header" style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start' }}>
+            <h3 style={{ margin: 0 }}>Movement transaction</h3>
+            <button type="button" className="button ghost" aria-label="Close" onClick={onClose} style={{ width: 36, height: 36, minWidth: 36, padding: 0, fontSize: '1.25rem', lineHeight: 1 }}>×</button>
+          </div>
+          <LoadingState message="Loading transaction…" />
+        </div>
+      )
+      : <LoadingState message="Loading transaction…" />;
+  }
   if (!txn) {
     return (
       <EmptyState
         title={loadError || 'Transaction not found'}
-        actionLabel="Back to Movements"
-        onAction={() => navigate('/warehouse/movements')}
+        actionLabel={onClose ? 'Close' : 'Back to Movements'}
+        onAction={() => (onClose ? onClose() : navigate('/warehouse/movements'))}
       />
     );
   }
@@ -1831,12 +1959,20 @@ function MovementDetailPage({
     infoRows.splice(2, 0, { label: 'Status', value: <StatusBadge status={related.status} /> });
   }
 
-  return (
-    <div className="page">
-      <section className="panel content-panel relative overflow-hidden">
+  const sectionClass = onClose ? undefined : 'panel content-panel relative overflow-hidden';
+  const sectionStyle = onClose ? { marginBottom: 16 } : undefined;
+
+  const detailBody = (
+    <>
+      <section className={sectionClass} style={sectionStyle}>
         <div className="list-section-header">
-          <div>
-            <h3 style={{ margin: 0 }}>Movement transaction</h3>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start' }}>
+              <h3 style={{ margin: 0 }}>Movement transaction</h3>
+              {onClose ? (
+                <button type="button" className="button ghost" aria-label="Close" onClick={onClose} style={{ width: 36, height: 36, minWidth: 36, padding: 0, fontSize: '1.25rem', lineHeight: 1 }}>×</button>
+              ) : null}
+            </div>
             <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.88rem' }}>
               <span className="mono-cell">{formatDocumentRef(txn.document_ref || txn.movement_ref)}</span>
               {' · '}{txn.type || '—'}
@@ -1847,7 +1983,7 @@ function MovementDetailPage({
         <DetailRowsTable rows={infoRows} />
       </section>
 
-      <section className="panel content-panel relative overflow-hidden">
+      <section className={sectionClass} style={sectionStyle}>
         <h3 style={{ marginTop: 0 }}>Product details</h3>
         <div className="corvex-table-wrapper">
           <table className="corvex-table">
@@ -1869,7 +2005,7 @@ function MovementDetailPage({
                         className="button ghost"
                         type="button"
                         style={{ padding: 0 }}
-                        onClick={() => navigate(`/warehouse/product/${line.product_id}`)}
+                        onClick={() => goAction(`/warehouse/product/${line.product_id}`)}
                       >
                         {line.product_name || '—'}
                       </button>
@@ -1892,7 +2028,7 @@ function MovementDetailPage({
       </section>
 
       {related?.kind === 'restock' ? (
-        <section className="panel content-panel relative overflow-hidden">
+        <section className={sectionClass} style={sectionStyle}>
           <h3 style={{ marginTop: 0 }}>Restock details</h3>
           <DetailRowsTable rows={[
             { label: 'Restock ref', value: <span className="mono-cell">{formatDocumentRef(related.ref)}</span> },
@@ -1906,7 +2042,7 @@ function MovementDetailPage({
       ) : null}
 
       {related?.kind === 'transfer' ? (
-        <section className="panel content-panel relative overflow-hidden">
+        <section className={sectionClass} style={sectionStyle}>
           <h3 style={{ marginTop: 0 }}>Transfer details</h3>
           <DetailRowsTable rows={[
             { label: 'Transfer ref', value: <span className="mono-cell">{formatDocumentRef(related.ref)}</span> },
@@ -1922,7 +2058,7 @@ function MovementDetailPage({
       ) : null}
 
       {related?.kind === 'stock_count' ? (
-        <section className="panel content-panel relative overflow-hidden">
+        <section className={sectionClass} style={sectionStyle}>
           <h3 style={{ marginTop: 0 }}>Stock count details</h3>
           <DetailRowsTable rows={[
             { label: 'Count ref', value: <span className="mono-cell">{formatDocumentRef(related.ref)}</span> },
@@ -1974,7 +2110,7 @@ function MovementDetailPage({
       ) : null}
 
       {(related?.kind === 'sale_ref' || related?.kind === 'sale_reversal') ? (
-        <section className="panel content-panel relative overflow-hidden">
+        <section className={sectionClass} style={sectionStyle}>
           <h3 style={{ marginTop: 0 }}>Sale reference</h3>
           <DetailRowsTable rows={[
             { label: 'Reference', value: <span className="mono-cell">{formatDocumentRef(related.ref)}</span> },
@@ -1983,14 +2119,20 @@ function MovementDetailPage({
       ) : null}
 
       <div className="flex flex-wrap justify-end gap-2 mt-4">
-        <button className="button ghost" type="button" onClick={() => navigate('/warehouse/movements')}>
-          Back to Movements
-        </button>
+        {onClose ? (
+          <button className="button secondary" type="button" onClick={onClose}>
+            Close
+          </button>
+        ) : (
+          <button className="button ghost" type="button" onClick={() => navigate('/warehouse/movements')}>
+            Back to Movements
+          </button>
+        )}
         {related?.kind === 'restock' && related.id ? (
           <button
             className="button secondary"
             type="button"
-            onClick={() => navigate(`/warehouse/restock-history/${related.id}`)}
+            onClick={() => goAction(`/warehouse/restock-history/${related.id}`)}
           >
             Open restock
           </button>
@@ -1999,7 +2141,7 @@ function MovementDetailPage({
           <button
             className="button secondary"
             type="button"
-            onClick={() => navigate(`/warehouse/transfers/${related.id}`)}
+            onClick={() => goAction(`/warehouse/transfers/${related.id}`)}
           >
             Open transfer
           </button>
@@ -2008,14 +2150,16 @@ function MovementDetailPage({
           <button
             className="button secondary"
             type="button"
-            onClick={() => navigate(`/warehouse/stock-counts/${related.id}`)}
+            onClick={() => goAction(`/warehouse/stock-counts/${related.id}`)}
           >
             Open stock count
           </button>
         ) : null}
       </div>
-    </div>
+    </>
   );
+
+  return onClose ? detailBody : <div className="page">{detailBody}</div>;
 }
 function TransferRequestNewPage({ navigate, showToast }) {
   const params = new URLSearchParams(window.location.search);
@@ -3232,7 +3376,22 @@ function SuppliersPage({
   const [error, setError] = useState('');
   const [suppliers, setSuppliers] = useState([]);
   const [total, setTotal] = useState(0);
+  const [viewSupplierId, setViewSupplierId] = useState(null);
   const limit = PAGE_SIZE;
+
+  useEffect(() => {
+    if (viewSupplierId == null) return undefined;
+    const onKey = (event) => {
+      if (event.key === 'Escape') setViewSupplierId(null);
+    };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [viewSupplierId]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -3287,9 +3446,7 @@ function SuppliersPage({
 
   const totalPages = Math.max(1, Math.ceil(total / limit));
   const filtersActive = statusFilter !== 'Active' || Boolean(search);
-  const openDetail = (id) => {
-    navigate(`/warehouse/suppliers/${id}?fromStatus=${encodeURIComponent(statusFilter)}&fromSearch=${encodeURIComponent(search)}`);
-  };
+  const openDetail = (id) => setViewSupplierId(id);
 
   if (loading && !suppliers.length && !error) return <LoadingState message="Loading suppliers…" />;
 
@@ -3387,6 +3544,31 @@ function SuppliersPage({
           />
         )}
       </section>
+
+      {viewSupplierId != null ? (
+        <div
+          className="modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Supplier details"
+          onClick={() => setViewSupplierId(null)}
+        >
+          <div
+            className="modal-content"
+            style={{ maxWidth: 880, width: 'min(880px, 100%)', maxHeight: 'calc(100vh - 48px)', overflowY: 'auto' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <SupplierDetailPage
+              supplierId={viewSupplierId}
+              navigate={navigate}
+              showToast={showToast}
+              onClose={() => setViewSupplierId(null)}
+              listStatus={statusFilter}
+              listSearch={search}
+            />
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -3394,12 +3576,15 @@ function SuppliersPage({
 function SupplierDetailPage({
   supplierId,
   navigate,
-  showToast
+  showToast,
+  onClose = null,
+  listStatus = null,
+  listSearch = null,
 }) {
   const backParams = new URLSearchParams(window.location.search);
   const backTo = suppliersListPath({
-    status: backParams.get('fromStatus') || 'Active',
-    search: backParams.get('fromSearch') || '',
+    status: listStatus ?? backParams.get('fromStatus') ?? 'Active',
+    search: listSearch ?? backParams.get('fromSearch') ?? '',
   });
   const [supplier, setSupplier] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -3424,20 +3609,48 @@ function SupplierDetailPage({
     load();
   }, [supplierId, showToast]);
 
-  if (loading) return <LoadingState message="Loading supplier…" />;
+  const goAction = (path) => {
+    onClose?.();
+    navigate(path);
+  };
+
+  if (loading) {
+    return onClose
+      ? (
+        <div>
+          <div className="modal-header" style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start' }}>
+            <h3 style={{ margin: 0 }}>Supplier details</h3>
+            <button type="button" className="button ghost" aria-label="Close" onClick={onClose} style={{ width: 36, height: 36, minWidth: 36, padding: 0, fontSize: '1.25rem', lineHeight: 1 }}>×</button>
+          </div>
+          <LoadingState message="Loading supplier…" />
+        </div>
+      )
+      : <LoadingState message="Loading supplier…" />;
+  }
   if (!supplier) {
-    return <EmptyState title="Supplier not found" actionLabel="Back to Suppliers" onAction={() => navigate(backTo)} />;
+    return (
+      <EmptyState
+        title="Supplier not found"
+        actionLabel={onClose ? 'Close' : 'Back to Suppliers'}
+        onAction={() => (onClose ? onClose() : navigate(backTo))}
+      />
+    );
   }
 
   const isActive = String(supplier.status || '').toLowerCase() === 'active';
   const recentRestocks = supplier.recent_restocks || [];
 
-  return (
-    <div className="page">
-      <section className="panel content-panel relative overflow-hidden">
+  const detailBody = (
+    <>
+      <section className={onClose ? undefined : 'panel content-panel relative overflow-hidden'} style={onClose ? { marginBottom: 16 } : undefined}>
         <div className="flex flex-col md:flex-row justify-between gap-3 items-start md:items-center mb-3">
-          <div>
-            <h3 style={{ margin: 0 }}>{supplier.supplier_name}</h3>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start' }}>
+              <h3 style={{ margin: 0 }}>{supplier.supplier_name}</h3>
+              {onClose ? (
+                <button type="button" className="button ghost" aria-label="Close" onClick={onClose} style={{ width: 36, height: 36, minWidth: 36, padding: 0, fontSize: '1.25rem', lineHeight: 1 }}>×</button>
+              ) : null}
+            </div>
             <p className="text-ink/70" style={{ margin: '6px 0 0', fontSize: '0.88rem' }}>
               Company supplier directory · read-only for warehouse
             </p>
@@ -3451,7 +3664,7 @@ function SupplierDetailPage({
           { label: 'Last Updated', value: formatDisplayDateTime(supplier.updated_at) },
         ]} />
       </section>
-      <section className="panel content-panel relative overflow-hidden">
+      <section className={onClose ? undefined : 'panel content-panel relative overflow-hidden'}>
         <div className="list-section-header">
           <h3 style={{ margin: 0 }}>Recent Restocks</h3>
           <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.82rem' }}>
@@ -3476,7 +3689,7 @@ function SupplierDetailPage({
                   <tr
                     key={r.restock_id}
                     className="clickable-row"
-                    onClick={() => navigate(`/warehouse/restock-history/${r.restock_id}`)}
+                    onClick={() => goAction(`/warehouse/restock-history/${r.restock_id}`)}
                   >
                     <td>{formatDisplayDate(r.received_date)}</td>
                     <td><span className="mono-cell">{formatDocumentRef(r.delivery_ref || r.restock_ref)}</span></td>
@@ -3487,7 +3700,7 @@ function SupplierDetailPage({
                       <RowActionMenu
                         label={`Actions for ${formatDocumentRef(r.delivery_ref || r.restock_ref)}`}
                         items={[
-                          { key: 'view', label: 'View restock', onSelect: () => navigate(`/warehouse/restock-history/${r.restock_id}`) },
+                          { key: 'view', label: 'View restock', onSelect: () => goAction(`/warehouse/restock-history/${r.restock_id}`) },
                         ]}
                       />
                     </td>
@@ -3504,12 +3717,16 @@ function SupplierDetailPage({
         )}
       </section>
       <div className="flex flex-wrap justify-end gap-2 mt-4">
-        <button className="button ghost" type="button" onClick={() => navigate(backTo)}>Back to Suppliers</button>
+        {onClose ? (
+          <button className="button secondary" type="button" onClick={onClose}>Close</button>
+        ) : (
+          <button className="button ghost" type="button" onClick={() => navigate(backTo)}>Back to Suppliers</button>
+        )}
         {isActive ? (
           <button
             className="button"
             type="button"
-            onClick={() => navigate(`/warehouse/restock-history/new?supplier=${supplier.suppliers_id}`)}
+            onClick={() => goAction(`/warehouse/restock-history/new?supplier=${supplier.suppliers_id}`)}
           >
             New Restock
           </button>
@@ -3519,8 +3736,10 @@ function SupplierDetailPage({
           </span>
         )}
       </div>
-    </div>
+    </>
   );
+
+  return onClose ? detailBody : <div className="page">{detailBody}</div>;
 }
 
 function ProductCategoriesPage({

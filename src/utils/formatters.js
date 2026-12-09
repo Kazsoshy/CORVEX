@@ -30,6 +30,16 @@ export function formatCurrency(amount) {
 }
 
 /**
+ * True when a KPI value is a peso amount (formatCurrency output, e.g. "₱1,234.00").
+ * Drives the money alignment class (`kpi-money`) on KPI cards.
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function isMonetaryKpiValue(value) {
+  return typeof value === 'string' && /₱|\bPHP\b/.test(value);
+}
+
+/**
  * Formats Philippine mobile or landline numbers for display.
  * Preserves unrecognised values as trimmed text (does not invent digits).
  * @param {string|number|null|undefined} value

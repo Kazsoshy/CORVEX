@@ -5,8 +5,8 @@ import { logout } from './authService.js';
  * Inactivity policy for every signed-in role.
  * Change these two values to retune the warning and the automatic sign-out.
  */
-export const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
-export const IDLE_COUNTDOWN_MS = 60 * 1000;
+export const IDLE_TIMEOUT_MS = 15 * 60 * 1000;
+export const IDLE_COUNTDOWN_MS = 30 * 1000;
 
 export const IDLE_LOGOUT_NOTICE = 'Your session ended after a period of inactivity. Sign in again.';
 

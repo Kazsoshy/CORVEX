@@ -997,10 +997,8 @@ export function TerritoriesPage({ showToast, navigate, opsBase }) {
                 <thead>
                   <tr>
                     <th>{sortLabel('name', 'Territory')}</th>
-                    <th>{sortLabel('barangay', 'Barangay')}</th>
-                    {canListAllBranches ? <th>{sortLabel('branch', 'Branch')}</th> : null}
+                    <th>{sortLabel('barangay', canListAllBranches ? 'Barangay / Branch' : 'Barangay')}</th>
                     <th>{sortLabel('customers', 'Customers')}</th>
-                    <th>{sortLabel('overdue', 'Overdue')}</th>
                     <th>Coverage</th>
                     <th>{sortLabel('status', 'Status')}</th>
                     <th>Actions</th>
@@ -1017,11 +1015,10 @@ export function TerritoriesPage({ showToast, navigate, opsBase }) {
                       </td>
                       <td>
                         {row.barangay_name || '—'}
-                        {row.municipality_name ? (
-                          <div className="text-ink/70" style={{ fontSize: '0.85rem' }}>{row.municipality_name}</div>
+                        {canListAllBranches && row.branch_name ? (
+                          <div className="text-ink/70" style={{ fontSize: '0.85rem' }}>{row.branch_name}</div>
                         ) : null}
                       </td>
-                      {canListAllBranches ? <td>{row.branch_name || '—'}</td> : null}
                       <td>
                         {navigate && resolvedOpsBase ? (
                           <button
@@ -1034,7 +1031,6 @@ export function TerritoriesPage({ showToast, navigate, opsBase }) {
                           </button>
                         ) : (row.customer_count ?? 0)}
                       </td>
-                      <td>{row.overdue_customer_count ?? 0}</td>
                       <td>
                         {formatRadiusLabel(row.radius_meters)}
                         <div className="text-ink/70" style={{ fontSize: '0.85rem' }}>
@@ -1047,8 +1043,12 @@ export function TerritoriesPage({ showToast, navigate, opsBase }) {
                           label={`Actions for ${row.territory_name}`}
                           items={[
                             { key: 'edit', label: 'Edit', onSelect: () => openEdit(row) },
-                            { key: 'assign', label: 'Assign collectors', onSelect: () => openAssignCollectors(row) },
+                            isBranchManager
+                              ? { key: 'assign', label: 'Assign collectors', onSelect: () => openAssignCollectors(row) }
+                              : null,
                             String(row.status || 'Active') === 'Active'
+                              && Number(row.customer_count || 0) === 0
+                              && Number(row.overdue_customer_count || 0) === 0
                               ? { key: 'deactivate', label: 'Deactivate', danger: true, onSelect: () => openDeactivate(row) }
                               : null,
                           ]}

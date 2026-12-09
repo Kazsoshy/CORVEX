@@ -956,6 +956,17 @@ router.delete('/:id', async (req, res) => {
     }
 
     const deps = await dependencyCounts(pool, territoryId);
+    if (deps.activeCustomers > 0 || deps.overdueCustomers > 0 || deps.openAssignments > 0) {
+      const reasons = [];
+      if (deps.activeCustomers > 0) reasons.push(`${deps.activeCustomers} active customer${deps.activeCustomers === 1 ? '' : 's'}`);
+      if (deps.overdueCustomers > 0) reasons.push(`${deps.overdueCustomers} overdue customer${deps.overdueCustomers === 1 ? '' : 's'}`);
+      if (deps.openAssignments > 0) reasons.push(`${deps.openAssignments} open assignment${deps.openAssignments === 1 ? '' : 's'}`);
+      return res.status(409).json({
+        success: false,
+        message: `Cannot deactivate territory while it still has ${reasons.join(', ')}.`,
+        data: { dependencies: deps },
+      });
+    }
 
     await pool.query(
       `UPDATE territories

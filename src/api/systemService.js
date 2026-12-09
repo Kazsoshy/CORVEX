@@ -9,6 +9,33 @@ export async function fetchSystemSettings() {
   }
 }
 
+export async function fetchSystemConfig() {
+  try {
+    const response = await apiClient.get('/system/config');
+    return response.data;
+  } catch (error) {
+    return { success: false, message: error.response?.data?.message || 'Failed to load technical configuration.' };
+  }
+}
+
+export async function updateMaintenanceMode(payload) {
+  try {
+    const response = await apiClient.put('/system/maintenance', payload);
+    return response.data;
+  } catch (error) {
+    return { success: false, message: error.response?.data?.message || 'Failed to update maintenance mode.' };
+  }
+}
+
+export async function fetchSystemIntegrations() {
+  try {
+    const response = await apiClient.get('/system/integrations', { timeout: 15000 });
+    return response.data;
+  } catch (error) {
+    return { success: false, message: error.response?.data?.message || 'Failed to check integration statuses.' };
+  }
+}
+
 export async function saveSystemSettings(payload) {
   try {
     const response = await apiClient.put('/system/settings', payload);

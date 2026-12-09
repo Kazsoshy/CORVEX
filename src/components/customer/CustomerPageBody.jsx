@@ -273,7 +273,8 @@ function HomePage({ navigate }) {
   const deadline = customerDeadlineDate(account);
   const paymentTerms = monthlyAmount > 0 || invoices.some((inv) => {
     const payType = String(inv.pay_type || '').toLowerCase();
-    return payType === 'installment' || payType === 'monthly';
+    const arrangement = String(inv.payment_arrangement || '').toLowerCase();
+    return payType === 'installment' || payType === 'monthly' || arrangement === 'installment';
   })
     ? 'Monthly'
     : (invoices.length ? 'Spot Cash' : '—');
@@ -302,6 +303,74 @@ function HomePage({ navigate }) {
                 <p className="customer-dash-welcome__account">{t('customer.accountNo', { number: accountNumber })}</p>
               </div>
             </div>
+            <svg
+              className="customer-dash-welcome__art"
+              viewBox="0 0 460 120"
+              fill="none"
+              xmlns="http://www.w3.org/2000/svg"
+              aria-hidden="true"
+              focusable="false"
+            >
+              {/* Soft orbital arcs */}
+              <path
+                d="M110 126C160 66 218 46 286 60C350 73 400 42 456 -8"
+                stroke="#153450"
+                strokeOpacity="0.08"
+                strokeWidth="1.5"
+              />
+              <path
+                d="M180 132C225 84 282 76 346 88C395 97 434 74 470 36"
+                stroke="#153450"
+                strokeOpacity="0.07"
+                strokeWidth="1.5"
+              />
+              <path
+                d="M250 -10C284 38 338 56 410 38"
+                stroke="#153450"
+                strokeOpacity="0.06"
+                strokeWidth="1.5"
+              />
+
+              {/* Faint background document / receipt / calendar silhouettes */}
+              <g opacity="0.1" fill="#153450">
+                <rect x="138" y="14" width="22" height="26" rx="5" transform="rotate(-12 138 14)" />
+                <rect x="242" y="10" width="24" height="20" rx="5" transform="rotate(10 242 10)" />
+                <circle cx="94" cy="96" r="14" />
+              </g>
+
+              {/* Floating CORVEX-palette nodes (clustered right, cropped cleanly) */}
+              <g>
+                <circle cx="176" cy="86" r="18" fill="#153450" fillOpacity="0.14" />
+                <path d="M170 86h12M176 80v12" stroke="#153450" strokeOpacity="0.55" strokeWidth="2" strokeLinecap="round" />
+
+                <circle cx="222" cy="54" r="11" fill="#0F766E" fillOpacity="0.18" />
+                <path d="M218 54l3 3 5-6" stroke="#0F766E" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+
+                <circle cx="256" cy="94" r="15" fill="#D97706" fillOpacity="0.18" />
+                <circle cx="256" cy="94" r="5" stroke="#B45309" strokeWidth="1.8" />
+
+                <circle cx="294" cy="48" r="20" fill="#153450" fillOpacity="0.88" />
+                <rect x="286" y="42" width="16" height="12" rx="2.5" stroke="#FFFFFF" strokeWidth="1.7" />
+                <path d="M286 46h16" stroke="#FFFFFF" strokeWidth="1.5" />
+
+                <circle cx="332" cy="96" r="22" fill="#1E4B73" fillOpacity="0.85" />
+                <path d="M325 97l4 4 9-10" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+
+                <circle cx="364" cy="42" r="14" fill="#15803D" fillOpacity="0.2" />
+                <circle cx="364" cy="42" r="5" fill="#15803D" fillOpacity="0.7" />
+
+                <circle cx="394" cy="80" r="16" fill="#D97706" fillOpacity="0.22" />
+                <path d="M394 74v12M390 78h6.5a2 2 0 0 1 0 4H390" stroke="#B45309" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+
+                <circle cx="430" cy="36" r="24" fill="#153450" fillOpacity="0.12" />
+                <circle cx="430" cy="36" r="12" fill="#153450" fillOpacity="0.22" />
+
+                <circle cx="442" cy="102" r="19" fill="#0F766E" fillOpacity="0.16" />
+                <circle cx="204" cy="106" r="8" fill="#153450" fillOpacity="0.18" />
+                <circle cx="342" cy="18" r="7" fill="#D97706" fillOpacity="0.25" />
+                <circle cx="272" cy="18" r="6" fill="#153450" fillOpacity="0.16" />
+              </g>
+            </svg>
           </div>
 
           <div className="customer-dash-summary" aria-label={t('customer.paymentSummary')}>
@@ -311,7 +380,7 @@ function HomePage({ navigate }) {
               </div>
               <div className="customer-dash-card__body">
                 <p className="customer-dash-kicker">{t('customer.outstandingBalance')}</p>
-                <p className="customer-dash-value customer-dash-value--md">{formatCurrency(outstanding)}</p>
+                <p className="customer-dash-value customer-dash-value--md kpi-money">{formatCurrency(outstanding)}</p>
               </div>
             </article>
             <article className="customer-dash-card customer-dash-summary-card">
@@ -320,7 +389,7 @@ function HomePage({ navigate }) {
               </div>
               <div className="customer-dash-card__body">
                 <p className="customer-dash-kicker">{t('customer.amountPaid')}</p>
-                <p className="customer-dash-value customer-dash-value--md">{formatCurrency(amountPaid)}</p>
+                <p className="customer-dash-value customer-dash-value--md kpi-money">{formatCurrency(amountPaid)}</p>
               </div>
             </article>
             <article className="customer-dash-card customer-dash-summary-card">
@@ -371,8 +440,13 @@ function HomePage({ navigate }) {
             </div>
             <div className="customer-dash-priority-card__center">
               <p className="customer-dash-value">
-                {monthlyAmount > 0 ? formatCurrency(monthlyAmount) : formatCurrency(outstanding)}
+                {monthlyAmount > 0
+                  ? formatCurrency(monthlyAmount)
+                  : (paymentTerms === 'Spot Cash' ? '—' : formatCurrency(0))}
               </p>
+              {monthlyAmount <= 0 && paymentTerms === 'Spot Cash' ? (
+                <p className="customer-dash-hint">{t('customer.terms.spotCash')}</p>
+              ) : null}
             </div>
             <p className="customer-dash-kicker">{t('customer.monthlyPayment')}</p>
           </article>

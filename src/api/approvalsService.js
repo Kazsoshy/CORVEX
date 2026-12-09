@@ -34,7 +34,30 @@ export async function patchCreditInvestigation(id, body) {
     return response.data;
   } catch (error) {
     console.error('Failed to update credit investigation:', error);
-    return { success: false, message: getApiErrorMessage(error, 'Update failed.') };
+    const payload = error.response?.data;
+    return {
+      success: false,
+      message: getApiErrorMessage(error, 'Update failed.'),
+      code: payload?.code || null,
+      data: payload?.data || null,
+    };
+  }
+}
+
+/** BM/OM consolidated cross-branch obligations for a credit investigation. */
+export async function fetchCiConsolidatedVerification(ciId) {
+  try {
+    const response = await apiClient.get(
+      `/approvals/credit-investigations/${ciId}/consolidated-verification`
+    );
+    return response.data;
+  } catch (error) {
+    console.error('Failed to fetch consolidated verification:', error);
+    return {
+      success: false,
+      data: null,
+      message: getApiErrorMessage(error, 'Failed to load consolidated verification.'),
+    };
   }
 }
 

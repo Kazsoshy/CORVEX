@@ -210,8 +210,9 @@ export const en = {
   'action.collapseSidebar': 'Collapse sidebar',
   'action.closeNav': 'Close navigation menu',
   'action.openNav': 'Open navigation menu',
+  'action.menuNav': 'Menu',
   'action.notifications': 'Notifications',
-  'action.moreNav': 'More navigation options',
+  'action.moreNav': 'More',
 
   // Shell / branch
   'shell.allBranches': 'All Branches',
@@ -254,9 +255,17 @@ export const en = {
   'nav.section.Field Operations': 'Field Operations',
   'nav.section.Performance & Analytics': 'Performance & Analytics',
   'nav.section.Administration': 'Administration',
+  'nav.section.Oversight': 'Oversight',
+  'nav.section.Today': 'Today',
 
   // Nav items (exact English labels)
   'nav.Dashboard': 'Dashboard',
+  'nav.Operating Dashboard': 'Operating Dashboard',
+  'nav.Payments & Ledger': 'Payments & Ledger',
+  'nav.Network Map': 'Network Map',
+  'nav.Org Policies': 'Org Policies',
+  'nav.Inventory Overview': 'Inventory Overview',
+  'nav.Today': 'Today',
   'nav.Field Map': 'Field Map',
   'nav.Field Activity Reports': 'Field Activity Reports',
   'nav.Visit Outcomes': 'Visit Outcomes',
@@ -423,6 +432,30 @@ export const en = {
 
   // Confirm modal defaults
   'confirm.busy': 'Submitting…',
+
+  'orgPolicy.impactPreview': 'Live Impact Preview',
+  'orgPolicy.asideAria': 'Policy impact and audit',
+  'orgPolicy.auditStamp': 'Policy Audit Stamp',
+  'orgPolicy.lastUpdated': 'Last updated',
+  'orgPolicy.by': 'by',
+  'orgPolicy.on': 'on',
+  'orgPolicy.noChanges': 'No saved changes recorded yet.',
+  'orgPolicy.loading': 'Loading policies…',
+  'orgPolicy.unavailable': 'Policies unavailable',
+  'orgPolicy.tryAgain': 'Try again in a moment.',
+  'orgPolicy.modeAria': 'Policy mode',
+
+  'idle.title': 'Are you still there?',
+  'idle.body': 'Your session will end soon due to inactivity. Choose Stay to keep working, or Logout now.',
+  'idle.logout': 'Logout',
+  'idle.stay': 'Stay ({seconds}s)',
+
+  'shortcuts.kicker': 'Keyboard',
+  'shortcuts.title': 'Shortcuts',
+  'shortcuts.openClose': 'Open or close this list',
+  'shortcuts.focusSearch': 'Move focus to the search box on the current page',
+  'shortcuts.closeMenus': 'Close this list and the mobile menu',
+  'shortcuts.skipContent': 'The first stop is Skip to content',
 
   // Login
   'login.welcome': 'Welcome back',

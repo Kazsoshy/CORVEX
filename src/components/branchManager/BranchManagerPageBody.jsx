@@ -258,7 +258,7 @@ function FieldOperationsHub({
                   });
                 }}
               >
-                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
                 <XAxis dataKey="name" tick={{ fontSize: 12 }} />
                 <YAxis allowDecimals={false} tick={{ fontSize: 12 }} />
                 <Tooltip /><Legend />
@@ -291,7 +291,7 @@ function FieldOperationsHub({
                   });
                 }}
               >
-                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
                 <XAxis dataKey="name" tick={{ fontSize: 12 }} />
                 <YAxis allowDecimals={false} tick={{ fontSize: 12 }} />
                 <Tooltip /><Legend />
@@ -657,38 +657,39 @@ function AlertsPage({
               </button>
             ))}
           </div>
-          {isOperatingManager ? (
+          <div className="alerts-filter-row" role="group" aria-label="Alert filters">
+            {isOperatingManager ? (
+              <select
+                className="filter-select"
+                value={branchFilter}
+                onChange={(e) => setBranchFilter(e.target.value)}
+                aria-label="Branch filter"
+              >
+                <option value="all">All Branches</option>
+                {branchOptions.map((branch) => (
+                  <option key={branch.id} value={branch.id}>{branch.name}</option>
+                ))}
+              </select>
+            ) : null}
             <select
               className="filter-select"
-              value={branchFilter}
-              onChange={(e) => setBranchFilter(e.target.value)}
-              aria-label="Branch filter"
+              value={severityFilter}
+              onChange={(e) => setSeverityFilter(e.target.value)}
+              aria-label="Severity filter"
             >
-              <option value="all">All Branches</option>
-              {branchOptions.map((branch) => (
-                <option key={branch.id} value={branch.id}>{branch.name}</option>
+              {['All', 'Critical', 'High', 'Medium'].map((level) => (
+                <option key={level} value={level}>{level === 'All' ? 'All Severities' : level}</option>
               ))}
             </select>
-          ) : null}
-          <select
-            className="filter-select"
-            value={severityFilter}
-            onChange={(e) => setSeverityFilter(e.target.value)}
-            aria-label="Severity filter"
-          >
-            {['All', 'Critical', 'High', 'Medium'].map((level) => (
-              <option key={level} value={level}>{level === 'All' ? 'All Severities' : level}</option>
-            ))}
-          </select>
-          <input
-            className="input"
-            style={{ minWidth: 200, flex: '1 1 200px' }}
-            type="search"
-            placeholder="Search title, message…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            aria-label="Search alerts"
-          />
+            <input
+              className="filter-input search"
+              type="search"
+              placeholder="Search title, message…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              aria-label="Search alerts"
+            />
+          </div>
         </div>
 
         {loadError && !filtered.length ? (
@@ -1107,8 +1108,6 @@ const AUDIT_CATEGORY_TABS = [
   { key: 'all', label: 'All' },
   { key: 'collections', label: 'Collections' },
   { key: 'credit', label: 'Credit' },
-  { key: 'approvals', label: 'Approvals' },
-  { key: 'invoices', label: 'Invoices' },
   { key: 'inventory', label: 'Inventory' },
   { key: 'field_operations', label: 'Field Operations' },
   { key: 'users', label: 'Users' },
@@ -1658,7 +1657,7 @@ export function BranchManagerPageBody({
               <DigitalReceiptsPage
                 showToast={showToast}
                 embedded
-                lockedBranchId={currentUser?.branch?.id}
+                lockedBranchId={currentUser?.branchId ?? currentUser?.branch?.id}
                 navigate={navigate}
                 ledgerPath={BM_LEDGER_PATH}
                 customerBasePath={`${opsBase}/customers`}

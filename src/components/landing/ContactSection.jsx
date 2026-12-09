@@ -1,6 +1,7 @@
 import { useId, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { landingContent } from '../../content/landingContent';
+import { buildContactMailtoHref } from '../../content/contactEmail.js';
 import { Kicker } from './Kicker';
 import { Reveal } from './Reveal';
 
@@ -34,9 +35,10 @@ export function ContactSection() {
       return;
     }
 
-    const subject = encodeURIComponent(`CORVEX inquiry from ${name}`);
-    const body = encodeURIComponent(`${message}\n\n— ${name}\n${from}`);
-    window.location.href = `mailto:${email}?subject=${subject}&body=${body}`;
+    window.location.href = buildContactMailtoHref({
+      subject: `CORVEX inquiry from ${name}`,
+      body: `${message}\n\n— ${name}\n${from}`,
+    });
     setStatus(`Your email app should open with this message addressed to ${email}. If it does not, use the address above.`);
   };
 
@@ -46,7 +48,7 @@ export function ContactSection() {
         <Kicker>{contact.kicker}</Kicker>
         <h2 id="contact-title">{contact.title}</h2>
         <p className="cvx-contact-lede">{contact.lede}</p>
-        <a className="cvx-email" href={`mailto:${email}`}>{email}</a>
+        <a className="cvx-email" href={buildContactMailtoHref()}>{email}</a>
         <Link className="cvx-signin-link" to={signInPath}>
           {contact.signInLabel}
         </Link>

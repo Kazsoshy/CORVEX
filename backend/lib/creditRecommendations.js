@@ -406,6 +406,7 @@ export async function convertRecommendationToCi(client, {
   requestedPaymentDueDay = null,
   requestRemarks = null,
   creditProfile = null,
+  creditConsent = null,
 }) {
   const params = [recommendationId];
   let scope = 'TRUE';
@@ -461,6 +462,7 @@ export async function convertRecommendationToCi(client, {
     requestedPaymentDueDay,
     requestRemarks: remarks,
     creditProfile,
+    creditConsent,
   });
 
   await updateRecommendationStatus(client, {

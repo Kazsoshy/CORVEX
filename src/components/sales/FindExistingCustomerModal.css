@@ -1,0 +1,481 @@
+/* Scoped Find Existing Customer Modal (.fec-*) */
+
+.fec-modal {
+  background: #ffffff;
+  border-radius: 14px;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.18);
+  width: 100%;
+  max-width: 780px;
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+
+.fec-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 22px 26px 14px;
+}
+
+.fec-title {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: #101828;
+  line-height: 1.3;
+}
+
+.fec-subtitle {
+  margin: 4px 0 0;
+  font-size: 0.875rem;
+  color: #667085;
+  line-height: 1.45;
+}
+
+.fec-close {
+  background: transparent;
+  border: none;
+  color: #667085;
+  cursor: pointer;
+  padding: 4px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.fec-close:hover {
+  background: #f2f4f7;
+  color: #101828;
+}
+
+.fec-body {
+  padding: 4px 26px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.fec-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fec-label {
+  font-size: 0.825rem;
+  font-weight: 600;
+  color: #1d2939;
+}
+
+.fec-mobile-row {
+  max-width: 360px;
+}
+
+.fec-name-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.fec-icon-input {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.fec-icon-input__icon {
+  position: absolute;
+  left: 12px;
+  color: #98a2b3;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.fec-input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  font-size: 0.875rem;
+  color: #101828;
+  background: #ffffff;
+  box-sizing: border-box;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.fec-icon-input .fec-input {
+  padding-left: 36px !important;
+}
+
+.fec-input::placeholder {
+  color: #98a2b3;
+}
+
+.fec-input:focus {
+  outline: none;
+  border-color: #0f2238;
+  box-shadow: 0 0 0 3px rgba(15, 34, 56, 0.1);
+}
+
+.fec-search-btn {
+  align-self: flex-start;
+  height: 40px;
+  padding: 0 18px;
+  border-radius: 8px;
+  border: 1px solid #0f2238;
+  background: #0f2238;
+  color: #ffffff;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  transition: background-color 0.15s ease;
+}
+
+.fec-search-btn:hover:not(:disabled) {
+  background: #1a3350;
+}
+
+.fec-search-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+/* Alert callout */
+.fec-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 1px solid #fecdca;
+  background: #fef3f2;
+  color: #912018;
+}
+
+.fec-alert__icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: #d92d20;
+  display: inline-flex;
+}
+
+.fec-alert__title {
+  margin: 0 0 3px;
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: #912018;
+}
+
+.fec-alert__text {
+  margin: 0;
+  font-size: 0.84rem;
+  color: #7a271a;
+  line-height: 1.45;
+}
+
+/* Bordered results table */
+.fec-table-card {
+  border: 1px solid #e4e7ec;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #ffffff;
+}
+
+.fec-table-scroll {
+  overflow-x: auto;
+}
+
+.fec-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+
+.fec-table th {
+  text-align: left;
+  padding: 11px 14px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #475467;
+  background: #f9fafb;
+  border-bottom: 1px solid #e4e7ec;
+  white-space: nowrap;
+}
+
+.fec-table td {
+  padding: 13px 14px;
+  color: #101828;
+  border-bottom: 1px solid #f2f4f7;
+  vertical-align: middle;
+}
+
+.fec-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.fec-table th:last-child,
+.fec-table td:last-child {
+  text-align: right;
+  width: 64px;
+}
+
+.fec-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  background: #ecfdf3;
+  color: #027a48;
+  white-space: nowrap;
+}
+
+.fec-status-pill--inactive {
+  background: #f2f4f7;
+  color: #475467;
+}
+
+.fec-status-pill--warn {
+  background: #fffaeb;
+  color: #b54708;
+}
+
+.fec-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* Footer */
+.fec-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 26px 20px;
+  background: #ffffff;
+}
+
+.fec-btn-cancel {
+  height: 40px;
+  padding: 0 18px;
+  border-radius: 8px;
+  border: 1px solid #d0d5dd;
+  background: #ffffff;
+  color: #344054;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.fec-btn-cancel:hover {
+  background: #f9fafb;
+  border-color: #98a2b3;
+}
+
+.fec-btn-continue {
+  height: 40px;
+  padding: 0 20px;
+  border-radius: 8px;
+  border: 1px solid #0f2238;
+  background: #0f2238;
+  color: #ffffff;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.fec-btn-continue:hover:not(:disabled) {
+  background: #1a3350;
+}
+
+.fec-btn-continue:disabled {
+  background: #98a2b3;
+  border-color: #98a2b3;
+  color: #ffffff;
+  cursor: not-allowed;
+}
+
+@media (max-width: 640px) {
+  .fec-header {
+    padding: 18px 18px 12px;
+  }
+
+  .fec-body {
+    padding: 4px 18px 16px;
+  }
+
+  .fec-mobile-row {
+    max-width: none;
+  }
+
+  .fec-name-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .fec-footer {
+    padding: 12px 18px 16px;
+  }
+}
+
+/* Customer Profile (PossibleMatchProfileDrawer) */
+.fec-profile-modal {
+  background: #ffffff;
+  border-radius: 14px;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.2);
+  width: 100%;
+  max-width: 580px;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+
+.fec-profile-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 0.84rem;
+  color: #667085;
+  line-height: 1.45;
+}
+
+.fec-profile-notice svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: #667085;
+}
+
+.fec-profile-hero {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 6px 0 8px;
+}
+
+.fec-profile-avatar {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: #e0ebff;
+  color: #102a4c;
+  font-size: 1.25rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  letter-spacing: 0.02em;
+}
+
+.fec-profile-name-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.fec-profile-name {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: #101828;
+  line-height: 1.25;
+}
+
+.fec-profile-code {
+  margin: 4px 0 0;
+  font-size: 0.85rem;
+  color: #667085;
+}
+
+.fec-profile-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 28px;
+  padding-top: 6px;
+}
+
+.fec-profile-col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.fec-profile-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.fec-profile-label {
+  font-size: 0.8rem;
+  color: #667085;
+}
+
+.fec-profile-value {
+  font-size: 0.925rem;
+  font-weight: 600;
+  color: #101828;
+  line-height: 1.4;
+}
+
+.fec-profile-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #f2f4f7;
+  color: #101828;
+  font-size: 0.85rem;
+  font-weight: 600;
+  align-self: flex-start;
+}
+
+.fec-btn-back {
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 8px;
+  border: 1px solid #d0d5dd;
+  background: #ffffff;
+  color: #1d2939;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.fec-btn-back:hover {
+  background: #f9fafb;
+  border-color: #98a2b3;
+}
+
+@media (max-width: 560px) {
+  .fec-profile-grid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -12,9 +12,14 @@ const FOCUSABLE = [
 /**
  * Keyboard behavior for a modal panel (drawer or dialog): focus moves inside when it opens, Tab stays inside,
  * Escape closes it, and focus goes back to whatever opened it. The panel element needs `tabIndex={-1}`.
- * @param {{ active: boolean, containerRef: { current: HTMLElement|null }, onClose: () => void }} opts
+ * @param {{
+ *   active: boolean,
+ *   containerRef: { current: HTMLElement|null },
+ *   onClose: () => void,
+ *   returnFocus?: HTMLElement|null,
+ * }} opts
  */
-export function useDialogA11y({ active, containerRef, onClose }) {
+export function useDialogA11y({ active, containerRef, onClose, returnFocus = null }) {
   const closeRef = useRef(onClose);
   useEffect(() => {
     closeRef.current = onClose;
@@ -22,7 +27,8 @@ export function useDialogA11y({ active, containerRef, onClose }) {
 
   useEffect(() => {
     if (!active) return undefined;
-    const previous = document.activeElement;
+    const previous = returnFocus
+      || (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     const node = containerRef.current;
     if (node && !node.contains(document.activeElement)) {
       (node.querySelector(FOCUSABLE) || node).focus();
@@ -54,7 +60,13 @@ export function useDialogA11y({ active, containerRef, onClose }) {
     document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('keydown', onKey);
-      if (previous && typeof previous.focus === 'function') previous.focus();
+      if (previous && typeof previous.focus === 'function') {
+        try {
+          previous.focus();
+        } catch {
+          /* element may have unmounted */
+        }
+      }
     };
-  }, [active, containerRef]);
+  }, [active, containerRef, returnFocus]);
 }

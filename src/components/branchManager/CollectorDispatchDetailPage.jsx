@@ -295,9 +295,9 @@ const WARNING_CHIP_STYLE = {
   padding: '4px 10px',
   fontSize: '0.8rem',
   cursor: 'pointer',
-  color: '#b45309',
-  borderColor: '#fcd34d',
-  background: '#fffbeb',
+  color: 'var(--warning)',
+  borderColor: 'var(--warning)',
+  background: 'var(--amber-soft)',
 };
 
 function MapPinIcon({ active }) {
@@ -1790,7 +1790,7 @@ export function CollectorDispatchDetailPage({
       {showMorningCloseout ? (
         <section
           className="panel content-panel relative overflow-hidden mb-4"
-          style={{ borderColor: '#fdba74', background: '#fff7ed' }}
+          style={{ borderColor: 'var(--warning)', background: 'var(--amber-soft)' }}
         >
           <h3 style={{ marginTop: 0 }}>Earlier Pending still open</h3>
           <p className="muted" style={{ marginTop: 4 }}>

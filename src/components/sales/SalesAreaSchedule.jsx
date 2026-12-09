@@ -64,7 +64,12 @@ function buildMapLayers(assignments) {
     position: [Number(a.latitude), Number(a.longitude)],
     label: String(a.area_name || '').slice(0, 1).toUpperCase() || 'A',
     color: statusColor(a.status),
-    popup: `<strong>${a.area_name || 'Area'}</strong><br/>${formatDateRange(a)} · ${a.status || '—'}`,
+    popup: (
+      <div>
+        <strong>{a.area_name || 'Area'}</strong>
+        <div>{formatDateRange(a)} · {a.status || '—'}</div>
+      </div>
+    ),
   }));
   const circles = withGeo.map((a) => ({
     id: `c-${a.assignment_id}`,
@@ -72,7 +77,12 @@ function buildMapLayers(assignments) {
     radius: Number(a.radius_meters) || 800,
     color: statusColor(a.status),
     fillColor: statusColor(a.status),
-    popup: `<strong>${a.area_name || 'Area'}</strong><br/>${a.coverage_notes || 'Assigned canvass area'}`,
+    popup: (
+      <div>
+        <strong>{a.area_name || 'Area'}</strong>
+        <div>{a.coverage_notes || 'Assigned canvass area'}</div>
+      </div>
+    ),
   }));
   const fitBounds = withGeo.flatMap((a) => {
     const lat = Number(a.latitude);
@@ -550,9 +560,14 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
       position: [Number(stop.lat), Number(stop.lng)],
       label: isOrigin ? 'S' : 'A',
       color: isOrigin ? '#0F766E' : '#0B2133',
-      popup: `<strong>${stop.label || (isOrigin ? 'Start' : 'Canvassing area')}</strong>${
-        isOrigin && stop.source ? `<br/><em>Origin: ${stop.source}</em>` : ''
-      }`,
+      popup: (
+        <div>
+          <strong>{stop.label || (isOrigin ? 'Start' : 'Canvassing area')}</strong>
+          {isOrigin && stop.source ? (
+            <div style={{ fontStyle: 'italic', marginTop: 2 }}>Origin: {stop.source}</div>
+          ) : null}
+        </div>
+      ),
     };
   });
   const routePolylines = routePreview?.polyline?.length
@@ -828,7 +843,16 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
               zoom={14}
               height={420}
               markers={[
-                ...areaLayers.markers.map((m) => ({ ...m, label: 'A', popup: `${m.popup}<br/><em>Canvassing area</em>` })),
+                ...areaLayers.markers.map((m) => ({
+                  ...m,
+                  label: 'A',
+                  popup: (
+                    <div>
+                      {m.popup}
+                      <div style={{ fontStyle: 'italic', marginTop: 2 }}>Canvassing area</div>
+                    </div>
+                  ),
+                })),
                 ...routeMarkers.filter((m) => m.id === 'stop-origin' || String(m.id).includes('origin')),
               ]}
               circles={areaLayers.circles}
@@ -842,47 +866,24 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
             />
           )}
 
-          <p className="muted" style={{ marginTop: 8 }}>
-            Legend: S = start (device or branch) · A / circle = canvassing area
-            {routePreview?.provider ? ` · provider: ${routePreview.provider}` : ''}
-          </p>
-          {routePreview?.note ? <p className="muted">{routePreview.note}</p> : null}
-          {routePreview?.distance_km != null || routePreview?.duration_min != null ? (
-            <p className="muted" style={{ marginTop: 4 }}>
-              About {Number(routePreview.distance_km || 0).toFixed(1)} km
-              {routePreview.duration_min != null ? ` · ~${Math.round(Number(routePreview.duration_min))} min` : ''}
-            </p>
-          ) : null}
+          <div className="map-card-footer-legend" aria-label="Map legend" style={{ marginTop: 10 }}>
+            <span className="map-card-footer-legend__item">
+              <span className="map-card-footer-legend__swatch" style={{ background: '#0F766E' }} aria-hidden="true" />
+              <span>Start (S)</span>
+            </span>
+            <span className="map-card-footer-legend__item">
+              <span className="map-card-footer-legend__swatch" style={{ background: '#0B2133' }} aria-hidden="true" />
+              <span>Canvassing area (A)</span>
+            </span>
+            <span className="map-card-footer-legend__item">
+              <span className="map-card-footer-legend__swatch is-boundary" aria-hidden="true" />
+              <span>Coverage radius</span>
+            </span>
+          </div>
 
           {assignment.status !== 'In Progress' ? (
-            <p className="muted">Start the day to generate directions from your location to this canvassing area.</p>
-          ) : routeLoading ? (
-            <LoadingState message="Building route to canvassing area..." />
-          ) : routePreview?.stops?.length ? (
-            <div className="corvex-table-wrapper" style={{ marginTop: 12 }}>
-              <table className="corvex-table">
-                <thead>
-                  <tr>
-                    <th>Step</th>
-                    <th>Point</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {routePreview.stops.map((stop) => (
-                    <tr key={stop.id}>
-                      <td>{stop.kind === 'origin' || stop.sequence === 0 ? 'Start' : 'Area'}</td>
-                      <td>{stop.label}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <EmptyState
-              title="Could not build route"
-              description="Allow location access, or ensure the branch and assigned area have map pins."
-            />
-          )}
+            <p className="muted" style={{ marginTop: 8 }}>Start the day to generate directions from your location to this canvassing area.</p>
+          ) : null}
 
           <div className="flex justify-end gap-2 mt-3">
             <button className="button secondary" type="button" onClick={() => navigateToArea(assignment, showToast)}>

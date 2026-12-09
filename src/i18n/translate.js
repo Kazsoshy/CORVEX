@@ -5,11 +5,13 @@ import { ceb } from './dictionaries/ceb.js';
 import { enUi } from './dictionaries/ui.en.js';
 import { filUi } from './dictionaries/ui.fil.js';
 import { cebUi } from './dictionaries/ui.ceb.js';
+import { filUiManual } from './dictionaries/ui.manual.fil.js';
+import { cebUiManual } from './dictionaries/ui.manual.ceb.js';
 
 const DICTIONARIES = {
-  en: { ...en, ...enUi },
-  fil: { ...fil, ...filUi },
-  ceb: { ...ceb, ...cebUi },
+  en: { ...enUi, ...en },
+  fil: { ...filUi, ...filUiManual, ...fil },
+  ceb: { ...cebUi, ...cebUiManual, ...ceb },
 };
 
 const ROLE_LABEL_KEYS = {
@@ -61,6 +63,8 @@ export function translateNavLabel(label, language = DEFAULT_LANGUAGE) {
   const dict = getDictionary(code);
   if (dict[itemKey] != null || DICTIONARIES.en[itemKey] != null) return translate(itemKey, code);
   if (dict[sectionKey] != null || DICTIONARIES.en[sectionKey] != null) return translate(sectionKey, code);
+  const role = translateRole(raw, code);
+  if (role !== raw) return role;
   return raw;
 }
 

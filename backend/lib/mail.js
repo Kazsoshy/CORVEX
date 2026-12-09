@@ -61,3 +61,52 @@ export async function sendMail({ to, subject, text, html, replyTo }) {
     return { sent: false, error: err.message };
   }
 }
+
+/**
+ * Safely verifies whether the configured SMTP server is reachable.
+ * Never returns SMTP credentials, hostnames, or raw authentication errors.
+ */
+export async function verifyMailTransport({ timeoutMs = 4000 } = {}) {
+  const configured = isMailConfigured();
+  if (!configured) {
+    return {
+      configured: false,
+      operational: false,
+      status: 'Not Configured',
+      latencyMs: null,
+      detail: 'SMTP environment variables are not configured.',
+    };
+  }
+
+  const startedAt = Date.now();
+  const transporter = createTransport();
+  try {
+    await Promise.race([
+      transporter.verify(),
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('SMTP verification timed out')), timeoutMs)
+      ),
+    ]);
+    return {
+      configured: true,
+      operational: true,
+      status: 'Operational',
+      latencyMs: Date.now() - startedAt,
+      detail: 'SMTP transport verified and accepting connections.',
+    };
+  } catch {
+    return {
+      configured: true,
+      operational: false,
+      status: 'Unreachable',
+      latencyMs: Date.now() - startedAt,
+      detail: 'SMTP is configured, but connection verification failed.',
+    };
+  } finally {
+    try {
+      transporter.close();
+    } catch {
+      // Ignore transport close errors.
+    }
+  }
+}

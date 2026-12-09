@@ -118,6 +118,23 @@ export async function fetchBranchInventory(params = {}) {
   }
 }
 
+/** Warehouse FR-25 Option B: read-only stock across branches. Filter with for_branch_id / search / status. */
+export async function fetchBranchAvailability(params = {}) {
+  try {
+    const response = await apiClient.get('/inventory/branch-availability', { params });
+    return response.data;
+  } catch (err) {
+    console.error('Failed to fetch branch availability:', err);
+    return {
+      success: false,
+      message: err.response?.data?.message || 'Failed to load branch availability.',
+      data: [],
+      count: 0,
+      read_only: true,
+    };
+  }
+}
+
 /** Normalize flat movement rows into transaction cards when API is ungrouped/legacy. */
 function normalizeMovementTransactions(payload) {
   if (!payload?.success) return payload;

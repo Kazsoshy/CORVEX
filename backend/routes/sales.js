@@ -21,6 +21,7 @@ import {
   mapCreditReviewApiRow,
   updateRequestedPaymentDueDay,
 } from '../lib/creditReview.js';
+import { requireCreditConsent } from '../lib/creditConsent.js';
 import {
   convertRecommendationToCi,
   listCreditRecommendations,
@@ -461,6 +462,13 @@ router.post('/credit-investigations', salesStaffOnly, async (req, res) => {
       return res.status(400).json({ success: false, message: 'Customer is required.' });
     }
 
+    let creditConsent;
+    try {
+      creditConsent = requireCreditConsent(req.body);
+    } catch (consentErr) {
+      return res.status(consentErr.status || 400).json({ success: false, message: consentErr.message });
+    }
+
     const access = await assertSalesCustomerAccess(client, user, customerId);
     if (!access.ok) {
       return res.status(access.status).json({ success: false, message: access.message });
@@ -521,16 +529,18 @@ router.post('/credit-investigations', salesStaffOnly, async (req, res) => {
         requestedPaymentDueDay,
         requestRemarks,
         creditProfile: !hasApprovedCredit ? creditProfile : null,
+        creditConsent,
       })
       : await createCreditReview(client, {
         customerId,
-      branchId: access.row.branch_id,
+        branchId: access.row.branch_id,
         submittedBy: user.id,
         requestReason: effectiveReason,
         requestedCreditLimit,
         requestedPaymentDueDay,
         requestRemarks,
         creditProfile: !hasApprovedCredit ? creditProfile : null,
+        creditConsent,
       });
 
     if (Number.isFinite(recommendationId) && recommendationId > 0 && !created.resubmitted) {
@@ -570,15 +580,16 @@ router.post('/credit-investigations', salesStaffOnly, async (req, res) => {
         ? `Revised credit review resubmitted for Branch Manager decision.${dueDayMsg}`
         : `Credit review submitted for Branch Manager decision.${dueDayMsg}`);
 
+    const consentVersion = created.row.credit_consent_version || creditConsent.version;
     await writeAuditFromReq(req.app.locals.pool, req, {
       module: 'Sales',
       activity: activityLabel,
       action: activityLabel,
       description: created.pendingUpdate
-        ? `Updated credit investigation #${created.row.ci_id} for ${customerName} (preferred due day ${created.row.requested_payment_due_day}).`
+        ? `Updated credit investigation #${created.row.ci_id} for ${customerName} (preferred due day ${created.row.requested_payment_due_day}; credit consent ${consentVersion}).`
         : (created.resubmitted
-          ? `Resubmitted credit investigation #${created.row.ci_id} for ${customerName} after revision request.`
-          : `Submitted credit investigation for ${customerName}.`),
+          ? `Resubmitted credit investigation #${created.row.ci_id} for ${customerName} after revision request (credit consent ${consentVersion}).`
+          : `Submitted credit investigation for ${customerName} (credit consent ${consentVersion}).`),
       status: (created.resubmitted || created.pendingUpdate) ? AUDIT_STATUS.UPDATED : AUDIT_STATUS.CREATED,
       affectedRecord: `credit_investigation:${created.row.ci_id}`,
     });
@@ -887,6 +898,13 @@ router.post('/credit-recommendations/:id/convert', salesStaffOnly, async (req, r
     const creditProfile = req.body.credit_profile && typeof req.body.credit_profile === 'object'
       ? req.body.credit_profile
       : null;
+    let creditConsent;
+    try {
+      creditConsent = requireCreditConsent(req.body);
+    } catch (consentErr) {
+      await client.query('ROLLBACK');
+      return res.status(consentErr.status || 400).json({ success: false, message: consentErr.message });
+    }
     const converted = await convertRecommendationToCi(client, {
       recommendationId,
       branchId: row.branch_id,
@@ -896,6 +914,7 @@ router.post('/credit-recommendations/:id/convert', salesStaffOnly, async (req, r
       requestedPaymentDueDay: req.body.requested_payment_due_day,
       requestRemarks: req.body.request_remarks || null,
       creditProfile,
+      creditConsent,
     });
     await client.query('COMMIT');
 
@@ -906,11 +925,12 @@ router.post('/credit-recommendations/:id/convert', salesStaffOnly, async (req, r
       submitterName: user.fullName || user.email || 'Sales agent',
     });
 
+    const consentVersion = converted.created.row.credit_consent_version || creditConsent.version;
     await writeAuditFromReq(req.app.locals.pool, req, {
       module: 'Sales',
       activity: 'Convert Credit Recommendation',
       action: 'Convert Credit Recommendation',
-      description: `Converted recommendation #${recommendationId} to CI #${converted.created.row.ci_id}.`,
+      description: `Converted recommendation #${recommendationId} to CI #${converted.created.row.ci_id} (credit consent ${consentVersion}).`,
       status: AUDIT_STATUS.CREATED,
       affectedRecord: `credit_investigation:${converted.created.row.ci_id}`,
     });
