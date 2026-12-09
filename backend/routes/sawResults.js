@@ -41,7 +41,6 @@ router.get('/', requireRole(SAW_READ_ROLES), async (req, res) => {
     const forceRefreshRequested = ['1', 'true', 'yes'].includes(String(forceRefreshRaw || '').toLowerCase());
     const canForceRefresh = SAW_RECOMPUTE_ROLES.includes(String(actor?.roleSlug || ''));
 
-    // BM (and other readers) may not force an org-wide recompute via GET.
     if (forceRefreshRequested && !canForceRefresh) {
       return res.status(403).json({
         success: false,
@@ -49,8 +48,6 @@ router.get('/', requireRole(SAW_READ_ROLES), async (req, res) => {
       });
     }
 
-    // Catch-up: stale Manila-date rows refresh on read for everyone.
-    // force_refresh=1 is OM/super_admin only (same gate as POST /recompute).
     let refreshMeta = { refreshed: false, asOf: manilaDateString() };
     try {
       if ((forceRefreshRequested && canForceRefresh) || await isSawResultsStale(pool)) {
@@ -68,7 +65,26 @@ router.get('/', requireRole(SAW_READ_ROLES), async (req, res) => {
       console.warn('[SawResults] freshness refresh skipped:', refreshErr.message);
     }
 
-    // Persist may include due-today (days_overdue = 0); exclude only negative/null junk.
+    let scopedBranchId = null;
+    if (isBm) {
+      if (actor.branchId == null) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied: no branch is assigned to this account.',
+        });
+      }
+      const requested = branchId !== undefined && branchId !== '' && branchId !== 'all'
+        ? Number(branchId)
+        : null;
+      if (requested != null && requested !== Number(actor.branchId)) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied: you can only access data for your assigned branch.',
+        });
+      }
+      scopedBranchId = Number(actor.branchId);
+    }
+
     const conditions = ['COALESCE(sr.days_overdue, 0) >= 0'];
     const params = [];
     let pIdx = 1;
@@ -85,16 +101,26 @@ router.get('/', requireRole(SAW_READ_ROLES), async (req, res) => {
       pIdx += 1;
     }
 
-    if (isBm) {
-      if (actor.branchId == null) {
-        return res.status(400).json({ success: false, message: 'Your account has no branch assignment.' });
-      }
+    const selectedBranchId = scopedBranchId != null
+      ? scopedBranchId
+      : (branchId !== undefined && branchId !== '' && branchId !== 'all' ? Number(branchId) : null);
+    let branchParamIndex = null;
+    if (selectedBranchId != null) {
+      branchParamIndex = pIdx;
       conditions.push(`c.branch_id = $${pIdx++}`);
-      params.push(Number(actor.branchId));
-    } else if (branchId !== undefined && branchId !== '' && branchId !== 'all') {
-      conditions.push(`c.branch_id = $${pIdx++}`);
-      params.push(Number(branchId));
+      params.push(selectedBranchId);
     }
+
+    const branchRankJoin = scopedBranchId != null
+      ? `JOIN (
+           SELECT sr2.result_id,
+                  ROW_NUMBER() OVER (ORDER BY sr2.score DESC NULLS LAST, sr2.customer_id ASC) AS branch_rank
+           FROM saw_results sr2
+           JOIN customers c2 ON c2.customer_id = sr2.customer_id
+           WHERE c2.branch_id = $${branchParamIndex}
+             AND COALESCE(sr2.days_overdue, 0) >= 0
+         ) br ON br.result_id = sr.result_id`
+      : '';
 
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
     const filterParams = [...params];
@@ -157,11 +183,14 @@ router.get('/', requireRole(SAW_READ_ROLES), async (req, res) => {
            sr.weight_distance::float AS weight_distance,
            COALESCE(NULLIF(TRIM(mgr.full_name), ''), TRIM(CONCAT_WS(' ', mgr.first_name, mgr.last_name))) AS collector_name,
            sr.score::float AS score,
-           sr.ranking,
+           ${scopedBranchId != null ? 'br.branch_rank' : 'sr.ranking'} AS ranking,
            sr.generated_at
          ${SAW_FROM}
+         ${branchRankJoin}
          ${where}
-         ORDER BY sr.ranking ASC NULLS LAST, sr.score DESC NULLS LAST, sr.generated_at DESC
+         ORDER BY ${scopedBranchId != null
+           ? 'br.branch_rank ASC'
+           : 'sr.ranking ASC NULLS LAST, sr.score DESC NULLS LAST, sr.generated_at DESC'}
          LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
         params
       ),
@@ -212,6 +241,8 @@ router.get('/', requireRole(SAW_READ_ROLES), async (req, res) => {
         topScore: Number(row.top_score) || 0,
       })),
       weights: SAW_WEIGHTS,
+      scope: isBm ? 'branch' : 'organization',
+      branchId: scopedBranchId,
       meta: {
         branchLocked: isBm,
         allowRecompute: canForceRefresh,

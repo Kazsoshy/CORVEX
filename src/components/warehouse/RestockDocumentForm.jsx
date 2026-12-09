@@ -5,6 +5,7 @@ import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { QuantityStepper } from '../shared/QuantityStepper.jsx';
 import { NavIcon } from '../../navIcons';
+import { ProductSearchSelect } from './ProductSearchSelect.jsx';
 
 /**
  * Multi-product goods receipt form.

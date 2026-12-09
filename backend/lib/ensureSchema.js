@@ -471,7 +471,6 @@ export async function ensureSchema(client) {
     /* already nullable or constraint name differs */
   }
 
-
   await client.query(`
     CREATE TABLE IF NOT EXISTS territory_assignments (
       assignment_id  SERIAL PRIMARY KEY,

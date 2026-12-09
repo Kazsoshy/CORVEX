@@ -1,10 +1,11 @@
 import { Pagination } from '../shared/Pagination';
 import { Stats } from '../shared/StatsGrid';
 import { usePagination } from '../../hooks/usePagination';
-import { useEffect, useMemo, useState } from 'react';
-import { useLocation } from 'react-router-dom';
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
-import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters.js';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { confirmAction } from '../shared/confirmAction.jsx';
+import { Link, useLocation } from 'react-router-dom';
+import { AreaChart, Area, BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
+import { formatCurrency, formatDisplayDate, formatDisplayDateTime, formatPhone } from '../../utils/formatters.js';
 import { ApprovalCenterPage } from './ApprovalCenterPage.jsx';
 import {
   fetchOperationalAlerts,
@@ -503,7 +504,29 @@ function AlertsPage({
     resetKey: `${view}-${category}-${severityFilter}-${branchFilter}-${search}`,
   });
   const rows = pagination.paginatedData;
+  const alertLock = useRef(false);
 
+  const assignAlert = async (alertId) => {
+    if (alertLock.current) return;
+    alertLock.current = true;
+    const alert = alerts.find((item) => item.id === alertId);
+    const confirmed = await confirmAction({
+      title: 'Assign alert',
+      message: 'This assigns the follow-up to you.',
+      detail: alert?.title || alert?.message || `Alert ${alertId}`,
+      confirmLabel: 'Assign to me',
+    });
+    if (!confirmed) {
+      alertLock.current = false;
+      return;
+    }
+    const result = await patchOperationalAlert(alertId, { assigned_to: currentUser?.id });
+    alertLock.current = false;
+    if (result.success) {
+      showToast('Assigned to you.', 'success');
+      load();
+    } else showToast(result.message || 'Assign failed.', 'error');
+  };
   const submitResolve = async () => {
     if (!resolveTarget) return;
     const note = resolveNote.trim();

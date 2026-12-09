@@ -23,6 +23,7 @@ import {
 } from '../lib/privacyNotice.js';
 import { requireCreditConsent } from '../lib/creditConsent.js';
 import {
+  notifyCustomerAccountStatus,
   notifyCustomerCreated,
   notifyCustomerProfileUpdated,
   notifyTerritoryReviewDecided,
@@ -3152,6 +3153,9 @@ router.put('/:id', async (req, res) => {
         actorName,
         changedFields: uniqueChanges,
       });
+      if (uniqueChanges.includes('account status')) {
+        await notifyCustomerAccountStatus(pool, { customerId, status: after.status });
+      }
     }
 
     await writeAuditFromReq(pool, req, {

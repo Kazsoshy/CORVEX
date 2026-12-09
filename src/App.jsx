@@ -9,12 +9,12 @@ import { CustomerPageBody } from './components/customer/CustomerPageBody';
 import { SuperAdminPageBody } from './components/superAdmin/SuperAdminPageBody';
 import { Toast, useToast } from './components/shared/Toast';
 import { getEntryPathForRole, logout, getCurrentUser, getUserAssignedLocation, refreshSessionPermissions } from './api/authService.js';
+import { IdleSessionMonitor } from './components/IdleSessionMonitor.jsx';
 import {
   canAccessSuperAdminPage,
   filterNavByPermissions,
   firstAllowedSuperAdminPath,
 } from './utils/permissions.js';
-import { startIdleSessionWatch } from './api/sessionActivity.js';
 import logo from './assets/corvex-logo.png';
 import { LoginPage } from './components/auth/LoginPage';
 import { PasswordResetPage } from './components/auth/PasswordResetPage';
@@ -26,7 +26,7 @@ import { StatusBadge } from './components/StatusBadge';
 import { StatsGrid } from './components/shared/StatsGrid';
 import LeafletMap from './components/common/LeafletMap';
 import { LogoutConfirmDialog } from './components/LogoutConfirmDialog';
-import { InactivityWarningModal } from './components/InactivityWarningModal';
+import { ConfirmHost } from './components/shared/confirmAction.jsx';
 import { collectorRole } from './rolePages/collector';
 import { isCollectorNavActive, resolveCollectorPage } from './utils/collectorRoutes';
 import { isSalesNavActive, resolveSalesPage } from './utils/salesRoutes';
@@ -46,6 +46,7 @@ import { SIDEBAR_EVENT, isSidebarCollapsedPref, setSidebarCollapsedPref } from '
 import { ShortcutDialog } from './components/shared/ShortcutDialog';
 import { TopNavbar } from './components/shared/TopNavbar';
 import { useMyAvatar } from './components/shared/ProfilePhoto.jsx';
+import { fetchNotifications } from './api/notificationService.js';
 import { useI18n } from './i18n/I18nProvider.jsx';
 
 /** Roles that have a dedicated personal settings page (not system/ops settings). */
@@ -125,15 +126,18 @@ function pickMobileTabItems(role, flatLinks = []) {
 }
 
 /** Profile, Settings, and Notifications stay in the global top navbar, not the main sidebar navigation. */
-function isSidebarUtilityNavLink(link) {
+function isSidebarUtilityNavLink(link, { keepNotifications = false } = {}) {
   if (!link) return false;
   const label = String(link.label || '').trim().toLowerCase();
-  if (label === 'profile' || label === 'settings' || label === 'notifications') return true;
-  return /\/(profile|notifications)\/?$/i.test(String(link.to || ''));
+  if (label === 'profile' || label === 'settings') return true;
+  if (!keepNotifications && label === 'notifications') return true;
+  const path = String(link.to || '');
+  if (keepNotifications) return /\/profile\/?$/i.test(path);
+  return /\/(profile|notifications)\/?$/i.test(path);
 }
 
-function withoutStandaloneProfileNav(links = []) {
-  return links.filter((link) => !isSidebarUtilityNavLink(link));
+function withoutStandaloneProfileNav(links = [], options) {
+  return links.filter((link) => !isSidebarUtilityNavLink(link, options));
 }
 
 function navPathKey(to) {
@@ -150,11 +154,11 @@ function dedupeNavItems(items = []) {
   });
 }
 
-function sidebarSectionsWithoutProfile(sections = []) {
+function sidebarSectionsWithoutProfile(sections = [], options) {
   return sections
     .map((section) => ({
       ...section,
-      items: dedupeNavItems(withoutStandaloneProfileNav(section.items || [])),
+      items: dedupeNavItems(withoutStandaloneProfileNav(section.items || [], options)),
     }))
     .filter((section) => section.items.length > 0);
 }
@@ -165,6 +169,7 @@ function rolePathPrefix(role) {
 }
 
 function profilePathForRole(role) {
+  if (role?.key === 'customer') return '/customer/my-profile';
   const prefix = rolePathPrefix(role);
   return prefix ? `/${prefix}/profile` : null;
 }
@@ -177,8 +182,16 @@ function notificationsPathForRole(role) {
 function settingsPathForRole(role) {
   const prefix = rolePathPrefix(role);
   if (!prefix) return null;
+  if (prefix === 'customer') return '/customer/account-settings?tab=settings';
   if (PERSONAL_SETTINGS_PREFIXES.has(prefix)) return `/${prefix}/settings`;
   return `/${prefix}/profile?tab=settings`;
+}
+
+function customerAccountMenuPath(itemId) {
+  if (itemId === 'security') return '/customer/account-settings?tab=security';
+  if (itemId === 'session') return '/customer/account-settings?tab=activity';
+  if (itemId === 'settings') return '/customer/account-settings?tab=settings';
+  return '/customer/my-profile';
 }
 
 function profileTabPath(profilePath, tab) {
@@ -190,6 +203,20 @@ function profileTabPath(profilePath, tab) {
 function resolveAccountMenuActiveId(pathname, search, profilePath, settingsPath) {
   const params = new URLSearchParams(search || '');
   const tab = String(params.get('tab') || '').trim().toLowerCase();
+
+  if (
+    pathname === '/customer/my-profile'
+    || pathname === '/customer/profile'
+    || pathname === '/customer/account-details'
+  ) {
+    return 'account';
+  }
+  if (pathname === '/customer/account-settings' || pathname === '/customer/settings') {
+    if (tab === 'security') return 'security';
+    if (tab === 'session' || tab === 'activity') return 'session';
+    if (tab === 'settings') return 'settings';
+    return 'account';
+  }
 
   if (settingsPath && !settingsPath.includes('?') && pathname === settingsPath) {
     return 'settings';
@@ -205,6 +232,9 @@ function resolveAccountMenuActiveId(pathname, search, profilePath, settingsPath)
 
 function App() {
   return (
+    <>
+    <ConfirmHost />
+    <IdleSessionMonitor />
     <Routes>
       <Route path="/" element={<LandingPage />} />
       <Route path="/privacy" element={<PrivacyNoticePage />} />
@@ -220,6 +250,7 @@ function App() {
       <Route path="/super-admin" element={<Navigate to={superAdminRole.entryPath} replace />} />
       <Route path="*" element={<PrototypeShell />} />
     </Routes>
+    </>
   );
 }
 
@@ -275,9 +306,20 @@ function PrototypeShell() {
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [announce, setAnnounce] = useState('');
+  const [customerUnread, setCustomerUnread] = useState(0);
 
   const closeMobileSidebar = useCallback(() => setIsMobileSidebarOpen(false), []);
   const openMobileSidebar = useCallback(() => setIsMobileSidebarOpen(true), []);
+
+  useEffect(() => {
+    if (!isCustomer || isCustomerLogin) return undefined;
+    let active = true;
+    fetchNotifications().then((result) => {
+      if (!active || !result.success) return;
+      setCustomerUnread((result.data || []).filter((item) => item.status !== 'Read').length);
+    });
+    return () => { active = false; };
+  }, [isCustomer, isCustomerLogin, location.pathname]);
 
   useEffect(() => {
     if (isSidebarCollapsedPref() === isSidebarCollapsed) return;
@@ -414,16 +456,9 @@ function PrototypeShell() {
 
   useEffect(() => {
     const handleRequestLogout = () => setShowLogoutConfirm(true);
-    const handleSessionEnded = () => navigate('/login', { replace: true });
     window.addEventListener('request-logout', handleRequestLogout);
-    window.addEventListener('session-ended', handleSessionEnded);
-    const stopIdleWatch = startIdleSessionWatch();
-    return () => {
-      window.removeEventListener('request-logout', handleRequestLogout);
-      window.removeEventListener('session-ended', handleSessionEnded);
-      stopIdleWatch();
-    };
-  }, [navigate]);
+    return () => window.removeEventListener('request-logout', handleRequestLogout);
+  }, []);
 
   const handleLogoutConfirm = () => {
     logout();
@@ -439,7 +474,9 @@ function PrototypeShell() {
       ];
     }
 
-    const links = withoutStandaloneProfileNav(currentRole.navPages || []);
+    const links = withoutStandaloneProfileNav(currentRole.navPages || [], {
+      keepNotifications: currentRole.key === 'customer',
+    });
     if (currentRole.key === 'superAdmin') {
       return filterNavByPermissions(links);
     }
@@ -447,7 +484,9 @@ function PrototypeShell() {
   }, [currentRole, location.pathname, permVersion]);
 
   const sidebarSections = useMemo(
-    () => sidebarSectionsWithoutProfile(currentRole?.navSections || []),
+    () => sidebarSectionsWithoutProfile(currentRole?.navSections || [], {
+      keepNotifications: currentRole?.key === 'customer',
+    }),
     [currentRole]
   );
 
@@ -472,13 +511,17 @@ function PrototypeShell() {
 
   const handleAccountMenuSelect = useCallback((itemId) => {
     closeMobileSidebar();
+    if (currentRole?.key === 'customer') {
+      navigate(customerAccountMenuPath(itemId));
+      return;
+    }
     if (!profilePath) return;
     if (itemId === 'settings' && settingsPath) {
       navigate(settingsPath);
       return;
     }
     navigate(profileTabPath(profilePath, itemId));
-  }, [closeMobileSidebar, navigate, profilePath, settingsPath]);
+  }, [closeMobileSidebar, currentRole, navigate, profilePath, settingsPath]);
 
   const handleAccountMenuLogout = useCallback(() => {
     setShowLogoutConfirm(true);
@@ -522,7 +565,7 @@ function PrototypeShell() {
   }, [location.pathname, pageTitle]);
 
   return (
-    <div className={`app-shell ${isSidebarCollapsed ? 'collapsed' : ''} ${isMobileSidebarOpen ? 'mobile-open' : ''}`}>
+    <div className={`app-shell ${isSidebarCollapsed ? 'collapsed' : ''} ${isMobileSidebarOpen ? 'mobile-open' : ''} ${isCustomer && !isCustomerLogin ? 'customer-portal' : ''}`}>
       <a className="skip-link" href="#corvex-main">{t('action.skipToContent')}</a>
       <div className="sr-only" role="status" aria-live="polite">{announce}</div>
       <ShortcutDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
@@ -531,7 +574,6 @@ function PrototypeShell() {
         onConfirm={handleLogoutConfirm}
         onCancel={() => setShowLogoutConfirm(false)}
       />
-      <InactivityWarningModal />
       {isMobileSidebarOpen && (
         <div className="sidebar-overlay" onClick={closeMobileSidebar} aria-hidden="true" />
       )}
@@ -579,7 +621,25 @@ function PrototypeShell() {
 
                     return (
                       <>
-                        {dashboardLink && (
+                        {isCustomer ? sidebarSections.flatMap((section) => section.items).map((link) => (
+                          <Link
+                            key={link.to}
+                            to={link.to}
+                            onClick={closeMobileSidebar}
+                            className={isNavItemActive(link.to) ? 'nav-link active' : 'nav-link'}
+                            aria-current={isNavItemActive(link.to) ? 'page' : undefined}
+                            data-tooltip={link.label}
+                          >
+                            <span className="nav-link-icon">
+                              <NavIcon label={link.label} />
+                            </span>
+                            <span className="nav-link-text">{link.label}</span>
+                            {link.label === 'Notifications' && customerUnread > 0 ? (
+                              <span className="cp-nav-badge">{customerUnread > 9 ? '9+' : customerUnread}</span>
+                            ) : null}
+                          </Link>
+                        )) : null}
+                        {!isCustomer && dashboardLink && (
                           <Link
                             key={dashboardLink.to}
                             to={dashboardLink.to}
@@ -594,7 +654,7 @@ function PrototypeShell() {
                             <span className="nav-link-text">{tn(dashboardLink.label || 'Dashboard')}</span>
                           </Link>
                         )}
-                        {otherSections.map((section) => (
+                        {!isCustomer && otherSections.map((section) => (
                           <details
                             key={section.title}
                             className="nav-group"
@@ -631,6 +691,9 @@ function PrototypeShell() {
                                     <NavIcon label={link.label} />
                                   </span>
                                   <span className="nav-link-text">{tn(link.label)}</span>
+                                  {isCustomer && link.label === 'Notifications' && customerUnread > 0 ? (
+                                    <span className="cp-nav-badge">{customerUnread > 9 ? '9+' : customerUnread}</span>
+                                  ) : null}
                                 </Link>
                               ))}
                             </div>
@@ -744,6 +807,8 @@ function PrototypeShell() {
                   <BranchManagerPageBody page={page} navigate={navigate} showToast={showToast} currentUser={getCurrentUser()} />
                   <Toast toast={toast} onDismiss={clearToast} />
                 </>
+              ) : isCustomer && location.pathname.startsWith('/customer/statements') ? (
+                <Navigate to="/customer/dashboard" replace />
               ) : isCustomer ? (
                 <>
                   <CustomerPageBody page={page} navigate={navigate} showToast={showToast} />

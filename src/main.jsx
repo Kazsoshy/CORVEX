@@ -10,6 +10,7 @@ import 'leaflet.markercluster/dist/MarkerCluster.css';
 import 'leaflet.markercluster/dist/MarkerCluster.Default.css';
 import './styles.css';
 import './modern-overrides.css';
+import './customer-portal.css';
 import './styles/accessibility.css';
 import './styles/mobile-typography.css';
 import './styles/kpi-alignment.css';

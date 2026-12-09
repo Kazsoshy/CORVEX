@@ -1,4 +1,5 @@
 import { applyCollectionPayment } from './collectionPayment.js';
+import { notifyCustomerPaymentEvent } from './customerNotifications.js';
 import {
   clearOverdueDedup,
   notifyInvoicePendingReview,
@@ -483,6 +484,12 @@ async function afterCommit(pool, applied, user = null) {
   if (applied.kind === 'payment') {
     if (applied.remainingBalance === 0) await clearOverdueDedup(pool, applied.customerId);
     await notifyOverdueAccounts(pool);
+    await notifyCustomerPaymentEvent(pool, {
+      customerId: applied.customerId,
+      receiptNumber: applied.payment?.receipt_number,
+      amount: applied.payment?.amount,
+      kind: 'submitted',
+    });
     if (user?.id) {
       await notifyRouteCompletedIfDone(pool, {
         collectorId: user.id,

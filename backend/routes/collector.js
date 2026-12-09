@@ -17,6 +17,7 @@ import {
   assertCollectorPublishedVisit,
   manilaNow,
 } from '../lib/collectionPayment.js';
+import { notifyCustomerPaymentEvent } from '../lib/customerNotifications.js';
 import {
   buildCollectionTermsPayload,
   loadOpenInvoicesForCollectionTerms,
@@ -1937,6 +1938,12 @@ router.post('/payments', async (req, res) => {
       req.ip
     );
     await client.query('COMMIT');
+    await notifyCustomerPaymentEvent(pool, {
+      customerId: applied.customerId,
+      receiptNumber: applied.payment?.receipt_number,
+      amount: applied.payment?.amount,
+      kind: 'submitted',
+    });
 
     try {
       await notifyRouteCompletedIfDone(pool, {

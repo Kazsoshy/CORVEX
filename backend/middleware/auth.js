@@ -134,9 +134,7 @@ export async function requireAuth(req, res, next) {
   if (!session?.userId) {
     return res.status(401).json({
       success: false,
-      message: session?.error === 'idle'
-        ? 'Your session ended after 15 minutes of inactivity. Sign in again.'
-        : 'Authentication required. No valid user session found.',
+      message: 'Authentication required. No valid user session found.',
     });
   }
   const userId = session.userId;
