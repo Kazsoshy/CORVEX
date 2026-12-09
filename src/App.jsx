@@ -755,7 +755,11 @@ function PrototypeShell() {
         </Routes>
 
         {mobileTabItems.length ? (
-          <nav className="mobile-bottom-nav" aria-label="Primary mobile navigation">
+          <nav
+            className="mobile-bottom-nav"
+            aria-label="Primary mobile navigation"
+            style={{ '--mobile-bottom-nav-cols': mobileTabItems.length + 1 }}
+          >
             {mobileTabItems.map((link) => {
               const active = isNavItemActive(link.to);
               return (

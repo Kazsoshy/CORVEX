@@ -210,8 +210,9 @@ export const en = {
   'action.collapseSidebar': 'Collapse sidebar',
   'action.closeNav': 'Close navigation menu',
   'action.openNav': 'Open navigation menu',
+  'action.menuNav': 'Menu',
   'action.notifications': 'Notifications',
-  'action.moreNav': 'More navigation options',
+  'action.moreNav': 'More',
 
   // Shell / branch
   'shell.allBranches': 'All Branches',

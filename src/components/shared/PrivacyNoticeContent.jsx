@@ -2,6 +2,7 @@ import {
   privacyNoticeMeta,
   privacyNoticeSections,
 } from '../../privacy/privacyNotice.js';
+import { buildContactMailtoHref } from '../../content/contactEmail.js';
 
 /**
  * Shared Privacy Notice body for the public page and registration modal.
@@ -40,7 +41,7 @@ export function PrivacyNoticeContent({ compact = false }) {
       <footer className="privacy-notice__footer">
         <p className="muted">
           Privacy contact:{' '}
-          <a href={`mailto:${contactEmail}`}>{contactEmail}</a>
+          <a href={buildContactMailtoHref()}>{contactEmail}</a>
           . This notice is a system draft for operational use; confirm wording with your privacy adviser.
         </p>
       </footer>

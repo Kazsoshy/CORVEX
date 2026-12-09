@@ -9,6 +9,7 @@ import 'leaflet/dist/leaflet.css';
 import './styles.css';
 import './modern-overrides.css';
 import './styles/accessibility.css';
+import './styles/mobile-typography.css';
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>

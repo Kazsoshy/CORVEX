@@ -452,7 +452,7 @@ export function CreditHistoryListPage({
   const sortHint = (key) => (sort === key ? (sortDir === 'asc' ? ' ▲' : ' ▼') : '');
 
   const exportPaymentHistoryPdf = async () => {
-    const exportRes = await getCreditHistory({
+    const baseParams = {
       customer_id: customerFilterId || undefined,
       payment_status: statusFilter !== 'All' ? statusFilter : undefined,
       date_from: dateFrom || undefined,
@@ -463,13 +463,30 @@ export function CreditHistoryListPage({
       received_by: receivedBy.trim() || undefined,
       sort,
       sort_dir: sortDir,
-      page: 1,
-      limit: 1000,
-    });
-    const rows = exportRes.success ? (exportRes.data || []) : records;
-    downloadPaymentHistoryListPdf(rows, showToast, {
+      limit: 500,
+    };
+    // Walk every page so the PDF includes the full filtered set, not one screenful.
+    const rows = [];
+    let page = 1;
+    let totalPages = 1;
+    let usedFallback = false;
+    while (page <= totalPages && page <= 200) {
+      const exportRes = await getCreditHistory({ ...baseParams, page });
+      if (!exportRes.success) {
+        usedFallback = true;
+        break;
+      }
+      const batch = exportRes.data || [];
+      rows.push(...batch);
+      const reportedPages = Number(exportRes.pagination?.totalPages || exportRes.meta?.totalPages || 1);
+      totalPages = Number.isFinite(reportedPages) && reportedPages > 0 ? reportedPages : 1;
+      if (!batch.length) break;
+      page += 1;
+    }
+    const exportRowsData = usedFallback || !rows.length ? records : rows;
+    downloadPaymentHistoryListPdf(exportRowsData, showToast, {
       title: isSales ? 'Payment History' : 'Branch Payment History',
-      subtitle: `Exports ${rows.length} filtered record${rows.length === 1 ? '' : 's'}`,
+      subtitle: `Exports ${exportRowsData.length} filtered record${exportRowsData.length === 1 ? '' : 's'}`,
     });
   };
 

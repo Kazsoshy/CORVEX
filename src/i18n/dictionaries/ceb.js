@@ -205,8 +205,9 @@ export const ceb = {
   'action.collapseSidebar': 'Pasigpita ang sidebar',
   'action.closeNav': 'Sirado ang navigation menu',
   'action.openNav': 'Ablihi ang navigation menu',
+  'action.menuNav': 'Menu',
   'action.notifications': 'Mga Notification',
-  'action.moreNav': 'Dugang nga navigation option',
+  'action.moreNav': 'Dugang',
 
   'shell.allBranches': 'Tanan nga Branch',
   'shell.noBranch': 'Walay Naka-assign nga Branch',

@@ -5,9 +5,17 @@
  * Draft for adviser / NPC review. Not legal advice.
  */
 
+import {
+  CONTACT_EMAIL_DISPLAY,
+  CONTACT_EMAIL_MAILTO,
+} from '../content/contactEmail.js';
+
 export const PRIVACY_NOTICE_VERSION = 'corvex-privacy-2026';
 
-export const PRIVACY_NOTICE_CONTACT_EMAIL = 'ops@corvex.ph';
+/** Visible privacy contact (official address shown in the notice). */
+export const PRIVACY_NOTICE_CONTACT_EMAIL = CONTACT_EMAIL_DISPLAY;
+/** mailto: destination for privacy contact links (not shown in UI). */
+export const PRIVACY_NOTICE_CONTACT_MAILTO = CONTACT_EMAIL_MAILTO;
 
 export const privacyNoticeMeta = {
   title: 'CORVEX Privacy Notice',
@@ -15,6 +23,7 @@ export const privacyNoticeMeta = {
   effectiveLabel: 'Effective 2026',
   operator: 'BH Marketing (operating CORVEX across its branches)',
   contactEmail: PRIVACY_NOTICE_CONTACT_EMAIL,
+  contactEmailMailto: PRIVACY_NOTICE_CONTACT_MAILTO,
 };
 
 export const privacyNoticeSections = [

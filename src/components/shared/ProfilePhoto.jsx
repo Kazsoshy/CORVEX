@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { persistCurrentUserFromProfile } from '../../api/authService';
 import { deleteMyAvatar, fetchMyAvatarBlob, uploadMyAvatar } from '../../api/profileService';
 import { initialsFrom } from './profileParts';
@@ -66,10 +67,69 @@ export function useMyAvatar(active = true) {
   return src;
 }
 
+const CLICK_DELAY_MS = 250;
+
 export function ProfilePhotoEditor({ name, showToast, onUpdated }) {
   const src = useMyAvatar(true);
   const [busy, setBusy] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const wrapRef = useRef(null);
+  const clickTimerRef = useRef(null);
+  const closeBtnRef = useRef(null);
+  const lightboxTitleId = useId();
+  const actionsId = useId();
   const initials = initialsFrom(name);
+
+  useEffect(() => () => {
+    if (clickTimerRef.current) window.clearTimeout(clickTimerRef.current);
+  }, []);
+
+  useEffect(() => {
+    if (!actionsOpen) return undefined;
+    const onPointerDown = (event) => {
+      if (wrapRef.current?.contains(event.target)) return;
+      setActionsOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [actionsOpen]);
+
+  useEffect(() => {
+    if (!lightboxOpen) return undefined;
+    const onKey = (event) => {
+      if (event.key === 'Escape') setLightboxOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    closeBtnRef.current?.focus();
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [lightboxOpen]);
+
+  const clearClickTimer = () => {
+    if (!clickTimerRef.current) return;
+    window.clearTimeout(clickTimerRef.current);
+    clickTimerRef.current = null;
+  };
+
+  const onMarkClick = () => {
+    clearClickTimer();
+    clickTimerRef.current = window.setTimeout(() => {
+      clickTimerRef.current = null;
+      setActionsOpen((open) => !open);
+    }, CLICK_DELAY_MS);
+  };
+
+  const onMarkDoubleClick = () => {
+    clearClickTimer();
+    if (!src) return;
+    setActionsOpen(false);
+    setLightboxOpen(true);
+  };
 
   const choose = async (event) => {
     const file = event.target.files?.[0];
@@ -95,6 +155,7 @@ export function ProfilePhotoEditor({ name, showToast, onUpdated }) {
     if (result.data) persistCurrentUserFromProfile(result.data);
     await refreshMyAvatar();
     onUpdated?.(result.data);
+    setActionsOpen(false);
     showToast?.(result.message || 'Profile photo updated.', 'success');
   };
 
@@ -109,15 +170,35 @@ export function ProfilePhotoEditor({ name, showToast, onUpdated }) {
     if (result.data) persistCurrentUserFromProfile(result.data);
     await refreshMyAvatar();
     onUpdated?.(result.data);
+    setActionsOpen(false);
+    setLightboxOpen(false);
     showToast?.(result.message || 'Profile photo removed.', 'success');
   };
 
   return (
-    <div className="profile-photo-wrap">
-      <div className="profile-mark">
+    <div
+      ref={wrapRef}
+      className={`profile-photo-wrap${actionsOpen ? ' is-actions-open' : ''}`}
+    >
+      <button
+        type="button"
+        className="profile-mark"
+        aria-expanded={actionsOpen}
+        aria-haspopup="true"
+        aria-controls={actionsId}
+        aria-label={src ? 'Profile photo. Click for actions, double-click to enlarge.' : 'Profile photo. Click for actions.'}
+        onClick={onMarkClick}
+        onDoubleClick={onMarkDoubleClick}
+        disabled={busy}
+      >
         {src ? <img src={src} alt="" /> : initials}
-      </div>
-      <div className="profile-photo-actions">
+      </button>
+
+      <div
+        id={actionsId}
+        className="profile-photo-actions"
+        hidden={!actionsOpen}
+      >
         <label className="profile-photo-btn">
           {busy ? 'Saving…' : 'Change photo'}
           <input
@@ -134,6 +215,40 @@ export function ProfilePhotoEditor({ name, showToast, onUpdated }) {
           </button>
         ) : null}
       </div>
+
+      {lightboxOpen && src && typeof document !== 'undefined'
+        ? createPortal(
+          <div
+            className="modal-overlay modal-overlay--elevated profile-photo-lightbox"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={lightboxTitleId}
+            onClick={() => setLightboxOpen(false)}
+          >
+            <div
+              className="profile-photo-lightbox-panel"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="profile-photo-lightbox-header">
+                <h3 id={lightboxTitleId}>Profile photo</h3>
+                <button
+                  ref={closeBtnRef}
+                  type="button"
+                  className="button ghost profile-photo-lightbox-close"
+                  aria-label="Close"
+                  onClick={() => setLightboxOpen(false)}
+                >
+                  ×
+                </button>
+              </div>
+              <div className="profile-photo-lightbox-frame">
+                <img src={src} alt="" />
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )
+        : null}
     </div>
   );
 }

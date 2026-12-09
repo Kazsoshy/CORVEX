@@ -41,6 +41,130 @@ function formatCell(value) {
   return String(value);
 }
 
+/** Rough content weight used to choose orientation and font size. */
+function estimateContentWidth(headers, body) {
+  let headerChars = 0;
+  for (const h of headers) headerChars += String(h || '').length;
+  let maxRowChars = headerChars;
+  const sample = body.slice(0, 40);
+  for (const row of sample) {
+    let len = 0;
+    for (const cell of row) len += String(cell ?? '').length;
+    if (len > maxRowChars) maxRowChars = len;
+  }
+  return {
+    columnCount: headers.length,
+    headerChars,
+    maxRowChars,
+  };
+}
+
+function pickPdfLayout(headers, body) {
+  const { columnCount, maxRowChars } = estimateContentWidth(headers, body);
+  const wide = columnCount >= 6 || maxRowChars >= 90;
+  const veryWide = columnCount >= 10 || maxRowChars >= 160;
+  const orientation = wide ? 'landscape' : 'portrait';
+  let fontSize = 8;
+  if (veryWide) fontSize = 6.5;
+  else if (columnCount >= 8 || maxRowChars >= 130) fontSize = 7;
+  else if (columnCount >= 6 || maxRowChars >= 100) fontSize = 7.5;
+  const marginX = orientation === 'landscape' ? 28 : 36;
+  const cellPadding = fontSize <= 7 ? 3 : 4;
+  return {
+    orientation,
+    fontSize,
+    marginX,
+    cellPadding,
+    // Split extremely wide tables across horizontal pages instead of clipping.
+    horizontalPageBreak: veryWide || columnCount >= 12,
+  };
+}
+
+/** Proportional column widths from header + sample content (capped so one column cannot starve others). */
+function buildColumnStyles(headers, body, availableWidth) {
+  const weights = headers.map((header, index) => {
+    let max = String(header || '').length;
+    for (const row of body.slice(0, 60)) {
+      max = Math.max(max, String(row?.[index] ?? '').length);
+    }
+    return Math.min(Math.max(max, 8), 42);
+  });
+  const sum = weights.reduce((a, b) => a + b, 0) || 1;
+  const styles = {};
+  headers.forEach((_, index) => {
+    styles[index] = {
+      cellWidth: Math.max(42, (weights[index] / sum) * availableWidth),
+      overflow: 'linebreak',
+      minCellWidth: 36,
+    };
+  });
+  return styles;
+}
+
+function drawReportChrome(doc, {
+  title,
+  subtitle,
+  category,
+  dateRange,
+  recordCount,
+  marginX,
+  pageWidth,
+}) {
+  const generatedAt = new Date().toLocaleString();
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(16);
+  doc.setTextColor(26, 65, 98);
+  doc.text('CORVEX', marginX, 36);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13);
+  doc.setTextColor(11, 30, 48);
+  const titleLines = doc.splitTextToSize(String(title || 'CORVEX Export'), pageWidth - marginX * 2);
+  doc.text(titleLines, marginX, 56);
+  const titleExtra = (titleLines.length - 1) * 14;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(95, 115, 133);
+  const meta = [
+    `Generated: ${generatedAt}`,
+    `Records: ${recordCount}`,
+    category ? `Category: ${category}` : null,
+    dateRange ? `Period: ${dateRange}` : null,
+    subtitle ? String(subtitle) : null,
+  ].filter(Boolean);
+  const metaLines = doc.splitTextToSize(meta.join('  ·  '), pageWidth - marginX * 2);
+  doc.text(metaLines, marginX, 74 + titleExtra);
+  const metaExtra = (metaLines.length - 1) * 11;
+
+  const ruleY = 82 + titleExtra + metaExtra;
+  doc.setDrawColor(186, 219, 233);
+  doc.setLineWidth(1);
+  doc.line(marginX, ruleY, pageWidth - marginX, ruleY);
+
+  return ruleY + 10;
+}
+
+function stampPageFooters(doc, { marginX }) {
+  const pageCount = doc.getNumberOfPages();
+  for (let page = 1; page <= pageCount; page += 1) {
+    doc.setPage(page);
+    const pageWidth = doc.internal.pageSize.getWidth();
+    const pageHeight = doc.internal.pageSize.getHeight();
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(95, 115, 133);
+    doc.text('CORVEX Report', marginX, pageHeight - 18);
+    doc.text(
+      `Page ${page} of ${pageCount}`,
+      pageWidth - marginX,
+      pageHeight - 18,
+      { align: 'right' },
+    );
+  }
+}
+
 /**
  * Download rows (array of plain objects) as a professionally formatted PDF.
  * Handles multi-page tables automatically for large datasets.
@@ -70,93 +194,86 @@ export function downloadPdf(rows, options = {}) {
     ? columns.map((c) => (typeof c === 'string' ? humanizeHeader(c) : (c.label || humanizeHeader(c.key))))
     : keys.map(humanizeHeader);
 
-  const generatedAt = new Date().toLocaleString();
+  const body = list.length
+    ? list.map((row) => keys.map((key) => formatCell(row[key])))
+    : [keys.map((key, i) => (i === 0 ? 'No records found for this selection.' : ''))];
+
+  const layout = pickPdfLayout(headers, body);
   const doc = new jsPDF({
-    orientation: keys.length > 6 ? 'landscape' : 'portrait',
+    orientation: layout.orientation,
     unit: 'pt',
     format: 'a4',
   });
 
   const pageWidth = doc.internal.pageSize.getWidth();
-  const marginX = 40;
+  const marginX = layout.marginX;
+  const availableWidth = pageWidth - marginX * 2;
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(16);
-  doc.setTextColor(26, 65, 98);
-  doc.text('CORVEX', marginX, 36);
+  const tableStartY = drawReportChrome(doc, {
+    title,
+    subtitle,
+    category,
+    dateRange,
+    recordCount: list.length,
+    marginX,
+    pageWidth,
+  });
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13);
-  doc.setTextColor(11, 30, 48);
-  doc.text(String(title), marginX, 58);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
-  doc.setTextColor(95, 115, 133);
-  const meta = [
-    `Generated: ${generatedAt}`,
-    `Records: ${list.length}`,
-    category ? `Category: ${category}` : null,
-    dateRange ? `Period: ${dateRange}` : null,
-    subtitle ? String(subtitle) : null,
-  ].filter(Boolean);
-  // Long meta lines (for example a list of branches) wrap instead of running off the page.
-  const metaLines = doc.splitTextToSize(meta.join('  ·  '), pageWidth - marginX * 2);
-  doc.text(metaLines, marginX, 74);
-  const metaExtra = (metaLines.length - 1) * 11;
-
-  doc.setDrawColor(186, 219, 233);
-  doc.setLineWidth(1);
-  doc.line(marginX, 82 + metaExtra, pageWidth - marginX, 82 + metaExtra);
-
-  const body = list.length
-    ? list.map((row) => keys.map((key) => formatCell(row[key])))
-    : [keys.map((key, i) => (i === 0 ? 'No records found for this selection.' : ''))];
+  const columnStyles = layout.horizontalPageBreak
+    ? undefined
+    : buildColumnStyles(headers, body, availableWidth);
 
   autoTable(doc, {
-    startY: 92 + metaExtra,
+    startY: tableStartY,
     head: [headers],
     body,
     theme: 'grid',
+    tableWidth: layout.horizontalPageBreak ? 'wrap' : 'auto',
+    showHead: 'everyPage',
+    rowPageBreak: 'avoid',
+    horizontalPageBreak: layout.horizontalPageBreak,
+    horizontalPageBreakRepeat: layout.horizontalPageBreak ? [0] : undefined,
+    horizontalPageBreakBehaviour: 'afterAllRows',
     styles: {
       font: 'helvetica',
-      fontSize: 8,
-      cellPadding: 5,
+      fontSize: layout.fontSize,
+      cellPadding: layout.cellPadding,
       overflow: 'linebreak',
-      valign: 'middle',
+      cellWidth: 'wrap',
+      valign: 'top',
       textColor: [11, 30, 48],
       lineColor: [186, 219, 233],
       lineWidth: 0.5,
+      minCellHeight: 14,
     },
     headStyles: {
       fillColor: [218, 241, 248],
       textColor: [26, 65, 98],
       fontStyle: 'bold',
-      fontSize: 8,
+      fontSize: layout.fontSize,
+      overflow: 'linebreak',
+      valign: 'middle',
+    },
+    bodyStyles: {
+      overflow: 'linebreak',
+      valign: 'top',
     },
     alternateRowStyles: {
       fillColor: [245, 248, 250],
     },
-    margin: { left: marginX, right: marginX, bottom: 40 },
-    didDrawPage: (data) => {
-      const pageCount = doc.getNumberOfPages();
-      const pageHeight = doc.internal.pageSize.getHeight();
-      doc.setFontSize(8);
-      doc.setTextColor(95, 115, 133);
-      doc.text(
-        `Page ${data.pageNumber} of ${pageCount}`,
-        pageWidth - marginX,
-        pageHeight - 18,
-        { align: 'right' }
-      );
-      doc.text('CORVEX Report', marginX, pageHeight - 18);
+    columnStyles,
+    margin: {
+      left: marginX,
+      right: marginX,
+      top: 40,
+      bottom: 36,
     },
   });
 
   if (totals?.length) {
-    let y = (doc.lastAutoTable?.finalY || 92 + metaExtra) + 18;
-    const pageHeight = doc.internal.pageSize.getHeight();
-    if (y > pageHeight - 60) {
+    let y = (doc.lastAutoTable?.finalY || tableStartY) + 18;
+    const pageBottom = () => doc.internal.pageSize.getHeight() - 36;
+    if (y > pageBottom() - 24) {
       doc.addPage();
       y = 48;
     }
@@ -164,14 +281,26 @@ export function downloadPdf(rows, options = {}) {
     doc.setFontSize(10);
     doc.setTextColor(26, 65, 98);
     doc.text('Totals', marginX, y);
+    y += 14;
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
     doc.setTextColor(11, 30, 48);
-    totals.forEach((item, index) => {
-      doc.text(`${item.label}: ${formatCell(item.value)}`, marginX, y + 14 + index * 14);
-    });
+    for (const item of totals) {
+      const lines = doc.splitTextToSize(
+        `${item.label}: ${formatCell(item.value)}`,
+        pageWidth - marginX * 2,
+      );
+      const blockHeight = lines.length * 12;
+      if (y + blockHeight > pageBottom()) {
+        doc.addPage();
+        y = 48;
+      }
+      doc.text(lines, marginX, y);
+      y += blockHeight + 4;
+    }
   }
 
+  stampPageFooters(doc, { marginX });
   doc.save(normalizeFilename(filename, 'pdf'));
   return true;
 }
@@ -188,54 +317,62 @@ export function downloadChartSummaryPdf({
 } = {}) {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
-  const marginX = 40;
-  const generatedAt = new Date().toLocaleString();
+  const marginX = 36;
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(16);
-  doc.setTextColor(26, 65, 98);
-  doc.text('CORVEX', marginX, 36);
-
-  doc.setFontSize(13);
-  doc.setTextColor(11, 30, 48);
-  doc.text(String(title), marginX, 58);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
-  doc.setTextColor(95, 115, 133);
-  doc.text(
-    [`Generated: ${generatedAt}`, category ? `Category: ${category}` : null, dateRange ? `Period: ${dateRange}` : null, subtitle || null]
-      .filter(Boolean)
-      .join('  ·  '),
+  const startY = drawReportChrome(doc, {
+    title,
+    subtitle,
+    category,
+    dateRange,
+    recordCount: (legend || []).length + (summaryRows || []).length,
     marginX,
-    74
-  );
-  doc.setDrawColor(186, 219, 233);
-  doc.line(marginX, 82, pageWidth - marginX, 82);
+    pageWidth,
+  });
 
   const legendBody = (legend || []).map((item) => [item.label, formatCell(item.value)]);
   autoTable(doc, {
-    startY: 96,
+    startY,
     head: [['Series / Field', 'Value']],
     body: legendBody.length ? legendBody : [['—', 'No series values']],
     theme: 'grid',
-    styles: { fontSize: 9, cellPadding: 6, textColor: [11, 30, 48], lineColor: [186, 219, 233] },
+    showHead: 'everyPage',
+    rowPageBreak: 'avoid',
+    styles: {
+      fontSize: 9,
+      cellPadding: 6,
+      overflow: 'linebreak',
+      cellWidth: 'wrap',
+      valign: 'top',
+      textColor: [11, 30, 48],
+      lineColor: [186, 219, 233],
+    },
     headStyles: { fillColor: [218, 241, 248], textColor: [26, 65, 98], fontStyle: 'bold' },
-    margin: { left: marginX, right: marginX },
+    margin: { left: marginX, right: marginX, bottom: 36 },
   });
 
   if (summaryRows?.length) {
     autoTable(doc, {
-      startY: (doc.lastAutoTable?.finalY || 96) + 16,
+      startY: (doc.lastAutoTable?.finalY || startY) + 16,
       head: [['Summary', 'Value']],
       body: summaryRows.map((row) => [row.label, formatCell(row.value)]),
       theme: 'grid',
-      styles: { fontSize: 9, cellPadding: 6, textColor: [11, 30, 48], lineColor: [186, 219, 233] },
+      showHead: 'everyPage',
+      rowPageBreak: 'avoid',
+      styles: {
+        fontSize: 9,
+        cellPadding: 6,
+        overflow: 'linebreak',
+        cellWidth: 'wrap',
+        valign: 'top',
+        textColor: [11, 30, 48],
+        lineColor: [186, 219, 233],
+      },
       headStyles: { fillColor: [206, 243, 223], textColor: [11, 30, 48], fontStyle: 'bold' },
-      margin: { left: marginX, right: marginX },
+      margin: { left: marginX, right: marginX, bottom: 36 },
     });
   }
 
+  stampPageFooters(doc, { marginX });
   doc.save(normalizeFilename(filename, 'pdf'));
   return true;
 }
@@ -293,6 +430,9 @@ export function exportRows(rows, {
   category = '',
   dateRange = '',
   header = false,
+  columns = null,
+  totals = [],
+  allowEmpty = false,
 } = {}) {
   if (format === 'excel') {
     // The Excel file only carries header lines when the caller asks for them (`header: true`).
@@ -301,5 +441,14 @@ export function exportRows(rows, {
       : [];
     return downloadExcel(rows, filename, { meta });
   }
-  return downloadPdf(rows, { filename, title, subtitle, category, dateRange });
+  return downloadPdf(rows, {
+    filename,
+    title,
+    subtitle,
+    category,
+    dateRange,
+    columns,
+    totals,
+    allowEmpty,
+  });
 }

@@ -205,8 +205,9 @@ export const fil = {
   'action.collapseSidebar': 'Paliitin ang sidebar',
   'action.closeNav': 'Isara ang navigation menu',
   'action.openNav': 'Buksan ang navigation menu',
+  'action.menuNav': 'Menu',
   'action.notifications': 'Mga Notification',
-  'action.moreNav': 'Mas maraming navigation option',
+  'action.moreNav': 'Higit pa',
 
   'shell.allBranches': 'Lahat ng Branch',
   'shell.noBranch': 'Walang Naka-assign na Branch',

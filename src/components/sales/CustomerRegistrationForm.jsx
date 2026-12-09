@@ -963,9 +963,9 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
               </div>
               <div className="form-group">
                 <label>Mobile Number *</label>
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap gap-2 customer-reg-inline-field">
                   <input
-                    style={{ flex: 1, minWidth: 180 }}
+                    className="customer-reg-grow-input"
                     value={form.contact_phone}
                     readOnly={lockedFromFind.contact_phone}
                     disabled={lockedFromFind.contact_phone}
@@ -991,9 +991,9 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
               </div>
               <div className="form-group">
                 <label>Email (optional)</label>
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap gap-2 customer-reg-inline-field">
                   <input
-                    style={{ flex: 1, minWidth: 180 }}
+                    className="customer-reg-grow-input"
                     type="email"
                     value={form.portal_email}
                     readOnly={lockedFromFind.portal_email}
@@ -1012,9 +1012,9 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
                   ) : null}
                 </div>
                 {!isEdit && String(form.portal_email || '').trim() ? (
-                  <div className="flex flex-wrap gap-2" style={{ marginTop: 8 }}>
+                  <div className="flex flex-wrap gap-2 customer-reg-inline-field" style={{ marginTop: 8 }}>
                     <input
-                      style={{ flex: 1, minWidth: 140, maxWidth: 180 }}
+                      className="customer-reg-otp-input"
                       inputMode="numeric"
                       autoComplete="one-time-code"
                       placeholder="6-digit code"

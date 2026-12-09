@@ -1092,19 +1092,40 @@ html[data-contrast="high"] .reading-guide {
   flex: none;
   width: 68px;
   height: 68px;
+  margin: 0;
+  padding: 0;
   overflow: hidden;
+  border: 1px solid transparent;
   border-radius: 12px;
   background: var(--brand, #153450);
   color: #F5FAFC;
+  font: inherit;
   font-size: 1.15rem;
   font-weight: 700;
   letter-spacing: 0.04em;
+  cursor: pointer;
+  user-select: none;
+}
+
+.profile-mark:hover {
+  border-color: color-mix(in srgb, var(--brand, #153450) 35%, transparent);
+}
+
+.profile-mark:focus-visible {
+  outline: 2px solid var(--brand, #153450);
+  outline-offset: 2px;
+}
+
+.profile-mark:disabled {
+  cursor: wait;
+  opacity: 0.85;
 }
 
 .profile-mark img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  pointer-events: none;
 }
 
 .profile-photo-wrap {
@@ -1118,6 +1139,10 @@ html[data-contrast="high"] .reading-guide {
 .profile-photo-actions {
   display: flex;
   gap: 12px;
+}
+
+.profile-photo-actions[hidden] {
+  display: none;
 }
 
 .profile-photo-btn,
@@ -1140,6 +1165,74 @@ html[data-contrast="high"] .reading-guide {
 
 .profile-photo-btn input:disabled {
   cursor: wait;
+}
+
+.profile-photo-lightbox-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(92vw, 560px);
+  max-height: calc(100vh - 48px);
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl, 16px);
+  background: var(--surface, #fff);
+  box-shadow: var(--shadow-level-4, 0 18px 40px rgba(15, 23, 42, 0.18));
+  box-sizing: border-box;
+}
+
+.profile-photo-lightbox-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.profile-photo-lightbox-header h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.profile-photo-lightbox-close {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  padding: 0;
+  font-size: 1.25rem;
+  line-height: 1;
+}
+
+.profile-photo-lightbox-frame {
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  max-height: min(70vh, 480px);
+  overflow: auto;
+  border-radius: 12px;
+  background: var(--surface-2, #f4f7fb);
+}
+
+.profile-photo-lightbox-frame img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: min(70vh, 480px);
+  object-fit: contain;
+}
+
+@media (max-width: 640px) {
+  .profile-photo-lightbox-panel {
+    width: 100%;
+    max-height: calc(100vh - 32px);
+  }
+
+  .profile-photo-lightbox-frame,
+  .profile-photo-lightbox-frame img {
+    max-height: min(60vh, 360px);
+  }
 }
 
 .profile-facts {

@@ -5,38 +5,18 @@
 export function KpiStrip({ items }) {
   const visible = (items || []).slice(0, 4);
   return (
-    <div
-      className="ci-summary-strip"
-      style={{
-        marginTop: 0,
-        marginBottom: 0,
-        paddingTop: 0,
-        borderTop: 'none',
-        display: 'flex',
-        flexWrap: 'wrap',
-        gap: 0,
-        alignItems: 'stretch',
-      }}
-    >
+    <div className="ci-summary-strip kpi-strip">
       {visible.map((item, idx) => (
         <div
           key={item.label}
-          className="ci-summary-item"
-          style={{
-            flex: '1 1 140px',
-            display: 'flex',
-            flexDirection: 'column',
-            padding: '10px 16px',
-            borderLeft: idx === 0 ? 'none' : '1px solid rgba(21, 52, 80, 0.12)',
-            minWidth: 0,
-          }}
+          className={`ci-summary-item kpi-strip__item${idx === 0 ? ' is-first' : ''}`}
         >
-          <span className="muted" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+          <span className="muted kpi-strip__label">
             {item.label}
             {item.info || null}
           </span>
-          <strong style={{ display: 'block' }}>{item.value}</strong>
-          {item.sub ? <div style={{ marginTop: 4 }}>{item.sub}</div> : null}
+          <strong className="kpi-strip__value">{item.value}</strong>
+          {item.sub ? <div className="kpi-strip__sub">{item.sub}</div> : null}
         </div>
       ))}
     </div>
