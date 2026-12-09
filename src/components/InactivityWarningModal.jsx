@@ -6,6 +6,7 @@ import {
   logoutFromIdleWarning,
   staySignedIn,
 } from '../api/sessionActivity.js';
+import { useI18n } from '../i18n/I18nProvider.jsx';
 
 function secondsLeft(deadline) {
   if (deadline == null) return 0;
@@ -17,6 +18,7 @@ function secondsLeft(deadline) {
  * Stay button shows the live countdown: Stay (30s) … Stay (0s).
  */
 export function InactivityWarningModal() {
+  const { t } = useI18n();
   const [deadline, setDeadline] = useState(() => getWarningDeadline());
   const [seconds, setSeconds] = useState(() => secondsLeft(getWarningDeadline()));
 
@@ -68,10 +70,10 @@ export function InactivityWarningModal() {
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
-          <h3 id="idle-warning-title">Are you still there?</h3>
+          <h3 id="idle-warning-title">{t('idle.title')}</h3>
         </div>
         <p id="idle-warning-copy" className="muted modal-confirm-copy">
-          Your session will end soon due to inactivity. Choose Stay to keep working, or Logout now.
+          {t('idle.body')}
         </p>
         <div className="modal-actions">
           <button
@@ -79,7 +81,7 @@ export function InactivityWarningModal() {
             type="button"
             onClick={logoutFromIdleWarning}
           >
-            Logout
+            {t('idle.logout')}
           </button>
           <button
             className="button"
@@ -88,7 +90,7 @@ export function InactivityWarningModal() {
             aria-live="polite"
             aria-atomic="true"
           >
-            Stay ({seconds}s)
+            {t('idle.stay', { seconds })}
           </button>
         </div>
       </div>

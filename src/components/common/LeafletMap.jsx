@@ -193,7 +193,7 @@ function OverlayPopup({ overlay }) {
   if (!overlay?.popupContent && !overlay?.popup) return null;
   return (
     <Popup>
-      <div style={{ padding: '4px', minWidth: 160 }}>
+      <div className="leaflet-overlay-popup">
         {overlay.popupContent || overlay.popup}
       </div>
     </Popup>

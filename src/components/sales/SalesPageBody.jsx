@@ -227,7 +227,7 @@ function DashboardPage({
         >
           <div className="sa-kpi-copy">
             <span className="sa-kpi-label">{t('sales.kpi.thisWeek')}</span>
-            <strong className="sa-kpi-value">{formatCurrency(weeklyRevenue)}</strong>
+            <strong className="sa-kpi-value kpi-money">{formatCurrency(weeklyRevenue)}</strong>
             <span className="sa-kpi-sub">{t('sales.kpi.monthToDate', { amount: formatCurrency(monthlyRevenue) })}</span>
           </div>
         </button>
@@ -1050,7 +1050,6 @@ export function SalesHistoryPage({
       <section className="panel content-panel relative overflow-hidden">
         {!embedded ? (
           <div className="list-section-header">
-            <h3>Sales Transactions</h3>
           </div>
         ) : null}
         <div className="list-section-toolbar suppliers-toolbar audit-logs-toolbar">

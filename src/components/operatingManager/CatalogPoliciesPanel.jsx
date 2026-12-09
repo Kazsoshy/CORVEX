@@ -156,17 +156,17 @@ export function CatalogPoliciesPanel({ showToast, navigate }) {
       links={[
         {
           key: 'products',
-          label: 'Open Products →',
+          label: 'Open Products ',
           onClick: () => navigate?.('/operating-manager/admin/products'),
         },
         {
           key: 'suppliers',
-          label: 'Open Suppliers →',
+          label: 'Open Suppliers ',
           onClick: () => navigate?.('/operating-manager/admin/suppliers'),
         },
         {
           key: 'categories',
-          label: 'Open Product Categories →',
+          label: 'Open Product Categories ',
           onClick: () => navigate?.('/operating-manager/admin/product-categories'),
         },
       ]}

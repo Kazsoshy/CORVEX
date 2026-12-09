@@ -331,7 +331,7 @@ html[data-theme="dark"] .cvx-site {
 }
 
 .cvx-nav.is-clear .cvx-btn-touch {
-  background: #fff;
+  background: var(--cvx-white);
   color: var(--cvx-ink);
 }
 
@@ -793,7 +793,7 @@ html[data-theme="dark"] .cvx-site {
 /* Products */
 
 .cvx-products {
-  background: #F8FAFC;
+  background: var(--cvx-paper);
   padding: 100px 0 110px;
   position: relative;
   overflow: hidden;
@@ -868,9 +868,9 @@ html[data-theme="dark"] .cvx-site {
   flex: 0 0 var(--cvx-card-w);
   width: var(--cvx-card-w);
   height: 380px;
-  background: #FFFFFF;
+  background: var(--cvx-white);
   border-radius: 20px;
-  border: 1px solid rgba(25, 63, 99, 0.08);
+  border: 1px solid var(--cvx-line);
   box-shadow: 0 8px 24px -6px rgba(25, 63, 99, 0.08);
   overflow: hidden;
   display: flex;
@@ -942,7 +942,7 @@ html[data-theme="dark"] .cvx-site {
   align-items: center;
   justify-content: center;
   padding: 22px;
-  background: #F8FAFC;
+  background: var(--cvx-paper);
   overflow: hidden;
   position: relative;
 }
@@ -961,8 +961,8 @@ html[data-theme="dark"] .cvx-site {
 
 .cvx-product-card-info {
   padding: 16px 20px;
-  background: #FFFFFF;
-  border-top: 1px solid rgba(25, 63, 99, 0.06);
+  background: var(--cvx-white);
+  border-top: 1px solid var(--cvx-line);
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -1255,6 +1255,59 @@ html[data-theme="dark"] .cvx-site {
   line-height: 1.65;
 }
 
+.cvx-values-main {
+  display: flex;
+  flex-direction: column;
+  gap: 40px;
+  min-width: 0;
+}
+
+.cvx-values-visual {
+  width: 100%;
+  max-width: 560px;
+}
+
+.cvx-values-visual svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.cvx-value-side article {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  column-gap: 24px;
+}
+
+.cvx-value-side article>:not(.cvx-value-badge) {
+  grid-column: 2;
+}
+
+.cvx-value-badge {
+  grid-column: 1;
+  grid-row: 1 / span 3;
+  align-self: start;
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border: 1px solid rgba(147, 197, 253, 0.28);
+  border-radius: 14px;
+  background: rgba(37, 99, 235, 0.14);
+  color: #93c5fd;
+}
+
+.cvx-value-badge svg {
+  width: 26px;
+  height: 26px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 /* Contact */
 
 .cvx-contact {
@@ -1426,12 +1479,24 @@ html[data-theme="dark"] .cvx-site {
   align-items: center;
   text-align: center;
   gap: 16px;
+  flex-wrap: wrap;
   color: rgba(255, 255, 255, 0.68);
   font-size: 0.84rem;
 }
 
 .cvx-footer-bottom p {
   color: inherit;
+  margin: 0;
+}
+
+.cvx-footer-legal a {
+  color: rgba(255, 255, 255, 0.86);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.cvx-footer-legal a:hover {
+  color: #fff;
 }
 
 /* Responsive */
@@ -1553,5 +1618,15 @@ html[data-theme="dark"] .cvx-site {
 
   .cvx-hero h1 {
     font-size: clamp(2.35rem, 10vw, 3.15rem);
+  }
+
+  .cvx-value-side article {
+    grid-template-columns: 48px minmax(0, 1fr);
+    column-gap: 18px;
+  }
+
+  .cvx-value-badge {
+    width: 48px;
+    height: 48px;
   }
 }

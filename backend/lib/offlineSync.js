@@ -9,6 +9,7 @@ import {
 import { manilaDateString } from './sawCollection.js';
 import { applySalesInvoice } from './salesInvoiceWrite.js';
 import { createCreditReview } from './creditReview.js';
+import { requireCreditConsent } from './creditConsent.js';
 import { SyncConflict } from './syncErrors.js';
 
 const FIELD_REPORT = 'field_activity_reports';
@@ -421,6 +422,7 @@ async function applyCustomerRegistration(client, user, payload) {
 
   let ciId = null;
   if (payload.request_credit) {
+    const creditConsent = requireCreditConsent(payload);
     const created = await createCreditReview(client, {
       customerId,
       branchId: user.branchId,
@@ -431,6 +433,7 @@ async function applyCustomerRegistration(client, user, payload) {
         ?? payload.preferred_payment_due_day
         ?? payload.payment_due_day,
       requestRemarks: cleanText(payload.credit_request_remarks) || 'Synced offline registration credit request.',
+      creditConsent,
     });
     ciId = created.row?.ci_id || null;
   }

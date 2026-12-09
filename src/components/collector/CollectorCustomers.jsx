@@ -122,7 +122,6 @@ export function AccountsPage({ navigate, showToast }) {
     <CustomerListShell
       title="Customers"
       count={totalRecords}
-      subtitle={`Your own customers and today's assigned stops in ${getUserAssignedLocation(currentUser)}.`}
       loading={loading}
       loadingMessage="Loading customers..."
       hasRows={totalRecords > 0}
@@ -374,8 +373,8 @@ export function AccountDetailPage({
         marginBottom: 12,
         padding: '12px 14px',
         borderRadius: 8,
-        border: '1px solid #86efac',
-        background: '#f0fdf4',
+        border: '1px solid var(--success)',
+        background: 'var(--green-soft)',
         fontWeight: 600,
       }}
     >

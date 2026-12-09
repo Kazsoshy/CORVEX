@@ -4,6 +4,7 @@
  * Product notes describe the photographs already in the project. Replace them
  * when official product information is available.
  */
+import { CONTACT_EMAIL_DISPLAY, CONTACT_EMAIL_MAILTO } from './contactEmail.js';
 import boundPocketMattress from '../assets/product-images/Bound-pocket-mattress.png';
 import ceramicGingerJar from '../assets/product-images/Ceramic-ginger-jar.png';
 import foldingMattress from '../assets/product-images/Folding-mattress.png';
@@ -18,7 +19,10 @@ import zooeyRattanSalaSet from '../assets/product-images/Zooey-rattan-sala-set.p
 export const landingContent = {
   brand: 'CORVEX',
   legalName: 'CORVEX Furniture',
-  email: 'ops@corvex.ph',
+  /** Visible contact address in the UI. */
+  email: CONTACT_EMAIL_DISPLAY,
+  /** Actual mailto: recipient (not shown in the UI). */
+  emailMailto: CONTACT_EMAIL_MAILTO,
   /** Existing staff and customer authentication. Do not point this elsewhere. */
   signInPath: '/login',
 

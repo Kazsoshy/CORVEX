@@ -149,9 +149,9 @@ export function FarSubmitModal({
         <div style={{ overflowY: 'auto', padding: '4px 2px 8px 2px' }}>
           <p className="muted" style={{ margin: '0 0 10px 0' }}>* Required</p>
 
-          <section style={{ paddingBottom: 20, borderBottom: '1px solid rgba(15, 23, 42, 0.12)' }}>
+          <section style={{ paddingBottom: 20, borderBottom: '1px solid var(--border)' }}>
             <p className="muted" style={{ margin: '0 0 12px 0', letterSpacing: 0.6, fontSize: 12, fontWeight: 700 }}>ASSIGNMENT</p>
-            <div className="form-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 16 }}>
+            <div className="form-grid form-grid--pair far-form-grid">
               <div className="form-field">
                 <label htmlFor="far-assignment">Assigned Area *</label>
                 <select
@@ -193,32 +193,24 @@ export function FarSubmitModal({
             </div>
           </section>
 
-          <section style={{ padding: '22px 0 20px 0', borderBottom: '1px solid rgba(15, 23, 42, 0.12)' }}>
+          <section style={{ padding: '22px 0 20px 0', borderBottom: '1px solid var(--border)' }}>
             <p className="muted" style={{ margin: '0 0 12px 0', letterSpacing: 0.6, fontSize: 12, fontWeight: 700 }}>SUMMARY</p>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: 10 }}>
+            <div className="far-summary-grid">
               {[
                 { label: 'Customers Handled', value: customersHandled },
                 { label: 'Sales', value: sales },
                 { label: 'New Accounts', value: Number(summary?.new_accounts_created || 0) },
                 { label: 'Amount (PHP)', value: Number(summary?.total_sales_amount || 0).toFixed(2) },
               ].map((item) => (
-                <div
-                  key={item.label}
-                  style={{
-                    background: '#f3f7ff',
-                    borderRadius: 10,
-                    padding: '12px 10px',
-                    minHeight: 74,
-                  }}
-                >
-                  <p style={{ margin: 0, fontSize: 24, fontWeight: 700, lineHeight: 1.1 }}>{item.value}</p>
-                  <p className="muted" style={{ margin: '4px 0 0 0', fontSize: 12 }}>{item.label}</p>
+                <div key={item.label} className="far-summary-card">
+                  <p className="far-summary-card__value">{item.value}</p>
+                  <p className="muted far-summary-card__label">{item.label}</p>
                 </div>
               ))}
             </div>
           </section>
 
-          <section style={{ padding: '22px 0 20px 0', borderBottom: '1px solid rgba(15, 23, 42, 0.12)' }}>
+          <section style={{ padding: '22px 0 20px 0', borderBottom: '1px solid var(--border)' }}>
             <p className="muted" style={{ margin: '0 0 12px 0', letterSpacing: 0.6, fontSize: 12, fontWeight: 700 }}>REPORT DETAILS</p>
             <div className="form-field">
               <label htmlFor="far-remarks">Remarks *</label>
@@ -354,7 +346,7 @@ export function FarSubmitModal({
 
         <div
           className="modal-actions"
-          style={{ marginTop: 0, borderTop: '1px solid rgba(15, 23, 42, 0.12)', paddingTop: 12, position: 'sticky', bottom: 0, background: '#fff' }}
+          style={{ marginTop: 0, borderTop: '1px solid var(--border)', paddingTop: 12, position: 'sticky', bottom: 0, background: 'var(--surface)' }}
         >
           <p className="muted" style={{ margin: 0, marginRight: 'auto' }}>
             {editingId

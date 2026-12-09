@@ -386,7 +386,13 @@ export async function hydratePreferencesForCurrentUser() {
   const local = readLocalPreferences(userId);
   const remote = await fetchMyPreferences();
   if (remote?.success && remote.data && typeof remote.data === 'object') {
-    const next = normalize(remote.data);
+    // Merge remote over local so older server blobs that omit `language`
+    // cannot wipe the device / local display-language choice.
+    const next = normalize({
+      ...local,
+      ...remote.data,
+      language: remote.data.language ?? local.language ?? readDeviceLanguage(),
+    });
     writeLocalPreferences(userId, next);
     return publishPreferences(next);
   }

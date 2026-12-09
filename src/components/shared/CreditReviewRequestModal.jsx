@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { submitSalesCreditInvestigation } from '../../api/salesService';
 import { CREDIT_REVIEW_REASONS } from '../../utils/creditReview';
 import { formatCustomerFullName, formatCustomerDisplayId } from '../../utils/customerDisplay';
+import { CREDIT_CONSENT_VERSION } from '../../privacy/creditConsent.js';
+import { CreditConsentModal } from './CreditConsentModal.jsx';
 
 const CIVIL_STATUSES = ['Single', 'Married', 'Widowed', 'Separated', 'Annulled', 'Divorced'];
 const EMPLOYMENT_STATUSES = [
@@ -101,6 +103,8 @@ export function CreditReviewRequestModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [photoReplaced, setPhotoReplaced] = useState(false);
+  const [creditConsentAcknowledged, setCreditConsentAcknowledged] = useState(false);
+  const [creditConsentOpen, setCreditConsentOpen] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -124,6 +128,8 @@ export function CreditReviewRequestModal({
     setRemarks(defaultRemarks || '');
     setProfile(emptyProfile(customer));
     setPhotoReplaced(false);
+    setCreditConsentAcknowledged(false);
+    setCreditConsentOpen(false);
     setError('');
   }, [
     open,
@@ -204,6 +210,10 @@ export function CreditReviewRequestModal({
       setError('Select the customer\'s preferred payment due day (1–28).');
       return;
     }
+    if (!creditConsentAcknowledged) {
+      setError('Open and acknowledge the Credit Data Consent before submitting.');
+      return;
+    }
 
     setSubmitting(true);
     setError('');
@@ -233,6 +243,8 @@ export function CreditReviewRequestModal({
       request_remarks: remarks.trim() || null,
       resubmit_ci_id: resubmitCiId || undefined,
       recommendation_id: recommendationId || customer?._recommendationId || undefined,
+      credit_consent_acknowledged: true,
+      credit_consent_version: CREDIT_CONSENT_VERSION,
       ...(creditProfilePayload ? { credit_profile: creditProfilePayload } : {}),
     });
     setSubmitting(false);
@@ -483,6 +495,37 @@ export function CreditReviewRequestModal({
           />
         </div>
 
+        <div className="registration-consent" style={{ marginTop: 8 }}>
+          <label className="registration-consent-row">
+            <input
+              type="checkbox"
+              checked={creditConsentAcknowledged}
+              onChange={(e) => {
+                setCreditConsentAcknowledged(e.target.checked);
+                setError('');
+              }}
+            />
+            <span>
+              Customer acknowledges the{' '}
+              <button
+                type="button"
+                className="link-button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setCreditConsentOpen(true);
+                }}
+              >
+                Credit Data Consent
+              </button>
+              {' '}({CREDIT_CONSENT_VERSION}), including cross-branch credit verification. *
+            </span>
+          </label>
+          <p className="muted registration-consent-hint">
+            Read the consent with the customer before submitting. Branch Managers and the Operating Manager may review payment and credit history across branches.
+          </p>
+        </div>
+
         {error ? <p className="form-error">{error}</p> : null}
 
         <div className="modal-actions" style={{ marginTop: 16 }}>
@@ -498,6 +541,15 @@ export function CreditReviewRequestModal({
           </button>
         </div>
       </div>
+
+      <CreditConsentModal
+        open={creditConsentOpen}
+        onClose={() => setCreditConsentOpen(false)}
+        onAcknowledge={() => {
+          setCreditConsentAcknowledged(true);
+          setError('');
+        }}
+      />
     </div>
   );
 }

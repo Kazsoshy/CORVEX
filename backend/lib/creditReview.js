@@ -5,6 +5,11 @@
 
 import { suggestFirstCreditLimit } from './creditPolicies.js';
 import { normalizePaymentDueDay } from './paymentDueDay.js';
+import {
+  CREDIT_CONSENT_REQUIRED_MESSAGE,
+  CREDIT_CONSENT_VERSION,
+  persistCustomerCreditConsent,
+} from './creditConsent.js';
 
 export const CREDIT_REVIEW_REASONS = [
   'First installment',
@@ -688,6 +693,17 @@ export async function applyFirstCreditApplicationProfile(client, customerId, pro
   return { monthlyIncome, employmentStatus };
 }
 
+function normalizeCreditConsent(creditConsent) {
+  if (!creditConsent || !creditConsent.acknowledged) {
+    const err = new Error(CREDIT_CONSENT_REQUIRED_MESSAGE);
+    err.status = 400;
+    throw err;
+  }
+  return {
+    version: cleanText(creditConsent.version)?.slice(0, 40) || CREDIT_CONSENT_VERSION,
+  };
+}
+
 export async function createCreditReview(client, {
   customerId,
   branchId,
@@ -697,7 +713,9 @@ export async function createCreditReview(client, {
   requestedPaymentDueDay,
   requestRemarks,
   creditProfile = null,
+  creditConsent = null,
 }) {
+  const consent = normalizeCreditConsent(creditConsent);
   const reason = cleanText(requestReason);
   if (!reason || !CREDIT_REVIEW_REASONS.includes(reason)) {
     const err = new Error('A valid request reason is required.');
@@ -782,6 +800,8 @@ export async function createCreditReview(client, {
     throw err;
   }
 
+  await persistCustomerCreditConsent(client, customerId, consent.version);
+
   const result = await client.query(
     `INSERT INTO credit_investigations (
        customer_id, branch_id, submitted_by, status,
@@ -789,15 +809,18 @@ export async function createCreditReview(client, {
        request_remarks, form_remarks,
        monthly_income, financial_snapshot_json,
        risk_level, risk_score, risk_reasons_json, leaflet_classification,
-       delinquency_status, delinquency_flags_json, payment_history_json
+       delinquency_status, delinquency_flags_json, payment_history_json,
+       credit_consent_acknowledged_at, credit_consent_version
      ) VALUES (
        $1, $2, $3, 'Pending',
        $4, $4, $5, $6, $7, $7,
        $8, $9::jsonb,
        $10, $11, $12::jsonb, $10,
-       $13, $14::jsonb, $15::jsonb
+       $13, $14::jsonb, $15::jsonb,
+       CURRENT_TIMESTAMP, $16
      )
-     RETURNING ci_id, status, created_at, risk_level, requested_credit_limit, requested_payment_due_day`,
+     RETURNING ci_id, status, created_at, risk_level, requested_credit_limit, requested_payment_due_day,
+               credit_consent_acknowledged_at, credit_consent_version`,
     [
       customerId,
       branchId,
@@ -814,6 +837,7 @@ export async function createCreditReview(client, {
       risk.level === 'High' ? 'Review' : 'Clear',
       JSON.stringify(risk.reasons),
       JSON.stringify(evidence.financial.payment_history || []),
+      consent.version,
     ]
   );
 
@@ -821,6 +845,7 @@ export async function createCreditReview(client, {
     row: result.rows[0],
     evidence,
     snapshot,
+    creditConsent: consent,
   };
 }
 
@@ -836,7 +861,9 @@ export async function resubmitCreditReview(client, {
   requestedPaymentDueDay,
   requestRemarks,
   creditProfile = null,
+  creditConsent = null,
 }) {
+  const consent = normalizeCreditConsent(creditConsent);
   const existing = await client.query(
     `SELECT ci.*, c.branch_id AS customer_branch_id
      FROM credit_investigations ci
@@ -925,6 +952,8 @@ export async function resubmitCreditReview(client, {
     requested_payment_due_day: suggestedDueDay,
   });
 
+  await persistCustomerCreditConsent(client, review.customer_id, consent.version);
+
   // Pending: Sales can still set/fix preferred due day + request details before BM decides.
   // Revision Requested: clear BM decision fields and return to Pending.
   const result = await client.query(
@@ -952,11 +981,14 @@ export async function resubmitCreditReview(client, {
        approved_credit_limit = CASE WHEN $16::boolean THEN NULL ELSE approved_credit_limit END,
        approved_payment_due_day = CASE WHEN $16::boolean THEN NULL ELSE approved_payment_due_day END,
        decided_at = CASE WHEN $16::boolean THEN NULL ELSE decided_at END,
+       credit_consent_acknowledged_at = CURRENT_TIMESTAMP,
+       credit_consent_version = $17,
        updated_at = CURRENT_TIMESTAMP,
        resubmitted_at = CURRENT_TIMESTAMP,
        resubmitted_by = $13
      WHERE ci_id = $14
-     RETURNING ci_id, status, created_at, updated_at, risk_level, requested_credit_limit, requested_payment_due_day, customer_id`,
+     RETURNING ci_id, status, created_at, updated_at, risk_level, requested_credit_limit, requested_payment_due_day,
+               customer_id, credit_consent_acknowledged_at, credit_consent_version`,
     [
       reason,
       requested,
@@ -974,6 +1006,7 @@ export async function resubmitCreditReview(client, {
       review.ci_id,
       suggestedDueDay,
       isRevisionResubmit,
+      consent.version,
     ]
   );
 
@@ -981,6 +1014,7 @@ export async function resubmitCreditReview(client, {
     row: result.rows[0],
     evidence,
     snapshot,
+    creditConsent: consent,
     resubmitted: true,
     pendingUpdate: isPendingUpdate,
   };

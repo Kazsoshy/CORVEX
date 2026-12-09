@@ -1,4 +1,5 @@
 import { NavIcon } from '../../navIcons';
+import { isMonetaryKpiValue } from '../../utils/formatters.js';
 
 /** Infer a secondary icon from the stat label when none is provided. */
 export function resolveStatIcon(label = '', explicitIcon) {
@@ -24,7 +25,8 @@ export function resolveStatIcon(label = '', explicitIcon) {
 
 /**
  * Shared CORVEX KPI / summary cards.
- * Layout: label (top-left) · value (right, vertically centered) · icon (bottom-left)
+ * Layout: label (top-left) · value (monetary: center-right, otherwise centered) · icon (bottom-left)
+ * Alignment rules live in `src/styles/kpi-alignment.css`.
  *
  * @param {{
  *   stats: Array<{ label: string, value: any, sub?: string, icon?: string, title?: string, onClick?: () => void }>,
@@ -38,6 +40,7 @@ export function StatsGrid({ stats, className = '' }) {
     <section className={`stats-grid ${className}`.trim()}>
       {stats.map((stat, index) => {
         const icon = resolveStatIcon(stat.label, stat.icon);
+        const valueClass = isMonetaryKpiValue(stat.value) ? 'stat-value kpi-money' : 'stat-value';
         const clickable = typeof stat.onClick === 'function';
         return (
           <article
@@ -58,7 +61,7 @@ export function StatsGrid({ stats, className = '' }) {
             <div className="stat-card-icon" aria-hidden="true">
               <NavIcon name={icon} />
             </div>
-            <strong className="stat-value">{stat.value ?? '0'}</strong>
+            <strong className={valueClass}>{stat.value ?? '0'}</strong>
             <span className="stat-label">
               {stat.label}
               {stat.sub ? <small className="stat-sub">{stat.sub}</small> : null}

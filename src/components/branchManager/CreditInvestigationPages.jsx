@@ -1089,6 +1089,12 @@ export function CreditInvestigationDetailPage({
                     value: formatEveryNthOfMonth(review.requestedPaymentDueDay),
                   },
                   { label: 'Sales Remarks', value: textOrMissing(review.requestRemarks, 'not_provided') },
+                  {
+                    label: 'Credit Data Consent',
+                    value: review.creditConsentVersion
+                      ? `${review.creditConsentVersion}${review.creditConsentAcknowledgedAt ? ` · ${new Date(review.creditConsentAcknowledgedAt).toLocaleString()}` : ''}`
+                      : textOrMissing(null, 'not_on_file'),
+                  },
                   { label: 'Assigned Sales Agent', value: textOrMissing(review.assignedSalesAgent, 'not_on_file') },
                   ...(review.accountManager
                     ? [{ label: 'Account Manager', value: review.accountManager }]

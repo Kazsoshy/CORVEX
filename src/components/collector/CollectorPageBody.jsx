@@ -356,8 +356,36 @@ function DashboardPage({
           <p className="dashboard-eyebrow">{greeting}</p>
           <h2>{agentName}</h2>
           <p className="muted" style={{ margin: '4px 0 0' }}>{todayLabel}</p>
-          <p style={{ margin: '8px 0 0', fontSize: '1rem', color: 'var(--text)' }}>{greetingSub}</p>
+          {heroState === 'no_route' ? (
+            <p className="collector-dash-greeting-status" style={{ margin: '8px 0 0' }}>
+              {t('collector.hero.noRouteTitle')}
+            </p>
+          ) : (
+            <p style={{ margin: '8px 0 0', fontSize: '1rem', color: 'var(--text)' }}>{greetingSub}</p>
+          )}
         </div>
+        {heroState === 'no_route' ? (
+          <div className="collector-dash-greeting-aside" aria-live="polite">
+            <div className="dashboard-actions collector-action-strip collector-dash-greeting-actions">
+              <button
+                className="button secondary"
+                type="button"
+                style={{ minHeight: 44 }}
+                onClick={() => navigate('/collector/history')}
+              >
+                <NavIcon name="history" /> {tn('Collection History')}
+              </button>
+              <button
+                className="button ghost"
+                type="button"
+                style={{ minHeight: 44 }}
+                onClick={() => navigate('/collector/field-reports')}
+              >
+                <NavIcon name="file-text" /> {tn('Visit Outcomes')}
+              </button>
+            </div>
+          </div>
+        ) : null}
       </section>
 
       {loadError && !dashboard ? (
@@ -369,6 +397,7 @@ function DashboardPage({
         />
       ) : (
         <>
+          {heroState !== 'no_route' ? (
           <section
             className="panel content-panel collector-dash-hero"
             style={heroState === 'finished' ? {
@@ -433,33 +462,6 @@ function DashboardPage({
               </>
             ) : null}
 
-            {heroState === 'no_route' ? (
-              <>
-                <h3 style={{ margin: 0 }}>{t('collector.hero.noRouteTitle')}</h3>
-                <p className="muted" style={{ margin: '8px 0 0', maxWidth: 560 }}>
-                  {t('collector.hero.noRouteBody')}
-                </p>
-                <div className="dashboard-actions collector-action-strip" style={{ marginTop: 16 }}>
-                  <button
-                    className="button secondary"
-                    type="button"
-                    style={{ minHeight: 44 }}
-                    onClick={() => navigate('/collector/history')}
-                  >
-                    <NavIcon name="history" /> {tn('Collection History')}
-                  </button>
-                  <button
-                    className="button ghost"
-                    type="button"
-                    style={{ minHeight: 44 }}
-                    onClick={() => navigate('/collector/field-reports')}
-                  >
-                    <NavIcon name="file-text" /> {tn('Visit Outcomes')}
-                  </button>
-                </div>
-              </>
-            ) : null}
-
             {heroState === 'in_progress' ? (
               <>
                 {nextStop ? (
@@ -502,32 +504,6 @@ function DashboardPage({
                     </p>
                   </>
                 )}
-                <button
-                  className="button"
-                  type="button"
-                  style={{ marginTop: 16, minHeight: 44, width: '100%', maxWidth: 320 }}
-                  onClick={() => navigate('/collector/route')}
-                >
-                  {t('collector.cta.continueRoute')}
-                </button>
-                <div className="dashboard-actions collector-action-strip" style={{ marginTop: 12 }}>
-                  <button
-                    className="button ghost"
-                    type="button"
-                    style={{ minHeight: 44 }}
-                    onClick={() => navigate('/collector/history')}
-                  >
-                    {tn('Collection History')}
-                  </button>
-                  <button
-                    className="button ghost"
-                    type="button"
-                    style={{ minHeight: 44 }}
-                    onClick={() => navigate('/collector/field-reports')}
-                  >
-                    {tn('Visit Outcomes')}
-                  </button>
-                </div>
               </>
             ) : null}
 
@@ -572,6 +548,7 @@ function DashboardPage({
               </>
             ) : null}
           </section>
+          ) : null}
 
           <section className="stats-grid collector-dash-kpis" aria-label={t('collector.kpi.todaySummary')}>
             <article
@@ -588,7 +565,7 @@ function DashboardPage({
               }}
             >
               <div className="stat-card-icon" aria-hidden="true"><NavIcon name="philippine-peso" /></div>
-              <strong className="stat-value">{formatCurrency(amountCollectedToday)}</strong>
+              <strong className="stat-value kpi-money">{formatCurrency(amountCollectedToday)}</strong>
               <span className="stat-label">
                 {t('collector.kpi.collectedToday', { payments: paymentCountLabel })}
               </span>
@@ -2029,8 +2006,8 @@ function CollectionLogPage({
             style={{
               padding: '14px 16px',
               borderRadius: 10,
-              border: '1px solid #fcd34d',
-              background: '#fffbeb',
+              border: '1px solid var(--warning)',
+              background: 'var(--amber-soft)',
             }}
             role="status"
           >
@@ -2226,7 +2203,7 @@ function CollectionLogPage({
           ) : null}
 
           {needsSpotCashLateNote ? (
-            <div style={{ marginTop: 14, padding: '12px 14px', borderRadius: 10, border: '1px solid #fcd34d', background: '#fffbeb' }}>
+            <div style={{ marginTop: 14, padding: '12px 14px', borderRadius: 10, border: '1px solid var(--warning)', background: 'var(--amber-soft)' }}>
               <div style={{ fontWeight: 700, marginBottom: 6 }}>Staff delay note (required)</div>
               <p className="muted" style={{ margin: '0 0 8px', fontSize: '0.82rem' }}>
                 This Spot Cash pickup was missed on the ops side. The 30% discount stays; collect the full discounted amount and document why it was late.
@@ -2647,20 +2624,23 @@ function AvailabilityPage({ showToast }) {
                         ? row.review_notes
                         : row.review_notes || '—'}
                     </td>
-                    <td className="table-actions">
-                      {row.status === 'Requested' ? (
-                        <button
-                          className="button ghost"
-                          type="button"
-                          style={{ minHeight: 44 }}
-                          disabled={unavailBusy}
-                          onClick={() => setCancelRow(row)}
-                        >
-                          Cancel request
-                        </button>
-                      ) : (
-                        <span className="muted">—</span>
-                      )}
+                    <td className="table-actions" onClick={(e) => e.stopPropagation()}>
+                      <RowActionMenu
+                        label={`Actions for ${formatDisplayDate(row.start_date)} request`}
+                        disabled={unavailBusy}
+                        items={
+                          row.status === 'Requested'
+                            ? [
+                                {
+                                  key: 'cancel',
+                                  label: 'Cancel request',
+                                  danger: true,
+                                  onSelect: () => setCancelRow(row),
+                                },
+                              ]
+                            : []
+                        }
+                      />
                     </td>
                   </tr>
                 ))}

@@ -18,6 +18,11 @@ import { AUDIT_STATUS, writeAuditFromReq } from '../lib/auditLog.js';
 import { generateTemporaryPassword } from '../lib/initialCredentials.js';
 import { fulfillPasswordResetRequestsForUser } from '../lib/passwordResetRequests.js';
 import {
+  PRIVACY_NOTICE_REQUIRED_MESSAGE,
+  PRIVACY_NOTICE_VERSION,
+} from '../lib/privacyNotice.js';
+import { requireCreditConsent } from '../lib/creditConsent.js';
+import {
   notifyCustomerCreated,
   notifyCustomerProfileUpdated,
   notifyTerritoryReviewDecided,
@@ -1601,13 +1606,13 @@ router.post('/', async (req, res) => {
   const privacyAcknowledged = Boolean(privacyNoticeAcknowledgedRaw)
     || String(privacyNoticeAcknowledgedRaw || '').toLowerCase() === 'true'
     || Boolean(req.body?.privacy_notice_acknowledged_at);
-  if (cashRegistration && !privacyAcknowledged) {
+  if (!privacyAcknowledged) {
     return res.status(400).json({
       success: false,
-      message: 'CORVEX Privacy Notice acknowledgment is required before registration.',
+      message: PRIVACY_NOTICE_REQUIRED_MESSAGE,
     });
   }
-  const privacyVersion = cleanPart(privacyNoticeVersionRaw) || 'corvex-privacy-2026';
+  const privacyVersion = cleanPart(privacyNoticeVersionRaw) || PRIVACY_NOTICE_VERSION;
   const marketingOptIn = Boolean(marketingOptInRaw)
     || String(marketingOptInRaw || '').toLowerCase() === 'true';
   const phoneVerificationStatus = String(phoneVerificationStatusRaw || 'Unverified').trim() === 'Verified'
@@ -1965,6 +1970,7 @@ router.post('/', async (req, res) => {
 
     let creditReview = null;
     if (wantsCredit) {
+      const creditConsent = requireCreditConsent(req.body);
       const reason = String(creditRequestReasonRaw || 'First installment').trim() || 'First installment';
       const createdCi = await createCreditReview(client, {
         customerId,
@@ -1977,6 +1983,7 @@ router.post('/', async (req, res) => {
           ?? req.body.payment_due_day,
         requestRemarks: String(creditRequestRemarksRaw || '').trim()
           || 'Submitted with customer registration.',
+        creditConsent,
       });
       creditReview = createdCi;
     }

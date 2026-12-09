@@ -75,6 +75,8 @@ export async function ensureSchema(client) {
     ALTER TABLE customers ADD COLUMN IF NOT EXISTS name_suffix VARCHAR(20);
     ALTER TABLE customers ADD COLUMN IF NOT EXISTS privacy_notice_acknowledged_at TIMESTAMPTZ;
     ALTER TABLE customers ADD COLUMN IF NOT EXISTS privacy_notice_version VARCHAR(40);
+    ALTER TABLE customers ADD COLUMN IF NOT EXISTS credit_consent_acknowledged_at TIMESTAMPTZ;
+    ALTER TABLE customers ADD COLUMN IF NOT EXISTS credit_consent_version VARCHAR(40);
     ALTER TABLE customers ADD COLUMN IF NOT EXISTS marketing_opt_in BOOLEAN NOT NULL DEFAULT false;
     ALTER TABLE customers ADD COLUMN IF NOT EXISTS phone_verification_status VARCHAR(20) NOT NULL DEFAULT 'Unverified';
     ALTER TABLE customers ADD COLUMN IF NOT EXISTS email_verification_status VARCHAR(20) NOT NULL DEFAULT 'Unverified';
@@ -208,6 +210,8 @@ export async function ensureSchema(client) {
     ALTER TABLE credit_investigations ADD COLUMN IF NOT EXISTS request_reason VARCHAR(120);
     ALTER TABLE credit_investigations ADD COLUMN IF NOT EXISTS requested_credit_limit DECIMAL(12, 2);
     ALTER TABLE credit_investigations ADD COLUMN IF NOT EXISTS request_remarks TEXT;
+    ALTER TABLE credit_investigations ADD COLUMN IF NOT EXISTS credit_consent_acknowledged_at TIMESTAMPTZ;
+    ALTER TABLE credit_investigations ADD COLUMN IF NOT EXISTS credit_consent_version VARCHAR(40);
     ALTER TABLE credit_investigations ADD COLUMN IF NOT EXISTS financial_snapshot_json JSONB NOT NULL DEFAULT '{}'::jsonb;
     ALTER TABLE credit_investigations ADD COLUMN IF NOT EXISTS risk_level VARCHAR(20);
     ALTER TABLE credit_investigations ADD COLUMN IF NOT EXISTS risk_reasons_json JSONB NOT NULL DEFAULT '[]'::jsonb;

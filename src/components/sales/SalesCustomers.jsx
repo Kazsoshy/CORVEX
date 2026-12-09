@@ -715,7 +715,7 @@ export function CustomerDetailPage({
                   <input
                     id="portal-invite-email"
                     type="email"
-                    style={{ flex: 1, minWidth: 200 }}
+                    className="customer-reg-grow-input"
                     value={inviteEmail}
                     disabled={portalBusy}
                     onChange={(e) => setInviteEmail(e.target.value)}

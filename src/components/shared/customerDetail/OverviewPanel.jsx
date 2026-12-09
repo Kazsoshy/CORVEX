@@ -1,4 +1,5 @@
 import { StatusBadge } from '../../StatusBadge';
+import { DetailRowsTable } from '../DetailRowsTable.jsx';
 import { formatDisplayDate, formatPhone } from '../../../utils/formatters.js';
 import {
   CUSTOMER_DETAIL_ROLES,
@@ -10,19 +11,8 @@ import {
   isTerritoryExceptionHold,
 } from '../../../utils/customerDetailModel.js';
 
-function ProfileGrid({ rows }) {
-  const visible = (rows || []).filter((row) => row && row.value != null && row.value !== '');
-  if (!visible.length) return null;
-  return (
-    <dl className="customer-detail-profile-grid">
-      {visible.map((row) => (
-        <div key={row.key || row.label} className="customer-detail-profile-grid__item">
-          <dt>{row.label}</dt>
-          <dd>{row.value}</dd>
-        </div>
-      ))}
-    </dl>
-  );
+function profileTableRows(rows) {
+  return (rows || []).filter((row) => row && row.value != null && row.value !== '');
 }
 
 export function OverviewPanel({
@@ -119,8 +109,9 @@ export function OverviewPanel({
       {showVisit ? (
         <section className="panel content-panel customer-detail-section">
           <h3 className="customer-detail-section__title">Today&apos;s visit</h3>
-          <ProfileGrid
-            rows={[
+          <DetailRowsTable
+            dense
+            rows={profileTableRows([
               { label: 'Visit status', value: <StatusBadge status={todayVisit.status || 'Pending'} /> },
               todayVisit.visit_outcome
                 ? { label: 'Outcome', value: todayVisit.visit_outcome }
@@ -131,7 +122,7 @@ export function OverviewPanel({
                   ? formatDisplayDate(todayVisit.scheduled_date)
                   : '—',
               },
-            ].filter(Boolean)}
+            ])}
           />
         </section>
       ) : null}
@@ -140,13 +131,13 @@ export function OverviewPanel({
         <h3 className="customer-detail-section__title">
           {isCollector ? 'Customer overview' : 'Profile'}
         </h3>
-        <ProfileGrid rows={profileRows} />
+        <DetailRowsTable dense rows={profileTableRows(profileRows)} />
       </section>
 
       {staffRows.length ? (
         <section className="panel content-panel customer-detail-section">
           <h3 className="customer-detail-section__title">Assigned staff</h3>
-          <ProfileGrid rows={staffRows} />
+          <DetailRowsTable dense rows={profileTableRows(staffRows)} />
         </section>
       ) : null}
 

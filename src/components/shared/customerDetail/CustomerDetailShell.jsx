@@ -5,6 +5,7 @@ import { EmptyState } from '../EmptyState';
 import { LoadingState } from '../LoadingState';
 import { formatCurrency, formatDisplayDate, formatPhone } from '../../../utils/formatters.js';
 import {
+  CUSTOMER_DETAIL_ROLES,
   customerCode,
   customerDaysOverdue,
   customerDeadlineDate,
@@ -91,6 +92,8 @@ export function CustomerDetailShell({
   const days = customerDaysOverdue(customer);
   const tone = overdueTone(days);
   const deadline = customerDeadlineDate(customer);
+  // OM customer records: balance lives under the Money tab — omit header outstanding block.
+  const showHeaderMoney = role !== CUSTOMER_DETAIL_ROLES.operating_manager;
   const panel = {
     overview,
     money,
@@ -130,18 +133,20 @@ export function CustomerDetailShell({
                 ) : null}
               </p>
             </div>
-            <div className="customer-detail-shell__money">
-              <div className="customer-detail-shell__money-label">Outstanding</div>
-              <div className="customer-detail-shell__money-value">{formatCurrency(outstanding)}</div>
-              {deadline ? (
-                <div className="customer-detail-shell__money-deadline">
-                  Deadline {formatDisplayDate(deadline)}
+            {showHeaderMoney ? (
+              <div className="customer-detail-shell__money">
+                <div className="customer-detail-shell__money-label">Outstanding</div>
+                <div className="customer-detail-shell__money-value">{formatCurrency(outstanding)}</div>
+                {deadline ? (
+                  <div className="customer-detail-shell__money-deadline">
+                    Deadline {formatDisplayDate(deadline)}
+                  </div>
+                ) : null}
+                <div className="customer-detail-shell__money-tone" style={{ color: tone.color }}>
+                  {tone.label}
                 </div>
-              ) : null}
-              <div className="customer-detail-shell__money-tone" style={{ color: tone.color }}>
-                {tone.label}
               </div>
-            </div>
+            ) : null}
           </div>
 
           <div className="customer-detail-shell__toolbar">
