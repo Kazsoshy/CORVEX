@@ -2021,6 +2021,7 @@ export function ApprovalCenterPage({
             </>
           ) : (
             <EmptyState
+              icon="approvals"
               title={omApprovalEmptyCopy('ci').title}
               description={omApprovalEmptyCopy('ci').description}
             />
@@ -2118,6 +2119,7 @@ export function ApprovalCenterPage({
             </>
           ) : (
             <EmptyState
+              icon="payments"
               title={t('approval.empty.title')}
               description={t('approval.empty.collections')}
             />
@@ -2237,6 +2239,7 @@ export function ApprovalCenterPage({
             </>
           ) : (
             <EmptyState
+              icon="receipts"
               title={t('approval.empty.title')}
               description={t('approval.empty.invoices')}
             />
@@ -2369,6 +2372,7 @@ export function ApprovalCenterPage({
             </>
           ) : (
             <EmptyState
+              icon="inventory"
               title={isOm ? omApprovalEmptyCopy('transfers').title : t('approval.empty.title')}
               description={isOm ? omApprovalEmptyCopy('transfers').description : t('approval.empty.transfers')}
             />
@@ -2499,6 +2503,7 @@ export function ApprovalCenterPage({
             </>
           ) : (
             <EmptyState
+              icon="inventory"
               title={isOm ? omApprovalEmptyCopy('restocks').title : t('approval.empty.title')}
               description={isOm ? omApprovalEmptyCopy('restocks').description : t('approval.empty.restocks')}
             />
@@ -2568,6 +2573,7 @@ export function ApprovalCenterPage({
             </>
           ) : (
             <EmptyState
+              icon="inventory"
               title={t('approval.empty.title')}
               description={t('approval.empty.stockCounts')}
             />
@@ -2671,6 +2677,7 @@ export function ApprovalCenterPage({
               </div>
           ) : (
             <EmptyState
+              icon="customers"
               title={t('approval.empty.title')}
               description={t('approval.empty.identity')}
             />
@@ -2744,7 +2751,7 @@ export function ApprovalCenterPage({
               </table>
             </div>
           ) : (
-            <EmptyState title={t('approval.empty.title')} description={t('approval.empty.customerChanges')} />
+            <EmptyState icon="customers" title={t('approval.empty.title')} description={t('approval.empty.customerChanges')} />
           )}
         </section>
       ) : null}
@@ -3091,6 +3098,7 @@ export function ApprovalCenterPage({
             </div>
           ) : (
             <EmptyState
+              icon="branch"
               title={isOm ? omApprovalEmptyCopy('branch-transfers').title : 'Nothing waiting for your decision'}
               description={isOm ? omApprovalEmptyCopy('branch-transfers').description : 'No customer branch transfers are in progress.'}
             />

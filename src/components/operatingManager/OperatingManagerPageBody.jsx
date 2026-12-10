@@ -264,7 +264,7 @@ function DashboardPage({
             ))}
           </ul>
         ) : (
-          <EmptyState title={t('om.dash.noOperationalUpdates.title')} description={t('om.dash.noOperationalUpdates.desc')} />
+          <EmptyState icon="reports" title={t('om.dash.noOperationalUpdates.title')} description={t('om.dash.noOperationalUpdates.desc')} />
         )}
       </section>
 
@@ -583,10 +583,7 @@ function DashboardPage({
               </tr>
             </thead>
             <tbody>
-              {data.branchSummary.length === 0 ? <tr><td colSpan={6} style={{
-                textAlign: 'center',
-                color: 'var(--text-secondary)'
-              }}>No branch data available.</td></tr> : data.branchSummary.map(b => {
+              {data.branchSummary.length === 0 ? <tr><td colSpan={6}><EmptyState compact icon="branch" title="No branch data available." /></td></tr> : data.branchSummary.map(b => {
               const inv = data.inventoryByBranch.find(i => i.branchId === b.branchId);
               return <tr key={b.branchId}>
                     <td><strong>{b.branchName}</strong></td>

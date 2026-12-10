@@ -1119,7 +1119,7 @@ export function TerritoriesPage({ showToast, navigate, opsBase }) {
         {staffingLoading ? (
           <p className="muted">Loading collectors…</p>
         ) : !staffingCollectors.length ? (
-          <p className="muted">No collectors found for this branch.</p>
+          <EmptyState compact icon="customers" title="No collectors found for this branch." />
         ) : (
           <div style={{ maxHeight: 280, overflow: 'auto', marginTop: 8 }}>
             {staffingCollectors.map((c) => (

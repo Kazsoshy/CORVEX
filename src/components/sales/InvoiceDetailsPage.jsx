@@ -273,7 +273,7 @@ export function InvoiceDetailsPage({
               </div>
             </div>
           ) : proofRequired ? (
-            <p className="muted">No proof uploaded.</p>
+            <EmptyState compact icon="proof" title="No proof uploaded." />
           ) : (
             <p className="muted">Not required for {methodName || 'Cash'}.</p>
           )}

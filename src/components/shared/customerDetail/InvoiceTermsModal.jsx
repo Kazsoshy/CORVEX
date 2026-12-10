@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo } from 'react';
 import { formatCurrency, formatDisplayDate } from '../../../utils/formatters.js';
 import { buildLocalSalesPricing } from '../../../utils/calculateSale.js';
+import { EmptyState } from '../EmptyState';
 
 function isInstallmentSale(sale) {
   const payType = String(sale?.pay_type || '').toLowerCase();
@@ -163,7 +164,7 @@ export function InvoiceTermsModal({ open, sale, onClose }) {
             </table>
           </div>
         ) : (
-          <p className="muted" style={{ marginTop: 0 }}>No product lines on file for this invoice.</p>
+          <EmptyState compact icon="sales" title="No product lines on file for this invoice." />
         )}
 
         {installment ? (

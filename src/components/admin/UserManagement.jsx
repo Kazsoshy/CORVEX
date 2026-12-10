@@ -1222,7 +1222,12 @@ export function UserFormPage({
                     Select one or more territories this collector covers. Primary customer ownership is still set per customer.
                   </p>
                   {!branchTerritories.length ? (
-                    <p className="muted">No Active territories in this branch yet. Create territories first, or assign zones later from Territories.</p>
+                    <EmptyState
+                      compact
+                      icon="map"
+                      title="No Active territories in this branch yet."
+                      description="Create territories first, or assign zones later from Territories."
+                    />
                   ) : (
                     <div style={{ maxHeight: 180, overflow: 'auto', border: '1px solid var(--border-color, #ddd)', padding: 8 }}>
                       {branchTerritories.map((t) => {

@@ -1020,7 +1020,7 @@ export function CreditInvestigationDetailPage({
               ))}
             </ul>
           ) : (
-            <p className="muted" style={{ margin: '4px 0 0' }}>No special concerns flagged for this application.</p>
+            <EmptyState compact icon="success" title="No special concerns flagged for this application." />
           )}
         </div>
 
@@ -1322,7 +1322,7 @@ export function CreditInvestigationDetailPage({
                   </ul>
                 </>
               ) : (
-                <p className="muted" style={{ marginTop: 8 }}>No risk findings recorded.</p>
+                <EmptyState compact icon="success" title="No risk findings recorded." />
         )}
       </section>
           ) : null}
@@ -1487,7 +1487,7 @@ export function CreditInvestigationDetailPage({
               ))}
             </ul>
                 ) : (
-                  <p className="muted">No revision trail on this investigation yet.</p>
+                  <EmptyState compact icon="audit" title="No revision trail on this investigation yet." />
                 )}
               </section>
           </>

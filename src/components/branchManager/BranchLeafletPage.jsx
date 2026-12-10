@@ -410,7 +410,7 @@ export function BranchLeafletPage({
 
         {view.emptyMessage ? (
           <div style={{ marginTop: 12 }}>
-            <EmptyState title={view.emptyMessage} description="Adjust filters or choose another map view." />
+            <EmptyState icon="map" title={view.emptyMessage} description="Adjust filters or choose another map view." />
           </div>
         ) : null}
       </section>

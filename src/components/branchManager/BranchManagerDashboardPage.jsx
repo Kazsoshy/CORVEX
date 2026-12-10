@@ -10,6 +10,7 @@ import {
   goalProgressPct,
 } from '../../utils/dashboardKpiTips.js';
 import { STOPS_CLOSED_TOOLTIP } from '../../utils/stopsClosed.js';
+import { CheckCircle2 } from 'lucide-react';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { DateRangePopover, REPORTS_RANGE_PRESETS } from '../shared/DateRangePopover.jsx';
@@ -428,7 +429,7 @@ export function BranchManagerDashboardPage({
       </section>
 
       {rangeError ? (
-        <EmptyState title={t('bm.dash.invalidDateRange')} description={rangeError} />
+        <EmptyState icon="schedule" title={t('bm.dash.invalidDateRange')} description={rangeError} />
       ) : null}
 
       {loadError && !payload ? (
@@ -588,7 +589,7 @@ export function BranchManagerDashboardPage({
                       <p style={{ margin: 0 }}>{trends.collections.callout?.text}</p>
                     </div>
                   ) : (
-                    <p className="muted" style={{ marginTop: 12 }}>No collections in this period.</p>
+                    <EmptyState compact icon="payments" title="No collections in this period." />
                   )}
                 </>
               ) : (
@@ -624,7 +625,7 @@ export function BranchManagerDashboardPage({
                       <p style={{ margin: 0 }}>{trends.sales.callout?.text}</p>
                     </div>
                   ) : (
-                    <p className="muted" style={{ marginTop: 12 }}>No sales in this period.</p>
+                    <EmptyState compact icon="sales" title="No sales in this period." />
                   )}
                 </>
               ) : (
@@ -666,7 +667,7 @@ export function BranchManagerDashboardPage({
                         </button>
                       ))
                     ) : (
-                      <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }}>No assigned performers in this period.</p>
+                      <EmptyState compact icon="customers" title="No assigned performers in this period." />
                     )}
                   </div>
                   <div className="bm-breakdown__section">
@@ -686,7 +687,7 @@ export function BranchManagerDashboardPage({
                         </button>
                       ))
                     ) : (
-                      <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }}>No coaching flags in this period.</p>
+                      <EmptyState compact icon="success" title="No coaching flags in this period." />
                     )}
                   </div>
                 </div>
@@ -728,7 +729,9 @@ export function BranchManagerDashboardPage({
                   </div>
                 ) : (
                   <div className="bm-empty-success">
-                    <span className="bm-empty-success__icon" aria-hidden="true">✓</span>
+                    <span className="bm-empty-success__icon" aria-hidden="true">
+                      <CheckCircle2 size={18} strokeWidth={1.75} />
+                    </span>
                     <strong>All accounts current</strong>
                     <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
                       No past-due balances as of today
@@ -749,7 +752,9 @@ export function BranchManagerDashboardPage({
               ) : actionQueue ? (
                 actionQueue.empty ? (
                   <div className="bm-empty-success">
-                    <span className="bm-empty-success__icon" aria-hidden="true">✓</span>
+                    <span className="bm-empty-success__icon" aria-hidden="true">
+                      <CheckCircle2 size={18} strokeWidth={1.75} />
+                    </span>
                     <strong>Nothing needs your attention</strong>
                   </div>
                 ) : (

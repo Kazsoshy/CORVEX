@@ -1129,7 +1129,7 @@ function PaymentDetailsModal({
                       </div>
                     </div>
                   ) : proofRequired ? (
-                    <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }}>No proof uploaded.</p>
+                    <EmptyState compact icon="proof" title="No proof uploaded." />
                   ) : (
                     <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }}>
                       Not required for {record.payment_method || 'this payment method'}.
@@ -1748,7 +1748,7 @@ export function CreditHistoryDetailPage({
             </div>
         </div>
         ) : proofRequired ? (
-          <p className="muted">No proof uploaded.</p>
+          <EmptyState compact icon="proof" title="No proof uploaded." />
         ) : (
           <p className="muted">Not required for {record.payment_method || 'this method'}.</p>
         )}

@@ -175,7 +175,7 @@ function DashboardPage({
               </table>
             </div>
           ) : (
-            <p className="dashboard-empty muted">{t('warehouse.dash.lowStockEmpty')}</p>
+            <EmptyState compact icon="success" title={t('warehouse.dash.lowStockEmpty')} />
           )}
         </section>
       </section>
@@ -233,7 +233,7 @@ function DashboardPage({
                 </table>
               </div>
             ) : (
-              <p className="dashboard-empty muted">{t('warehouse.dash.noTransfers')}</p>
+              <EmptyState compact icon="inventory" title={t('warehouse.dash.noTransfers')} />
             )}
           </section>
 
@@ -279,7 +279,7 @@ function DashboardPage({
                 </table>
               </div>
             ) : (
-              <p className="dashboard-empty muted">{t('warehouse.dash.noRestocks')}</p>
+              <EmptyState compact icon="inventory" title={t('warehouse.dash.noRestocks')} />
             )}
           </section>
         </div>

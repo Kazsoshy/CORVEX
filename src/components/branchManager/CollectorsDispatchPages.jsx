@@ -519,7 +519,7 @@ function BookCoveragePanel({
               : ''}
           </p>
         ) : (
-          <p className="muted" style={{ margin: 0 }}>No pending coverage work for this work date.</p>
+          <EmptyState compact icon="schedule" title="No pending coverage work for this work date." />
         )}
       </CollapsibleCard>
 
@@ -646,7 +646,7 @@ function BookCoveragePanel({
                       })}
                     </ul>
                   ) : (
-                    <p className="muted">No collector requests for this work date.</p>
+                    <EmptyState compact icon="schedule" title="No collector requests for this work date." />
                   )}
                 </section>
 
@@ -836,7 +836,7 @@ function BookCoveragePanel({
                       })}
                     </ul>
                   ) : (
-                    <p className="muted">No active whole-book covers for this work date.</p>
+                    <EmptyState compact icon="customers" title="No active whole-book covers for this work date." />
                   )}
                 </section>
               </div>

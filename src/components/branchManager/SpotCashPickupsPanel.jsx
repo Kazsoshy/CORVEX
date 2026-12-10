@@ -6,6 +6,7 @@ import {
   getSpotCashPickups,
 } from '../../api/branchManagerService';
 import { formatCurrency } from '../../utils/formatters.js';
+import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { useI18n } from '../../i18n/I18nProvider.jsx';
 
@@ -167,10 +168,12 @@ export function SpotCashPickupsPanel({ showToast, navigate, opsBase, dispatchDat
 
       {!rows.length ? (
         <div className="dispatch-empty-inline">
-          <p className="dispatch-empty-inline__title">No Spot Cash pickups waiting</p>
-          <p className="dispatch-empty-inline__desc">
-            Acknowledged Spot Cash invoices appear here after Approval Center. Pending Review sales are not assignable yet.
-          </p>
+          <EmptyState
+            compact
+            icon="payments"
+            title="No Spot Cash pickups waiting"
+            description="Acknowledged Spot Cash invoices appear here after Approval Center. Pending Review sales are not assignable yet."
+          />
         </div>
       ) : (
         <div className="corvex-table-wrapper dispatch-table-flush">

@@ -426,9 +426,7 @@ function DashboardPage({
               })}
             </ul>
           ) : (
-            <p className="dashboard-empty muted" style={{ margin: 0 }}>
-              {t('sales.notifications.empty')}
-            </p>
+            <EmptyState compact icon="notifications" title={t('sales.notifications.empty')} />
           )}
         </section>
       </div>

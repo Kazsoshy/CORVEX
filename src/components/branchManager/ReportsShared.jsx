@@ -5,6 +5,7 @@
 
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
 import { formatCurrency } from '../../utils/formatters.js';
+import { EmptyState } from '../shared/EmptyState';
 
 export const CHART_COLORS = ['#153450', '#0B2133', '#5F7385', '#f59e0b', '#94A3B8'];
 
@@ -132,7 +133,7 @@ export function usualFootnote(rows) {
 }
 
 export function ChartEmpty() {
-  return <p className="muted" style={{ margin: '24px 0', textAlign: 'center' }}>No data recorded for the selected period.</p>;
+  return <EmptyState compact icon="chart" title="No data recorded for the selected period." />;
 }
 
 /** Shaded “what happened?” narrative under KPI strips / charts. */

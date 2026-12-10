@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { formatCurrency } from '../../../utils/formatters.js';
+import { EmptyState } from '../../shared/EmptyState';
 import { ProductThumb } from './ProductThumb';
 
 export function ProductPickerModal({
@@ -107,7 +108,7 @@ export function ProductPickerModal({
               })}
               {!filtered.length ? (
                 <tr>
-                  <td colSpan={6} className="muted">No products match.</td>
+                  <td colSpan={6}><EmptyState compact icon="search" title="No products match." /></td>
                 </tr>
               ) : null}
             </tbody>

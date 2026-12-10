@@ -743,7 +743,12 @@ function RolesPage({
                       </p>
                       {modules.length === 0 ? (
                         <div className="rp-matrix-empty" role="status">
-                          <p>No module permissions are defined yet. Restart the API so the permission catalog can seed.</p>
+                          <EmptyState
+                            compact
+                            icon="security"
+                            title="No module permissions are defined yet."
+                            description="Restart the API so the permission catalog can seed."
+                          />
                         </div>
                       ) : modules.map((mod) => {
                         const state = moduleState(mod.permissions);
@@ -2323,7 +2328,7 @@ function SecurityMonitoringPage({ showToast }) {
                     <td title={h.detail || ''}>{h.detail || '—'}</td>
                   </tr>
                 )) : (
-                  <tr><td colSpan={4}>No health data yet. Ensure the API server is running.</td></tr>
+                  <tr><td colSpan={4}><EmptyState compact icon="security" title="No health data yet. Ensure the API server is running." /></td></tr>
                 )}
               </tbody>
             </table>
@@ -2353,7 +2358,7 @@ function SecurityMonitoringPage({ showToast }) {
                     <td title={e.title}>{e.title}</td>
                   </tr>
                 )) : (
-                  <tr><td colSpan={4}>No security events recorded yet.</td></tr>
+                  <tr><td colSpan={4}><EmptyState compact icon="security" title="No security events recorded yet." /></td></tr>
                 )}
               </tbody>
             </table>
@@ -2456,7 +2461,7 @@ function SecurityMonitoringPage({ showToast }) {
                   </td>
                 </tr>
               )) : (
-                <tr><td colSpan={8}>No events match the current filters.</td></tr>
+                <tr><td colSpan={8}><EmptyState compact icon="search" title="No events match the current filters." /></td></tr>
               )}
             </tbody>
           </table>

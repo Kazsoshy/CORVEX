@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { fetchPendingSalesInvoiceById } from '../../api/approvalsService';
 import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters.js';
+import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { StatusBadge } from '../StatusBadge';
 import { ProofLightbox } from '../shared/ProofLightbox';
@@ -219,7 +220,7 @@ export function InvoiceReviewDrawer({
                         </tr>
                       ))}
                       {!items.length ? (
-                        <tr><td colSpan={5} className="muted">No line items.</td></tr>
+                        <tr><td colSpan={5}><EmptyState compact icon="sales" title="No line items." /></td></tr>
                       ) : null}
                     </tbody>
                   </table>
@@ -257,7 +258,7 @@ export function InvoiceReviewDrawer({
                         <span className="muted">Click to enlarge</span>
                       </div>
                     ) : proofRequired ? (
-                      <p className="muted">No proof uploaded.</p>
+                      <EmptyState compact icon="proof" title="No proof uploaded." />
                     ) : (
                       <p className="muted">Not required for {inv.payment_method || 'Cash'}.</p>
                     )}
@@ -308,7 +309,7 @@ export function InvoiceReviewDrawer({
                             </tr>
                           ))}
                           {!schedule.length ? (
-                            <tr><td colSpan={3} className="muted">No schedule rows.</td></tr>
+                            <tr><td colSpan={3}><EmptyState compact icon="schedule" title="No schedule rows." /></td></tr>
                           ) : null}
                         </tbody>
                       </table>
@@ -342,7 +343,7 @@ export function InvoiceReviewDrawer({
                             </tr>
                           ))}
                           {!settlement.length ? (
-                            <tr><td colSpan={4} className="muted">No settlement options.</td></tr>
+                            <tr><td colSpan={4}><EmptyState compact icon="receipts" title="No settlement options." /></td></tr>
                           ) : null}
                         </tbody>
                       </table>

@@ -1,4 +1,5 @@
 import { formatCurrency } from '../../../utils/formatters.js';
+import { EmptyState } from '../../shared/EmptyState';
 import { QuantityStepper } from '../../shared/QuantityStepper.jsx';
 import { NavIcon } from '../../../navIcons';
 import { ProductThumb } from './ProductThumb';
@@ -55,7 +56,7 @@ export function LineItemsTable({
           <tbody>
             {!hasLines ? (
               <tr>
-                <td colSpan={6} className="muted">No products yet — use Add Product.</td>
+                <td colSpan={6}><EmptyState compact icon="sales" title="No products yet — use Add Product." /></td>
               </tr>
             ) : null}
             {lineItems.map((line, index) => {

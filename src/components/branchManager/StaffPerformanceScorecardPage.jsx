@@ -188,7 +188,7 @@ export function StaffPerformanceScorecardPage({
               </ResponsiveContainer>
             </div>
           ) : (
-            <p className="muted" style={{ margin: 0 }}>No collections in this period.</p>
+            <EmptyState compact icon="payments" title="No collections in this period." />
           )}
         </section>
       ) : null}

@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { EmptyState } from './EmptyState';
 
 export function ProofLightbox({
   open,
@@ -54,7 +55,7 @@ export function ProofLightbox({
             )}
           </div>
         ) : (
-          <p className="muted">No proof uploaded.</p>
+          <EmptyState compact icon="proof" title="No proof uploaded." />
         )}
         <div className="modal-actions">
           {src && !error ? (
