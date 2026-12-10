@@ -43,6 +43,7 @@ async function run() {
         ch.payment_amount,
         ch.transaction_date::text AS transaction_date,
         c.branch_id,
+        c.account_manager_id,
         c.assigned_sales_agent_id,
         si.invoice_number,
         si.pay_type,
@@ -55,12 +56,6 @@ async function run() {
         AND COALESCE(ch.payment_amount, 0) > 0
       ORDER BY ch.credit_id ASC
     `);
-
-    if (!missing.length) {
-      await client.query('COMMIT');
-      console.log(JSON.stringify({ ok: true, backfilled: 0 }));
-      return;
-    }
 
     const { rows: fallbackUsers } = await client.query(
       `SELECT id, branch_id FROM users WHERE status = 'Active' ORDER BY id ASC`,
@@ -79,15 +74,13 @@ async function run() {
       const shortReceipt = `SAYR${String(row.credit_id).padStart(6, '0')}`;
       const isGcash = row.spot_cash_settlement === 'gcash_recorded';
       const methodId = isGcash ? gcashMethod.payment_method_id : cashMethod.payment_method_id;
-      const collectorId =
-        row.sales_agent_id ||
-        row.assigned_sales_agent_id ||
-        fallbackByBranch.get(row.branch_id) ||
-        anyUserId;
-      const notes =
-        row.pay_type === 'full'
-          ? `Spot Cash payment for ${row.invoice_number || `sale #${row.sales_id}`}`
-          : `Installment payment for ${row.invoice_number || `sale #${row.sales_id}`}`;
+      const isSpotCash = row.pay_type === 'full';
+      const collectorId = isSpotCash
+        ? (row.sales_agent_id || row.assigned_sales_agent_id || fallbackByBranch.get(row.branch_id) || anyUserId)
+        : (row.account_manager_id || row.sales_agent_id || row.assigned_sales_agent_id || fallbackByBranch.get(row.branch_id) || anyUserId);
+      const notes = isSpotCash
+        ? `Spot Cash payment for ${row.invoice_number || `sale #${row.sales_id}`}`
+        : `Installment payment for ${row.invoice_number || `sale #${row.sales_id}`}`;
       const payDate = row.transaction_date || new Date().toISOString().slice(0, 10);
 
       const { rows: existingPay } = await client.query(
@@ -136,8 +129,39 @@ async function run() {
       backfilled += 1;
     }
 
+    // Reassign any previously backfilled installment SAY-RCP payments from sales agents
+    // to the customer's assigned collector so Collector Collection History matches the BM ledger
+    // for installment collections (while Spot Cash at sale stays with the sales agent).
+    const reassignedPay = await client.query(`
+      UPDATE collection_payment cp
+      SET collector_id = c.account_manager_id,
+          updated_at = NOW()
+      FROM credit_history ch
+      JOIN customers c ON c.customer_id = ch.customer_id
+      LEFT JOIN sales_invoices si ON si.sales_invoices_id = ch.sales_id
+      WHERE ch.collection_id = cp.collectionpayment_id
+        AND cp.receipt_number LIKE 'SAY-RCP-%'
+        AND COALESCE(si.pay_type, '') <> 'full'
+        AND c.account_manager_id IS NOT NULL
+        AND cp.collector_id IS DISTINCT FROM c.account_manager_id
+    `);
+
+    const reassignedReceipts = await client.query(`
+      UPDATE digital_receipts dr
+      SET generated_by = cp.collector_id
+      FROM collection_payment cp
+      WHERE dr.collection_id = cp.collectionpayment_id
+        AND cp.receipt_number LIKE 'SAY-RCP-%'
+        AND dr.generated_by IS DISTINCT FROM cp.collector_id
+    `);
+
     await client.query('COMMIT');
-    console.log(JSON.stringify({ ok: true, backfilled }));
+    console.log(JSON.stringify({
+      ok: true,
+      backfilled,
+      reassignedPayments: reassignedPay.rowCount,
+      reassignedReceipts: reassignedReceipts.rowCount,
+    }));
   } catch (err) {
     await client.query('ROLLBACK');
     console.error(err);
