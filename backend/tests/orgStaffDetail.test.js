@@ -26,7 +26,7 @@ test('All branches views are one row per branch: no collector, agent or Scorecar
     assert.doesNotMatch(html, /Scorecard/);
     assert.doesNotMatch(html, />Collectors</);
     assert.doesNotMatch(html, />Sales agents?</);
-    assert.equal((html.match(/<tr>/g) || []).length, 1 + 1 + 1); // header, one branch, total
+    assert.equal((html.match(/<tr(?:\s|>)/g) || []).length, 1 + 1 + 1); // header, one branch, total
   }
 });
 

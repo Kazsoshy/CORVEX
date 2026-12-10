@@ -59,7 +59,7 @@ test('by-branch table: No data, growth wording, total row, one link per branch, 
   assert.match(html, /<tfoot>.*Total.*₱1,105\.00.*4.*₱276\.25/);
   assert.equal((html.match(/aria-label="View branch (Alpha|Beta)"/g) || []).length, 2);
   assert.doesNotMatch(html, /View branch Unassigned/);
-  assert.match(html, /aria-label="View branch Gamma"[^>]*disabled/);
+  assert.doesNotMatch(html, /aria-label="View branch Gamma"/);
   assert.ok(html.indexOf('Unassigned') > html.indexOf('Gamma'));
 });
 

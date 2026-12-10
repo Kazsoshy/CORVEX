@@ -43,7 +43,7 @@ test('by-branch table: active empty branches show zeros, total row, one link per
   assert.match(html, /Beta<\/strong><\/td><td[^>]*>₱0\.00/);
   assert.match(html, /<tfoot>.*Total.*₱1,500\.00.*7.*25\.9%/);
   assert.equal((html.match(/aria-label="View branch (Alpha|Beta)"/g) || []).length, 2);
-  assert.match(html, /aria-label="View branch Gamma"[^>]*disabled/);
+  assert.doesNotMatch(html, /aria-label="View branch Gamma"/);
   assert.doesNotMatch(html, /View branch Unassigned/);
   assert.ok(html.indexOf('Unassigned') > html.indexOf('Gamma'));
   assert.match(html, /Gamma<\/strong><span class="muted"> \(deactivated\)/);

@@ -1080,10 +1080,7 @@ export function BranchReportsPage({
         status.delinquency !== 'ready' ? (
           <ReportTabPlaceholder state={status.delinquency === 'error' ? 'error' : 'loading'} layout={REPORT_TAB_LAYOUTS.delinquency} what="delinquency report" onRetry={() => loadReport('delinquency')} />
         ) : canPickBranch && !branchId && delinquencyData?.byBranch ? (
-          <>
-            <OrgDelinquencyView data={delinquencyData} onViewBranch={applyBranch} />
-            {orgAccountsCard}
-          </>
+          <OrgDelinquencyView data={delinquencyData} onViewBranch={applyBranch} />
         ) : (
           <BranchDelinquencyReportView
             data={delinquencyData}

@@ -84,10 +84,16 @@ test('Branch Comparison table shows No data and has no score or rank labels', ()
     issues: [{ branchId: '1', branchName: 'Alpha', kind: 'no_data' }],
   };
   const html = renderToString(createElement(OrgBranchComparisonView, { data, onViewBranch: () => {} }));
-  assert.match(html, /No data/);
-  assert.match(html, /View branch/);
   assert.match(html, /Branches with no data/);
-  assert.match(html, /About Branch Comparison|About collected vs expected|About PAR %/);
+  assert.match(html, /Collected vs expected/);
+  assert.match(html, /Portfolio at risk \(PAR\)/);
+  assert.match(html, /Stops closed/);
+  assert.match(html, /Confirmed sales by branch/);
+  assert.match(html, /Network collected/);
+  assert.match(html, /Network PAR is/);
+  assert.match(html, /Network stops closed is/);
+  assert.match(html, /Confirmed sales totaled/);
+  assert.doesNotMatch(html, /<table/);
   assert.doesNotMatch(html, /Performance Score|Top Performing|Needs Attention|Rank/);
 });
 

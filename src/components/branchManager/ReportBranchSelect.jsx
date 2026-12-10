@@ -20,14 +20,8 @@ export function ReportBranchSelect({ currentUser, value, options, disabled, onCh
   const listRef = useRef(null);
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
-  const [query, setQuery] = useState('');
 
-  const items = useMemo(() => {
-    const all = [{ id: '', name: 'All branches' }, ...(options || [])];
-    const q = query.trim().toLowerCase();
-    if (!q) return all;
-    return all.filter((b) => String(b.name || '').toLowerCase().includes(q) || String(b.id) === '');
-  }, [options, query]);
+  const items = useMemo(() => [{ id: '', name: 'All branches' }, ...(options || [])], [options]);
   const selected = [{ id: '', name: 'All branches' }, ...(options || [])]
     .find((b) => String(b.id) === String(value || '')) || { id: '', name: 'All branches' };
 
@@ -67,7 +61,6 @@ export function ReportBranchSelect({ currentUser, value, options, disabled, onCh
     if (disabled) return;
     const idx = items.findIndex((b) => String(b.id) === String(value || ''));
     setActiveIndex(idx >= 0 ? idx : 0);
-    setQuery('');
     setOpen(true);
   };
 
@@ -123,20 +116,6 @@ export function ReportBranchSelect({ currentUser, value, options, disabled, onCh
         </button>
         {open ? (
           <div className="report-branch-select__popover">
-            <label className="sr-only" htmlFor={`${listId}-filter`}>Search branches</label>
-            <input
-              id={`${listId}-filter`}
-              className="filter-input report-branch-select__filter"
-              type="search"
-              value={query}
-              placeholder="Search branches"
-              autoComplete="off"
-              onChange={(e) => {
-                setQuery(e.target.value);
-                setActiveIndex(0);
-              }}
-              onKeyDown={onListKeyDown}
-            />
             <ul
               id={listId}
               ref={listRef}
@@ -146,7 +125,7 @@ export function ReportBranchSelect({ currentUser, value, options, disabled, onCh
               aria-labelledby={`${listId}-label`}
               onKeyDown={onListKeyDown}
             >
-              {items.length ? items.map((b, index) => {
+              {items.map((b, index) => {
                 const selectedItem = String(b.id) === String(value || '');
                 const active = index === activeIndex;
                 const noData = Boolean(b.noData);
@@ -170,11 +149,7 @@ export function ReportBranchSelect({ currentUser, value, options, disabled, onCh
                     {noData ? <span className="report-branch-select__no-data">No data</span> : null}
                   </li>
                 );
-              }) : (
-                <li className="report-branch-select__option is-empty" role="presentation">
-                  No branches match
-                </li>
-              )}
+              })}
             </ul>
           </div>
         ) : null}

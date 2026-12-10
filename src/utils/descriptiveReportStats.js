@@ -503,3 +503,123 @@ export function buildBranchComparisonNarrative({ rows, totals }) {
   }
   return parts.join(' ');
 }
+
+/**
+ * Spread of a daily (or weekly) series, periods with no activity included.
+ * Standard deviation and CV use every period; median and mean-per-active use only periods with a positive amount.
+ */
+export function seriesDistribution(series = [], { amountKey = 'amount', unitKey = 'day' } = {}) {
+  const rows = series || [];
+  const amounts = rows.map((r) => Number(r[amountKey]) || 0);
+  const periods = amounts.length;
+  const total = amounts.reduce((s, v) => s + v, 0);
+  const activeAmounts = amounts.filter((v) => v > 0).sort((a, b) => a - b);
+  const activePeriods = activeAmounts.length;
+  const mean = periods ? total / periods : 0;
+  const std = periods ? Math.sqrt(amounts.reduce((s, v) => s + (v - mean) ** 2, 0) / periods) : 0;
+  let median = null;
+  if (activePeriods) {
+    const mid = Math.floor(activePeriods / 2);
+    median = activePeriods % 2 ? activeAmounts[mid] : (activeAmounts[mid - 1] + activeAmounts[mid]) / 2;
+  }
+  let longestGap = 0;
+  let longestGapEnd = null;
+  let run = 0;
+  rows.forEach((r, i) => {
+    if (amounts[i] > 0) {
+      run = 0;
+      return;
+    }
+    run += 1;
+    if (run > longestGap) {
+      longestGap = run;
+      longestGapEnd = r[unitKey] || null;
+    }
+  });
+  const zeroPeriods = rows.filter((_, i) => amounts[i] <= 0).map((r) => r[unitKey]).filter(Boolean);
+  return {
+    periods,
+    activePeriods,
+    zeroPeriods,
+    total,
+    mean,
+    std,
+    cv: mean > 0 ? std / mean : null,
+    median,
+    meanActive: activePeriods ? total / activePeriods : null,
+    longestGap,
+    longestGapEnd,
+  };
+}
+
+/** Share of a period's total held by its largest active period, and the average without it. */
+export function peakConcentration(series = [], { amountKey = 'amount' } = {}) {
+  const amounts = (series || []).map((r) => Number(r[amountKey]) || 0);
+  const total = amounts.reduce((s, v) => s + v, 0);
+  const peak = Math.max(0, ...amounts);
+  if (total <= 0 || peak <= 0) return null;
+  const withoutPeak = amounts.length > 1 ? (total - peak) / (amounts.length - 1) : null;
+  return {
+    peak,
+    share: peak / total,
+    averageAll: total / amounts.length,
+    averageWithoutPeak: withoutPeak,
+  };
+}
+
+/** Confirmed amount in the last k periods against the share an even spread would give them. */
+export function endingStretch(series = [], { amountKey = 'amount' } = {}) {
+  const amounts = (series || []).map((r) => Number(r[amountKey]) || 0);
+  const k = Math.min(3, Math.floor(amounts.length / 2));
+  const total = amounts.reduce((s, v) => s + v, 0);
+  if (k < 1 || total <= 0) return null;
+  const tail = amounts.slice(-k).reduce((s, v) => s + v, 0);
+  return { k, tail, share: tail / total, evenShare: k / amounts.length };
+}
+
+/** Branch concentration over named branches with activity: top share, gap to second, Herfindahl index. */
+export function branchConcentration(rows = [], { valueKey = 'revenue' } = {}) {
+  const named = (rows || [])
+    .filter((r) => !r.isUnassigned && (Number(r[valueKey]) || 0) > 0)
+    .sort((a, b) => (Number(b[valueKey]) || 0) - (Number(a[valueKey]) || 0));
+  const total = named.reduce((s, r) => s + (Number(r[valueKey]) || 0), 0);
+  if (!named.length || total <= 0) return null;
+  const shares = named.map((r) => (Number(r[valueKey]) || 0) / total);
+  const hhi = shares.reduce((s, x) => s + x * x, 0);
+  const second = named[1] || null;
+  return {
+    count: named.length,
+    top: named[0],
+    topShare: shares[0],
+    second,
+    gap: second ? (Number(named[0][valueKey]) || 0) - (Number(second[valueKey]) || 0) : null,
+    hhi,
+    evenHhi: 1 / named.length,
+  };
+}
+
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+
+/**
+ * Run-rate projection for a range that starts on the 1st and stops before month end.
+ * Returns null when the range is not a month-to-date window (no projection is shown then).
+ */
+export function monthEndRunRate({ avgDaily, dateFrom, dateTo } = {}) {
+  const from = String(dateFrom || '').slice(0, 10);
+  const to = String(dateTo || '').slice(0, 10);
+  const m = from.match(/^(\d{4})-(\d{2})-01$/);
+  if (!m || !/^\d{4}-\d{2}-\d{2}$/.test(to) || !(Number(avgDaily) > 0)) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const monthEnd = `${m[1]}-${m[2]}-${String(lastDay).padStart(2, '0')}`;
+  if (to >= monthEnd) return null;
+  return {
+    monthName: MONTH_NAMES[month - 1],
+    lastDay,
+    projected: Number(avgDaily) * lastDay,
+  };
+}

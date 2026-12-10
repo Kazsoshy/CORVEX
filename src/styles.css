@@ -12082,11 +12082,6 @@ table td.table-actions > .button:not(:first-child) {
   overflow: hidden;
 }
 
-.report-branch-select__filter {
-  width: calc(100% - 16px);
-  margin: 8px;
-}
-
 .report-branch-select__popover .report-branch-select__list {
   position: static;
   top: auto;
@@ -12096,11 +12091,6 @@ table td.table-actions > .button:not(:first-child) {
   border-radius: 0;
   box-shadow: none;
   max-height: min(240px, 45vh);
-}
-
-.report-branch-select__option.is-empty {
-  color: rgba(11, 30, 48, 0.55);
-  cursor: default;
 }
 
 .map-toolbar-search {

@@ -281,6 +281,47 @@ async function main() {
       await client.query(`DELETE FROM field_visits WHERE visit_remarks LIKE $1`, [`${TAG}%`]);
       await client.query(`DELETE FROM collector_book_coverage WHERE notes LIKE $1`, [`${TAG}%`]);
       await client.query(`DELETE FROM collector_unavailability WHERE reason LIKE $1`, [`${TAG}%`]);
+
+      // Recompute pre-CAY outstanding balances from confirmed credit invoices minus non-CAY payments
+      // (clamped to credit_limit when set) so re-runs never start from balances drained to 0.
+      await client.query(`
+        WITH ledger AS (
+          SELECT
+            c.customer_id,
+            COALESCE(inv.credit_total, 0)::numeric AS credit_total,
+            COALESCE(pay.paid_total, 0)::numeric AS paid_total,
+            COALESCE(cci.credit_limit, 0)::numeric AS credit_limit
+          FROM customers c
+          LEFT JOIN (
+            SELECT customer_id, SUM(total_amount) AS credit_total
+            FROM sales_invoices
+            WHERE status = 'Confirmed' AND COALESCE(pay_type, '') <> 'full'
+            GROUP BY customer_id
+          ) inv ON inv.customer_id = c.customer_id
+          LEFT JOIN (
+            SELECT customer_id, SUM(amount) AS paid_total
+            FROM collection_payment
+            WHERE status = 'Completed' AND COALESCE(receipt_number, '') NOT LIKE 'CAY-%'
+            GROUP BY customer_id
+          ) pay ON pay.customer_id = c.customer_id
+          LEFT JOIN customer_credit_info cci ON cci.customer_id = c.customer_id
+        ),
+        computed AS (
+          SELECT
+            customer_id,
+            CASE
+              WHEN credit_limit > 0 THEN LEAST(credit_limit, GREATEST(0, credit_total - paid_total))
+              ELSE GREATEST(0, credit_total - paid_total)
+            END AS restored_balance
+          FROM ledger
+          WHERE credit_total > 0
+        )
+        INSERT INTO customer_activity (customer_id, outstanding_balance, purchase_volume)
+        SELECT customer_id, restored_balance, 0 FROM computed
+        ON CONFLICT (customer_id) DO UPDATE SET
+          outstanding_balance = EXCLUDED.outstanding_balance,
+          updated_at = NOW()
+      `);
     }
 
     const aligned = await client.query(`
@@ -324,7 +365,16 @@ async function main() {
       LEFT JOIN customer_activity ca ON ca.customer_id = c.customer_id
       WHERE c.account_manager_id IS NOT NULL
       ORDER BY c.customer_id
-    `)).rows;
+    `)).rows.map((row) => {
+      const initial = money(Math.max(Number(row.outstanding) || 0, 0));
+      return {
+        ...row,
+        outstanding: initial,
+        // Keep a live collectible floor (>= 35% of balance or ₱1,500) so historical CAY payments
+        // never drain active customers to ₱0.00 before Today's Route.
+        collectibleFloor: initial > 0 ? money(Math.min(initial, Math.max(1500, initial * 0.35))) : 0,
+      };
+    });
 
     const invoicesByCustomer = new Map();
     const invoices = (await client.query(`
@@ -398,13 +448,18 @@ async function main() {
       if (outcome !== 'Collected' && outcome !== 'Partial' && outcome !== 'Early Settlement') return;
 
       const outstanding = money(Math.max(Number(customer.outstanding) || 0, 0));
+      const floor = money(Math.max(Number(customer.collectibleFloor) || 0, 0));
+      const room = money(outstanding - floor);
+      if (room < 250) return;
+
       const monthly = money(Math.max(800, outstanding * 0.14));
-      const fallback = 800 + (hash(customer.customer_id + paySeq) % 2200);
-      const amount = outcome === 'Partial'
-        ? money(Math.min(outstanding || fallback, Math.max(250, monthly * 0.45)))
+      const rawAmount = outcome === 'Partial'
+        ? money(Math.max(250, monthly * 0.45))
         : outcome === 'Early Settlement'
-          ? money(Math.min(outstanding || fallback, monthly * 2.5))
-          : money(Math.min(outstanding || fallback, monthly));
+          ? money(monthly * 2.5)
+          : monthly;
+      const amount = money(Math.min(room, rawAmount));
+      if (amount <= 0) return;
       const receipt = `CAY-${String(paySeq).padStart(6, '0')}`;
       const shortReceipt = `CAY${String(paySeq).padStart(5, '0')}`;
       paySeq += 1;
@@ -521,7 +576,11 @@ async function main() {
 
         const todayWhen = new Date(`${today}T01:00:00Z`);
         const todayOutcomes = ['Collected', 'Partial', 'Promise to Pay', 'No Payment', 'Customer Unavailable'];
-        const todayCustomers = activeBook.slice(0, Math.min(8, activeBook.length));
+        const todayPool = [
+          ...activeBook.filter((c) => Number(c.outstanding) > 0),
+          ...activeBook.filter((c) => Number(c.outstanding) <= 0),
+        ];
+        const todayCustomers = todayPool.slice(0, Math.min(8, todayPool.length));
         for (let i = 0; i < todayCustomers.length; i += 1) {
           const customer = todayCustomers[i];
           const pending = i < 3;
