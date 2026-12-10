@@ -654,10 +654,11 @@ export function LogSalePage({
   };
 
   const validation = buildValidation();
-  const canSubmit = Object.keys(validation.nextErrors).length === 0 && !creditLimitExceeded && !submitting;
+  const activeValidationError = Object.values(validation.nextErrors).find(Boolean) || null;
+  const canSubmit = !activeValidationError && !creditLimitExceeded && !submitting;
   const submitBlockedReason = creditLimitExceeded
     ? `Exceeds credit limit by ${formatCurrency(creditEval.overBy)}`
-    : (Object.keys(errors).length ? 'Fix highlighted fields before submitting.' : null);
+    : activeValidationError;
 
   function switchToSpotCashFromOverdue() {
     setForm((prev) => ({
