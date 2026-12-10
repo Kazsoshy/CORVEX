@@ -367,14 +367,54 @@ async function main() {
       ORDER BY c.customer_id
     `)).rows.map((row) => {
       const initial = money(Math.max(Number(row.outstanding) || 0, 0));
+      // Keep a live collectible floor (>= 35% of balance or ₱500, capped at 50% of initial)
+      // so historical CAY payments never drain active customers to ₱0.00 before Today's Route.
+      const collectibleFloor = initial > 0 ? money(Math.min(initial * 0.5, Math.max(500, initial * 0.35))) : 0;
+      const totalRoom = money(Math.max(0, initial - collectibleFloor));
+      // Reserve 40% of the collectible room for the last 30 days so Collection History's
+      // default 30-day window has real completed payments for every collector.
+      const historicalFloor = money(collectibleFloor + totalRoom * 0.4);
       return {
         ...row,
         outstanding: initial,
-        // Keep a live collectible floor (>= 35% of balance or ₱1,500) so historical CAY payments
-        // never drain active customers to ₱0.00 before Today's Route.
-        collectibleFloor: initial > 0 ? money(Math.min(initial, Math.max(1500, initial * 0.35))) : 0,
+        collectibleFloor,
+        historicalFloor,
       };
     });
+
+    // Ensure every active collector in a branch has active customers (even if not in territory_assignments).
+    for (const branch of branches) {
+      const pack = byBranch.get(branch.id);
+      if (!pack) continue;
+      const activeByCollector = new Map(pack.collectors.map((col) => [Number(col.id), []]));
+      for (const row of book) {
+        if (Number(row.branch_id) !== Number(branch.id) || row.status !== 'Active') continue;
+        const list = activeByCollector.get(Number(row.account_manager_id));
+        if (list) list.push(row);
+      }
+      const emptyCollectors = pack.collectors.filter((col) => (activeByCollector.get(Number(col.id)) || []).length === 0);
+      for (const recipient of emptyCollectors) {
+        const recipientList = activeByCollector.get(Number(recipient.id));
+        for (let take = 0; take < 3; take += 1) {
+          const donors = pack.collectors
+            .filter((col) => (activeByCollector.get(Number(col.id)) || []).length > 2)
+            .sort((a, b) => (activeByCollector.get(Number(b.id)).length) - (activeByCollector.get(Number(a.id)).length));
+          if (!donors.length) break;
+          const donorList = activeByCollector.get(Number(donors[0].id));
+          const posIdx = donorList.findIndex((c) => Number(c.outstanding) > 0);
+          const pickIdx = posIdx >= 0 ? posIdx : donorList.length - 1;
+          const [moved] = donorList.splice(pickIdx, 1);
+          moved.account_manager_id = recipient.id;
+          recipientList.push(moved);
+          await client.query(
+            `UPDATE customers SET account_manager_id = $1, updated_at = NOW() WHERE customer_id = $2`,
+            [recipient.id, moved.customer_id],
+          );
+        }
+      }
+    }
+
+    const recentCutoff = addDays(end, -30);
 
     const invoicesByCustomer = new Map();
     const invoices = (await client.query(`
@@ -401,6 +441,7 @@ async function main() {
       const key = `${customer.customer_id}|${ymd(when)}`;
       if (visitKeys.has(key)) return null;
       visitKeys.add(key);
+      await client.query('SAVEPOINT sp_visit');
       try {
         const visit = await insertRow(client, 'field_visits', visitCols, {
           customer_id: customer.customer_id,
@@ -414,9 +455,12 @@ async function main() {
           created_at: when.toISOString(),
           updated_at: when.toISOString(),
         });
+        await client.query('RELEASE SAVEPOINT sp_visit');
         visits += 1;
         return visit;
       } catch {
+        await client.query('ROLLBACK TO SAVEPOINT sp_visit');
+        await client.query('RELEASE SAVEPOINT sp_visit');
         return null;
       }
     }
@@ -448,7 +492,9 @@ async function main() {
       if (outcome !== 'Collected' && outcome !== 'Partial' && outcome !== 'Early Settlement') return;
 
       const outstanding = money(Math.max(Number(customer.outstanding) || 0, 0));
-      const floor = money(Math.max(Number(customer.collectibleFloor) || 0, 0));
+      const floor = when < recentCutoff
+        ? money(Math.max(Number(customer.historicalFloor) || 0, 0))
+        : money(Math.max(Number(customer.collectibleFloor) || 0, 0));
       const room = money(outstanding - floor);
       if (room < 250) return;
 
@@ -515,6 +561,7 @@ async function main() {
     }
 
     async function addLeave(pack, collector, start, endDate, status, source, reason, reviewNotes, createdAt) {
+      await client.query('SAVEPOINT sp_leave');
       try {
         const row = await insertRow(client, 'collector_unavailability', unavailCols, {
           branch_id: pack.branch.id,
@@ -549,24 +596,31 @@ async function main() {
           });
           covers += 1;
         }
+        await client.query('RELEASE SAVEPOINT sp_leave');
       } catch {
+        await client.query('ROLLBACK TO SAVEPOINT sp_leave');
+        await client.query('RELEASE SAVEPOINT sp_leave');
         /* skip overlapping or rejected-status-not-migrated rows */
       }
     }
 
+    const minHistoryStart = addDays(end, -45);
     for (const branch of branches) {
       const pack = byBranch.get(branch.id);
       for (const collector of pack.collectors) {
         const hire = collector.created_at ? new Date(collector.created_at) : START;
+        const loopStart = hire > START && hire < minHistoryStart ? hire : START;
         const myBook = book.filter((c) => Number(c.account_manager_id) === Number(collector.id));
         const activeBook = myBook.filter((c) => c.status === 'Active');
 
-        for (let cursor = new Date(hire > START ? hire : START); cursor < end; cursor = addDays(cursor, 1)) {
+        for (let cursor = new Date(loopStart); cursor < end; cursor = addDays(cursor, 1)) {
           const weekday = cursor.getUTCDay();
           if (weekday !== 1 && weekday !== 3 && weekday !== 5) continue;
           const slice = activeBook.filter((_, i) => (i + cursor.getUTCDate()) % 3 === 0).slice(0, 6);
           for (const customer of slice) {
-            if (new Date(customer.created_at) > cursor) continue;
+            const custCreated = customer.created_at ? new Date(customer.created_at) : START;
+            const custStart = custCreated > START && custCreated < minHistoryStart ? custCreated : START;
+            if (custStart > cursor) continue;
             const outcome = OUTCOMES[hash(customer.customer_id + Number(ymd(cursor).replace(/-/g, ''))) % OUTCOMES.length];
             const visit = await addVisit(customer, collector, cursor, outcome, 'Completed');
             if (!visit) continue;
@@ -581,10 +635,11 @@ async function main() {
           ...activeBook.filter((c) => Number(c.outstanding) <= 0),
         ];
         const todayCustomers = todayPool.slice(0, Math.min(8, todayPool.length));
+        const pendingCount = todayCustomers.length <= 3 ? Math.max(1, todayCustomers.length - 1) : 3;
         for (let i = 0; i < todayCustomers.length; i += 1) {
           const customer = todayCustomers[i];
-          const pending = i < 3;
-          const outcome = pending ? null : todayOutcomes[(i - 3) % todayOutcomes.length];
+          const pending = i < pendingCount;
+          const outcome = pending ? null : todayOutcomes[(i - pendingCount) % todayOutcomes.length];
           const visit = await addVisit(
             customer,
             collector,
