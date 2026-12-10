@@ -352,7 +352,7 @@ export function OrgLeafletPage({
 
   return (
     <div className="page org-leaflet-page org-network-map-page">
-      <section className="panel content-panel map-page-header-card relative overflow-hidden">
+      <section className="panel content-panel map-page-header-card relative overflow-visible">
         <div className="map-page-header-row">
           <p className="map-page-header-subtitle">
             Accounts, territories and overdue by branch

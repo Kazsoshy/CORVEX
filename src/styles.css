@@ -11908,6 +11908,12 @@ table td.table-actions > .button:not(:first-child) {
   margin-bottom: 16px;
 }
 
+.map-page-header-card {
+  position: relative;
+  overflow: visible;
+  z-index: 35;
+}
+
 /* Dropdown must escape the card; never clip the search list. */
 .map-toolbar-card--filters {
   position: relative;
