@@ -93,7 +93,7 @@ export function DigitalReceiptsTable({ rows, showBranch, nav }) {
   );
 }
 
-function ReceiptDetailModal({ receipt, onClose }) {
+export function ReceiptDetailModal({ receipt, onClose }) {
   const cancelled = receipt.payment_status === 'Cancelled';
   const amount = receipt.collection_amount != null
     ? formatCurrency(Number(receipt.collection_amount))
