@@ -33,6 +33,13 @@ const PROFILES = [
   { first: 'Lorna', middle: 'Reyes', last: 'Villanueva', amount: 6400, creditLimit: 25000, daysAgo: 28, dueInDays: -8 },
   { first: 'Ramon', middle: 'Cruz', last: 'Dela Torre', amount: 8950, creditLimit: 30000, daysAgo: 40, dueInDays: -15 },
   { first: 'Teresita', middle: 'Mendoza', last: 'Soriano', amount: 4750, creditLimit: 20000, daysAgo: 14, dueInDays: 5 },
+  { first: 'Danilo', middle: 'Santos', last: 'Alvarez', amount: 12400, creditLimit: 35000, daysAgo: 52, dueInDays: -24 },
+  { first: 'Maricel', middle: 'Garcia', last: 'Bautista', amount: 9800, creditLimit: 30000, daysAgo: 35, dueInDays: -12 },
+  { first: 'Ernesto', middle: 'Flores', last: 'Castillo', amount: 7250, creditLimit: 25000, daysAgo: 22, dueInDays: -4 },
+  { first: 'Jocelyn', middle: 'Lim', last: 'Domingo', amount: 15200, creditLimit: 40000, daysAgo: 48, dueInDays: -19 },
+  { first: 'Roberto', middle: 'Tan', last: 'Estrada', amount: 5600, creditLimit: 20000, daysAgo: 18, dueInDays: 2 },
+  { first: 'Imelda', middle: 'Ramos', last: 'Fernandez', amount: 11100, creditLimit: 35000, daysAgo: 33, dueInDays: -9 },
+  { first: 'Noel', middle: 'Aquino', last: 'Gomez', amount: 3900, creditLimit: 18000, daysAgo: 10, dueInDays: 9 },
 ];
 
 function manilaToday() {
