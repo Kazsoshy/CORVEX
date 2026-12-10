@@ -162,7 +162,7 @@ function openInvoicesCteSql({ dueOnOrBeforeAsOf = true, asOfParam = '$3' } = {})
         si.final_obligation,
         si.original_maturity_date,
         CASE
-          WHEN COALESCE(ip.paid, 0) >= si.total_amount THEN 'Paid'
+          WHEN COALESCE(ip.paid, 0) >= COALESCE(si.final_obligation, si.total_amount) THEN 'Paid'
           WHEN COALESCE(ip.paid, 0) > 0 THEN 'Partial'
           ELSE 'Unpaid'
         END AS invoice_status
@@ -369,7 +369,7 @@ export async function fetchCoveredSawSourceRows(pool, {
         si.final_obligation,
         si.original_maturity_date,
         CASE
-          WHEN COALESCE(ip.paid, 0) >= si.total_amount THEN 'Paid'
+          WHEN COALESCE(ip.paid, 0) >= COALESCE(si.final_obligation, si.total_amount) THEN 'Paid'
           WHEN COALESCE(ip.paid, 0) > 0 THEN 'Partial'
           ELSE 'Unpaid'
         END AS invoice_status
@@ -818,7 +818,7 @@ async function fetchNoGpsDispatchCandidates(pool, {
         AND si.due_date <= $3::date
         AND (
           CASE
-            WHEN COALESCE(ip.paid, 0) >= si.total_amount THEN 'Paid'
+            WHEN COALESCE(ip.paid, 0) >= COALESCE(si.final_obligation, si.total_amount) THEN 'Paid'
             WHEN COALESCE(ip.paid, 0) > 0 THEN 'Partial'
             ELSE 'Unpaid'
           END
@@ -950,7 +950,7 @@ export async function fetchOrgSawSourceRows(pool, { asOfDate } = {}) {
         si.final_obligation,
         si.original_maturity_date,
         CASE
-          WHEN COALESCE(ip.paid, 0) >= si.total_amount THEN 'Paid'
+          WHEN COALESCE(ip.paid, 0) >= COALESCE(si.final_obligation, si.total_amount) THEN 'Paid'
           WHEN COALESCE(ip.paid, 0) > 0 THEN 'Partial'
           ELSE 'Unpaid'
         END AS invoice_status
@@ -1241,7 +1241,7 @@ export async function loadDispatchRosterSawHints(pool, { collectorIds, workDate 
       SELECT
         si.customer_id,
         CASE
-          WHEN COALESCE(ip.paid, 0) >= si.total_amount THEN 'Paid'
+          WHEN COALESCE(ip.paid, 0) >= COALESCE(si.final_obligation, si.total_amount) THEN 'Paid'
           WHEN COALESCE(ip.paid, 0) > 0 THEN 'Partial'
           ELSE 'Unpaid'
         END AS invoice_status
@@ -1300,7 +1300,7 @@ export async function loadDispatchRosterSawHints(pool, { collectorIds, workDate 
       SELECT
         si.customer_id,
         CASE
-          WHEN COALESCE(ip.paid, 0) >= si.total_amount THEN 'Paid'
+          WHEN COALESCE(ip.paid, 0) >= COALESCE(si.final_obligation, si.total_amount) THEN 'Paid'
           WHEN COALESCE(ip.paid, 0) > 0 THEN 'Partial'
           ELSE 'Unpaid'
         END AS invoice_status
@@ -1951,7 +1951,7 @@ async function loadPublishEligibilityMap(client, {
       SELECT
         si.customer_id,
         CASE
-          WHEN COALESCE(ip.paid, 0) >= si.total_amount THEN 'Paid'
+          WHEN COALESCE(ip.paid, 0) >= COALESCE(si.final_obligation, si.total_amount) THEN 'Paid'
           WHEN COALESCE(ip.paid, 0) > 0 THEN 'Partial'
           ELSE 'Unpaid'
         END AS invoice_status

@@ -83,14 +83,25 @@ export function OrgSalesView({ data, onViewBranch, onViewInvoices }) {
           {
             label: 'Confirmed sales',
             value: formatCurrency(totals.revenue || 0),
-            sub: <span className="muted" style={{ fontSize: '0.8rem' }}>Confirmed invoices only</span>,
+            sub: (
+              <span className="muted" style={{ fontSize: '0.8rem' }}>
+                {totals.invoices || 0} {(Number(totals.invoices) || 0) === 1 ? 'invoice' : 'invoices'}
+              </span>
+            ),
           },
-          { label: 'Invoices', value: String(totals.invoices || 0), sub: <TrendText trend={summary.trend} /> },
-          { label: 'Avg invoice (AOV)', value: totals.avgInvoice != null ? formatCurrency(totals.avgInvoice) : NO_DATA },
           {
-            label: 'Invoice range',
-            value: summary.largestInvoice != null
-              ? `${formatCurrency(summary.smallestInvoice || 0)} – ${formatCurrency(summary.largestInvoice)}`
+            label: 'Avg invoice',
+            value: totals.avgInvoice != null ? formatCurrency(totals.avgInvoice) : NO_DATA,
+          },
+          {
+            label: 'Avg daily',
+            value: formatCurrency(summary.avgDaily || 0),
+            sub: <TrendText trend={summary.trend} />,
+          },
+          {
+            label: 'Peak vs low day',
+            value: summary.peakDayAmount != null
+              ? `${formatCurrency(summary.peakDayAmount)} / ${formatCurrency(summary.lowestDayAmount || 0)}`
               : NO_DATA,
           },
         ]}

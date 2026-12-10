@@ -22,6 +22,10 @@ import { TrendText } from './ReportsShared.jsx';
 import './BranchCollectionReportView.css';
 
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTHS_FULL = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
 const SPLIT_COLORS = ['#153450', '#6C8AA6'];
 
 function parseIsoDay(iso) {
@@ -35,6 +39,23 @@ function shortMonthDay(iso) {
   const p = parseIsoDay(iso);
   if (!p) return iso || '—';
   return `${MONTHS_SHORT[p.month - 1]} ${p.day}`;
+}
+
+function dayNumber(iso) {
+  const p = parseIsoDay(iso);
+  return p ? String(p.day) : iso || '';
+}
+
+function chartPeriodSubtitle(dateFrom, dateTo) {
+  const a = parseIsoDay(dateFrom);
+  const b = parseIsoDay(dateTo);
+  if (a && b && a.year === b.year && a.month === b.month) {
+    return `${MONTHS_FULL[a.month - 1]} ${a.year}`;
+  }
+  if (a && b) {
+    return `${shortMonthDay(dateFrom)} – ${shortMonthDay(dateTo)}, ${b.year}`;
+  }
+  return '';
 }
 
 function compactPeso(value) {
@@ -293,6 +314,9 @@ export default function BranchSalesReportView({
 
   const totalActual = Number(summary.totalActual) || 0;
   const totalInvoices = Number(summary.totalInvoices) || 0;
+  const goalPct = summary.targetSet && Number(summary.totalTarget) > 0
+    ? formatPct(totalActual, Number(summary.totalTarget), 1)
+    : null;
 
   const whatHappened = useMemo(
     () => buildSalesWhatHappened({ summary, daily, agents }),
@@ -392,44 +416,38 @@ export default function BranchSalesReportView({
               />
             </span>
             <span className="bcr-kpi-value">{formatCurrency(totalActual)}</span>
-            <span className="bcr-kpi-meta">
-              {summary.targetSet ? (
-                <>
-                  Goal {formatCurrency(summary.totalTarget)}
-                  {summary.salesEfficiency != null ? ` (${summary.salesEfficiency}%)` : ''}
-                  {!canPickBranch && onSetGoal ? (
-                    <>
-                      {' · '}
-                      <button type="button" className="bcr-link-btn" onClick={onSetGoal}>Edit goal</button>
-                    </>
-                  ) : null}
-                </>
-              ) : data?.targetsApplicable ? (
-                <>
-                  No branch sales goal
-                  {!canPickBranch && onSetGoal ? (
-                    <>
-                      {' · '}
-                      <button type="button" className="bcr-link-btn" onClick={onSetGoal}>Set branch goal</button>
-                    </>
-                  ) : null}
-                </>
-              ) : null}
-            </span>
-          </div>
-
-          <div className="bcr-kpi-cell">
-            <span className="bcr-kpi-label">
-              Invoices
-              <InfoTip
-                label="About confirmed invoices"
-                text="Number of Confirmed sales invoices in this period. Trend compares total confirmed sales against the immediately preceding period of equal length."
-              />
-            </span>
-            <span className="bcr-kpi-value">{totalInvoices}</span>
-            <div className="bcr-kpi-meta">
-              <TrendText trend={summary.trend} />
-            </div>
+            {summary.targetSet && Number(summary.totalTarget) > 0 ? (
+              <>
+                <div className="bcr-kpi-bar" title={`Goal ${formatCurrency(summary.totalTarget)}`}>
+                  <div
+                    className="bcr-kpi-bar-fill"
+                    style={{ width: `${Math.min(100, Math.max(0, Number(summary.salesEfficiency ?? goalPct) || 0))}%` }}
+                  />
+                </div>
+                <span className="bcr-kpi-meta">
+                  {summary.salesEfficiency ?? goalPct}% of {formatCurrency(summary.totalTarget)} goal
+                </span>
+              </>
+            ) : data?.targetsApplicable ? (
+              <span className="bcr-kpi-meta">
+                No branch sales goal
+                {!canPickBranch && onSetGoal ? (
+                  <>
+                    {' · '}
+                    <button type="button" className="bcr-link-btn" onClick={onSetGoal}>Set branch goal</button>
+                  </>
+                ) : null}
+              </span>
+            ) : (
+              <span className="bcr-kpi-meta">
+                {totalInvoices} {totalInvoices === 1 ? 'invoice' : 'invoices'}
+              </span>
+            )}
+            {summary.targetSet && !canPickBranch && onSetGoal ? (
+              <span className="bcr-kpi-meta">
+                <button type="button" className="bcr-link-btn" onClick={onSetGoal}>Edit goal</button>
+              </span>
+            ) : null}
           </div>
 
           <div className="bcr-kpi-cell">
@@ -437,30 +455,50 @@ export default function BranchSalesReportView({
               Avg invoice
               <InfoTip
                 label="About average invoice"
-                text="Confirmed sales divided by the number of Confirmed invoices (Average Order Value)."
+                text="Confirmed sales divided by the number of Confirmed invoices in this period."
               />
             </span>
             <span className="bcr-kpi-value">{formatCurrency(summary.avgInvoice || 0)}</span>
             <span className="bcr-kpi-meta">
-              across {totalInvoices} {totalInvoices === 1 ? 'invoice' : 'invoices'}
+              {totalInvoices} {totalInvoices === 1 ? 'invoice' : 'invoices'}
             </span>
           </div>
 
           <div className="bcr-kpi-cell">
             <span className="bcr-kpi-label">
-              Invoice range
+              Avg daily
+              <InfoTip
+                label="About average daily sales"
+                text="Total confirmed sales divided by all calendar days in the selected range (including ₱0 days). Trend compares against the immediately preceding period of equal length."
+              />
+            </span>
+            <span className="bcr-kpi-value">{formatCurrency(summary.avgDaily || 0)}</span>
+            <div className="bcr-kpi-meta">
+              <TrendText trend={summary.trend} />
+            </div>
+          </div>
+
+          <div className="bcr-kpi-cell">
+            <span className="bcr-kpi-label">
+              Peak vs low day
               <InfoTip
                 placement="end"
-                label="About invoice range"
-                text="Smallest and largest individual Confirmed invoice totals in the selected date range."
+                label="About peak vs low day"
+                text="Highest and lowest active sales days in the selected range (days with at least one Confirmed invoice)."
               />
             </span>
             <span className="bcr-kpi-value">
-              {summary.smallestInvoice != null && summary.largestInvoice != null
-                ? `${formatCurrency(summary.smallestInvoice)} – ${formatCurrency(summary.largestInvoice)}`
+              {summary.peakDayAmount != null
+                ? `${formatCurrency(summary.peakDayAmount)} / ${formatCurrency(summary.lowestDayAmount || 0)}`
                 : '—'}
             </span>
-            <span className="bcr-kpi-meta">smallest to largest</span>
+            <span className="bcr-kpi-meta">
+              {summary.peakDay
+                ? summary.lowestDay && summary.lowestDay !== summary.peakDay
+                  ? `${shortMonthDay(summary.peakDay)} · ${shortMonthDay(summary.lowestDay)}`
+                  : shortMonthDay(summary.peakDay)
+                : 'No active days'}
+            </span>
           </div>
         </div>
       </section>
@@ -511,9 +549,12 @@ export default function BranchSalesReportView({
           <div className="bcr-card-head">
             <h3 className="bcr-card-title">
               {isWeekly ? 'Confirmed sales per week' : 'Confirmed sales per day'}
+              {chartPeriodSubtitle(data?.dateFrom, data?.dateTo) ? (
+                <span className="bcr-card-sub"> · {chartPeriodSubtitle(data?.dateFrom, data?.dateTo)}</span>
+              ) : null}
               <InfoTip
                 label="About confirmed sales chart"
-                text="Confirmed sales grouped by invoice date (or week for ranges over 31 days). Click any bar to inspect the invoices for that period."
+                text="Confirmed sales grouped by invoice date (or week for ranges over 31 days). Dark navy marks the peak day; hollow dots mark days with ₱0. Click a bar to inspect invoices."
               />
             </h3>
           </div>
@@ -535,7 +576,7 @@ export default function BranchSalesReportView({
                       tick={{ fontSize: 11, fill: '#64748b' }}
                       tickLine={false}
                       axisLine={{ stroke: '#e2e8f0' }}
-                      tickFormatter={(v) => shortMonthDay(v)}
+                      tickFormatter={(v) => (isWeekly ? shortMonthDay(v) : dayNumber(v))}
                     />
                     <YAxis
                       tick={{ fontSize: 11, fill: '#64748b' }}

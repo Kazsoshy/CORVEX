@@ -17,7 +17,14 @@ const row = (o) => ({
   avgInvoice: 500, previousRevenue: 500, trend: up, hasData: true, ...o,
 });
 const data = {
-  summary: { trend: up },
+  summary: {
+    trend: up,
+    avgDaily: 110.5,
+    peakDayAmount: 1000,
+    lowestDayAmount: 75,
+    peakDay: '2026-03-10',
+    lowestDay: '2026-03-08',
+  },
   series: [{ day: '2026-03-10', amount: 1000 }],
   chartGroupBy: 'day',
   cashVsCredit: [{ name: 'Cash', amount: 600 }, { name: 'Credit', amount: 400 }],
@@ -33,9 +40,9 @@ const data = {
 };
 const html = strip(renderToString(createElement(OrgSalesView, { data, onViewBranch: () => {}, onViewInvoices: () => {} })));
 
-test('KPI strip has four items: Confirmed sales, Invoices, Avg invoice (AOV), Invoice range', () => {
-  for (const label of ['Confirmed sales', 'Invoices', 'Avg invoice (AOV)', 'Invoice range']) assert.ok(html.includes(`>${label}<`), label);
-  assert.match(html, /Confirmed invoices only/);
+test('KPI strip has four items: Confirmed sales, Avg invoice, Avg daily, Peak vs low day', () => {
+  for (const label of ['Confirmed sales', 'Avg invoice', 'Avg daily', 'Peak vs low day']) assert.ok(html.includes(`>${label}<`), label);
+  assert.match(html, /4 invoices/);
   assert.match(html, /₱1,105\.00/);
 });
 
