@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 
 /**
  * Branch selector for Reports & Analytics.
@@ -21,8 +21,9 @@ export function ReportBranchSelect({ currentUser, value, options, disabled, onCh
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
 
-  const items = [{ id: '', name: 'All branches' }, ...(options || [])];
-  const selected = items.find((b) => String(b.id) === String(value || '')) || items[0];
+  const items = useMemo(() => [{ id: '', name: 'All branches' }, ...(options || [])], [options]);
+  const selected = [{ id: '', name: 'All branches' }, ...(options || [])]
+    .find((b) => String(b.id) === String(value || '')) || { id: '', name: 'All branches' };
 
   useEffect(() => {
     if (!open || !canPick) return undefined;
@@ -114,38 +115,43 @@ export function ReportBranchSelect({ currentUser, value, options, disabled, onCh
           <span className="report-branch-select__chevron" aria-hidden="true" />
         </button>
         {open ? (
-          <ul
-            id={listId}
-            ref={listRef}
-            className="report-branch-select__list"
-            role="listbox"
-            tabIndex={-1}
-            aria-labelledby={`${listId}-label`}
-            onKeyDown={onListKeyDown}
-          >
-            {items.map((b, index) => {
-              const selectedItem = String(b.id) === String(value || '');
-              const active = index === activeIndex;
-              return (
-                <li
-                  key={b.id === '' ? 'all' : b.id}
-                  id={`${listId}-opt-${index}`}
-                  role="option"
-                  data-index={index}
-                  aria-selected={selectedItem}
-                  className={[
-                    'report-branch-select__option',
-                    selectedItem ? 'is-selected' : '',
-                    active ? 'is-active' : '',
-                  ].filter(Boolean).join(' ')}
-                  onMouseEnter={() => setActiveIndex(index)}
-                  onClick={() => pick(b.id)}
-                >
-                  {b.name}
-                </li>
-              );
-            })}
-          </ul>
+          <div className="report-branch-select__popover">
+            <ul
+              id={listId}
+              ref={listRef}
+              className="report-branch-select__list"
+              role="listbox"
+              tabIndex={-1}
+              aria-labelledby={`${listId}-label`}
+              onKeyDown={onListKeyDown}
+            >
+              {items.map((b, index) => {
+                const selectedItem = String(b.id) === String(value || '');
+                const active = index === activeIndex;
+                const noData = Boolean(b.noData);
+                return (
+                  <li
+                    key={b.id === '' ? 'all' : b.id}
+                    id={`${listId}-opt-${index}`}
+                    role="option"
+                    data-index={index}
+                    aria-selected={selectedItem}
+                    className={[
+                      'report-branch-select__option',
+                      selectedItem ? 'is-selected' : '',
+                      active ? 'is-active' : '',
+                      noData ? 'is-no-data' : '',
+                    ].filter(Boolean).join(' ')}
+                    onMouseEnter={() => setActiveIndex(index)}
+                    onClick={() => pick(b.id)}
+                  >
+                    <span>{b.name}</span>
+                    {noData ? <span className="report-branch-select__no-data">No data</span> : null}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
         ) : null}
       </div>
     </div>

@@ -20,8 +20,8 @@ import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../
 import {
   FAR_ACTIVITY_FILTER_GROUPS,
   cleanVisitOutcomeRemarks,
+  collectionFarDeskAlignedStatus,
   collectionFollowUpAckBadge,
-  collectorFarStatusLabel,
   formatVisitCode,
   followUpReasonLabel,
   isIncidentActivity,
@@ -36,22 +36,31 @@ import {
 import { CollectionFollowUpDetailActions } from './CollectionFollowUpDesk.jsx';
 
 function farDeskStatusLabel(report, { isCollectorFar = false } = {}) {
-  if (isCollectorFar) return collectorFarStatusLabel(report);
+  if (isCollectorFar) return collectionFarDeskAlignedStatus(report);
   const value = String(report?.review_status || 'Submitted').trim();
   if (value === 'Reviewed') return 'Acknowledged';
   return value || 'Submitted';
 }
 
+function followUpDeskKey(report = {}) {
+  const reason = String(report.follow_up_reason || '').toLowerCase();
+  const status = String(report.follow_up_status || '').toLowerCase();
+  if (status !== 'open') return null;
+  if (reason === 'bm_review') return 'needs_decision';
+  if (reason === 'dispute_hold') return 'on_hold';
+  if (['ptp', 'retry', 'return_visit'].includes(reason)) return 'waiting_follow_up';
+  return null;
+}
+
 /** Deep link into Collector Dispatch desk or collector detail. */
 function collectorDispatchDeepLink(opsBase, report = {}) {
-  const status = collectorFarStatusLabel(report);
+  const desk = followUpDeskKey(report);
   const params = new URLSearchParams();
-  if (status === 'Needs BM decision') params.set('desk', 'needs_decision');
-  else if (status === 'Waiting on follow-up') params.set('desk', 'waiting_follow_up');
+  if (desk) params.set('desk', desk);
   if (report.report_id) params.set('report_id', String(report.report_id));
   if (report.customer_id) params.set('customer_id', String(report.customer_id));
   const staffId = report.staff_id || report.collector_id;
-  if (status === 'Needs BM decision' || status === 'Waiting on follow-up') {
+  if (desk) {
     const qs = params.toString();
     return `${opsBase}/field-operations/collectors${qs ? `?${qs}` : ''}`;
   }
@@ -372,7 +381,9 @@ export function FieldActivityReportsPage({
   const [roleTab, setRoleTab] = useState(initialTab);
 
   useEffect(() => {
-    if (deskFromLegacyQuery === 'needs_decision' || deskFromLegacyQuery === 'waiting_follow_up') {
+    if (deskFromLegacyQuery === 'needs_decision'
+      || deskFromLegacyQuery === 'on_hold'
+      || deskFromLegacyQuery === 'waiting_follow_up') {
       navigate(`${opsBase}/field-operations/collectors?desk=${deskFromLegacyQuery}`);
     }
   }, [deskFromLegacyQuery, navigate, opsBase]);
@@ -1096,9 +1107,14 @@ export function FieldActivityReportDetailPage({
                   className="button secondary"
                   type="button"
                   style={{ minHeight: 44 }}
-                  onClick={() => navigate(dispatchDeskDeepLink(opsBase, 'needs_decision'))}
+                  onClick={() => navigate(dispatchDeskDeepLink(
+                    opsBase,
+                    followUpDeskKey(report) === 'on_hold' ? 'on_hold' : 'needs_decision'
+                  ))}
                 >
-                  Open Needs decision on Collector Dispatch
+                  {followUpDeskKey(report) === 'on_hold'
+                    ? 'Open On hold on Collector Dispatch'
+                    : 'Open Needs decision on Collector Dispatch'}
                 </button>
               </div>
             </>

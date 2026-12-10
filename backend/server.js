@@ -201,7 +201,9 @@ app.get('/', (req, res) => {
     message: 'CORVEX Backend API is running.',
     version: '1.0.0',
     endpoints: [
+      'GET  /api/auth/public-config',
       'POST /api/auth/login',
+      'POST /api/auth/password-reset-request',
       'GET  /api/users',
       'POST /api/users',
       'PUT  /api/users/:id',

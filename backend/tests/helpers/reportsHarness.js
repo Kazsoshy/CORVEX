@@ -125,8 +125,8 @@ export function fixtureKit(client, tag) {
     },
     async stock(branchId, productId, available, reorder = 0) {
       await q(
-        `INSERT INTO branch_inventory (branch_id, product_id, available_stock, quantity, reorder_level)
-         VALUES ($1, $2, $3, $3, $4)`,
+        `INSERT INTO branch_inventory (branch_id, product_id, available_stock, reorder_level)
+         VALUES ($1, $2, $3, $4)`,
         [branchId, productId, available, reorder],
       );
     },

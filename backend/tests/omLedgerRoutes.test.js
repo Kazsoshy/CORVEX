@@ -176,7 +176,7 @@ test('embedded mode stays opt-in; the branch ledger is the caller that turns it 
   const bm = readFileSync(new URL('../../src/components/branchManager/BranchManagerPageBody.jsx', import.meta.url), 'utf8');
   const salesBody = readFileSync(new URL('../../src/components/sales/SalesPageBody.jsx', import.meta.url), 'utf8');
   assert.match(bm, /ledgerPath=\{BM_LEDGER_PATH\}/);
-  assert.match(bm, /lockedBranchId=\{currentUser\?\.branch\?\.id\}/);
+  assert.match(bm, /lockedBranchId=\{currentUser\?\.branchId \?\? currentUser\?\.branch\?\.id\}/);
   const creditCase = bm.slice(bm.indexOf("case 'creditHistory':"), bm.indexOf("case 'creditDetail':"));
   assert.doesNotMatch(creditCase, /\bembedded\b/);
   assert.doesNotMatch(salesBody.slice(salesBody.indexOf("case 'creditHistory':"), salesBody.indexOf("case 'creditDetail':")), /\bembedded\b/);

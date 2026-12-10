@@ -468,7 +468,7 @@ Firebase: **not claimed**. PWA: **not claimed** as technology (no PWA requiremen
 | ID | Contradiction | Evidence |
 |---|---|---|
 | CONTRA-01 | **Branch Head vs Branch Manager** vs **Warehouse Personnel vs Inventory Staff** | Purpose/Roles table vs §2.2.1 intro / DOCX UR wording / Fig.12 alert text |
-| CONTRA-02 | **Who may see consolidated payments:** Scope/Table 1 say **only OM**; problem statement says Branch Head + OM need consolidated payment/credit info for credit decisions; FR-27 has no role restriction. | §1.1 p.2; §1.4 p.5; Table 1 p.3; FR-27 p.9 |
+| CONTRA-02 | **Who may see consolidated payments:** Scope/Table 1 say **only OM**; problem statement says Branch Head + OM need consolidated payment/credit info for credit decisions; FR-27 has no role restriction. **Product decision (implemented):** Operating Manager (and super_admin) may always use consolidated verification; Branch Head/Branch Manager may use it only during an active credit evaluation/approval for that customer (including linked other-branch identities). Collectors/Sales keep assigned-customer payment views only — not org-wide consolidation. | §1.1 p.2; §1.4 p.5; Table 1 p.3; FR-27 p.9 |
 | CONTRA-03 | **Distance basis for SAW:** “collector’s current location” (intro/design phase) vs **branch→customer Haversine** (SAW rules). | p.2,6 vs p.14–15 |
 | CONTRA-04 | **GPS required** for current location vs limitation **no live GPS tracking** / stored coords; SAW does not use live collector GPS. | Table 3 p.8 vs §1.4 p.5 vs SAW p.14–15 |
 | CONTRA-05 | **FR-35 includes salaries/wages & operating expenses** vs **LIM excludes accounting/payroll**. | FR-35 p.9 vs §1.4 p.5 |

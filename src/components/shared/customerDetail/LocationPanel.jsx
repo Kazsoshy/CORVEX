@@ -1,7 +1,6 @@
 import LeafletMap from '../../common/LeafletMap';
 import { EmptyState } from '../EmptyState';
 import {
-  CUSTOMER_DETAIL_ROLES,
   customerDisplayName,
   hasValidCoords,
 } from '../../../utils/customerDetailModel.js';
@@ -11,28 +10,13 @@ function customerDisplayLabel(customer) {
 }
 
 export function LocationPanel({
-  role,
+  role: _role,
   customer,
   onNavigate,
   fieldMapAction = null,
 }) {
   const pinOk = hasValidCoords(customer);
-  const coordsOnly = role === CUSTOMER_DETAIL_ROLES.operating_manager;
   const canNavigate = pinOk || Boolean(String(customer?.address || '').trim());
-
-  if (coordsOnly) {
-    return (
-      <section className="panel content-panel customer-detail-section">
-        <h3 className="customer-detail-section__title">Location</h3>
-        <p style={{ margin: 0 }}>{customer.address || '—'}</p>
-        <p className="muted customer-detail-mono" style={{ marginTop: 8 }}>
-          {pinOk
-            ? `${Number(customer.latitude).toFixed(6)}, ${Number(customer.longitude).toFixed(6)}`
-            : 'No map coordinates on file'}
-        </p>
-      </section>
-    );
-  }
 
   return (
     <section className="panel content-panel customer-detail-section">

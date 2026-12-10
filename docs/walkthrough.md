@@ -47,7 +47,7 @@ Write these down before you buy anything:
 
 | Item | Your value |
 |------|------------|
-| Domain | `corvexph.com` |
+| Domain | `corvexph.site` |
 | App URL | `app.corvexph.com` |
 | VPS region | Indonesia **or** Malaysia (Singapore only if Hostinger offers it at checkout) |
 | Admin email for Let’s Encrypt | `________________` |
@@ -368,6 +368,13 @@ NODE_ENV=production
 
 FRONTEND_URL=https://app.YOURDOMAIN.com
 
+# Cloudflare Turnstile (login + forgot-password bot check) — set BOTH
+# Dashboard: https://dash.cloudflare.com/ → Turnstile → Add widget
+# Hostname: app.YOURDOMAIN.com (and localhost for testing if needed)
+# Widget mode: Managed
+TURNSTILE_SITE_KEY=0x4AAAA_YOUR_SITE_KEY
+TURNSTILE_SECRET_KEY=0x4AAAA_YOUR_SECRET_KEY
+
 # Optional until email is ready — fill before customer portal invites
 # SMTP_HOST=smtp.gmail.com
 # SMTP_PORT=587
@@ -399,14 +406,17 @@ chmod 600 /var/www/corvex/.env
 **✓ Check:**
 
 ```bash
-grep -E '^(DB_|AUTH_SECRET|FRONTEND_URL|NODE_ENV|PORT)' /var/www/corvex/.env
+grep -E '^(DB_|AUTH_SECRET|FRONTEND_URL|NODE_ENV|PORT|TURNSTILE_)' /var/www/corvex/.env
 ```
 
 - `AUTH_SECRET` is not empty and not the example text  
 - `FRONTEND_URL` is `https://app.YOURDOMAIN.com` (no trailing slash)  
 - `DB_PASSWORD` is your real password  
+- `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` are both set (login shows the Cloudflare check when both are present; omit both only for local/dev without bot protection)
 
 **Never** use demo seed password `Corvex@2026` for real production users.
+
+After saving Turnstile keys, restart the API (`pm2 restart corvex-api` or your process name). No frontend rebuild is required — the site key is served from `GET /api/auth/public-config`.
 
 ---
 

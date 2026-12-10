@@ -1,24 +1,24 @@
 import { createPortal } from 'react-dom';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import './BranchManagement.css';
+import './BranchDetail.css';
 import apiClient from '../../api/apiClient';
-import { geocodeTerritoryBarangay } from '../../api/territoriesService';
+import { reverseGeocodeLocation } from '../../api/territoriesService';
 import { Pagination } from '../shared/Pagination';
 import { usePagination } from '../../hooks/usePagination';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
-import { DetailRowsTable } from '../shared/DetailRowsTable';
 import { RowActionsMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
-import { Stats } from '../shared/StatsGrid';
 import LeafletMap from '../common/LeafletMap';
 import {
   getRegions,
-  getProvinces,
+  getProvincesForBranchForm,
   getCities,
   getBarangays,
-  resolveAddressSelection,
+  resolveBranchAddressSelection,
 } from '../../utils/phAddress.js';
-import { formatDisplayDateTime, formatPhone } from '../../utils/formatters.js';
+import { formatDisplayDate, formatDisplayDateTime, formatPhone } from '../../utils/formatters.js';
 
 const DEFAULT_ADMIN_BASE = '/operating-manager/admin';
 
@@ -36,77 +36,148 @@ const EMPTY_BRANCH_FORM = {
   email: '',
 };
 
-function BranchMapPinPicker({ latitude, longitude, onChange, warning }) {
-  const hasPin = Number.isFinite(Number(latitude)) && Number.isFinite(Number(longitude));
-  const center = hasPin ? [Number(latitude), Number(longitude)] : [7.0731, 125.6128];
+const DEFAULT_MAP_CENTER = [7.0731, 125.6128];
 
-  const setPin = ({ lat, lng }) => {
+/** Empty strings must not count as coordinates (Number('') is 0). */
+function hasCoordinate(value) {
+  return value !== '' && value != null && Number.isFinite(Number(value));
+}
+
+function currentLocationErrorMessage(error) {
+  if (error?.code === 1) return 'Location access is blocked. Allow location for this site, then try again.';
+  if (error?.code === 2) return 'Your current location is unavailable. Click the map to place the pin.';
+  if (error?.code === 3) return 'Finding your location took too long. Try again or click the map.';
+  return 'Could not get your location. Click the map to place the pin.';
+}
+
+function BranchMapPinPicker({ latitude, longitude, onChange, onLocationTracked }) {
+  const [tracking, setTracking] = useState(false);
+  const [trackError, setTrackError] = useState('');
+  const watchIdRef = useRef(null);
+  const lastGeoKeyRef = useRef('');
+  const hasPin = hasCoordinate(latitude) && hasCoordinate(longitude);
+  const pinCenter = useMemo(
+    () => (hasPin ? [Number(latitude), Number(longitude)] : DEFAULT_MAP_CENTER),
+    [hasPin, latitude, longitude]
+  );
+
+  const stopTracking = useCallback(() => {
+    if (watchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+      navigator.geolocation.clearWatch(watchIdRef.current);
+      watchIdRef.current = null;
+    }
+    setTracking(false);
+  }, []);
+
+  useEffect(() => stopTracking, [stopTracking]);
+
+  const setPin = ({ lat, lng }, fromManual = false) => {
+    if (fromManual) stopTracking();
     onChange?.({
-      latitude: String(Number(lat).toFixed(7)),
-      longitude: String(Number(lng).toFixed(7)),
+      latitude: Number(lat).toFixed(7),
+      longitude: Number(lng).toFixed(7),
     });
   };
 
+  const toggleTracking = () => {
+    if (tracking) {
+      stopTracking();
+      return;
+    }
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setTrackError('This browser cannot access your location. Click the map to place the pin.');
+      return;
+    }
+    setTrackError('');
+    setTracking(true);
+    lastGeoKeyRef.current = '';
+    watchIdRef.current = navigator.geolocation.watchPosition(
+      (position) => {
+        const lat = position.coords.latitude;
+        const lng = position.coords.longitude;
+        setPin({ lat, lng });
+        const geoKey = `${Number(lat).toFixed(4)},${Number(lng).toFixed(4)}`;
+        if (geoKey !== lastGeoKeyRef.current) {
+          lastGeoKeyRef.current = geoKey;
+          onLocationTracked?.({ lat, lng });
+        }
+      },
+      (error) => {
+        stopTracking();
+        setTrackError(currentLocationErrorMessage(error));
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 }
+    );
+  };
+
+  const clearPin = () => {
+    stopTracking();
+    lastGeoKeyRef.current = '';
+    onChange?.({ latitude: '', longitude: '' });
+  };
+
   return (
-    <div className="customer-map-picker">
-      <p className="muted" style={{ marginTop: 0 }}>
-        {hasPin
-          ? 'Pin set. Drag the marker or click the map to correct the location. Coordinates are filled automatically.'
-          : 'Search or pick a barangay, then Locate — or click the map to place the branch pin.'}
-      </p>
+    <div className="branch-map-picker">
+      <div className="branch-map-toolbar">
+        <p className="branch-map-hint">
+          {tracking
+            ? 'Tracking your location. Click the map or drag the marker to stop and adjust.'
+            : hasPin
+              ? 'Drag the marker or click the map to adjust the pin.'
+              : 'Track your current location, or click the map to place the pin.'}
+        </p>
+        <div className="branch-map-actions">
+          <button
+            type="button"
+            className="button secondary"
+            onClick={toggleTracking}
+          >
+            {tracking ? 'Stop tracking' : 'Track my location'}
+          </button>
+          {hasPin ? (
+            <button
+              type="button"
+              className="button secondary"
+              onClick={clearPin}
+            >
+              Clear pin
+            </button>
+          ) : null}
+        </div>
+      </div>
+      {trackError ? <p className="form-error">{trackError}</p> : null}
       <LeafletMap
-        center={center}
+        center={pinCenter}
         zoom={hasPin ? 15 : 11}
-        height={280}
+        height={300}
         showFullscreen
-        pinStatusLabel={hasPin ? 'Branch pin set' : 'No pin yet'}
-        onMapClick={setPin}
+        onMapClick={(coords) => setPin(coords, true)}
         markers={hasPin ? [{
           id: 'branch-pin',
-          position: center,
+          position: pinCenter,
           draggable: true,
-          onDragEnd: setPin,
+          onDragEnd: (coords) => setPin(coords, true),
           color: 'var(--text)',
           popup: 'Branch location',
         }] : []}
       />
-      {!hasPin ? <p className="form-error" style={{ marginTop: 8 }}>A map pin is required before saving.</p> : null}
-      {hasPin ? (
-        <p className="muted" style={{ marginTop: 8, fontSize: '0.82rem' }}>
-          Location locked from map · lat {Number(latitude).toFixed(5)}, lng {Number(longitude).toFixed(5)}
-          {' · '}
-          <button
-            type="button"
-            className="button ghost"
-            style={{ padding: 0, minHeight: 0, height: 'auto' }}
-            onClick={() => {
-              warning?.('Cleared pin. Place a new location on the map.');
-              onChange?.({ latitude: '', longitude: '' });
-            }}
-          >
-            Clear pin
-          </button>
-        </p>
-      ) : null}
     </div>
   );
 }
 
-function BranchAddressForm({ form, setForm, errors, showToast }) {
+function BranchAddressForm({ form, setForm, errors }) {
   const [geoCodes, setGeoCodes] = useState({ regCode: '', provCode: '', munCityCode: '' });
   const [barangayOptions, setBarangayOptions] = useState([]);
   const [barangaysLoading, setBarangaysLoading] = useState(false);
-  const [geocoding, setGeocoding] = useState(false);
-  const [geocodeError, setGeocodeError] = useState('');
 
   const regionOptions = useMemo(() => getRegions(), []);
-  const provinceOptions = useMemo(() => getProvinces(geoCodes.regCode), [geoCodes.regCode]);
+  const provinceOptions = useMemo(() => getProvincesForBranchForm(geoCodes.regCode), [geoCodes.regCode]);
   const cityOptions = useMemo(() => getCities(geoCodes.provCode), [geoCodes.provCode]);
 
   useEffect(() => {
     let cancelled = false;
     async function hydrate() {
-      const resolved = await resolveAddressSelection({
+      const resolved = await resolveBranchAddressSelection({
         address_region: form.address_region,
         address_province: form.address_province,
         address_city: form.address_city,
@@ -118,6 +189,14 @@ function BranchAddressForm({ form, setForm, errors, showToast }) {
         provCode: resolved.provCode || '',
         munCityCode: resolved.munCityCode || '',
       });
+      // Older records stored "Davao City" as the province; store the real province instead.
+      if (resolved.mappedFromHuc && resolved.provinceName) {
+        setForm((prev) => (
+          prev.address_province === resolved.provinceName
+            ? prev
+            : { ...prev, address_province: resolved.provinceName }
+        ));
+      }
     }
     hydrate();
     return () => { cancelled = true; };
@@ -152,8 +231,6 @@ function BranchAddressForm({ form, setForm, errors, showToast }) {
       address_province: '',
       address_city: '',
       address_barangay: '',
-      latitude: '',
-      longitude: '',
     });
   };
 
@@ -164,8 +241,6 @@ function BranchAddressForm({ form, setForm, errors, showToast }) {
       address_province: province?.provName || '',
       address_city: '',
       address_barangay: '',
-      latitude: '',
-      longitude: '',
     });
   };
 
@@ -175,160 +250,102 @@ function BranchAddressForm({ form, setForm, errors, showToast }) {
     update({
       address_city: city?.munCityName || '',
       address_barangay: '',
-      latitude: '',
-      longitude: '',
     });
   };
 
   const onSelectBarangay = (brgyName) => {
-    update({
-      address_barangay: brgyName,
-      latitude: '',
-      longitude: '',
-    });
-  };
-
-  const locate = async () => {
-    if (!form.address_barangay || !form.address_city) {
-      setGeocodeError('Select city and barangay first.');
-      return;
-    }
-    setGeocoding(true);
-    setGeocodeError('');
-    try {
-      const result = await geocodeTerritoryBarangay({
-        barangay_name: form.address_barangay,
-        municipality_name: form.address_city,
-        province_name: form.address_province,
-      });
-      if (!result.success || result.data?.latitude == null) {
-        setGeocodeError(result.message || 'No match found. Click the map to place the pin.');
-        return;
-      }
-      update({
-        latitude: String(Number(result.data.latitude.toFixed?.(7) ?? result.data.latitude)),
-        longitude: String(Number(result.data.longitude.toFixed?.(7) ?? result.data.longitude)),
-      });
-    } catch (err) {
-      setGeocodeError(err.response?.data?.message || 'Locate failed. Click the map to place the pin.');
-    } finally {
-      setGeocoding(false);
-    }
+    update({ address_barangay: brgyName });
   };
 
   return (
-    <>
-      <fieldset className="user-form-section">
-        <legend>Address</legend>
-        <div className="grid two-up">
-          <div className="form-group">
-            <label htmlFor="bf-region">Region *</label>
-            <select
-              id="bf-region"
-              className="filter-select"
-              value={geoCodes.regCode}
-              onChange={(e) => onSelectRegion(e.target.value)}
-            >
-              <option value="">Select region</option>
-              {regionOptions.map((row) => (
-                <option key={row.regCode} value={row.regCode}>{row.regionName}</option>
-              ))}
-            </select>
-            {errors.address_region ? <p className="form-error">{errors.address_region}</p> : null}
-          </div>
-          <div className="form-group">
-            <label htmlFor="bf-province">Province *</label>
-            <select
-              id="bf-province"
-              className="filter-select"
-              value={geoCodes.provCode}
-              onChange={(e) => onSelectProvince(e.target.value)}
-              disabled={!geoCodes.regCode}
-            >
-              <option value="">Select province</option>
-              {provinceOptions.map((row) => (
-                <option key={row.provCode} value={row.provCode}>{row.provName}</option>
-              ))}
-            </select>
-            {errors.address_province ? <p className="form-error">{errors.address_province}</p> : null}
-          </div>
-          <div className="form-group">
-            <label htmlFor="bf-city">City / Municipality *</label>
-            <select
-              id="bf-city"
-              className="filter-select"
-              value={geoCodes.munCityCode}
-              onChange={(e) => onSelectCity(e.target.value)}
-              disabled={!geoCodes.provCode}
-            >
-              <option value="">Select city / municipality</option>
-              {cityOptions.map((row) => (
-                <option key={row.munCityCode} value={row.munCityCode}>{row.munCityName}</option>
-              ))}
-            </select>
-            {errors.address_city ? <p className="form-error">{errors.address_city}</p> : null}
-          </div>
-          <div className="form-group">
-            <label htmlFor="bf-barangay">Barangay *</label>
-            <select
-              id="bf-barangay"
-              className="filter-select"
-              value={form.address_barangay}
-              onChange={(e) => onSelectBarangay(e.target.value)}
-              disabled={!geoCodes.munCityCode || barangaysLoading}
-            >
-              <option value="">{barangaysLoading ? 'Loading…' : 'Select barangay'}</option>
-              {barangayOptions.map((row) => (
-                <option key={row.brgyCode} value={String(row.brgyName || '').trim()}>
-                  {String(row.brgyName || '').trim()}
-                </option>
-              ))}
-            </select>
-            {errors.address_barangay ? <p className="form-error">{errors.address_barangay}</p> : null}
-          </div>
-          <div className="form-group" style={{ gridColumn: '1 / -1' }}>
-            <label htmlFor="bf-street">Street / Sitio / Landmark</label>
-            <input
-              id="bf-street"
-              value={form.address_street}
-              onChange={(e) => update({ address_street: e.target.value })}
-              placeholder="Building, street, or landmark"
-            />
-          </div>
-          <div className="form-group">
-            <label htmlFor="bf-zip">Postal / ZIP Code</label>
-            <input
-              id="bf-zip"
-              value={form.address_zip}
-              onChange={(e) => update({ address_zip: e.target.value })}
-              placeholder="Optional"
-            />
-          </div>
-        </div>
-        <div className="flex gap-2" style={{ marginTop: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          <button
-            className="button secondary"
-            type="button"
-            disabled={!form.address_barangay || geocoding}
-            onClick={locate}
+    <fieldset className="branch-form-section">
+      <legend>Address</legend>
+      <div className="branch-form-grid">
+        <div className="form-group">
+          <label htmlFor="bf-region">Region *</label>
+          <select
+            id="bf-region"
+            className="filter-select"
+            value={geoCodes.regCode}
+            onChange={(e) => onSelectRegion(e.target.value)}
           >
-            {geocoding ? 'Locating…' : 'Locate on map'}
-          </button>
-          {geocodeError ? <span className="form-error" style={{ margin: 0 }}>{geocodeError}</span> : null}
+            <option value="">Select region</option>
+            {regionOptions.map((row) => (
+              <option key={row.regCode} value={row.regCode}>{row.regionName}</option>
+            ))}
+          </select>
+          {errors.address_region ? <p className="form-error">{errors.address_region}</p> : null}
         </div>
-      </fieldset>
-
-      <fieldset className="user-form-section">
-        <legend>Map Location *</legend>
-        <BranchMapPinPicker
-          latitude={form.latitude}
-          longitude={form.longitude}
-          onChange={({ latitude, longitude }) => update({ latitude, longitude })}
-          warning={(message) => showToast?.(message, 'error')}
-        />
-        {errors.latitude ? <p className="form-error">{errors.latitude}</p> : null}
-      </fieldset>
-    </>
+        <div className="form-group">
+          <label htmlFor="bf-province">Province *</label>
+          <select
+            id="bf-province"
+            className="filter-select"
+            value={geoCodes.provCode}
+            onChange={(e) => onSelectProvince(e.target.value)}
+            disabled={!geoCodes.regCode}
+          >
+            <option value="">Select province</option>
+            {provinceOptions.map((row) => (
+              <option key={row.provCode} value={row.provCode}>{row.provName}</option>
+            ))}
+          </select>
+          {errors.address_province ? <p className="form-error">{errors.address_province}</p> : null}
+        </div>
+        <div className="form-group">
+          <label htmlFor="bf-city">City / Municipality *</label>
+          <select
+            id="bf-city"
+            className="filter-select"
+            value={geoCodes.munCityCode}
+            onChange={(e) => onSelectCity(e.target.value)}
+            disabled={!geoCodes.provCode}
+          >
+            <option value="">Select city / municipality</option>
+            {cityOptions.map((row) => (
+              <option key={row.munCityCode} value={row.munCityCode}>{row.munCityName}</option>
+            ))}
+          </select>
+          {errors.address_city ? <p className="form-error">{errors.address_city}</p> : null}
+        </div>
+        <div className="form-group">
+          <label htmlFor="bf-barangay">Barangay *</label>
+          <select
+            id="bf-barangay"
+            className="filter-select"
+            value={form.address_barangay}
+            onChange={(e) => onSelectBarangay(e.target.value)}
+            disabled={!geoCodes.munCityCode || barangaysLoading}
+          >
+            <option value="">{barangaysLoading ? 'Loading…' : 'Select barangay'}</option>
+            {barangayOptions.map((row) => (
+              <option key={row.brgyCode} value={String(row.brgyName || '').trim()}>
+                {String(row.brgyName || '').trim()}
+              </option>
+            ))}
+          </select>
+          {errors.address_barangay ? <p className="form-error">{errors.address_barangay}</p> : null}
+        </div>
+        <div className="form-group branch-form-span-2">
+          <label htmlFor="bf-street">Street / Sitio / Landmark</label>
+          <input
+            id="bf-street"
+            value={form.address_street}
+            onChange={(e) => update({ address_street: e.target.value })}
+            placeholder="Building, street, or landmark"
+          />
+        </div>
+        <div className="form-group">
+          <label htmlFor="bf-zip">Postal / ZIP Code</label>
+          <input
+            id="bf-zip"
+            value={form.address_zip}
+            onChange={(e) => update({ address_zip: e.target.value })}
+            placeholder="Optional"
+          />
+        </div>
+      </div>
+    </fieldset>
   );
 }
 
@@ -339,7 +356,7 @@ function validateBranchForm(form) {
   if (!form.address_province) errors.address_province = 'Province is required.';
   if (!form.address_city) errors.address_city = 'City / municipality is required.';
   if (!form.address_barangay) errors.address_barangay = 'Barangay is required.';
-  if (!Number.isFinite(Number(form.latitude)) || !Number.isFinite(Number(form.longitude))) {
+  if (!hasCoordinate(form.latitude) || !hasCoordinate(form.longitude)) {
     errors.latitude = 'Place a map pin for this branch.';
   }
   if (!form.contact_no.trim()) errors.contact_no = 'Contact number is required.';
@@ -386,7 +403,6 @@ function BranchFormModal({
   saving,
   onCancel,
   onSubmit,
-  showToast,
 }) {
   const [form, setForm] = useState(initial || EMPTY_BRANCH_FORM);
   const [errors, setErrors] = useState({});
@@ -395,6 +411,26 @@ function BranchFormModal({
     setForm(initial || EMPTY_BRANCH_FORM);
     setErrors({});
   }, [initial]);
+
+  const handleLocationTracked = useCallback(async ({ lat, lng }) => {
+    const res = await reverseGeocodeLocation({ lat, lng });
+    if (!res?.success || !res?.data) return;
+    const raw = res.data;
+    const resolved = await resolveBranchAddressSelection({
+      address_region: raw.address_region || '',
+      address_province: raw.address_province || '',
+      address_city: raw.address_city || '',
+      address_barangay: raw.address_barangay || '',
+    });
+    // Fill only region, province, city, and barangay; never touch street/sitio/landmark.
+    setForm((prev) => ({
+      ...prev,
+      address_region: resolved.regionName || raw.address_region || prev.address_region,
+      address_province: resolved.provinceName || raw.address_province || prev.address_province,
+      address_city: resolved.cityName || raw.address_city || prev.address_city,
+      address_barangay: resolved.barangayName || raw.address_barangay || prev.address_barangay,
+    }));
+  }, []);
 
   const handleSubmit = (event) => {
     event.preventDefault();
@@ -407,68 +443,76 @@ function BranchFormModal({
   return createPortal(
     <div className="modal-overlay" onClick={() => !saving && onCancel()}>
       <div
-        className="modal-content modal-content--wide"
+        className="modal-content modal-content--wide branch-form-modal"
         role="dialog"
         aria-modal="true"
+        aria-labelledby="branch-form-title"
         onClick={(e) => e.stopPropagation()}
-        style={{ maxHeight: '90vh', overflowY: 'auto' }}
       >
-        <h3 style={{ marginTop: 0 }}>{title}</h3>
-        {branchCode ? (
-          <p className="muted" style={{ marginTop: 0 }}>
-            Branch Code <strong style={{ fontFamily: 'monospace' }}>{branchCode}</strong> is permanent and cannot be changed.
-          </p>
-        ) : (
-          <p className="muted" style={{ marginTop: 0 }}>
-            A Branch Code (for example BR-00001) is assigned automatically when you save — the same idea as a product SKU.
-          </p>
-        )}
+        <header className="branch-form-header">
+          <h2 id="branch-form-title" className="branch-form-title">{title}</h2>
+          {branchCode ? (
+            <p className="branch-form-subtitle">
+              Branch Code <strong style={{ fontFamily: 'monospace' }}>{branchCode}</strong> is permanent and cannot be changed.
+            </p>
+          ) : null}
+        </header>
+
         <form onSubmit={handleSubmit}>
-          <fieldset className="user-form-section">
-            <legend>Branch Identity</legend>
-            <div className="form-group">
-              <label htmlFor="bf-name">Branch Name *</label>
-              <input
-                id="bf-name"
-                value={form.branch_name}
-                onChange={(e) => setForm((prev) => ({ ...prev, branch_name: e.target.value }))}
-                required
+          <div className="branch-form-body">
+            <fieldset className="branch-form-section">
+              <legend>Branch details</legend>
+              <div className="branch-form-grid">
+                <div className="form-group branch-form-span-2">
+                  <label htmlFor="bf-name">Branch Name *</label>
+                  <input
+                    id="bf-name"
+                    value={form.branch_name}
+                    onChange={(e) => setForm((prev) => ({ ...prev, branch_name: e.target.value }))}
+                    required
+                  />
+                  {errors.branch_name ? <p className="form-error">{errors.branch_name}</p> : null}
+                </div>
+                <div className="form-group">
+                  <label htmlFor="bf-phone">Contact Number *</label>
+                  <input
+                    id="bf-phone"
+                    value={form.contact_no}
+                    onChange={(e) => setForm((prev) => ({ ...prev, contact_no: e.target.value }))}
+                    placeholder="09XX XXX XXXX"
+                    required
+                  />
+                  {errors.contact_no ? <p className="form-error">{errors.contact_no}</p> : null}
+                </div>
+                <div className="form-group">
+                  <label htmlFor="bf-email">Email *</label>
+                  <input
+                    id="bf-email"
+                    type="email"
+                    value={form.email}
+                    onChange={(e) => setForm((prev) => ({ ...prev, email: e.target.value }))}
+                    required
+                  />
+                  {errors.email ? <p className="form-error">{errors.email}</p> : null}
+                </div>
+              </div>
+            </fieldset>
+
+            <BranchAddressForm form={form} setForm={setForm} errors={errors} />
+
+            <fieldset className="branch-form-section">
+              <legend>Map location *</legend>
+              <BranchMapPinPicker
+                latitude={form.latitude}
+                longitude={form.longitude}
+                onChange={({ latitude, longitude }) => setForm((prev) => ({ ...prev, latitude, longitude }))}
+                onLocationTracked={handleLocationTracked}
               />
-              {errors.branch_name ? <p className="form-error">{errors.branch_name}</p> : null}
-            </div>
-            <div className="grid two-up">
-              <div className="form-group">
-                <label htmlFor="bf-phone">Contact Number *</label>
-                <input
-                  id="bf-phone"
-                  value={form.contact_no}
-                  onChange={(e) => setForm((prev) => ({ ...prev, contact_no: e.target.value }))}
-                  placeholder="09XX XXX XXXX"
-                  required
-                />
-                {errors.contact_no ? <p className="form-error">{errors.contact_no}</p> : null}
-              </div>
-              <div className="form-group">
-                <label htmlFor="bf-email">Email *</label>
-                <input
-                  id="bf-email"
-                  type="email"
-                  value={form.email}
-                  onChange={(e) => setForm((prev) => ({ ...prev, email: e.target.value }))}
-                  required
-                />
-                {errors.email ? <p className="form-error">{errors.email}</p> : null}
-              </div>
-            </div>
-          </fieldset>
+              {errors.latitude ? <p className="form-error">{errors.latitude}</p> : null}
+            </fieldset>
+          </div>
 
-          <BranchAddressForm form={form} setForm={setForm} errors={errors} showToast={showToast} />
-
-          <p className="muted" style={{ fontSize: '0.85rem' }}>
-            Operational status is managed by branch policies and recorded operations (suspension or cessation), not by a manual Active/Inactive toggle on this form.
-          </p>
-
-          <div className="modal-actions">
+          <div className="branch-form-footer">
             <button type="button" className="button secondary" disabled={saving} onClick={onCancel}>Cancel</button>
             <button type="submit" className="button" disabled={saving}>
               {saving ? 'Saving…' : 'Save Branch'}
@@ -650,10 +694,104 @@ export function BranchListPage({ navigate, showToast, adminBase = DEFAULT_ADMIN_
           saving={savingBranch}
           onCancel={() => { if (!savingBranch) { setBranchFormOpen(false); setEditingBranch(null); } }}
           onSubmit={saveBranch}
-          showToast={showToast}
         />
       ) : null}
     </div>
+  );
+}
+
+const TEAM_ROLE_ORDER = ['Branch Manager', 'Sales Staff', 'Collector', 'Warehouse Staff'];
+const TEAM_ROLE_LABELS = {
+  'Branch Manager': 'Branch manager',
+  'Sales Staff': 'Sales staff',
+  Collector: 'Collectors',
+  'Warehouse Staff': 'Warehouse staff',
+};
+/** Above this many people the team list gets a search box. */
+const TEAM_SEARCH_THRESHOLD = 20;
+/** Max rows shown per role group at once so large teams (e.g. 1,000+) stay compact. */
+const TEAM_ROLE_PAGE_SIZE = 10;
+
+function hasText(value) {
+  return value != null && String(value).trim() !== '';
+}
+
+function initialsOf(name) {
+  const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return '?';
+  const first = parts[0][0];
+  const last = parts.length > 1 ? parts[parts.length - 1][0] : '';
+  return `${first}${last}`.toUpperCase();
+}
+
+function matchesTeamQuery(person, query) {
+  if (!query) return true;
+  return [person.full_name, person.email, person.employee_id, person.role_name]
+    .some((value) => String(value || '').toLowerCase().includes(query));
+}
+
+function groupTeamByRole(people) {
+  const groups = new Map();
+  people.forEach((person) => {
+    const role = person.role_name || 'Staff';
+    if (!groups.has(role)) groups.set(role, []);
+    groups.get(role).push(person);
+  });
+  const rank = (role) => {
+    const index = TEAM_ROLE_ORDER.indexOf(role);
+    return index === -1 ? TEAM_ROLE_ORDER.length : index;
+  };
+  return [...groups.entries()]
+    .sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))
+    .map(([role, members]) => ({ role, label: TEAM_ROLE_LABELS[role] || role, members }));
+}
+
+function PersonChip({ name, sub }) {
+  return (
+    <span className="bd-person">
+      <span className="bd-avatar" aria-hidden="true">{initialsOf(name)}</span>
+      <span className="bd-person-text">
+        <span className="bd-person-name">{name}</span>
+        {sub ? <span className="bd-person-sub">{sub}</span> : null}
+      </span>
+    </span>
+  );
+}
+
+function DetailSection({ title, rows, emptyNote = null }) {
+  if (!rows.length && !emptyNote) return null;
+  return (
+    <section className="bd-section">
+      <h2 className="bd-section-title">{title}</h2>
+      {rows.length ? (
+        <dl className="bd-rows">
+          {rows.map((row) => (
+            <div className="bd-row" key={row.key}>
+              <dt className="bd-row-label">{row.label}</dt>
+              <dd className="bd-row-value">{row.value}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
+      {emptyNote}
+    </section>
+  );
+}
+
+function TeamMemberRow({ person }) {
+  const isActive = !person.status || person.status === 'Active';
+  return (
+    <li className="bd-person-row">
+      <span className="bd-avatar" aria-hidden="true">{initialsOf(person.full_name)}</span>
+      <div className="bd-person-main">
+        <p className="bd-person-name">{person.full_name}</p>
+        {hasText(person.email) ? (
+          <a className="bd-person-email" href={`mailto:${person.email}`}>{person.email}</a>
+        ) : null}
+      </div>
+      {hasText(person.employee_id) ? <span className="bd-person-id">{person.employee_id}</span> : null}
+      {!isActive ? <StatusBadge status={person.status} /> : null}
+    </li>
   );
 }
 
@@ -702,9 +840,19 @@ export function BranchDetailPage({
   }, [load]);
 
   const staff = branch?.staff || [];
-  const pagination_branchUsers = usePagination(staff);
-  const paginated_branchUsers = pagination_branchUsers.paginatedData;
   const hasManager = Boolean(branch?.manager_id);
+  const [activeTab, setActiveTab] = useState('overview');
+  const [teamQuery, setTeamQuery] = useState('');
+  const [collapsedRoles, setCollapsedRoles] = useState({});
+  const [rolePages, setRolePages] = useState({});
+
+  const toggleRoleGroup = (role) => {
+    setCollapsedRoles((prev) => ({ ...prev, [role]: !prev[role] }));
+  };
+
+  const setRolePage = (role, page) => {
+    setRolePages((prev) => ({ ...prev, [role]: page }));
+  };
 
   if (loading) return <LoadingState message="Loading branch…" />;
   if (!branch) {
@@ -766,122 +914,299 @@ export function BranchDetailPage({
     }
   };
 
-  const detailRows = [
-    { key: 'code', label: 'Branch Code', value: <span style={{ fontFamily: 'monospace' }}>{branch.branch_code || '—'}</span> },
-    { key: 'name', label: 'Branch Name', value: branch.branch_name || '—' },
-    { key: 'address', label: 'Complete Address', value: branch.address || '—' },
-    { key: 'street', label: 'Street / Landmark', value: branch.address_street || '—' },
-    { key: 'barangay', label: 'Barangay', value: branch.address_barangay || '—' },
-    { key: 'city', label: 'City / Municipality', value: branch.address_city || '—' },
-    { key: 'province', label: 'Province', value: branch.address_province || '—' },
-    { key: 'region', label: 'Region', value: branch.region || '—' },
-    { key: 'zip', label: 'Postal Code', value: branch.address_zip || '—' },
-    { key: 'contact', label: 'Contact No', value: formatPhone(branch.contact_no || branch.phone) },
-    { key: 'email', label: 'Email', value: branch.email || '—' },
-    {
-      key: 'status',
-      label: 'Operational Status',
-      value: (
-        <span>
-          <StatusBadge status={branch.status} />
-          {branch.operations_state ? ` · ${branch.operations_state}` : ''}
-        </span>
-      ),
+  const openOperations = () => {
+    setOpsState(branch.operations_state === 'operating' ? 'suspended' : 'operating');
+    setOpsReason('');
+    setOpsOpen(true);
+  };
+
+  const phoneRaw = branch.contact_no || branch.phone;
+  const isActive = branch.status === 'Active';
+  const operationsNote = hasText(branch.operations_state) && branch.operations_state !== 'operating'
+    ? `${branch.operations_state.charAt(0).toUpperCase()}${branch.operations_state.slice(1)}`
+    : '';
+  const customerCount = branch.customers?.active ?? branch.customers?.total ?? 0;
+
+  const contactRows = [
+    hasText(phoneRaw) && {
+      key: 'phone',
+      label: 'Phone',
+      value: <a href={`tel:${String(phoneRaw).replace(/[^\d+]/g, '')}`}>{formatPhone(phoneRaw)}</a>,
     },
-    { key: 'status_reason', label: 'Status Reason', value: branch.status_reason || '—' },
-    { key: 'status_changed', label: 'Status Changed', value: formatDisplayDateTime(branch.status_changed_at) },
-    { key: 'last_activity', label: 'Last Qualifying Activity', value: formatDisplayDateTime(branch.last_activity_at) },
-    {
-      key: 'manager',
-      label: 'Assigned Branch Manager',
-      value: branch.manager_name
-        ? `${branch.manager_name}${branch.manager_employee_id ? ` (${branch.manager_employee_id})` : ''}`
-        : 'Unassigned',
+    hasText(branch.email) && {
+      key: 'email',
+      label: 'Email',
+      value: <a href={`mailto:${branch.email}`}>{branch.email}</a>,
     },
-    { key: 'created', label: 'Created', value: formatDisplayDateTime(branch.created_at) },
+  ].filter(Boolean);
+
+  const addressRows = [
+    { key: 'street', label: 'Street / landmark', value: branch.address_street },
+    { key: 'barangay', label: 'Barangay', value: branch.address_barangay },
+    { key: 'city', label: 'City / municipality', value: branch.address_city },
+    { key: 'province', label: 'Province', value: branch.address_province },
+    { key: 'region', label: 'Region', value: branch.region || branch.address_region },
+    { key: 'zip', label: 'Postal code', value: branch.address_zip },
+  ].filter((row) => hasText(row.value));
+
+  const activityRows = [
+    hasText(branch.last_activity_at) && {
+      key: 'last_activity',
+      label: 'Last activity',
+      value: formatDisplayDateTime(branch.last_activity_at),
+    },
+    hasText(branch.created_at) && {
+      key: 'created',
+      label: 'Created',
+      value: formatDisplayDate(branch.created_at),
+    },
+    hasText(branch.status_reason) && {
+      key: 'status_reason',
+      label: 'Status reason',
+      value: branch.status_reason,
+    },
+    hasText(branch.status_changed_at) && {
+      key: 'status_changed',
+      label: 'Status changed',
+      value: formatDisplayDateTime(branch.status_changed_at),
+    },
+  ].filter(Boolean);
+
+  const managerRows = [{
+    key: 'manager',
+    label: 'Manager',
+    value: hasManager ? (
+      <PersonChip
+        name={branch.manager_name || 'Assigned'}
+        sub={branch.manager_employee_id || null}
+      />
+    ) : (
+      <span className="bd-person">
+        <span>Not assigned</span>
+        <button type="button" className="bd-link-button" onClick={() => setAssignOpen(true)}>
+          Assign manager
+        </button>
+      </span>
+    ),
+  }];
+
+  const normalizedTeamQuery = teamQuery.trim().toLowerCase();
+  const teamGroups = groupTeamByRole(staff.filter((person) => matchesTeamQuery(person, normalizedTeamQuery)));
+
+  const tabs = [
+    { id: 'overview', label: 'Overview' },
+    { id: 'team', label: `Team (${staff.length})` },
   ];
+
+  const onTabKeyDown = (event) => {
+    if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+    event.preventDefault();
+    const next = activeTab === 'overview' ? 'team' : 'overview';
+    setActiveTab(next);
+    document.getElementById(`bd-tab-${next}`)?.focus();
+  };
 
   return (
     <div className="page">
-      <section className="panel dashboard-greeting">
-        <div className="flex flex-col gap-1">
-          <p className="text-[0.82rem] font-bold tracking-widest uppercase text-navy/60 m-0">
-            {branch.branch_code || 'Branch'}
-          </p>
-          <h2>{branch.branch_name}</h2>
-          <p className="text-ink/70">
-            {branch.address || 'No address on file'}
-          </p>
-          <p className="muted" style={{ marginTop: 4, fontSize: '0.85rem' }}>
-            <StatusBadge status={branch.status} />
-            {branch.operations_state && branch.operations_state !== 'operating'
-              ? ` · ${branch.operations_state}`
-              : ''}
-            {branch.manager_name ? ` · Manager: ${branch.manager_name}` : ' · No Branch Manager assigned'}
-          </p>
-        </div>
-      </section>
-
-      <Stats stats={[
-        { label: 'Active Staff', value: String(staff.length) },
-        { label: 'Customers', value: String(branch.customers?.active ?? branch.customers?.total ?? 0) },
-        {
-          label: 'Branch Manager',
-          value: hasManager ? 'Assigned' : 'Vacant',
-        },
-      ]} />
-
-      <section className="panel content-panel relative overflow-hidden" style={{ marginBottom: 16 }}>
-        <div className="list-section-header">
-          <h3>Branch Administration</h3>
-        </div>
-        <DetailRowsTable rows={detailRows} />
-        <div className="flex justify-end gap-2 mt-6" style={{ flexWrap: 'wrap' }}>
-          <button className="button ghost" type="button" onClick={() => navigate(`${adminBase}/branches`)}>Back</button>
-          <button className="button secondary" type="button" onClick={() => {
-            setOpsState(branch.operations_state === 'operating' ? 'suspended' : 'operating');
-            setOpsReason('');
-            setOpsOpen(true);
-          }}>
-            Record Operations
-          </button>
-          {!hasManager ? (
-            <button className="button secondary" type="button" onClick={() => setAssignOpen(true)}>
-              Assign Manager
-            </button>
-          ) : null}
-          <button className="button" type="button" onClick={openEdit}>Edit Branch</button>
-        </div>
-      </section>
-
-      <section className="panel content-panel relative overflow-hidden">
-        <div className="list-section-header"><h3>Branch Users</h3></div>
-        {staff.length ? (
-          <>
-            <div className="corvex-table-wrapper">
-              <table className="corvex-table">
-                <thead>
-                  <tr><th>Employee ID</th><th>Name</th><th>Role</th><th>Status</th><th>Email</th></tr>
-                </thead>
-                <tbody>
-                  {paginated_branchUsers.map((u) => (
-                    <tr key={u.id}>
-                      <td style={{ fontFamily: 'monospace' }}>{u.employee_id || '—'}</td>
-                      <td>{u.full_name}</td>
-                      <td>{u.role_name}</td>
-                      <td><StatusBadge status={u.status} /></td>
-                      <td>{u.email}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+      <div className="bd-page">
+        <header>
+          <div className="bd-back-row">
+            <a
+              className="bd-back"
+              href={`${adminBase}/branches`}
+              onClick={(event) => {
+                event.preventDefault();
+                navigate(`${adminBase}/branches`);
+              }}
+            >
+              <span aria-hidden="true">←</span>
+              Branches
+            </a>
+            <div className="bd-kebab-wrap">
+              <RowActionsMenu
+                label="More actions"
+                triggerClassName="button bd-kebab"
+                triggerChildren="⋯"
+                items={[{ key: 'operations', label: 'Record operations', onSelect: openOperations }]}
+              />
             </div>
-            <Pagination {...pagination_branchUsers} />
-          </>
+          </div>
+
+          <div className="bd-header-body">
+            <div className="bd-title-block">
+              <div className="bd-title-row">
+                <h1 className="bd-title">{branch.branch_name}</h1>
+                {hasText(branch.status) ? (
+                  <p className={`bd-status${isActive ? '' : ' is-muted'}`}>
+                    <span className="bd-status-dot" aria-hidden="true" />
+                    {branch.status}
+                    {operationsNote ? <span className="bd-status-note">· {operationsNote}</span> : null}
+                  </p>
+                ) : null}
+              </div>
+              <p className="bd-meta">
+                {hasText(branch.address) ? branch.address : null}
+                {branch.branch_code ? <span className="bd-code">{branch.branch_code}</span> : null}
+              </p>
+            </div>
+            <div className="bd-actions">
+              <button type="button" className="bd-btn bd-btn-primary" onClick={openEdit}>Edit branch</button>
+              <button type="button" className="bd-btn bd-btn-outline" onClick={openOperations}>Record operations</button>
+            </div>
+          </div>
+
+          <div className="bd-stats" aria-label="Branch totals">
+            <p className="bd-stat">
+              <span className="bd-stat-value">{staff.length}</span>
+              <span className="bd-stat-label">staff</span>
+            </p>
+            <span className="bd-stat-divider" aria-hidden="true" />
+            <p className="bd-stat">
+              <span className="bd-stat-value">{customerCount}</span>
+              <span className="bd-stat-label">customers</span>
+            </p>
+          </div>
+        </header>
+
+        <div className="bd-tabs" role="tablist" aria-label="Branch sections">
+          {tabs.map((tab) => {
+            const selected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                id={`bd-tab-${tab.id}`}
+                type="button"
+                role="tab"
+                className="bd-tab"
+                aria-selected={selected}
+                aria-controls={`bd-panel-${tab.id}`}
+                tabIndex={selected ? 0 : -1}
+                onClick={() => setActiveTab(tab.id)}
+                onKeyDown={onTabKeyDown}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {activeTab === 'overview' ? (
+          <div className="bd-panel" role="tabpanel" id="bd-panel-overview" aria-labelledby="bd-tab-overview">
+            <DetailSection title="Contact" rows={contactRows} />
+            <DetailSection
+              title="Address"
+              rows={addressRows}
+              emptyNote={addressRows.length ? null : (
+                <p className="bd-muted-line">
+                  <button type="button" className="bd-link-button" onClick={openEdit}>
+                    Add barangay, city and province
+                  </button>
+                </p>
+              )}
+            />
+            <DetailSection title="Manager" rows={managerRows} />
+            <DetailSection title="Activity" rows={activityRows} />
+          </div>
         ) : (
-          <EmptyState title="No active staff" description="Assign users to this branch in User Management." />
+          <div className="bd-panel" role="tabpanel" id="bd-panel-team" aria-labelledby="bd-tab-team">
+            {staff.length ? (
+              <>
+                {staff.length > TEAM_SEARCH_THRESHOLD ? (
+                  <div className="bd-team-search">
+                    <label htmlFor="bd-team-search">Search team</label>
+                    <input
+                      id="bd-team-search"
+                      className="bd-input"
+                      type="search"
+                      placeholder="Name, email, role or employee ID"
+                      value={teamQuery}
+                      onChange={(event) => {
+                        setTeamQuery(event.target.value);
+                        setRolePages({});
+                      }}
+                    />
+                  </div>
+                ) : null}
+                {teamGroups.length ? teamGroups.map((group) => {
+                  const isCollapsed = Boolean(collapsedRoles[group.role]);
+                  const listId = `bd-role-list-${group.role.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+                  const totalMembers = group.members.length;
+                  const totalPages = Math.max(1, Math.ceil(totalMembers / TEAM_ROLE_PAGE_SIZE));
+                  const currentPage = Math.min(rolePages[group.role] || 1, totalPages);
+                  const startIndex = (currentPage - 1) * TEAM_ROLE_PAGE_SIZE;
+                  const visibleMembers = totalMembers > TEAM_ROLE_PAGE_SIZE
+                    ? group.members.slice(startIndex, startIndex + TEAM_ROLE_PAGE_SIZE)
+                    : group.members;
+                  const endIndex = Math.min(startIndex + visibleMembers.length, totalMembers);
+                  return (
+                    <section key={group.role} className="bd-group" aria-label={group.label}>
+                      <button
+                        type="button"
+                        className="bd-group-toggle"
+                        aria-expanded={!isCollapsed}
+                        aria-controls={listId}
+                        onClick={() => toggleRoleGroup(group.role)}
+                      >
+                        <span className="bd-group-title">
+                          {group.label}
+                          <span className="bd-group-count">{totalMembers}</span>
+                        </span>
+                        <span className="bd-group-chevron" aria-hidden="true">
+                          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                            {isCollapsed ? (
+                              <path d="M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                            ) : (
+                              <path d="M4 10l4-4 4 4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                            )}
+                          </svg>
+                        </span>
+                      </button>
+                      {!isCollapsed ? (
+                        <div id={listId}>
+                          <ul className="bd-people">
+                            {visibleMembers.map((person) => (
+                              <TeamMemberRow key={person.id} person={person} />
+                            ))}
+                          </ul>
+                          {totalMembers > TEAM_ROLE_PAGE_SIZE ? (
+                            <div className="bd-group-pager">
+                              <p className="bd-group-pager-info">
+                                Showing {startIndex + 1}-{endIndex} of {totalMembers}
+                              </p>
+                              <div className="bd-group-pager-actions">
+                                <button
+                                  type="button"
+                                  className="bd-pager-btn"
+                                  disabled={currentPage <= 1}
+                                  onClick={() => setRolePage(group.role, currentPage - 1)}
+                                >
+                                  Previous
+                                </button>
+                                <button
+                                  type="button"
+                                  className="bd-pager-btn"
+                                  disabled={currentPage >= totalPages}
+                                  onClick={() => setRolePage(group.role, currentPage + 1)}
+                                >
+                                  Next
+                                </button>
+                              </div>
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </section>
+                  );
+                }) : (
+                  <p className="bd-muted-line">{`No one matches "${teamQuery.trim()}".`}</p>
+                )}
+              </>
+            ) : (
+              <EmptyState title="No active staff" description="Assign users to this branch in User Management." />
+            )}
+          </div>
         )}
-      </section>
+      </div>
 
       {assignOpen && !hasManager ? createPortal(
         <div className="modal-overlay" onClick={() => setAssignOpen(false)}>
@@ -896,7 +1221,7 @@ export function BranchDetailPage({
               onChange={(e) => setManagerId(e.target.value)}
               style={{ width: '100%', marginBottom: 16 }}
             >
-              <option value="">— Select manager —</option>
+              <option value="">Select manager</option>
               {managers.map((m) => (
                 <option key={m.user_id} value={m.user_id}>
                   {m.first_name} {m.last_name}{m.employee_id ? ` (${m.employee_id})` : ''}
@@ -917,7 +1242,7 @@ export function BranchDetailPage({
           <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 520 }}>
             <h3>Record Branch Operations</h3>
             <p className="muted" style={{ fontSize: '0.88rem' }}>
-              Use this when the branch formally suspends or ceases operations. Prolonged inactivity is handled separately by Org Policies — do not invent cessation without a real record.
+              Use this when the branch formally suspends or ceases operations. Prolonged inactivity is handled separately by Org Policies. Do not invent cessation without a real record.
             </p>
             <div className="form-group">
               <label htmlFor="ops-state">Operations state</label>
@@ -966,7 +1291,6 @@ export function BranchDetailPage({
           saving={savingBranch}
           onCancel={() => { if (!savingBranch) setEditOpen(false); }}
           onSubmit={saveEdit}
-          showToast={showToast}
         />
       ) : null}
     </div>

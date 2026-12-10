@@ -35,18 +35,267 @@ export function sharePercents(values = []) {
 }
 
 export function trendSentence(trend, { invert = false } = {}) {
+  void invert;
   if (!trend || trend.direction == null || trend.label === 'No prior data') {
     return 'No prior period is available for comparison.';
   }
   const pct = Math.abs(Number(trend.pct) || 0);
   if (trend.direction === 'flat' || pct === 0) {
-    return 'Unchanged versus the previous equivalent period.';
+    return 'Unchanged vs previous period.';
   }
-  const upIsGood = !invert;
-  const improved = trend.direction === 'up' ? upIsGood : !upIsGood;
-  const verb = improved ? 'improved' : 'softened';
   const dir = trend.direction === 'up' ? 'Up' : 'Down';
-  return `${dir} ${pct}% versus the previous equivalent period (${verb}).`;
+  const priorAmount = trend.previousTotal ?? trend.priorTotal;
+  const amountBit = priorAmount != null && Number.isFinite(Number(priorAmount))
+    ? ` (previous ${money(priorAmount)})`
+    : '';
+  return `${dir} ${pct}% vs previous period${amountBit}.`;
+}
+
+function plural(n, one, many) {
+  return Number(n) === 1 ? one : many;
+}
+
+function emptyChartSentence(subject = 'activity') {
+  return `No ${subject} recorded for the selected period.`;
+}
+
+/** Days/weeks with activity, peak period, share of total on peak. */
+export function buildDailyCollectionsChartNarrative({
+  series = [],
+  chartGroupBy = 'day',
+  total,
+  amountKey = 'amount',
+} = {}) {
+  const unit = chartGroupBy === 'week' ? 'week' : 'day';
+  const unitPlural = chartGroupBy === 'week' ? 'weeks' : 'days';
+  const active = (series || []).filter((row) => (Number(row[amountKey]) || 0) > 0);
+  const seriesSum = (series || []).reduce((s, row) => s + (Number(row[amountKey]) || 0), 0);
+  const chartTotal = total != null ? Number(total) || 0 : seriesSum;
+  if (!active.length || chartTotal <= 0) {
+    return emptyChartSentence('collections');
+  }
+  const { peak } = seriesExtremes(series, amountKey);
+  const parts = [
+    `Collections on ${active.length} ${active.length === 1 ? unit : unitPlural}; total ${money(chartTotal)}.`,
+  ];
+  if (peak) {
+    const when = peak.day || peak.weekStart;
+    const peakAmt = Number(peak[amountKey]) || 0;
+    const share = chartTotal > 0 ? round1((peakAmt / chartTotal) * 100) : null;
+    parts.push(
+      `Peak ${unit}${when ? ` ${formatDisplayDate(when)}` : ''}: ${money(peakAmt)}${share != null ? ` (${share}% of total)` : ''}.`,
+    );
+  }
+  return parts.join(' ');
+}
+
+/** Largest payment method share % and amount. */
+export function buildPaymentMethodChartNarrative({ methodSeries = [], amountKey = 'amount', nameKey = 'method' } = {}) {
+  const rows = (methodSeries || []).filter((r) => (Number(r[amountKey]) || 0) > 0);
+  if (!rows.length) return emptyChartSentence('payment method activity');
+  const total = rows.reduce((s, r) => s + (Number(r[amountKey]) || 0), 0);
+  const ranked = [...rows].sort((a, b) => (Number(b[amountKey]) || 0) - (Number(a[amountKey]) || 0));
+  const top = ranked[0];
+  const share = total > 0 ? round1(((Number(top[amountKey]) || 0) / total) * 100) : null;
+  const name = top[nameKey] || top.name || 'Unknown';
+  if (ranked.length === 1) {
+    return `All collections (${money(total)}) were recorded as ${name}.`;
+  }
+  return `${name} was ${share}% of collections (${money(top[amountKey])} of ${money(total)}).`;
+}
+
+/** Mirror of collections for confirmed revenue bars. */
+export function buildDailySalesChartNarrative({
+  series = [],
+  chartGroupBy = 'day',
+  total,
+  amountKey = 'amount',
+} = {}) {
+  const unit = chartGroupBy === 'week' ? 'week' : 'day';
+  const unitPlural = chartGroupBy === 'week' ? 'weeks' : 'days';
+  const active = (series || []).filter((row) => (Number(row[amountKey] ?? row.actual) || 0) > 0);
+  const seriesSum = (series || []).reduce(
+    (s, row) => s + (Number(row[amountKey] ?? row.actual) || 0),
+    0,
+  );
+  const chartTotal = total != null ? Number(total) || 0 : seriesSum;
+  if (!active.length || chartTotal <= 0) {
+    return emptyChartSentence('confirmed sales');
+  }
+  let peak = active[0];
+  for (const row of active) {
+    const a = Number(row[amountKey] ?? row.actual) || 0;
+    if (a > (Number(peak[amountKey] ?? peak.actual) || 0)) peak = row;
+  }
+  const parts = [
+    `Confirmed sales on ${active.length} ${active.length === 1 ? unit : unitPlural}; total ${money(chartTotal)}.`,
+  ];
+  if (peak) {
+    const when = peak.day || peak.weekStart;
+    const peakAmt = Number(peak[amountKey] ?? peak.actual) || 0;
+    const share = chartTotal > 0 ? round1((peakAmt / chartTotal) * 100) : null;
+    parts.push(
+      `Peak ${unit}${when ? ` ${formatDisplayDate(when)}` : ''}: ${money(peakAmt)}${share != null ? ` (${share}% of total)` : ''}.`,
+    );
+  }
+  return parts.join(' ');
+}
+
+/** Cash vs credit split. */
+export function buildCashCreditChartNarrative({ cashCredit = [], amountKey = 'amount', nameKey = 'name' } = {}) {
+  const rows = (cashCredit || []).filter((r) => (Number(r[amountKey]) || 0) > 0);
+  if (!rows.length) return emptyChartSentence('cash or credit sales');
+  const total = rows.reduce((s, r) => s + (Number(r[amountKey]) || 0), 0);
+  const shares = sharePercents(rows.map((r) => r[amountKey]));
+  const parts = rows.map((r, i) => {
+    const label = r[nameKey] || r.method || 'Other';
+    return `${label} ${shares[i]}% (${money(r[amountKey])})`;
+  });
+  if (rows.length === 1) {
+    return `All confirmed sales (${money(total)}) were ${rows[0][nameKey] || 'one payment type'}.`;
+  }
+  return `Cash vs credit: ${parts.join('; ')}. Total ${money(total)}.`;
+}
+
+/** Aging bucket with largest overdue amount / share. */
+export function buildAgingChartNarrative({ aging = [], amountKey = 'amount' } = {}) {
+  const rows = (aging || []).filter((r) => (Number(r[amountKey]) || 0) > 0);
+  if (!rows.length) return emptyChartSentence('overdue aging');
+  const total = rows.reduce((s, r) => s + (Number(r[amountKey]) || 0), 0);
+  const ranked = [...rows].sort((a, b) => (Number(b[amountKey]) || 0) - (Number(a[amountKey]) || 0));
+  const top = ranked[0];
+  const share = total > 0 ? round1(((Number(top[amountKey]) || 0) / total) * 100) : null;
+  const bucket = top.bucket || top.name || 'Largest bucket';
+  return `${bucket} holds ${share}% of overdue pesos (${money(top[amountKey])} of ${money(total)}).`;
+}
+
+/** Stock value by category donut. */
+export function buildInventoryCategoryChartNarrative({
+  byCategory = [],
+  amountKey = 'amount',
+  nameKey = 'name',
+} = {}) {
+  const rows = (byCategory || []).filter((r) => (Number(r[amountKey]) || 0) > 0);
+  if (!rows.length) return emptyChartSentence('category stock value');
+  const total = rows.reduce((s, r) => s + (Number(r[amountKey]) || 0), 0);
+  const ranked = [...rows].sort((a, b) => (Number(b[amountKey]) || 0) - (Number(a[amountKey]) || 0));
+  const top = ranked[0];
+  const share = total > 0 ? round1(((Number(top[amountKey]) || 0) / total) * 100) : null;
+  const name = top[nameKey] || 'Largest category';
+  if (ranked.length === 1) {
+    return `All stock value (${money(total)}) is in ${name}.`;
+  }
+  return `${name} is ${share}% of stock value (${money(top[amountKey])} of ${money(total)}).`;
+}
+
+/** Stock status donut (counts). */
+export function buildInventoryStatusChartNarrative({
+  statusRows = [],
+  valueKey = 'value',
+  nameKey = 'name',
+} = {}) {
+  const rows = (statusRows || []).filter((r) => (Number(r[valueKey]) || 0) > 0);
+  if (!rows.length) return emptyChartSentence('stock status');
+  const total = rows.reduce((s, r) => s + (Number(r[valueKey]) || 0), 0);
+  const ranked = [...rows].sort((a, b) => (Number(b[valueKey]) || 0) - (Number(a[valueKey]) || 0));
+  const top = ranked[0];
+  const share = total > 0 ? round1(((Number(top[valueKey]) || 0) / total) * 100) : null;
+  const name = top[nameKey] || 'Largest status';
+  const parts = [
+    `${total} ${plural(total, 'product', 'products')} across status buckets.`,
+    `${name} is ${share}% (${Number(top[valueKey]) || 0} of ${total}).`,
+  ];
+  return parts.join(' ');
+}
+
+/** Org horizontal bars: collected by branch. */
+export function buildCollectedByBranchChartNarrative({
+  branchRows = [],
+  amountKey = 'collected',
+  nameKey = 'name',
+} = {}) {
+  const rows = (branchRows || []).filter((r) => (Number(r[amountKey]) || 0) > 0);
+  if (!rows.length) return emptyChartSentence('branch collections');
+  const total = rows.reduce((s, r) => s + (Number(r[amountKey]) || 0), 0);
+  const ranked = [...rows].sort((a, b) => (Number(b[amountKey]) || 0) - (Number(a[amountKey]) || 0));
+  const top = ranked[0];
+  const bottom = ranked[ranked.length - 1];
+  const parts = [
+    `${rows.length} ${plural(rows.length, 'branch', 'branches')} recorded collections totaling ${money(total)}.`,
+  ];
+  if (ranked.length === 1) {
+    parts.push(`${top[nameKey] || top.branchName} recorded ${money(top[amountKey])}.`);
+  } else {
+    parts.push(
+      `${top[nameKey] || top.branchName} led at ${money(top[amountKey])}; ${bottom[nameKey] || bottom.branchName} was lowest at ${money(bottom[amountKey])}.`,
+    );
+  }
+  return parts.join(' ');
+}
+
+/** Org donut: branch share of collections. */
+export function buildBranchShareChartNarrative({
+  branchRows = [],
+  amountKey = 'collected',
+  nameKey = 'name',
+} = {}) {
+  const rows = (branchRows || [])
+    .map((r) => ({
+      name: r[nameKey] || r.branchName || 'Branch',
+      amount: Number(r[amountKey] ?? r.amount) || 0,
+    }))
+    .filter((r) => r.amount > 0);
+  if (!rows.length) return emptyChartSentence('branch share');
+  const total = rows.reduce((s, r) => s + r.amount, 0);
+  const ranked = [...rows].sort((a, b) => b.amount - a.amount);
+  const top = ranked[0];
+  const share = total > 0 ? round1((top.amount / total) * 100) : null;
+  if (ranked.length === 1) {
+    return `${top.name} accounts for 100% of collections (${money(total)}).`;
+  }
+  return `${top.name} holds ${share}% of collections (${money(top.amount)} of ${money(total)}).`;
+}
+
+/** Org: overdue by branch bars. */
+export function buildOverdueByBranchChartNarrative({
+  branchRows = [],
+  amountKey = 'overdue',
+  nameKey = 'name',
+} = {}) {
+  const rows = (branchRows || []).filter((r) => (Number(r[amountKey] ?? r.overdueAmount) || 0) > 0);
+  if (!rows.length) return emptyChartSentence('branch overdue exposure');
+  const total = rows.reduce(
+    (s, r) => s + (Number(r[amountKey] ?? r.overdueAmount) || 0),
+    0,
+  );
+  const ranked = [...rows].sort(
+    (a, b) => (Number(b[amountKey] ?? b.overdueAmount) || 0) - (Number(a[amountKey] ?? a.overdueAmount) || 0),
+  );
+  const top = ranked[0];
+  const topAmt = Number(top[amountKey] ?? top.overdueAmount) || 0;
+  const share = total > 0 ? round1((topAmt / total) * 100) : null;
+  return `${top[nameKey] || top.branchName} carries ${share}% of overdue pesos (${money(topAmt)} of ${money(total)}).`;
+}
+
+/** Org: stock value by branch. */
+export function buildStockByBranchChartNarrative({
+  branchRows = [],
+  amountKey = 'value',
+  nameKey = 'name',
+} = {}) {
+  const rows = (branchRows || []).filter((r) => (Number(r[amountKey] ?? r.stockValue) || 0) > 0);
+  if (!rows.length) return emptyChartSentence('branch stock value');
+  const total = rows.reduce(
+    (s, r) => s + (Number(r[amountKey] ?? r.stockValue) || 0),
+    0,
+  );
+  const ranked = [...rows].sort(
+    (a, b) => (Number(b[amountKey] ?? b.stockValue) || 0) - (Number(a[amountKey] ?? a.stockValue) || 0),
+  );
+  const top = ranked[0];
+  const topAmt = Number(top[amountKey] ?? top.stockValue) || 0;
+  const share = total > 0 ? round1((topAmt / total) * 100) : null;
+  return `${top[nameKey] || top.branchName} holds ${share}% of stock value (${money(topAmt)} of ${money(total)}).`;
 }
 
 function topBottom(rows, valueKey) {
@@ -253,4 +502,124 @@ export function buildBranchComparisonNarrative({ rows, totals }) {
     );
   }
   return parts.join(' ');
+}
+
+/**
+ * Spread of a daily (or weekly) series, periods with no activity included.
+ * Standard deviation and CV use every period; median and mean-per-active use only periods with a positive amount.
+ */
+export function seriesDistribution(series = [], { amountKey = 'amount', unitKey = 'day' } = {}) {
+  const rows = series || [];
+  const amounts = rows.map((r) => Number(r[amountKey]) || 0);
+  const periods = amounts.length;
+  const total = amounts.reduce((s, v) => s + v, 0);
+  const activeAmounts = amounts.filter((v) => v > 0).sort((a, b) => a - b);
+  const activePeriods = activeAmounts.length;
+  const mean = periods ? total / periods : 0;
+  const std = periods ? Math.sqrt(amounts.reduce((s, v) => s + (v - mean) ** 2, 0) / periods) : 0;
+  let median = null;
+  if (activePeriods) {
+    const mid = Math.floor(activePeriods / 2);
+    median = activePeriods % 2 ? activeAmounts[mid] : (activeAmounts[mid - 1] + activeAmounts[mid]) / 2;
+  }
+  let longestGap = 0;
+  let longestGapEnd = null;
+  let run = 0;
+  rows.forEach((r, i) => {
+    if (amounts[i] > 0) {
+      run = 0;
+      return;
+    }
+    run += 1;
+    if (run > longestGap) {
+      longestGap = run;
+      longestGapEnd = r[unitKey] || null;
+    }
+  });
+  const zeroPeriods = rows.filter((_, i) => amounts[i] <= 0).map((r) => r[unitKey]).filter(Boolean);
+  return {
+    periods,
+    activePeriods,
+    zeroPeriods,
+    total,
+    mean,
+    std,
+    cv: mean > 0 ? std / mean : null,
+    median,
+    meanActive: activePeriods ? total / activePeriods : null,
+    longestGap,
+    longestGapEnd,
+  };
+}
+
+/** Share of a period's total held by its largest active period, and the average without it. */
+export function peakConcentration(series = [], { amountKey = 'amount' } = {}) {
+  const amounts = (series || []).map((r) => Number(r[amountKey]) || 0);
+  const total = amounts.reduce((s, v) => s + v, 0);
+  const peak = Math.max(0, ...amounts);
+  if (total <= 0 || peak <= 0) return null;
+  const withoutPeak = amounts.length > 1 ? (total - peak) / (amounts.length - 1) : null;
+  return {
+    peak,
+    share: peak / total,
+    averageAll: total / amounts.length,
+    averageWithoutPeak: withoutPeak,
+  };
+}
+
+/** Confirmed amount in the last k periods against the share an even spread would give them. */
+export function endingStretch(series = [], { amountKey = 'amount' } = {}) {
+  const amounts = (series || []).map((r) => Number(r[amountKey]) || 0);
+  const k = Math.min(3, Math.floor(amounts.length / 2));
+  const total = amounts.reduce((s, v) => s + v, 0);
+  if (k < 1 || total <= 0) return null;
+  const tail = amounts.slice(-k).reduce((s, v) => s + v, 0);
+  return { k, tail, share: tail / total, evenShare: k / amounts.length };
+}
+
+/** Branch concentration over named branches with activity: top share, gap to second, Herfindahl index. */
+export function branchConcentration(rows = [], { valueKey = 'revenue' } = {}) {
+  const named = (rows || [])
+    .filter((r) => !r.isUnassigned && (Number(r[valueKey]) || 0) > 0)
+    .sort((a, b) => (Number(b[valueKey]) || 0) - (Number(a[valueKey]) || 0));
+  const total = named.reduce((s, r) => s + (Number(r[valueKey]) || 0), 0);
+  if (!named.length || total <= 0) return null;
+  const shares = named.map((r) => (Number(r[valueKey]) || 0) / total);
+  const hhi = shares.reduce((s, x) => s + x * x, 0);
+  const second = named[1] || null;
+  return {
+    count: named.length,
+    top: named[0],
+    topShare: shares[0],
+    second,
+    gap: second ? (Number(named[0][valueKey]) || 0) - (Number(second[valueKey]) || 0) : null,
+    hhi,
+    evenHhi: 1 / named.length,
+  };
+}
+
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+
+/**
+ * Run-rate projection for a range that starts on the 1st and stops before month end.
+ * Returns null when the range is not a month-to-date window (no projection is shown then).
+ */
+export function monthEndRunRate({ avgDaily, dateFrom, dateTo } = {}) {
+  const from = String(dateFrom || '').slice(0, 10);
+  const to = String(dateTo || '').slice(0, 10);
+  const m = from.match(/^(\d{4})-(\d{2})-01$/);
+  if (!m || !/^\d{4}-\d{2}-\d{2}$/.test(to) || !(Number(avgDaily) > 0)) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const monthEnd = `${m[1]}-${m[2]}-${String(lastDay).padStart(2, '0')}`;
+  if (to >= monthEnd) return null;
+  return {
+    monthName: MONTH_NAMES[month - 1],
+    lastDay,
+    projected: Number(avgDaily) * lastDay,
+  };
 }

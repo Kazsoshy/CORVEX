@@ -43,3 +43,26 @@ test('buildVisitReasons does not stack Overdue with Promise to Pay', () => {
   });
   assert.deepEqual(reasons, ['Promise to Pay']);
 });
+
+
+test('buildVisitReasons uses Return visit chip alone', () => {
+  const reasons = buildVisitReasons({
+    days_overdue: 8,
+    due_date: '2026-11-20',
+    has_follow_up: true,
+    follow_up_chip: 'Return visit',
+    follow_up_reason: 'return_visit',
+  });
+  assert.deepEqual(reasons, ['Return visit']);
+});
+
+test('buildVisitReasons uses Assigned by BM chip alone', () => {
+  const reasons = buildVisitReasons({
+    days_overdue: 8,
+    due_date: '2026-11-20',
+    has_follow_up: true,
+    follow_up_chip: 'Assigned by BM',
+    follow_up_reason: 'return_visit',
+  });
+  assert.deepEqual(reasons, ['Assigned by BM']);
+});

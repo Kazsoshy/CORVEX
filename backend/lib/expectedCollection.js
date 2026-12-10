@@ -200,6 +200,7 @@ export async function loadExpectedCollection(pool, {
       branchCurrentDue: 0,
       branchOverdueCarriedIn: 0,
       excludedNoScheduleAccounts: 0,
+      excludedNoScheduleAccountList: [],
       footnote: 'Past ranges use the current account manager unless a cover record applies.',
       asOfStart: start,
       dateFrom: start,
@@ -276,7 +277,8 @@ export async function loadExpectedCollection(pool, {
     noSchedBranch = `AND c.branch_id = $${noSchedParams.length}`;
   }
   const noSchedRes = await pool.query(
-    `SELECT COUNT(DISTINCT si.customer_id)::int AS account_count
+    `SELECT DISTINCT c.customer_id,
+            TRIM(CONCAT(COALESCE(c.first_name, ''), ' ', COALESCE(c.last_name, ''))) AS customer_name
      FROM sales_invoices si
      JOIN customers c ON c.customer_id = si.customer_id
      WHERE LOWER(COALESCE(si.pay_type, '')) IN ('installment', 'monthly')
@@ -286,10 +288,15 @@ export async function loadExpectedCollection(pool, {
          WHERE inst.invoice_id = si.sales_invoices_id
        )
        AND COALESCE(si.invoices_date, si.due_date) <= $1::date
-       ${noSchedBranch}`,
+       ${noSchedBranch}
+     ORDER BY customer_name ASC`,
     noSchedParams,
   );
-  const excludedNoScheduleAccounts = Number(noSchedRes.rows[0]?.account_count) || 0;
+  const excludedNoScheduleAccountList = noSchedRes.rows.map((r) => ({
+    customerId: Number(r.customer_id),
+    customerName: String(r.customer_name || '').trim() || `Customer #${r.customer_id}`,
+  }));
+  const excludedNoScheduleAccounts = excludedNoScheduleAccountList.length;
 
   const invoiceIds = invoiceRes.rows
     .filter((r) => Number(r.schedule_count) > 0)
@@ -412,6 +419,7 @@ export async function loadExpectedCollection(pool, {
     branchCurrentDue,
     branchOverdueCarriedIn,
     excludedNoScheduleAccounts,
+    excludedNoScheduleAccountList,
     footnote: mapped.footnote,
     asOfStart: start,
     dateFrom: start,

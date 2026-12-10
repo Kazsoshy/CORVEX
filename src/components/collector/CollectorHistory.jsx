@@ -19,6 +19,7 @@ import { DeviceQueue, loadWaiting } from '../../offline/DeviceQueue.jsx';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { ConfirmModal } from '../shared/ConfirmModal';
+import { ReceiptDetailModal } from '../operatingManager/DigitalReceiptsPage';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
 import { Pagination } from '../shared/Pagination';
 import { RowActionMenu } from '../shared/RowActionMenu';
@@ -120,6 +121,26 @@ export function CollectionHistoryPage({ navigate, showToast }) {
   const [exportOpen, setExportOpen] = useState(false);
   const [exportFormat, setExportFormat] = useState('csv');
   const [exportBusy, setExportBusy] = useState(false);
+  const [viewingReceipt, setViewingReceipt] = useState(null);
+
+  const openReceiptModal = (p) => {
+    const receiptDate = p.payment_date && p.payment_time
+      ? `${String(p.payment_date).slice(0, 10)}T${p.payment_time}`
+      : (p.payment_date || p.created_at || null);
+    setViewingReceipt({
+      receipt_number: p.receipt_number || '—',
+      customer_name: p.customer_name || '—',
+      branch_name: p.branch_name || getUserAssignedLocation(currentUser) || '—',
+      collection_amount: p.amount,
+      payment_method: p.payment_method || '—',
+      payment_status: p.status || '—',
+      generated_by_name: p.collector_name || currentUser?.full_name || currentUser?.name || '—',
+      receipt_date: receiptDate,
+      reviewed_by_name: p.reviewed_by_name,
+      reviewed_at: p.reviewed_at,
+      review_note: p.review_note,
+    });
+  };
 
   useEffect(() => {
     async function load() {
@@ -366,19 +387,24 @@ export function CollectionHistoryPage({ navigate, showToast }) {
                         <td><StatusBadge status={p.status} /></td>
                         <td className="table-actions" onClick={(e) => e.stopPropagation()}>
                           <RowActionMenu
-                            label={`Actions for ${p.receipt_number || p.collectionpayment_id || 'collection'}`}
+                            label="Receipt actions"
                             items={[
                               {
-                                key: 'view',
-                                label: 'View Details',
-                                onSelect: () => navigate(detailPath),
-                              },
-                              p.receipts_id ? {
                                 key: 'receipt',
-                                label: 'Open Receipt',
-                                onSelect: () => navigate(`/collector/receipts/${p.receipts_id}`),
+                                label: 'View receipt',
+                                onSelect: () => openReceiptModal(p),
+                              },
+                              p.status === 'Completed' ? {
+                                key: 'payment',
+                                label: 'View payment details',
+                                onSelect: () => navigate(detailPath),
                               } : null,
-                            ]}
+                              p.customer_id ? {
+                                key: 'customer',
+                                label: 'View customer',
+                                onSelect: () => navigate(`/collector/customers/${p.customer_id}?from=accounts`),
+                              } : null,
+                            ].filter(Boolean)}
                           />
                         </td>
                       </tr>
@@ -402,6 +428,10 @@ export function CollectionHistoryPage({ navigate, showToast }) {
           />
         )}
       </section>
+
+      {viewingReceipt ? (
+        <ReceiptDetailModal receipt={viewingReceipt} onClose={() => setViewingReceipt(null)} />
+      ) : null}
     </div>
   );
 }

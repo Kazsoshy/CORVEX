@@ -82,18 +82,20 @@ const acctHtml = strip(renderToString(createElement(OrgDelinquencyAccounts, {
 })));
 
 test('accounts table: Branch column, one three-dot menu per row, footnote, server pagination', () => {
-  assert.match(acctHtml, /<button[^>]*>Branch<\/button><\/th>/);
+  assert.match(acctHtml, /<button[^>]*>Branch<\/button><\/span><\/th>/);
   assert.equal((acctHtml.match(/aria-label="Actions for Customer \d+"/g) || []).length, 20);
   assert.match(acctHtml, /<td>Alpha<\/td>/);
   assert.match(acctHtml, /Collector, territory and status are current values/);
-  assert.match(acctHtml, /Showing <strong>1<\/strong>–<strong>20<\/strong> of(?: )?<strong>24<\/strong>/);
+  assert.match(acctHtml, /Showing 1–20 of 24 records/);
   assert.doesNotMatch(acctHtml, /View customer →/); // actions live in the menu, not as loose links
 });
 
 test('the Branch Manager page keeps its own table; OM components are gated by canPickBranch', () => {
   const src = readFileSync(new URL('../../src/components/branchManager/BranchReportsPage.jsx', import.meta.url), 'utf8');
+  const delinq = readFileSync(new URL('../../src/components/branchManager/BranchDelinquencyReportView.jsx', import.meta.url), 'utf8');
   assert.match(src, /canPickBranch\s+\? \{ \.\.\.range, page: 1, sort: delinqSortRef\.current\.key, dir: delinqSortRef\.current\.dir \}\s+: range/); // BM never sends ?page
   assert.match(src, /canPickBranch && !branchId && delinquencyData\?\.byBranch/);
-  assert.match(src, /<Pagination \{\.\.\.pageOverdue\} \/>/);
-  assert.match(src, /View customer →/);
+  // the overdue table (pagination and customer links) lives in the delinquency view
+  assert.match(delinq, /<Pagination \{\.\.\.pageOverdue\} \/>/);
+  assert.match(delinq, /View customer →/);
 });

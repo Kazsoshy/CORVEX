@@ -17,6 +17,21 @@ const pageSrc = readFileSync(
   'utf8',
 );
 
+test('SAW treats discounted / early-settled invoices as paid', () => {
+  const dataSrc = readFileSync(
+    fileURLToPath(new URL('../lib/sawCollectionData.js', import.meta.url)),
+    'utf8',
+  );
+  assert.match(
+    dataSrc,
+    /COALESCE\(ip\.paid, 0\) >= COALESCE\(si\.final_obligation, si\.total_amount\)/,
+  );
+  assert.equal(
+    (dataSrc.match(/COALESCE\(ip\.paid, 0\) >= si\.total_amount THEN 'Paid'/g) || []).length,
+    0,
+  );
+});
+
 test('SAW Results recompute is gated to ROLE_SETS.org (not receipts / BM)', () => {
   assert.match(routeSrc, /SAW_RECOMPUTE_ROLES\s*=\s*ROLE_SETS\.org/);
   assert.match(routeSrc, /router\.post\('\/recompute',\s*requireRole\(SAW_RECOMPUTE_ROLES\)/);

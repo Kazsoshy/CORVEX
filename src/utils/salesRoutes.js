@@ -21,7 +21,8 @@ const ROUTE_DEFINITIONS = [
   { pattern: /^\/sales\/history$/, pageType: 'history' },
   { pattern: /^\/sales\/invoices\/([^/]+)$/, pageType: 'invoiceDetails', params: ['invoiceId'] },
   { pattern: /^\/sales\/history\/([^/]+)$/, pageType: 'invoiceDetails', params: ['invoiceId'] },
-  { pattern: /^\/sales\/inventory\/([^/]+)$/, pageType: 'productDetails', params: ['productId'] },
+  // Legacy product-detail URLs resolve to the inventory list (no SA product detail page).
+  { pattern: /^\/sales\/inventory\/([^/]+)$/, pageType: 'inventory' },
   { pattern: /^\/sales\/inventory$/, pageType: 'inventory' },
   { pattern: /^\/sales\/notifications$/, pageType: 'notifications' },
   { pattern: /^\/sales\/profile$/, pageType: 'profile' },
@@ -59,8 +60,6 @@ export function getParentContext(search) {
 export function buildSalesBreadcrumbs(pageType, params = {}, parentContext = 'customers') {
   const crumbs = [{ label: 'Dashboard', to: '/sales/dashboard' }];
   const customerLabel = params.customerId ? `Customer #${params.customerId}` : 'Customer Detail';
-  const productLabel = params.productId ? `Product #${params.productId}` : 'Product Details';
-
   const creditCrumbs = [{ label: 'Payment History', to: '/sales/payment-history' }];
 
   switch (pageType) {
@@ -163,13 +162,6 @@ export function buildSalesBreadcrumbs(pageType, params = {}, parentContext = 'cu
     case 'inventory':
       return [...crumbs, { label: 'Inventory', to: '/sales/inventory' }];
 
-    case 'productDetails':
-      return [
-        ...crumbs,
-        { label: 'Inventory', to: '/sales/inventory' },
-        { label: productLabel, to: `/sales/inventory/${params.productId}` },
-      ];
-
     case 'creditHistory':
       return [...crumbs, ...creditCrumbs];
 
@@ -220,7 +212,6 @@ export function resolveSalesPage(pathname, search = '') {
     history: 'Sales History',
     invoiceDetails: 'Invoice Details',
     inventory: 'Inventory',
-    productDetails: 'Product Details',
     notifications: 'Notifications',
     profile: 'Profile',
     routeTracking: 'Route Tracking',

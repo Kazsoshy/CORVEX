@@ -1776,7 +1776,7 @@ router.get('/operating-manager', requireAuth, async (req, res) => {
       pool.query(
         `SELECT b.id, b.name AS branch_name,
           COALESCE((SELECT SUM(cp.amount) FROM collection_payment cp WHERE cp.status = 'Completed' AND cp.branch_id = b.id AND cp.payment_date >= $1::date AND cp.payment_date <= $2::date), 0) AS total_collections,
-          COALESCE((SELECT SUM(si.total_amount) FROM sales_invoices si WHERE si.branch_id = b.id AND si.invoices_date >= $1::date AND si.invoices_date <= $2::date AND ${COUNTED_INVOICE_STATUS_SI}), 0) AS total_sales,
+          COALESCE((SELECT SUM(si.total_amount) FROM sales_invoices si WHERE si.branch_id = b.id AND si.invoices_date >= $1::date AND si.invoices_date <= $2::date AND si.status = 'Confirmed'), 0) AS total_sales,
           COALESCE((SELECT SUM(ca.outstanding_balance) FROM customers c2 JOIN customer_activity ca ON ca.customer_id = c2.customer_id WHERE c2.branch_id = b.id), 0) AS total_outstanding,
           (SELECT COUNT(*) FROM customers c3 WHERE c3.branch_id = b.id) AS customer_count,
           (SELECT COUNT(*) FROM customers c4 WHERE c4.branch_id = b.id AND c4.status = 'Active') AS active_customers,

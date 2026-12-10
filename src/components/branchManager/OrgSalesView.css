@@ -1,0 +1,277 @@
+/* OM "All branches" Sales report. Light theme; layout follows the Collections report: KPI strip, chart with
+   distribution panel, branch table, then concentration and payment mix. */
+
+.osv-root {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.osv-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: stretch;
+}
+
+.osv-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 4px 20px;
+  border-left: 1px solid var(--border);
+}
+
+.osv-kpi:first-child {
+  padding-left: 0;
+  border-left: none;
+}
+
+.osv-kpi__label {
+  font-size: 0.8rem;
+  color: var(--text-secondary, #5b6472);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.osv-kpi__value {
+  font-size: 1.35rem;
+  line-height: 1.25;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.osv-kpi__sub {
+  font-size: 0.8rem;
+  line-height: 1.35;
+  color: var(--text-secondary, #5b6472);
+}
+
+.osv-kpi__inline {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.osv-bar {
+  height: 6px;
+  margin: 6px 0 2px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+
+.osv-bar__fill {
+  height: 100%;
+  border-radius: inherit;
+  background: #153450;
+}
+
+.osv-banner {
+  margin: 0 0 14px;
+}
+
+.osv-banner p {
+  margin: 0;
+}
+
+.osv-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: stretch;
+}
+
+.osv-row--even {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.osv-row > .bm-reports-card {
+  min-width: 0;
+}
+
+.osv-callouts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.osv-callouts:empty {
+  display: none;
+}
+
+.osv-callout {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+
+.osv-callout strong {
+  display: block;
+  margin-bottom: 2px;
+}
+
+.osv-callout p {
+  margin: 0;
+}
+
+.osv-callout-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.osv-footnote {
+  margin: 8px 0 0;
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.osv-dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  margin: 0;
+  font-size: 0.88rem;
+}
+
+.osv-dl dt,
+.osv-dl dd {
+  margin: 0;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.osv-dl dt {
+  color: var(--text-secondary, #5b6472);
+}
+
+.osv-dl dd {
+  text-align: right;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.osv-stack {
+  display: flex;
+  height: 12px;
+  margin: 4px 0 12px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+
+.osv-stack__seg {
+  height: 100%;
+  min-width: 2px;
+}
+
+.osv-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 8px;
+  border-radius: 2px;
+  vertical-align: middle;
+}
+
+.osv-relbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 120px;
+}
+
+.osv-relbar__track {
+  flex: 1 1 auto;
+  height: 6px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+
+.osv-relbar__fill {
+  height: 100%;
+  border-radius: inherit;
+  background: #153450;
+}
+
+.osv-relbar__value {
+  flex: 0 0 auto;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary, #5b6472);
+}
+
+.osv-table-wrap {
+  margin-bottom: 0;
+}
+
+.osv-mix {
+  margin-top: 4px;
+}
+
+.osv-row-link {
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.osv-row-link:hover td {
+  background: rgba(21, 52, 80, 0.04);
+}
+
+.osv-row-link:focus-visible {
+  outline: 2px solid #1d4ed8;
+  outline-offset: -2px;
+}
+
+@media (max-width: 1100px) {
+  .osv-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 16px;
+  }
+
+  .osv-kpi:nth-child(odd) {
+    padding-left: 0;
+    border-left: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .osv-row,
+  .osv-row--even {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .osv-callouts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .osv-kpis {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .osv-kpi,
+  .osv-kpi:nth-child(odd) {
+    padding: 12px 0 0;
+    border-left: none;
+    border-top: 1px solid var(--border);
+  }
+
+  .osv-kpi:first-child {
+    padding-top: 0;
+    border-top: none;
+  }
+
+  .osv-kpi__value {
+    font-size: 1.2rem;
+  }
+}

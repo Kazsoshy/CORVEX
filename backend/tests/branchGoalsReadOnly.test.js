@@ -14,8 +14,10 @@ import { connectOrNull, fixtureKit, startReportsServer } from './helpers/reports
 import branchManagerRouter from '../routes/branchManager.js';
 import { ROLE_SETS } from '../middleware/auth.js';
 
-const OM = { id: 2, roleSlug: 'operating_manager', branchId: null };
-const SA = { id: 1, roleSlug: 'super_admin', branchId: null };
+// OM / SA / BM are real users created inside the test transaction (hard-coded ids may not exist,
+// and a failing audit_logs FK insert aborts the whole transaction).
+let OM = null;
+let SA = null;
 const BM = (id, branchId) => ({ id, roleSlug: 'branch_manager', branchId });
 const round2 = (n) => Math.round(n * 100) / 100;
 
@@ -39,17 +41,20 @@ describe('Branch goals are read-only for the OM', { skip: conn ? false : 'databa
 
   before(async () => {
     await conn.client.query('BEGIN');
+    const kit = fixtureKit(conn.client, `bg${Date.now()}`);
+    OM = { id: await kit.user('operating_manager', null, 'om'), roleSlug: 'operating_manager', branchId: null };
+    SA = { id: await kit.user('super_admin', null, 'sa'), roleSlug: 'super_admin', branchId: null };
     harness = await startReportsServer(conn.client);
     // baseline of whatever goals already exist in the dev database
     base.cashMonth = await goalOf('collection?preset=this_month');
     base.cashWeek = await goalOf('collection?preset=this_week');
     base.salesMonth = await goalOf('sales?preset=this_month');
 
-    const kit = fixtureKit(conn.client, `bg${Date.now()}`);
     const pm = await kit.paymentMethod();
     ids.a = await kit.branch('A'); // monthly cash goal 1000, monthly sales goal 2000
     ids.b = await kit.branch('B'); // monthly cash 3000 + weekly cash 700, no sales goal
     ids.c = await kit.branch('C'); // no goals at all
+    ids.bmC = await kit.user('branch_manager', ids.c, 'bmc');
     ids.d = await kit.branch('D', 'Inactive'); // deactivated, has a goal: never counted
     const none = { cashCollected: null, salesRevenue: null };
     await setGoals(conn.client, ids.a, { week: none, month: { cashCollected: 1000, salesRevenue: 2000 } });
@@ -185,7 +190,7 @@ describe('Branch goals are read-only for the OM', { skip: conn ? false : 'databa
     });
 
     it('the Branch Manager can still set their own branch goal', async () => {
-      const r = await putGoals(BM(7, ids.c), { week: { cashCollected: null, salesRevenue: null }, month: { cashCollected: 1234, salesRevenue: null } });
+      const r = await putGoals(BM(ids.bmC, ids.c), { week: { cashCollected: null, salesRevenue: null }, month: { cashCollected: 1234, salesRevenue: null } });
       assert.equal(r.status, 200, JSON.stringify(r.body));
       assert.equal(r.body.data.targets.month.cashCollected, 1234);
       // and the OM now sees it in the sum

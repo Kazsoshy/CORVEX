@@ -17,7 +17,14 @@ const row = (o) => ({
   avgInvoice: 500, previousRevenue: 500, trend: up, hasData: true, ...o,
 });
 const data = {
-  summary: { trend: up },
+  summary: {
+    trend: up,
+    avgDaily: 110.5,
+    peakDayAmount: 1000,
+    lowestDayAmount: 75,
+    peakDay: '2026-03-10',
+    lowestDay: '2026-03-08',
+  },
   series: [{ day: '2026-03-10', amount: 1000 }],
   chartGroupBy: 'day',
   cashVsCredit: [{ name: 'Cash', amount: 600 }, { name: 'Credit', amount: 400 }],
@@ -33,9 +40,9 @@ const data = {
 };
 const html = strip(renderToString(createElement(OrgSalesView, { data, onViewBranch: () => {}, onViewInvoices: () => {} })));
 
-test('KPI strip has four items: Confirmed sales, Invoices, Avg invoice, Trend', () => {
-  for (const label of ['Confirmed sales', 'Invoices', 'Avg invoice', 'Trend']) assert.match(html, new RegExp(`>${label}<`));
-  assert.match(html, /Confirmed invoices only/);
+test('KPI strip has four items: Confirmed sales, Avg invoice, Avg daily, Peak vs low day', () => {
+  for (const label of ['Confirmed sales', 'Avg invoice', 'Avg daily', 'Peak vs low day']) assert.ok(html.includes(`>${label}<`), label);
+  assert.match(html, /4 invoices/);
   assert.match(html, /₱1,105\.00/);
 });
 
@@ -52,12 +59,16 @@ test('by-branch table: No data, growth wording, total row, one link per branch, 
   assert.match(html, /<tfoot>.*Total.*₱1,105\.00.*4.*₱276\.25/);
   assert.equal((html.match(/aria-label="View branch (Alpha|Beta)"/g) || []).length, 2);
   assert.doesNotMatch(html, /View branch Unassigned/);
-  assert.match(html, /aria-label="View branch Gamma"[^>]*disabled/);
+  assert.doesNotMatch(html, /aria-label="View branch Gamma"/);
   assert.ok(html.indexOf('Unassigned') > html.indexOf('Gamma'));
 });
 
 test('the page shows the org view only to OM / Super Admin on All branches and adds Branch columns only for them', () => {
   const src = readFileSync(new URL('../../src/components/branchManager/BranchReportsPage.jsx', import.meta.url), 'utf8');
   assert.match(src, /canPickBranch && !branchId && salesData\?\.byBranch/);
-  assert.equal((src.match(/\{canPickBranch \? <th>Branch<\/th> : null\}/g) || []).length, 2); // collectors + sales agents
+  // Branch column lives in the collector and sales-agent dispatch pages, gated by isOrgScopeUser (OM / Super Admin only)
+  const dispatch = ['CollectorsDispatchPages.jsx', 'SalesAgentsDispatchPages.jsx']
+    .map((f) => readFileSync(new URL(`../../src/components/branchManager/${f}`, import.meta.url), 'utf8'));
+  for (const s of dispatch) assert.match(s, /includes\(user\?\.role\?\.slug\)/);
+  assert.equal(dispatch.reduce((n, s) => n + (s.match(/\{orgScope \? <th>Branch<\/th> : null\}/g) || []).length, 0), 2);
 });

@@ -79,8 +79,7 @@ try {
   section('Users missing email or phone');
   const users = await pool.query(
     `SELECT COUNT(*) FILTER (WHERE email IS NULL OR TRIM(email) = '')::int AS missing_email,
-            COUNT(*) FILTER (WHERE COALESCE(phone, contact_number) IS NULL
-                              OR TRIM(COALESCE(phone, contact_number)) = '')::int AS missing_phone,
+            COUNT(*) FILTER (WHERE phone IS NULL OR TRIM(phone) = '')::int AS missing_phone,
             COUNT(*)::int AS total
      FROM users`
   );

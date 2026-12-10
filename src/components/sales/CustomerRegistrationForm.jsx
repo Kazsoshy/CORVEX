@@ -16,7 +16,7 @@ import {
   getBarangays,
   getCities,
   getRegionForProvince,
-  resolveAddressSelection,
+  resolveBranchAddressSelection,
 } from '../../utils/phAddress';
 import { getCurrentUser, getUserAssignedLocation } from '../../api/authService.js';
 import { isBrowserOnline } from '../../offline/connection.js';
@@ -25,6 +25,7 @@ import { isSalesOfflineEnabled } from '../../offline/prefs.js';
 import LeafletMap from '../common/LeafletMap';
 import { LoadingState } from '../shared/LoadingState';
 import { PrivacyNoticeModal } from '../shared/PrivacyNoticeModal';
+import './CustomerRegistrationForm.css';
 import { StatusBadge } from '../StatusBadge';
 import { PRIVACY_NOTICE_VERSION } from '../../privacy/privacyNotice.js';
 
@@ -253,7 +254,10 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
     };
   }, [isEdit, fromFind, searchParams]);
 
-  const provinceOptions = useMemo(() => getAllProvinces(), []);
+  const provinceOptions = useMemo(
+    () => getAllProvinces().filter((p) => !['307', '308'].includes(String(p.provCode))),
+    []
+  );
   const cityOptions = useMemo(() => getCities(geoCodes.provCode) || [], [geoCodes.provCode]);
 
   const clearEmailVerification = () => {
@@ -310,7 +314,7 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
         const res = await fetchCustomerById(customerId);
         if (!cancelled && res.success && res.data) {
           const c = res.data;
-          const resolved = await resolveAddressSelection({
+          const resolved = await resolveBranchAddressSelection({
             address_region: c.address_region,
             address_province: c.address_province,
             address_city: c.address_city,
@@ -831,7 +835,7 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
     let resolvedBarangay = form.address_barangay;
     if (reverse.success && reverse.data) {
       const d = reverse.data;
-      const resolved = await resolveAddressSelection({
+      const resolved = await resolveBranchAddressSelection({
         address_region: d.address_region,
         address_province: d.address_province,
         address_city: d.address_city,
@@ -878,131 +882,199 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
   const suggestedTerritoryName = territoryHint?.suggested_territory_name || territoryHint?.nearest?.territory_name;
 
   return (
-    <div className="page">
-      <section className="panel form-panel content-panel">
-        <div className="panel-section-header">
-          <h3>
-            {isRejectedResubmit
-              ? 'Fix & resubmit registration'
-              : (isEdit ? 'Edit Customer' : 'Register Customer')}
-          </h3>
-          {isRejectedResubmit ? (
-            <p className="muted" style={{ marginTop: 4 }}>
-              This registration was declined (Rejected). Correct address/territory, then resubmit for Branch Manager
-              review. Do not create a new customer.
-            </p>
-          ) : null}
-        </div>
+    <div className="page crf-page">
+      <div className="crf-header">
+        <h3 className="crf-title">
+          {isRejectedResubmit
+            ? 'Fix & resubmit registration'
+            : (isEdit ? 'Edit Customer' : 'Register Customer')}
+        </h3>
+        {isRejectedResubmit ? (
+          <p className="muted" style={{ marginTop: 4 }}>
+            This registration was declined (Rejected). Correct address/territory, then resubmit for Branch Manager
+            review. Do not create a new customer.
+          </p>
+        ) : null}
 
-        <div className="segmented-control" style={{ marginBottom: 16 }}>
+        <div className="crf-stepper" role="tablist" aria-label="Registration steps">
           {steps.map((s, idx) => (
-            <button
-              key={s.key}
-              type="button"
-              className={step === idx ? 'segment active' : 'segment'}
-              onClick={() => {
-                if (idx <= step) {
-                  setStep(idx);
-                  return;
-                }
-                const failStep = validateThrough(idx);
-                if (failStep < 0) setStep(idx);
-                else {
-                  setStep(failStep);
-                  showToast?.(`Complete required fields on ${steps[failStep].label} before continuing.`, 'error');
-                }
-              }}
-            >
-              {idx + 1}. {s.label}
-            </button>
+            <div key={s.key} style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={step === idx}
+                className={`crf-step-btn${step === idx ? ' is-active' : ''}${idx < step ? ' is-done' : ''}`}
+                onClick={() => {
+                  if (idx <= step) {
+                    setStep(idx);
+                    return;
+                  }
+                  const failStep = validateThrough(idx);
+                  if (failStep < 0) setStep(idx);
+                  else {
+                    setStep(failStep);
+                    showToast?.(`Complete required fields on ${steps[failStep].label} before continuing.`, 'error');
+                  }
+                }}
+              >
+                <span className="crf-step-num" aria-hidden="true">{idx + 1}</span>
+                <span>{s.label}</span>
+              </button>
+              {idx < steps.length - 1 ? <span className="crf-step-line" aria-hidden="true" /> : null}
+            </div>
           ))}
         </div>
+      </div>
 
+      <section className="crf-card">
         {step === detailsStepIndex ? (
           <>
-            <h4 className="subsection-title">Customer Details</h4>
-            <div className="account-detail-grid two-up">
-              <div className="form-group">
-                <label>First Name *</label>
-                <input
-                  value={form.first_name}
-                  readOnly={lockedFromFind.first_name}
-                  disabled={lockedFromFind.first_name}
-                  onChange={(e) => updateField('first_name', e.target.value)}
-                />
-                {lockedFromFind.first_name ? <p className="muted">Locked from Find Existing search.</p> : null}
+            <h4 className="crf-section-title">Customer Details</h4>
+            <div className="crf-name-grid">
+              <div className="crf-field">
+                <label className="crf-label" htmlFor="crf-first-name">First Name *</label>
+                <div className="crf-input-wrap">
+                  {lockedFromFind.first_name ? (
+                    <span className="crf-input-icon" aria-hidden="true">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                        <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                      </svg>
+                    </span>
+                  ) : null}
+                  <input
+                    id="crf-first-name"
+                    className={`crf-input${lockedFromFind.first_name ? ' crf-input--with-icon crf-input--locked' : ''}`}
+                    value={form.first_name}
+                    readOnly={lockedFromFind.first_name}
+                    disabled={lockedFromFind.first_name}
+                    onChange={(e) => updateField('first_name', e.target.value)}
+                  />
+                </div>
+                {lockedFromFind.first_name ? <p className="crf-hint">Locked from Find Existing search.</p> : null}
                 {errors.first_name ? <p className="form-error">{errors.first_name}</p> : null}
               </div>
-              <div className="form-group">
-                <label>Middle Name</label>
-                <input
-                  value={form.middle_name}
-                  readOnly={lockedFromFind.middle_name}
-                  disabled={lockedFromFind.middle_name}
-                  onChange={(e) => updateField('middle_name', e.target.value)}
-                />
-                {lockedFromFind.middle_name ? <p className="muted">Locked from Find Existing search.</p> : null}
+
+              <div className="crf-field">
+                <label className="crf-label" htmlFor="crf-middle-name">Middle Name</label>
+                <div className="crf-input-wrap">
+                  {lockedFromFind.middle_name ? (
+                    <span className="crf-input-icon" aria-hidden="true">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                        <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                      </svg>
+                    </span>
+                  ) : null}
+                  <input
+                    id="crf-middle-name"
+                    className={`crf-input${lockedFromFind.middle_name ? ' crf-input--with-icon crf-input--locked' : ''}`}
+                    value={form.middle_name}
+                    readOnly={lockedFromFind.middle_name}
+                    disabled={lockedFromFind.middle_name}
+                    onChange={(e) => updateField('middle_name', e.target.value)}
+                  />
+                </div>
+                {lockedFromFind.middle_name ? <p className="crf-hint">Locked from Find Existing search.</p> : null}
               </div>
-              <div className="form-group">
-                <label>Last Name *</label>
-                <input
-                  value={form.last_name}
-                  readOnly={lockedFromFind.last_name}
-                  disabled={lockedFromFind.last_name}
-                  onChange={(e) => updateField('last_name', e.target.value)}
-                />
-                {lockedFromFind.last_name ? <p className="muted">Locked from Find Existing search.</p> : null}
+
+              <div className="crf-field">
+                <label className="crf-label" htmlFor="crf-last-name">Last Name *</label>
+                <div className="crf-input-wrap">
+                  {lockedFromFind.last_name ? (
+                    <span className="crf-input-icon" aria-hidden="true">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                        <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                      </svg>
+                    </span>
+                  ) : null}
+                  <input
+                    id="crf-last-name"
+                    className={`crf-input${lockedFromFind.last_name ? ' crf-input--with-icon crf-input--locked' : ''}`}
+                    value={form.last_name}
+                    readOnly={lockedFromFind.last_name}
+                    disabled={lockedFromFind.last_name}
+                    onChange={(e) => updateField('last_name', e.target.value)}
+                  />
+                </div>
+                {lockedFromFind.last_name ? <p className="crf-hint">Locked from Find Existing search.</p> : null}
                 {errors.last_name ? <p className="form-error">{errors.last_name}</p> : null}
               </div>
-              <div className="form-group">
-                <label>Suffix</label>
-                <select className="filter-select" value={form.name_suffix} onChange={(e) => updateField('name_suffix', e.target.value)}>
+
+              <div className="crf-field">
+                <label className="crf-label" htmlFor="crf-suffix">Suffix</label>
+                <select id="crf-suffix" className="crf-select" value={form.name_suffix} onChange={(e) => updateField('name_suffix', e.target.value)}>
                   <option value="">None</option>
                   {NAME_SUFFIXES.map((s) => <option key={s} value={s}>{s}</option>)}
                 </select>
               </div>
-              <div className="form-group">
-                <label>Mobile Number *</label>
-                <div className="flex flex-wrap gap-2 customer-reg-inline-field">
+            </div>
+
+            <div className="crf-contact-grid">
+              <div className="crf-field">
+                <label className="crf-label" htmlFor="crf-mobile">Mobile Number *</label>
+                <div className="crf-input-wrap">
+                  <span className="crf-input-icon" aria-hidden="true">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
+                    </svg>
+                  </span>
                   <input
-                    className="customer-reg-grow-input"
+                    id="crf-mobile"
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={11}
+                    className={`crf-input crf-input--with-icon crf-input--with-pill${lockedFromFind.contact_phone ? ' crf-input--locked' : ''}`}
                     value={form.contact_phone}
                     readOnly={lockedFromFind.contact_phone}
                     disabled={lockedFromFind.contact_phone}
-                    onChange={(e) => updateField('contact_phone', e.target.value)}
+                    onChange={(e) => updateField('contact_phone', e.target.value.replace(/\D/g, '').slice(0, 11))}
+                    placeholder="09XXXXXXXXX"
                   />
                   <button
-                    className="button secondary"
+                    className={`crf-verify-pill${form.phone_verification_status === 'Verified' ? ' is-verified' : ''}`}
                     type="button"
                     onClick={() => updateField(
                       'phone_verification_status',
                       form.phone_verification_status === 'Verified' ? 'Unverified' : 'Verified'
                     )}
                   >
-                    {form.phone_verification_status === 'Verified' ? 'Verified' : 'Verify'}
+                    {form.phone_verification_status === 'Verified' ? 'Verified ✓' : 'Verify'}
                   </button>
                 </div>
-                <p className="muted">
+                <p className="crf-hint">
                   Sales agent attestation that this mobile was confirmed with the customer. SMS OTP is not available in this release.
                   {' '}Status: {form.phone_verification_status}.
                 </p>
-                {lockedFromFind.contact_phone ? <p className="muted">Locked from Find Existing search.</p> : null}
+                {lockedFromFind.contact_phone ? <p className="crf-hint">Locked from Find Existing search.</p> : null}
                 {errors.contact_phone ? <p className="form-error">{errors.contact_phone}</p> : null}
               </div>
-              <div className="form-group">
-                <label>Email (optional)</label>
-                <div className="flex flex-wrap gap-2 customer-reg-inline-field">
-                  <input
-                    className="customer-reg-grow-input"
-                    type="email"
-                    value={form.portal_email}
-                    readOnly={lockedFromFind.portal_email}
-                    disabled={lockedFromFind.portal_email}
-                    onChange={(e) => updateField('portal_email', e.target.value)}
-                  />
+
+              <div className="crf-field">
+                <label className="crf-label" htmlFor="crf-email">Email (optional)</label>
+                <div className="crf-email-row">
+                  <div className="crf-input-wrap">
+                    <span className="crf-input-icon" aria-hidden="true">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <rect width="20" height="16" x="2" y="4" rx="2" />
+                        <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+                      </svg>
+                    </span>
+                    <input
+                      id="crf-email"
+                      className={`crf-input crf-input--with-icon${lockedFromFind.portal_email ? ' crf-input--locked' : ''}`}
+                      type="email"
+                      value={form.portal_email}
+                      readOnly={lockedFromFind.portal_email}
+                      disabled={lockedFromFind.portal_email}
+                      onChange={(e) => updateField('portal_email', e.target.value)}
+                      placeholder="e.g. customer@example.com"
+                    />
+                  </div>
                   {!isEdit ? (
                     <button
-                      className="button secondary"
+                      className="crf-send-btn"
                       type="button"
                       disabled={emailOtpSending || !String(form.portal_email || '').trim()}
                       onClick={handleSendEmailOtp}
@@ -1012,7 +1084,7 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
                   ) : null}
                 </div>
                 {!isEdit && String(form.portal_email || '').trim() ? (
-                  <div className="flex flex-wrap gap-2 customer-reg-inline-field" style={{ marginTop: 8 }}>
+                  <div className="flex flex-wrap gap-2 customer-reg-inline-field" style={{ marginTop: 6 }}>
                     <input
                       className="customer-reg-otp-input"
                       inputMode="numeric"
@@ -1025,7 +1097,7 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
                       }}
                     />
                     <button
-                      className="button secondary"
+                      className="crf-send-btn"
                       type="button"
                       disabled={emailOtpVerifying || emailVerified}
                       onClick={handleVerifyEmailOtp}
@@ -1034,14 +1106,14 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
                     </button>
                   </div>
                 ) : null}
-                <p className="muted">
+                <p className="crf-hint">
                   {isEdit
                     ? 'Portal needs an email. Soft field — Sales Agents can update this directly, then invite from customer detail.'
                     : emailVerified
                       ? 'Email verified. After register (or BM territory approve), an activation invite is emailed for the customer portal.'
                       : 'Optional — needed only for customer portal. Leave blank for cash-only; add email later to invite. If filled, confirm the verification code before register.'}
                 </p>
-                {lockedFromFind.portal_email ? <p className="muted">Locked from Find Existing search.</p> : null}
+                {lockedFromFind.portal_email ? <p className="crf-hint">Locked from Find Existing search.</p> : null}
                 {errors.portal_email ? <p className="form-error">{errors.portal_email}</p> : null}
               </div>
             </div>
@@ -1050,29 +1122,43 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
 
         {step === addressStepIndex ? (
           <>
-            <h4 className="subsection-title">Address & Territory</h4>
-            <div className="account-detail-grid two-up">
-              <div className="form-group">
-                <label>Province / HUC *</label>
+            <h4 className="crf-section-title">Address & Territory</h4>
+            <div className="crf-contact-grid" style={{ rowGap: 16 }}>
+              <div className="crf-field">
+                <label className="crf-label" htmlFor="crf-province">Province *</label>
                 <select
-                  className="filter-select"
+                  id="crf-province"
+                  className="crf-select"
                   value={geoCodes.provCode}
                   onChange={(e) => onSelectProvince(e.target.value)}
                 >
                   <option value="">Select</option>
-                  {provinceOptions.map((p) => <option key={p.provCode} value={p.provCode}>{p.provName}</option>)}
+                  {provinceOptions.map((p) => (
+                    <option key={p.provCode} value={p.provCode}>
+                      {String(p.provName || '').replace(/\s*\(HUC\)\s*/gi, '').trim()}
+                    </option>
+                  ))}
                 </select>
                 {errors.address_province ? <p className="form-error">{errors.address_province}</p> : null}
               </div>
-              <div className="form-group">
-                <label>Region</label>
-                <input value={form.address_region || '—'} readOnly disabled />
-                <p className="muted">Derived from the selected province.</p>
+
+              <div className="crf-field">
+                <label className="crf-label" htmlFor="crf-region">Region</label>
+                <input
+                  id="crf-region"
+                  className="crf-input crf-input--locked"
+                  value={form.address_region || '—'}
+                  readOnly
+                  disabled
+                />
+                <p className="crf-hint">Derived from the selected province.</p>
               </div>
-              <div className="form-group">
-                <label>City / Municipality *</label>
+
+              <div className="crf-field">
+                <label className="crf-label" htmlFor="crf-city">City / Municipality *</label>
                 <select
-                  className="filter-select"
+                  id="crf-city"
+                  className="crf-select"
                   value={geoCodes.munCityCode}
                   disabled={!geoCodes.provCode}
                   onChange={(e) => onSelectCity(e.target.value)}
@@ -1082,10 +1168,12 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
                 </select>
                 {errors.address_city ? <p className="form-error">{errors.address_city}</p> : null}
               </div>
-              <div className="form-group">
-                <label>Barangay *</label>
+
+              <div className="crf-field">
+                <label className="crf-label" htmlFor="crf-barangay">Barangay *</label>
                 <select
-                  className="filter-select"
+                  id="crf-barangay"
+                  className="crf-select"
                   value={form.address_barangay}
                   disabled={!geoCodes.munCityCode || barangaysLoading}
                   onChange={(e) => {
@@ -1105,37 +1193,47 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
                 </select>
                 {errors.address_barangay ? <p className="form-error">{errors.address_barangay}</p> : null}
               </div>
-              <div className="form-group">
-                <label>House / Street / Landmark *</label>
-                <input value={form.address_street} onChange={(e) => updateField('address_street', e.target.value)} />
+
+              <div className="crf-field">
+                <label className="crf-label" htmlFor="crf-street">House / Street / Landmark *</label>
+                <input
+                  id="crf-street"
+                  className="crf-input"
+                  value={form.address_street}
+                  onChange={(e) => updateField('address_street', e.target.value)}
+                  placeholder="House no., street, or nearby landmark"
+                />
                 {errors.address_street ? <p className="form-error">{errors.address_street}</p> : null}
               </div>
-              <div className="form-group">
-                <label>Postal Code</label>
-                <input value={form.address_zip} onChange={(e) => updateField('address_zip', e.target.value)} />
+
+              <div className="crf-field">
+                <label className="crf-label" htmlFor="crf-zip">Postal Code</label>
+                <input
+                  id="crf-zip"
+                  className="crf-input"
+                  value={form.address_zip}
+                  onChange={(e) => updateField('address_zip', e.target.value)}
+                  placeholder="e.g. 8000"
+                />
               </div>
             </div>
 
-            {geoNote ? <p className="muted">{geoNote}</p> : null}
+            {geoNote ? <p className="crf-hint" style={{ marginTop: 12 }}>{geoNote}</p> : null}
 
-            <div style={{ marginTop: 12, marginBottom: 12 }}>
+            <div style={{ marginTop: 16, marginBottom: 12 }}>
               <button
-                className="button secondary"
+                className="crf-send-btn"
                 type="button"
                 onClick={() => setMapExpanded((v) => !v)}
               >
                 {mapExpanded ? 'Hide Map' : (hasMapPin ? 'Show Map Location' : 'Set Location on Map')}
               </button>
               {!hasMapPin ? (
-                <p className="muted" style={{ marginTop: 8 }}>
+                <p className="crf-hint" style={{ marginTop: 8 }}>
                   Recommended: drop a map pin so CORVEX can fill address fields and suggest the right territory.
                   Without a pin, coverage checks are weaker.
                 </p>
-              ) : (
-                <p className="muted" style={{ marginTop: 8 }}>
-                  Map pin set ({Number(form.latitude).toFixed(5)}, {Number(form.longitude).toFixed(5)}).
-                </p>
-              )}
+              ) : null}
             </div>
             {mapExpanded ? (
               <MapPinPicker
@@ -1150,69 +1248,72 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
               />
             ) : null}
 
-            <h4 className="subsection-title" style={{ marginTop: 16 }}>Assigned Branch & Territory</h4>
-            <div className="account-detail-grid two-up">
-              <div className="form-group">
-                <label>Assigned Branch</label>
-                <input value={branchLabel} readOnly disabled />
-              </div>
-              <div className="form-group">
-                <label>Territory *</label>
-                <select
-                  className="filter-select"
-                  value={form.territory_id}
-                  disabled={territoryLocked}
-                  onChange={(e) => {
-                    updateField('territory_id', e.target.value);
-                    refreshTerritoryHint({ autoApply: false });
-                  }}
-                >
-                  <option value="">Select territory</option>
-                  {territories.map((t) => (
-                    <option key={t.territory_id} value={t.territory_id}>
-                      {t.territory_name}{t.barangay_name ? ` · ${t.barangay_name}` : ''}
-                    </option>
-                  ))}
-                </select>
-                {territoryLocked ? (
-                  <p className="muted">
-                    {scheduleTerritoryId
-                      ? 'Territory is fixed by the assigned schedule.'
-                      : 'Select a schedule assignment first when registering from the field schedule.'}
-                  </p>
-                ) : null}
-                {errors.territory_id ? <p className="form-error">{errors.territory_id}</p> : null}
-                {territoryHint ? (
-                  <div style={{ marginTop: 8 }}>
-                    <p className="muted">{territoryHintLabel}</p>
-                    {barangayConflictMsg ? (
-                      <p className="muted" style={{ marginTop: 4 }}>
-                        {barangayConflictMsg}
-                      </p>
-                    ) : null}
-                    {!territoryLocked
-                      && suggestedTerritoryId
-                      && String(form.territory_id || '') !== String(suggestedTerritoryId) ? (
-                        <button
-                          className="button secondary"
-                          type="button"
-                          style={{ marginTop: 8 }}
-                          onClick={applySuggestedTerritory}
-                        >
-                          Use suggested territory
-                          {suggestedTerritoryName ? `: ${suggestedTerritoryName}` : ''}
-                        </button>
-                      ) : null}
-                    {form.territory_id
-                      && territoryHint.nearest?.territory_id
-                      && String(form.territory_id) !== String(territoryHint.nearest.territory_id)
-                      && territoryHint.classification === 'inside' ? (
-                        <p className="muted" style={{ marginTop: 4 }}>
-                          Pin is inside {territoryHint.nearest.territory_name}, but a different territory is selected.
+            <div style={{ borderTop: '1px solid #f2f4f7', marginTop: 22, paddingTop: 20 }}>
+              <h4 className="crf-section-title">Assigned Branch & Territory</h4>
+              <div className="crf-contact-grid">
+                <div className="crf-field">
+                  <label className="crf-label" htmlFor="crf-branch">Assigned Branch</label>
+                  <input id="crf-branch" className="crf-input crf-input--locked" value={branchLabel} readOnly disabled />
+                </div>
+                <div className="crf-field">
+                  <label className="crf-label" htmlFor="crf-territory">Territory *</label>
+                  <select
+                    id="crf-territory"
+                    className="crf-select"
+                    value={form.territory_id}
+                    disabled={territoryLocked}
+                    onChange={(e) => {
+                      updateField('territory_id', e.target.value);
+                      refreshTerritoryHint({ autoApply: false });
+                    }}
+                  >
+                    <option value="">Select territory</option>
+                    {territories.map((t) => (
+                      <option key={t.territory_id} value={t.territory_id}>
+                        {t.territory_name}
+                      </option>
+                    ))}
+                  </select>
+                  {territoryLocked ? (
+                    <p className="crf-hint">
+                      {scheduleTerritoryId
+                        ? 'Territory is fixed by the assigned schedule.'
+                        : 'Select a schedule assignment first when registering from the field schedule.'}
+                    </p>
+                  ) : null}
+                  {errors.territory_id ? <p className="form-error">{errors.territory_id}</p> : null}
+                  {territoryHint ? (
+                    <div style={{ marginTop: 6 }}>
+                      <p className="crf-hint">{territoryHintLabel}</p>
+                      {barangayConflictMsg ? (
+                        <p className="crf-hint" style={{ marginTop: 4 }}>
+                          {barangayConflictMsg}
                         </p>
                       ) : null}
-                  </div>
-                ) : null}
+                      {!territoryLocked
+                        && suggestedTerritoryId
+                        && String(form.territory_id || '') !== String(suggestedTerritoryId) ? (
+                          <button
+                            className="crf-send-btn"
+                            type="button"
+                            style={{ marginTop: 8 }}
+                            onClick={applySuggestedTerritory}
+                          >
+                            Use suggested territory
+                            {suggestedTerritoryName ? `: ${suggestedTerritoryName}` : ''}
+                          </button>
+                        ) : null}
+                      {form.territory_id
+                        && territoryHint.nearest?.territory_id
+                        && String(form.territory_id) !== String(territoryHint.nearest.territory_id)
+                        && territoryHint.classification === 'inside' ? (
+                          <p className="crf-hint" style={{ marginTop: 4 }}>
+                            Pin is inside {territoryHint.nearest.territory_name}, but a different territory is selected.
+                          </p>
+                        ) : null}
+                    </div>
+                  ) : null}
+                </div>
               </div>
             </div>
             {territoryHint?.classification === 'outside' || form.territory_override_note ? (
@@ -1237,97 +1338,85 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
 
         {step === reviewStepIndex ? (
           <>
-            <h4 className="subsection-title">Review & Register</h4>
+            <h4 className="crf-section-title">Review & Register</h4>
             {Object.values(errors).some(Boolean) ? (
               <p className="form-error" style={{ marginBottom: 12 }}>
                 Some required fields are still missing. Use Back or the step tabs to complete them.
               </p>
             ) : null}
-            <div className="corvex-table-wrapper">
-              <table className="corvex-table">
-                <tbody>
-                  <tr>
-                    <th>Name</th>
-                    <td>
-                      {[form.first_name, form.middle_name, form.last_name, form.name_suffix]
-                        .filter(Boolean)
-                        .join(' ')}
-                    </td>
-                  </tr>
-                  <tr>
-                    <th>Mobile</th>
-                    <td>
-                      {form.contact_phone || '—'}
-                      {' · '}
-                      <StatusBadge status={form.phone_verification_status || 'Unverified'} />
-                    </td>
-                  </tr>
-                  <tr>
-                    <th>Email</th>
-                    <td>
-                      {form.portal_email || '—'}
-                      {form.portal_email ? (
-                        <>
-                          {' · '}
-                          <StatusBadge
-                            status={
-                              isEdit
-                                ? (form.email_verification_status || 'Unverified')
-                                : (emailVerified ? 'Verified' : 'Unverified')
-                            }
-                          />
-                        </>
-                      ) : null}
-                    </td>
-                  </tr>
-                  <tr>
-                    <th>Address</th>
-                    <td>{composedAddress || '—'}</td>
-                  </tr>
-                  <tr>
-                    <th>Branch</th>
-                    <td>{branchLabel}</td>
-                  </tr>
-                  <tr>
-                    <th>Territory</th>
-                    <td>
-                      {territoryName}
-                      {territoryHintLabel ? (
-                        <span className="muted">
-                          {' · '}
-                          {territoryHintLabel}
-                        </span>
-                      ) : null}
-                    </td>
-                  </tr>
-                  {String(form.territory_override_note || '').trim() ? (
-                    <tr>
-                      <th>Territory exception</th>
-                      <td>
-                        {String(form.territory_override_note).trim()}
-                        <span className="muted"> · BM will review before activation</span>
-                      </td>
-                    </tr>
-                  ) : null}
-                  <tr>
-                    <th>Account Eligibility</th>
-                    <td>
-                      Cash / Spot Cash
-                      <span className="muted"> · credit is a separate Apply for Credit request after Active</span>
-                    </td>
-                  </tr>
-                  <tr>
-                    <th>Portal</th>
-                    <td>
-                      {form.portal_email.trim()
-                        ? (emailVerified || isEdit
-                          ? `Invite will use ${form.portal_email.trim()} after the account is Active`
-                          : 'Email entered — verify the code before register')
-                        : 'No email — cash account only (portal invite later when email is available)'}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+            <div className="crf-review-grid">
+              <div className="crf-review-box">
+                <h5 className="crf-review-box-title">Customer Details</h5>
+                <div className="crf-review-item">
+                  <span className="crf-review-label">Full Name</span>
+                  <span className="crf-review-value">
+                    {[form.first_name, form.middle_name, form.last_name, form.name_suffix]
+                      .filter(Boolean)
+                      .join(' ') || '—'}
+                  </span>
+                </div>
+                <div className="crf-review-item">
+                  <span className="crf-review-label">Mobile Number</span>
+                  <span className="crf-review-value">
+                    <span>{form.contact_phone || '—'}</span>
+                    <StatusBadge status={form.phone_verification_status || 'Unverified'} />
+                  </span>
+                </div>
+                <div className="crf-review-item">
+                  <span className="crf-review-label">Email</span>
+                  <span className="crf-review-value">
+                    <span>{form.portal_email || '—'}</span>
+                    {form.portal_email ? (
+                      <StatusBadge
+                        status={
+                          isEdit
+                            ? (form.email_verification_status || 'Unverified')
+                            : (emailVerified ? 'Verified' : 'Unverified')
+                        }
+                      />
+                    ) : null}
+                  </span>
+                </div>
+                <div className="crf-review-item">
+                  <span className="crf-review-label">Portal Access</span>
+                  <span className="crf-review-sub">
+                    {form.portal_email.trim()
+                      ? (emailVerified || isEdit
+                        ? `Invite will use ${form.portal_email.trim()} after the account is Active.`
+                        : 'Email entered — verify the code before register.')
+                      : 'No email — cash account only (portal invite later when email is available).'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="crf-review-box">
+                <h5 className="crf-review-box-title">Address & Assignment</h5>
+                <div className="crf-review-item">
+                  <span className="crf-review-label">Address</span>
+                  <span className="crf-review-value">{composedAddress || '—'}</span>
+                </div>
+                <div className="crf-review-item">
+                  <span className="crf-review-label">Assigned Branch</span>
+                  <span className="crf-review-value">{branchLabel || '—'}</span>
+                </div>
+                <div className="crf-review-item">
+                  <span className="crf-review-label">Territory</span>
+                  <span className="crf-review-value">{territoryName || '—'}</span>
+                  {territoryHintLabel ? <span className="crf-review-sub">{territoryHintLabel}</span> : null}
+                </div>
+                {String(form.territory_override_note || '').trim() ? (
+                  <div className="crf-review-item">
+                    <span className="crf-review-label">Territory Exception</span>
+                    <span className="crf-review-value">{String(form.territory_override_note).trim()}</span>
+                    <span className="crf-review-sub">Branch Manager will review before activation.</span>
+                  </div>
+                ) : null}
+                <div className="crf-review-item">
+                  <span className="crf-review-label">Account Eligibility</span>
+                  <span className="crf-review-value">Cash / Spot Cash</span>
+                  <span className="crf-review-sub">Credit is a separate Apply for Credit request after Active.</span>
+                </div>
+              </div>
             </div>
 
             {isEdit && isSalesAgent ? (

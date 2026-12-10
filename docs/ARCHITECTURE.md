@@ -44,6 +44,7 @@ Code aliases: `branch_manager`, `sales_staff`, `inventory_staff`; extra shell: S
 - Schema evolves via `backend/migrations/*.sql` listed in `run_migrations.js`.
 - `ensureSchema.js` may patch critical structures at boot — check both before adding columns.
 - Branch-scoped operational data; OM (and some unscoped roles) may query cross-branch.
+- Consolidated payment/credit verification (CONTRA-02): OM/super_admin always; Branch Manager only inside an active credit investigation context via `/api/approvals/.../consolidated-verification`. Field roles keep assigned-customer payment access only.
 
 ## Maps and field ops
 
@@ -51,6 +52,13 @@ Code aliases: `branch_manager`, `sales_staff`, `inventory_staff`; extra shell: S
 - Routing uses **OSRM** (`backend/lib/osrm.js`) — manuscript mentions OpenRouteService (documented substitution).
 - SAW weights: 40% balance / 30% overdue / 30% distance (`backend/lib` SAW modules).
 - Collector staffing triangle: `territory_assignments` (zones covered) + `customers.account_manager_id` (Primary) + `field_visits` (daily). See [`docs/SAW_HYBRID_SCOPE_DECISIONS.md`](SAW_HYBRID_SCOPE_DECISIONS.md).
+
+### Map tile provider (go-live checklist)
+
+- **URL used in code:** `https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png` (`src/components/common/LeafletMap.jsx`).
+- **Provider:** OpenStreetMap standard tile servers.
+- **Attribution shown on the map:** `© OpenStreetMap contributors` with link to https://www.openstreetmap.org/copyright
+- **Usage terms to review before go-live:** OpenStreetMap Foundation Tile Usage Policy — https://operations.osmfoundation.org/policies/tiles/ (fair use; heavy production traffic may require your own tile CDN or a commercial tile host). Do not switch providers in code without an explicit product decision.
 
 ## Offline
 

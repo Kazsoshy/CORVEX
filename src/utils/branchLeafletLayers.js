@@ -17,27 +17,27 @@ export const LAYER_OPTIONS = [
 ];
 
 export const MAP_MODES = [
-  { key: 'routes', label: "Today's Routes" },
   { key: 'customers', label: 'Customers' },
+  { key: 'routes', label: "Today's routes" },
   { key: 'coverage', label: 'Coverage' },
 ];
 
 export const PERIOD_OPTIONS = [
   { value: 'today', label: 'Today' },
-  { value: 'week', label: 'This Week' },
-  { value: 'month', label: 'This Month' },
+  { value: 'week', label: 'This week' },
+  { value: 'month', label: 'This month' },
 ];
 
 export const STAFF_TYPE_OPTIONS = [
-  { value: 'all', label: 'All Staff' },
+  { value: 'all', label: 'All staff' },
   { value: 'collectors', label: 'Collectors' },
-  { value: 'sales', label: 'Sales Agents' },
+  { value: 'sales', label: 'Sales agents' },
 ];
 
 export const STANDING_OPTIONS = [
-  { value: 'all', label: 'All Standing' },
+  { value: 'all', label: 'All' },
   { value: 'Overdue', label: 'Overdue' },
-  { value: 'Has Balance', label: 'With Balance' },
+  { value: 'Has Balance', label: 'With balance' },
   { value: 'Current', label: 'Current' },
 ];
 
@@ -75,30 +75,6 @@ export function hasCoords(lat, lng) {
 
 function staffColor(index) {
   return STAFF_COLORS[index % STAFF_COLORS.length];
-}
-
-function convexHull(points) {
-  const pts = points
-    .map((p) => [Number(p[1]), Number(p[0])])
-    .filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1]))
-    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  if (pts.length < 3) return pts.map(([lng, lat]) => [lat, lng]);
-
-  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-  const lower = [];
-  for (const p of pts) {
-    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
-    lower.push(p);
-  }
-  const upper = [];
-  for (let i = pts.length - 1; i >= 0; i -= 1) {
-    const p = pts[i];
-    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
-    upper.push(p);
-  }
-  lower.pop();
-  upper.pop();
-  return lower.concat(upper).map(([lng, lat]) => [lat, lng]);
 }
 
 function centroid(points) {
@@ -189,22 +165,38 @@ function standingColor(standing) {
   return '#153450';
 }
 
+function escapeHtml(value) {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function accountPopupLines(account) {
+  const days = account.daysOverdue != null && Number(account.daysOverdue) > 0
+    ? `Days overdue: ${Number(account.daysOverdue)}`
+    : null;
+  return [
+    account.customerName || 'Customer',
+    account.customerCode ? `Code: ${account.customerCode}` : null,
+    `Outstanding: ${formatCurrency(account.balance || 0)}`,
+    days,
+    account.collectorName ? `Collector: ${account.collectorName}` : 'Collector: —',
+  ].filter(Boolean);
+}
+
 function accountPopupContent(account, { navigate, opsBase } = {}) {
-  const standing = standingOf(account);
   const openCustomer = () => {
     if (navigate && opsBase) navigate(`${opsBase}/customers/${account.id}`);
   };
   const line = (text) => createElement('div', null, text);
+  const lines = accountPopupLines(account);
   return createElement(
     'div',
     { style: { minWidth: 200, maxWidth: 260, fontSize: '0.82rem', lineHeight: 1.45 } },
-    createElement('strong', { style: { display: 'block', marginBottom: 4 } }, account.customerName),
-    line(`Code: ${account.customerCode || '—'}`),
-    line(`Standing: ${standing}`),
-    line(`Balance: ${formatCurrency(account.balance || 0)}`),
-    line(`Sales Agent: ${account.salesAgentName || '—'}`),
-    line(`Collector: ${account.collectorName || '—'}`),
-    line(`Branch: ${account.branchName || '—'}`),
+    createElement('strong', { style: { display: 'block', marginBottom: 4 } }, lines[0]),
+    ...lines.slice(1).map((text) => line(text)),
     navigate && opsBase
       ? createElement(
         'button',
@@ -214,7 +206,7 @@ function accountPopupContent(account, { navigate, opsBase } = {}) {
           style: { marginTop: 8, width: '100%', fontSize: '0.78rem', padding: '6px 8px' },
           onClick: openCustomer,
         },
-        'Open Customer'
+        'View customer'
       )
       : null
   );
@@ -259,6 +251,7 @@ export function buildBranchLeafletView({
   search = '',
   sawRoads = [],
   focusCustomerId = null,
+  onAccountSelect = null,
 }) {
   const resolvedMode = resolveMode({ mode, layers });
   const allBranches = payload?.branches || [];
@@ -285,8 +278,12 @@ export function buildBranchLeafletView({
     if (!hasCoords(v.lat, v.lng)) return false;
     if (!matchesBranch(v, branchId)) return false;
     if (!matchesStaffType(v.roleSlug, staffType)) return false;
-    if (!staffId || staffId === 'all') return true;
-    return String(v.staffId) === String(staffId);
+    if (staffId && staffId !== 'all') {
+      return String(v.staffId) === String(staffId);
+    }
+    const staffQ = String(search || '').trim().toLowerCase();
+    if (!staffQ || resolvedMode !== 'routes') return true;
+    return String(v.staffName || '').toLowerCase().includes(staffQ);
   });
   const territories = (payload?.territories || []).filter((territory) => matchesBranch(territory, branchId));
 
@@ -307,6 +304,9 @@ export function buildBranchLeafletView({
       label: String(branch.name || 'B').slice(0, 2).toUpperCase(),
       color,
       popup: `${branch.name} · Branch`,
+      cluster: false,
+      zIndexOffset: 1000,
+      title: branch.name,
     });
     bounds.push([branch.lat, branch.lng]);
   });
@@ -456,18 +456,35 @@ export function buildBranchLeafletView({
     accounts.forEach((account) => {
       const standing = standingOf(account);
       const focused = focusCustomerId != null && String(focusCustomerId) === String(account.id);
+      const overdue = standing === 'Overdue';
+      const lines = accountPopupLines(account);
+      const popupHtml = [
+        `<strong>${escapeHtml(lines[0])}</strong>`,
+        ...lines.slice(1).map((text) => `<div>${escapeHtml(text)}</div>`),
+        opsBase
+          ? `<div style="margin-top:8px"><a href="${opsBase}/customers/${encodeURIComponent(account.id)}">View customer</a></div>`
+          : '',
+      ].join('');
       markers.push({
         id: `acct-${account.id}`,
         position: [account.lat, account.lng],
-        label: (account.customerName || 'CU').slice(0, 2).toUpperCase(),
+        label: '',
+        plainDot: true,
+        overdue,
+        iconSize: 14,
         color: focused ? '#7c3aed' : standingColor(standing),
-        popupContent: accountPopupContent(account, { navigate, opsBase }),
+        title: account.customerName || 'Customer',
+        ariaLabel: account.customerName || 'Customer',
+        cluster: true,
+        popupHtml,
+        popup: lines.join(' · '),
+        onClick: typeof onAccountSelect === 'function'
+          ? () => onAccountSelect(account)
+          : undefined,
       });
       bounds.push([account.lat, account.lng]);
     });
-    legend.push({ color: '#153450', label: 'Current' });
-    legend.push({ color: '#d97706', label: 'With balance' });
-    legend.push({ color: '#dc2626', label: 'Overdue' });
+    // Standing chips on the page replace the map legend overlay for customers.
   }
 
   if (resolvedMode === 'coverage') {
@@ -513,11 +530,17 @@ export function buildBranchLeafletView({
         });
         bounds.push([territory.lat, territory.lng]);
         members.forEach((account) => {
+          const standing = standingOf(account);
           markers.push({
             id: `territory-cust-${territory.id}-${account.id}`,
             position: [account.lat, account.lng],
-            label: (account.customerName || 'CU').slice(0, 2).toUpperCase(),
+            label: '',
+            plainDot: true,
+            overdue: standing === 'Overdue',
+            iconSize: 14,
             color,
+            cluster: true,
+            title: account.customerName || 'Customer',
             popupContent: accountPopupContent(account, { navigate, opsBase }),
           });
           bounds.push([account.lat, account.lng]);
@@ -596,7 +619,7 @@ export function buildBranchLeafletView({
       if (resolvedMode === 'customers' && !accounts.length) {
         if (String(search || '').trim()) return 'No customers match your search.';
         if (paymentStatus && paymentStatus !== 'all') return 'No customers match this standing filter.';
-        return 'No customers with a map location yet.';
+        return 'No customers with saved locations';
       }
       if (resolvedMode === 'coverage' && !polygons.length && !circles.length) {
         return 'No Active territory coverage to show. Set a map pin and radius on Branch Territories.';

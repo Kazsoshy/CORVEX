@@ -26,9 +26,16 @@ import { exportRows } from '../../utils/dataExport.js';
 import { orgBranchExportRows, orgExportBranchesText, orgExportHeader } from './orgReportExport.js';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
 import {
+  buildAgingChartNarrative,
+  buildCashCreditChartNarrative,
   buildCollectionsNarrative,
+  buildDailyCollectionsChartNarrative,
+  buildDailySalesChartNarrative,
   buildDelinquencyNarrative,
+  buildInventoryCategoryChartNarrative,
   buildInventoryNarrative,
+  buildInventoryStatusChartNarrative,
+  buildPaymentMethodChartNarrative,
   buildSalesNarrative,
 } from '../../utils/descriptiveReportStats.js';
 import { DateRangePopover, REPORTS_RANGE_PRESETS } from '../shared/DateRangePopover.jsx';
@@ -41,6 +48,10 @@ import { RowActionMenu } from '../shared/RowActionMenu';
 import { useDialogA11y } from '../../hooks/useDialogA11y';
 import { StatusBadge } from '../StatusBadge';
 import { InvoiceDetailsPage } from '../sales/InvoiceDetailsPage';
+import BranchCollectionReportView from './BranchCollectionReportView.jsx';
+import BranchSalesReportView from './BranchSalesReportView.jsx';
+import BranchDelinquencyReportView from './BranchDelinquencyReportView.jsx';
+import BranchInventoryReportView from './BranchInventoryReportView.jsx';
 import { SetBranchGoalModal } from './SetBranchGoalModal.jsx';
 import { ReportBranchSelect, canPickReportBranch } from './ReportBranchSelect.jsx';
 import {
@@ -999,15 +1010,6 @@ export function BranchReportsPage({
                 onOpenChange={setRangeOpen}
                 onApply={applyReportsRange}
               />
-              {tab === 'inventory' ? (
-                <button
-                  type="button"
-                  className="button secondary"
-                  onClick={() => navigate(canPickBranch ? '/operating-manager/admin/inventory' : `${opsBase}/branch-inventory`)}
-                >
-                  Open Inventory Overview →
-                </button>
-              ) : null}
               <button
                 type="button"
                 className="button secondary"
@@ -1045,140 +1047,12 @@ export function BranchReportsPage({
         ) : canPickBranch && !branchId && collectionData?.byBranch ? (
           <OrgCollectionsView data={collectionData} onViewBranch={applyBranch} />
         ) : (
-          <>
-            <ReportCard>
-              <KpiStrip items={[
-                {
-                  label: 'Collections',
-                  value: formatCollectionsKpiValue(collectionData),
-                  sub: (
-                    <span className="bm-reports-kpi-sub" style={{ display: 'inline-flex', flexWrap: 'wrap', gap: '0 0.35rem', alignItems: 'baseline' }}>
-                      <BranchGoalSub data={collectionData} metric="cash" readOnly={canPickBranch} onSetGoal={() => setGoalsOpen(true)} />
-                      <CollectionsExpectedSub data={collectionData} />
-                      {canPickBranch ? (
-                        <InfoTip label="About collected vs expected">
-                          After a customer is transferred to another branch, cash already received stays with the
-                          branch that recorded it, while expected collection follows the customer&apos;s current branch.
-                        </InfoTip>
-                      ) : null}
-                    </span>
-                  ),
-                },
-                {
-                  label: 'Avg payment',
-                  value: formatCurrency(collectionData?.summary?.avgPayment || 0),
-                  sub: <span className="muted" style={{ fontSize: '0.8rem' }}>{collectionData?.summary?.paymentCount || 0} receipts</span>,
-                },
-                {
-                  label: 'Avg daily',
-                  value: formatCurrency(collectionData?.summary?.avgDaily || 0),
-                  sub: <TrendText trend={collectionData?.summary?.trend} />,
-                },
-                {
-                  label: 'Peak vs low day',
-                  value: collectionData?.summary?.peakDayAmount != null
-                    ? `${formatCurrency(collectionData.summary.peakDayAmount)} / ${formatCurrency(collectionData.summary.lowestDayAmount || 0)}`
-                    : '—',
-                },
-              ]}
-              />
-              <DescriptiveCallout
-                text={buildCollectionsNarrative({
-                  summary: collectionData?.summary,
-                  series: collectionSeries,
-                  collectors,
-                  isOrg: false,
-                })}
-              />
-            </ReportCard>
-            <div className="bm-reports-chart-row">
-              <ReportCard title={collectionData?.chartGroupBy === 'week' ? 'Collections per week' : 'Collections per day'}>
-                {!collectionSeries.length || collectionAllZero ? (
-                  <ChartEmpty />
-                ) : (
-                  <div style={{ width: '100%', height: 240, flex: 1 }}>
-                    <ResponsiveContainer>
-                      <BarChart data={collectionSeries}>
-                        <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                        <XAxis dataKey={collectionData?.chartGroupBy === 'week' ? 'weekStart' : 'day'} tick={{ fontSize: 11 }} tickFormatter={(v) => formatDisplayDate(v)} />
-                        <YAxis tick={{ fontSize: 11 }} tickFormatter={formatAxisCurrency} domain={[0, 'auto']} allowDecimals={false} width={72} />
-                        <Tooltip formatter={(v) => formatCurrency(v)} labelFormatter={(l) => formatDisplayDate(l)} />
-                        {collectionData?.summary?.targetSet ? (
-                          <ReferenceLine y={collectionData.summary.totalTarget} stroke="#94A3B8" strokeDasharray="5 5" />
-                        ) : null}
-                        <Bar dataKey="amount" name="Collected" fill="#153450" maxBarSize={48} radius={[4, 4, 0, 0]} />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
-                )}
-              </ReportCard>
-              <ReportCard title="By payment method">
-                <DonutWithLegend data={methodSeries} valueKey="amount" nameKey="method" valueFormatter={formatCurrency} />
-              </ReportCard>
-            </div>
-            <ReportCard title="Collectors">
-              {!collectors.length ? (
-                <EmptyState title="No collectors" description="No active collectors for this branch." />
-              ) : (
-                <>
-                  <div className="corvex-table-wrapper" role="region" aria-label="Collectors table" tabIndex={0}>
-                    <table className="corvex-table">
-                      <thead>
-                        <tr>
-                          <SortTh label="Collector" active={sortKey === 'name'} dir={sortDir} onClick={() => toggleSort('name')} />
-                          {canPickBranch ? <th>Branch</th> : null}
-                          <SortTh label="Collected" align="right" active={sortKey === 'primary'} dir={sortDir} onClick={() => toggleSort('primary')} />
-                          <th style={{ textAlign: 'right' }}>Expected</th>
-                          <SortTh label="Payments" align="right" active={sortKey === 'payments'} dir={sortDir} onClick={() => toggleSort('payments')} />
-                          <SortTh label="Last payment" align="right" active={sortKey === 'last'} dir={sortDir} onClick={() => toggleSort('last')} />
-                          <th style={{ textAlign: 'right' }}>Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {pageCollectors.paginatedData.map((c) => (
-                          <tr key={c.id}>
-                            <td><strong>{c.name}</strong></td>
-                            {canPickBranch ? <td>{c.branchName || selectedBranch?.name || '—'}</td> : null}
-                            <td style={{ textAlign: 'right' }}>{formatCurrency(c.collected)}</td>
-                            <td style={{ textAlign: 'right' }} title={[
-                              `Current due: ${formatCurrency(c.expectedCurrentDue || 0)}`,
-                              `Overdue carried in: ${formatCurrency(c.expectedOverdueCarriedIn || 0)}`,
-                              c.cashReceivedPct != null ? `Cash received: ${c.cashReceivedPct}%` : null,
-                            ].filter(Boolean).join('\n')}>
-                              {formatCurrency(c.expected || 0)}
-                            </td>
-                            <td style={{ textAlign: 'right' }}>{c.paymentCount}</td>
-                            <td style={{ textAlign: 'right' }}>{c.lastPaymentDate ? formatDisplayDate(c.lastPaymentDate) : '—'}</td>
-                            <td className="table-actions" style={{ textAlign: 'right' }}>
-                              <ScorecardLink name={c.name} onClick={() => openScorecard('collector', c.id)} />
-                            </td>
-                          </tr>
-                        ))}
-                        {collectionData?.expectedCollection?.unassigned
-                          && (Number(collectionData.expectedCollection.unassigned.expected) || 0) > 0 ? (
-                          <tr>
-                            <td><strong>Unassigned</strong></td>
-                            {canPickBranch ? <td>—</td> : null}
-                            <td style={{ textAlign: 'right' }} className="muted">—</td>
-                            <td style={{ textAlign: 'right' }} title={[
-                              `Current due: ${formatCurrency(collectionData.expectedCollection.unassigned.currentDue || 0)}`,
-                              `Overdue carried in: ${formatCurrency(collectionData.expectedCollection.unassigned.overdueCarriedIn || 0)}`,
-                            ].join('\n')}>
-                              {formatCurrency(collectionData.expectedCollection.unassigned.expected || 0)}
-                            </td>
-                            <td style={{ textAlign: 'right' }} className="muted">—</td>
-                            <td style={{ textAlign: 'right' }} className="muted">—</td>
-                            <td />
-                          </tr>
-                        ) : null}
-                      </tbody>
-                    </table>
-                  </div>
-                  <Pagination {...pageCollectors} />
-                </>
-              )}
-            </ReportCard>
-          </>
+          <BranchCollectionReportView
+            data={collectionData}
+            canPickBranch={canPickBranch}
+            onSetGoal={() => setGoalsOpen(true)}
+            onOpenScorecard={openScorecard}
+          />
         )
       )}
 
@@ -1192,133 +1066,13 @@ export function BranchReportsPage({
             onViewInvoices={() => openInvoiceDrawer({ title: 'Sales invoices' })}
           />
         ) : (
-          <>
-            <ReportCard>
-              <KpiStrip items={[
-                {
-                  label: 'Confirmed sales',
-                  value: formatCurrency(salesData?.summary?.totalActual || 0),
-                  sub: <BranchGoalSub data={salesData} metric="sales" readOnly={canPickBranch} onSetGoal={() => setGoalsOpen(true)} />,
-                },
-                {
-                  label: 'Invoices',
-                  value: String(salesData?.summary?.totalInvoices || 0),
-                  sub: <TrendText trend={salesData?.summary?.trend} />,
-                },
-                { label: 'Avg invoice (AOV)', value: formatCurrency(salesData?.summary?.avgInvoice || 0) },
-                {
-                  label: 'Invoice range',
-                  value: salesData?.summary?.largestInvoice != null
-                    ? `${formatCurrency(salesData.summary.smallestInvoice || 0)} – ${formatCurrency(salesData.summary.largestInvoice)}`
-                    : '—',
-                },
-              ]}
-              />
-              <DescriptiveCallout
-                text={buildSalesNarrative({
-                  summary: salesData?.summary,
-                  series: salesSeries,
-                  agents: salesData?.agents || [],
-                  isOrg: false,
-                })}
-              />
-            </ReportCard>
-            <div className="bm-reports-chart-row">
-              <ReportCard
-                title={salesData?.chartGroupBy === 'week' ? 'Confirmed sales per week' : 'Confirmed sales per day'}
-                headerRight={(
-                  <button type="button" className="button ghost" style={{ textDecoration: 'underline' }} onClick={() => openInvoiceDrawer({ title: 'Sales invoices' })}>
-                    View invoices
-                  </button>
-                )}
-              >
-                {!salesSeries.length || salesAllZero ? (
-                  <ChartEmpty />
-                ) : (
-                  <div style={{ width: '100%', height: 240, flex: 1 }}>
-                    <ResponsiveContainer>
-                      <BarChart
-                        data={salesSeries}
-                        style={{ cursor: 'pointer' }}
-                        onClick={(state) => {
-                          const label = state?.activeLabel;
-                          if (!label) return;
-                          if (salesData?.chartGroupBy === 'week') {
-                            const weekStart = String(label).slice(0, 10);
-                            const weekEndRaw = new Date(`${weekStart}T12:00:00Z`);
-                            weekEndRaw.setUTCDate(weekEndRaw.getUTCDate() + 6);
-                            const weekEnd = weekEndRaw.toISOString().slice(0, 10);
-                            const clippedEnd = to && weekEnd > to ? to : weekEnd;
-                            const clippedStart = from && weekStart < from ? from : weekStart;
-                            openInvoiceDrawer({
-                              from: clippedStart,
-                              to: clippedEnd,
-                              title: `Invoices · week of ${formatDisplayDate(weekStart)}`,
-                            });
-                            return;
-                          }
-                          const day = String(label).slice(0, 10);
-                          openInvoiceDrawer({
-                            day,
-                            title: `Invoices · ${formatDisplayDate(day)}`,
-                          });
-                        }}
-                      >
-                        <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                        <XAxis dataKey={salesData?.chartGroupBy === 'week' ? 'weekStart' : 'day'} tick={{ fontSize: 11 }} tickFormatter={(v) => formatDisplayDate(v)} />
-                        <YAxis tick={{ fontSize: 11 }} tickFormatter={formatAxisCurrency} domain={[0, 'auto']} allowDecimals={false} width={72} />
-                        <Tooltip formatter={(v) => formatCurrency(v)} labelFormatter={(l) => formatDisplayDate(l)} />
-                        {salesData?.summary?.targetSet ? (
-                          <ReferenceLine y={salesData.summary.totalTarget} stroke="#94A3B8" strokeDasharray="5 5" />
-                        ) : null}
-                        <Bar dataKey="amount" name="Sales" fill="#153450" maxBarSize={48} radius={[4, 4, 0, 0]} />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
-                )}
-              </ReportCard>
-              <ReportCard title="Cash vs Credit">
-                <DonutWithLegend data={cashCredit} valueKey="amount" nameKey="name" valueFormatter={formatCurrency} />
-              </ReportCard>
-            </div>
-            <ReportCard title="Sales agents">
-              {!agents.length ? (
-                <EmptyState title="No sales agents" description="No active sales agents for this branch." />
-              ) : (
-                <>
-                  <div className="corvex-table-wrapper" role="region" aria-label="Sales agents table" tabIndex={0}>
-                    <table className="corvex-table">
-                      <thead>
-                        <tr>
-                          <SortTh label="Sales agent" active={sortKey === 'name'} dir={sortDir} onClick={() => toggleSort('name')} />
-                          {canPickBranch ? <th>Branch</th> : null}
-                          <SortTh label="Confirmed revenue" align="right" active={sortKey === 'primary'} dir={sortDir} onClick={() => toggleSort('primary')} />
-                          <SortTh label="Invoices" align="right" active={sortKey === 'invoices'} dir={sortDir} onClick={() => toggleSort('invoices')} />
-                          <SortTh label="Last invoice" align="right" active={sortKey === 'last'} dir={sortDir} onClick={() => toggleSort('last')} />
-                          <th style={{ textAlign: 'right' }}>Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {pageAgents.paginatedData.map((a) => (
-                          <tr key={a.id}>
-                            <td><strong>{a.name}</strong></td>
-                            {canPickBranch ? <td>{selectedBranch?.name || '—'}</td> : null}
-                            <td style={{ textAlign: 'right' }}>{formatCurrency(a.revenue)}</td>
-                            <td style={{ textAlign: 'right' }}>{a.invoiceCount}</td>
-                            <td style={{ textAlign: 'right' }}>{a.lastInvoiceDate ? formatDisplayDate(a.lastInvoiceDate) : '—'}</td>
-                            <td className="table-actions" style={{ textAlign: 'right' }}>
-                              <ScorecardLink name={a.name} onClick={() => openScorecard('sales', a.id)} />
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                  <Pagination {...pageAgents} />
-                </>
-              )}
-            </ReportCard>
-          </>
+          <BranchSalesReportView
+            data={salesData}
+            canPickBranch={canPickBranch}
+            onSetGoal={() => setGoalsOpen(true)}
+            onOpenScorecard={openScorecard}
+            onOpenInvoiceDrawer={openInvoiceDrawer}
+          />
         )
       )}
 
@@ -1326,118 +1080,14 @@ export function BranchReportsPage({
         status.delinquency !== 'ready' ? (
           <ReportTabPlaceholder state={status.delinquency === 'error' ? 'error' : 'loading'} layout={REPORT_TAB_LAYOUTS.delinquency} what="delinquency report" onRetry={() => loadReport('delinquency')} />
         ) : canPickBranch && !branchId && delinquencyData?.byBranch ? (
-          <>
-            <OrgDelinquencyView data={delinquencyData} onViewBranch={applyBranch} />
-            {orgAccountsCard}
-          </>
+          <OrgDelinquencyView data={delinquencyData} onViewBranch={applyBranch} />
         ) : (
-          <>
-            <ReportCard>
-              <KpiStrip items={[
-                { label: 'Overdue exposure', value: formatCurrency(exposure.overdueAmount || 0), sub: <span className="muted" style={{ fontSize: '0.8rem' }}>as of today</span> },
-                { label: 'Overdue accounts', value: String(exposure.overdueAccounts || 0) },
-                {
-                  label: 'PAR %',
-                  value: canPickBranch
-                    ? parText(exposure.parPct, exposure.portfolio)
-                    : `${exposure.parPct ?? 0}%`,
-                },
-                {
-                  label: 'Avg / max DPD',
-                  value: delinquencyData?.summary?.avgDpd != null
-                    ? `${delinquencyData.summary.avgDpd} / ${delinquencyData.summary.maxDpd ?? '—'} days`
-                    : '—',
-                  sub: <TrendText trend={delinquencyData?.summary?.trend} invert />,
-                },
-              ]}
-              />
-              <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.85rem' }}>
-                Exposure, accounts and PAR are as of today ({formatDisplayDate(exposure.asOf || delinquencyData?.asOf)}).
-                Trend, aging and the list below are as of {formatDisplayDate(delinquencyData?.asOf)} · installment invoices only
-              </p>
-              <DescriptiveCallout
-                text={buildDelinquencyNarrative({
-                  summary: delinquencyData?.summary,
-                  pointInTime: exposure,
-                  accounts: overdueAccounts,
-                  aging,
-                  isOrg: false,
-                })}
-              />
-            </ReportCard>
-            <div className="bm-reports-chart-row bm-reports-chart-row--single">
-              <ReportCard title="Overdue aging">
-                {agingAllZero ? (
-                  <ChartEmpty />
-                ) : (
-                  <div style={{ width: '100%', height: 240, flex: 1 }}>
-                    <ResponsiveContainer>
-                      <BarChart data={aging}>
-                        <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                        <XAxis dataKey="bucket" tick={{ fontSize: 12 }} />
-                        <YAxis tick={{ fontSize: 11 }} tickFormatter={formatAxisCurrency} domain={[0, 'auto']} allowDecimals={false} width={72} />
-                        <Tooltip formatter={(v) => formatCurrency(v)} />
-                        <Bar dataKey="amount" name="Overdue amount" fill="#ef4444" maxBarSize={56} radius={[4, 4, 0, 0]} />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
-                )}
-              </ReportCard>
-            </div>
-            {canPickBranch ? orgAccountsCard : (
-            <ReportCard title="Overdue accounts">
-              <p className="muted" style={{ margin: '0 0 8px', fontSize: '0.85rem' }}>
-                Collector, territory and status are current values.
-              </p>
-              {!overdueAccounts.length ? (
-                <EmptyState title="No overdue accounts" description="No installment accounts are overdue as of the range end." />
-              ) : (
-                <>
-                  <div className="corvex-table-wrapper" role="region" aria-label="Overdue accounts table" tabIndex={0}>
-                    <table className="corvex-table">
-                      <thead>
-                        <tr>
-                          <SortTh label="Customer" active={sortKey === 'name'} dir={sortDir} onClick={() => toggleSort('name')} />
-                          <th>Collector</th>
-                          <th>Territory</th>
-                          <SortTh label="Outstanding" align="right" active={sortKey === 'outstanding'} dir={sortDir} onClick={() => toggleSort('outstanding')} />
-                          <SortTh label="Days overdue" align="right" active={sortKey === 'primary'} dir={sortDir} onClick={() => toggleSort('primary')} />
-                          <SortTh label="Bucket" active={sortKey === 'bucket'} dir={sortDir} onClick={() => toggleSort('bucket')} />
-                          <th>Last payment</th>
-                          <th style={{ textAlign: 'right' }}>Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {pageOverdue.paginatedData.map((r) => (
-                          <tr key={r.customerId}>
-                            <td><strong>{r.customerName}</strong></td>
-                            <td>{r.collectorName}</td>
-                            <td>{r.territory}</td>
-                            <td style={{ textAlign: 'right' }}>{formatCurrency(r.outstanding)}</td>
-                            <td style={{ textAlign: 'right' }}>{r.daysOverdue}</td>
-                            <td>{r.bucket}</td>
-                            <td>{r.lastPaymentDate ? formatDisplayDate(r.lastPaymentDate) : '—'}</td>
-                            <td className="table-actions" style={{ textAlign: 'right' }}>
-                              <button
-                                type="button"
-                                className="button ghost"
-                                style={{ padding: 0, height: 'auto', fontSize: '0.85rem' }}
-                                onClick={() => navigate(`${opsBase}/customers/${r.customerId}`)}
-                              >
-                                View customer →
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                  <Pagination {...pageOverdue} />
-                </>
-              )}
-            </ReportCard>
-            )}
-          </>
+          <BranchDelinquencyReportView
+            data={delinquencyData}
+            canPickBranch={canPickBranch}
+            orgAccountsCard={orgAccountsCard}
+            onViewCustomer={(customerId) => navigate(`${opsBase}/customers/${customerId}`)}
+          />
         )
       )}
 
@@ -1454,112 +1104,11 @@ export function BranchReportsPage({
         ) : canPickBranch && !branchId && inventoryData?.byBranch ? (
           <OrgInventoryView data={inventoryData} onViewBranch={applyBranch} />
         ) : (
-          <>
-            <ReportCard title="Inventory movement and valuation">
-              <KpiStrip items={[
-                { label: 'Total stock value', value: formatCurrency(inventoryData?.stockValue || 0) },
-                { label: 'Units sold', value: String(inventoryData?.unitsSold || 0) },
-                {
-                  label: 'Avg stock / SKU',
-                  value: formatCurrency(inventoryData?.avgStockValuePerSku || 0),
-                },
-                {
-                  label: 'Sell-through rate',
-                  info: <InfoTip label="Sell-through formula" text="units sold ÷ (units sold + units on hand)" />,
-                  value: inventorySellThrough == null ? '—' : `${inventorySellThrough}%`,
-                },
-                { label: 'Out of stock', value: String(inventoryData?.outOfStock ?? inventoryData?.summary?.outOfStock ?? 0) },
-              ]}
-              />
-              {inventoryData?.rangeNote ? (
-                <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.85rem' }}>
-                  {inventoryData.rangeNote}
-                </p>
-              ) : null}
-              <DescriptiveCallout
-                text={buildInventoryNarrative({
-                  stockValue: inventoryData?.stockValue,
-                  unitsSold: inventoryData?.unitsSold,
-                  sellThroughPct: inventorySellThrough,
-                  outOfStock: inventoryData?.outOfStock ?? inventoryData?.summary?.outOfStock,
-                  avgStockValuePerSku: inventoryData?.avgStockValuePerSku,
-                  byCategory: inventoryData?.stockValueByCategory,
-                  isOrg: false,
-                })}
-              />
-            </ReportCard>
-            <div className="bm-reports-chart-row">
-              <ReportCard title="Stock value by category">
-                <DonutWithLegend
-                  data={inventoryData?.stockValueByCategory || []}
-                  valueKey="amount"
-                  nameKey="name"
-                  valueFormatter={formatCurrency}
-                />
-              </ReportCard>
-              <ReportCard title="Stock status">
-                <DonutWithLegend
-                  data={inventoryStatusDonut}
-                  valueKey="value"
-                  nameKey="name"
-                  valueFormatter={(v) => String(v)}
-                  centerLabel="Products"
-                />
-                <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.8rem' }}>Low includes Critical</p>
-              </ReportCard>
-            </div>
-            {canPickBranch ? null : (
-            <ReportCard title="Product movement">
-              {!inventoryItems.length ? (
-                <EmptyState title="No inventory" description="No monitored stock products for this branch." />
-              ) : (
-                <>
-                  <div className="corvex-table-wrapper" role="region" aria-label="Product movement table" tabIndex={0}>
-                    <table className="corvex-table">
-                      <thead>
-                        <tr>
-                          <SortTh label="Product" active={sortKey === 'name'} dir={sortDir} onClick={() => toggleSort('name')} />
-                          <SortTh label="Category" active={sortKey === 'category'} dir={sortDir} onClick={() => toggleSort('category')} />
-                          <SortTh label="Units sold" align="right" active={sortKey === 'unitsSold'} dir={sortDir} onClick={() => toggleSort('unitsSold')} />
-                          <SortTh label="Revenue" align="right" active={sortKey === 'revenue'} dir={sortDir} onClick={() => toggleSort('revenue')} />
-                          <SortTh label="On hand" align="right" active={sortKey === 'qty'} dir={sortDir} onClick={() => toggleSort('qty')} />
-                          <SortTh label="Status" active={sortKey === 'primary'} dir={sortDir} onClick={() => toggleSort('primary')} />
-                          <th>Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {pageInventory.paginatedData.map((item) => (
-                          <tr key={`${item.sku}-${item.productId || item.product_name}`}>
-                            <td>
-                              <strong>{item.product_name}</strong>
-                              <div className="muted" style={{ fontSize: '0.75rem' }}>{item.sku}</div>
-                            </td>
-                            <td>{item.category || '—'}</td>
-                            <td style={{ textAlign: 'right' }}>{item.unitsSold || 0}</td>
-                            <td style={{ textAlign: 'right' }}>{formatCurrency(item.revenue || 0)}</td>
-                            <td style={{ textAlign: 'right' }}>{item.available_stock}</td>
-                            <td><StatusBadge status={item.status} /></td>
-                            <td className="table-actions" style={{ textAlign: 'right' }}>
-                              <button
-                                type="button"
-                                className="button ghost"
-                                style={{ padding: 0, height: 'auto', fontSize: '0.85rem' }}
-                                onClick={() => navigate(`${opsBase}/branch-inventory`)}
-                              >
-                                Open inventory →
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                  <Pagination {...pageInventory} />
-                </>
-              )}
-            </ReportCard>
-            )}
-          </>
+          <BranchInventoryReportView
+            data={inventoryData}
+            canPickBranch={canPickBranch}
+            onOpenInventory={() => navigate(`${opsBase}/branch-inventory`)}
+          />
         )
       )}
 

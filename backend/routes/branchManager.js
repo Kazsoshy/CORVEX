@@ -1,5 +1,7 @@
 import express from 'express';
 import { requireAuth, requireRole, requireAssignedBranch, isUnscoped, ROLE_SETS } from '../middleware/auth.js';
+import { stripMapPayloadForOrgViewer } from '../lib/mapPayloadPrivacy.js';
+import { loadDelinquencyMapMetrics } from '../lib/branchReports.js';
 import {
   computeCollectorSawPriority,
   previewCollectionRoute,
@@ -810,48 +812,97 @@ router.get('/map', requireAuth, async (req, res) => {
     });
 
     const allActiveCustomers = customerResult.rows;
+    const mapCustomerRow = (row, { includeCoords }) => {
+      const balance = Number(row.outstanding_balance) || 0;
+      const hasOverdueInvoice = Boolean(row.has_overdue_invoice);
+      const paymentStatus = paymentStandingFromFlags({
+        outstandingBalance: balance,
+        hasOverdueInvoice,
+      });
+      const mapped = {
+        id: String(row.customer_id),
+        customerCode: row.customer_code || null,
+        customerName: `${row.first_name} ${row.last_name}`.trim(),
+        address: row.address,
+        balance,
+        purchaseVolume: Number(row.purchase_volume) || 0,
+        periodCollected: Number(row.period_collected) || 0,
+        periodSales: Number(row.period_sales) || 0,
+        hasOverdueInvoice,
+        paymentStatus,
+        lastVisit: row.last_collection_date || row.last_sales_visit || null,
+        lastCollection: row.last_collection_date,
+        lastSalesVisit: row.last_sales_visit,
+        collectorId: row.account_manager_id ? String(row.account_manager_id) : null,
+        collectorName: row.collector_name || null,
+        salesAgentId: row.assigned_sales_agent_id ? String(row.assigned_sales_agent_id) : null,
+        salesAgentName: row.sales_agent_name || null,
+        assignedStaff: [row.collector_name, row.sales_agent_name].filter(Boolean).join(' · ') || 'Unassigned',
+        territoryId: row.territory_id,
+        territoryName: row.territory_name,
+        territoryBranchMismatch: row.territory_id != null
+          && row.territory_branch_id != null
+          && Number(row.territory_branch_id) !== Number(row.branch_id),
+        branchId: row.branch_id != null ? Number(row.branch_id) : null,
+        branchName: row.branch_name || null,
+        hasMapLocation: false,
+      };
+      if (includeCoords) {
+        mapped.lat = Number(row.latitude);
+        mapped.lng = Number(row.longitude);
+        mapped.hasMapLocation = true;
+      }
+      return mapped;
+    };
+    const delinquency = await loadDelinquencyMapMetrics(pool, {
+      asOf: today,
+      branchScoped,
+      bid,
+    });
+    const delinquencyByCustomer = delinquency.customerById || {};
+    const delinquencyByTerritory = new Map(
+      (delinquency.territories || []).map((row) => [
+        row.territoryId == null ? `unassigned:${row.branchId ?? 'none'}` : String(row.territoryId),
+        row,
+      ])
+    );
+    const delinquencyByBranch = new Map(
+      (delinquency.branches || []).map((row) => [
+        row.branchId == null ? 'none' : String(row.branchId),
+        row,
+      ])
+    );
+
+    const applyDelinquencyStanding = (mapped, customerId) => {
+      const metric = delinquencyByCustomer[String(customerId)];
+      const installmentOverdue = Boolean(metric?.isOverdue);
+      const paymentStatus = paymentStandingFromFlags({
+        outstandingBalance: mapped.balance,
+        hasOverdueInvoice: installmentOverdue,
+      });
+      return {
+        ...mapped,
+        hasOverdueInvoice: installmentOverdue,
+        paymentStatus,
+        daysOverdue: installmentOverdue ? Number(metric?.daysOverdue) || 0 : null,
+        installmentPortfolio: Number(metric?.portfolioBalance) || 0,
+        installmentOverdueAmount: Number(metric?.overdueExposure) || 0,
+      };
+    };
+
     const accounts = allActiveCustomers
       .filter((row) => validCoord(row.latitude, row.longitude))
-      .map((row) => {
-        const balance = Number(row.outstanding_balance) || 0;
-        const hasOverdueInvoice = Boolean(row.has_overdue_invoice);
-        const paymentStatus = paymentStandingFromFlags({
-          outstandingBalance: balance,
-          hasOverdueInvoice,
-        });
-        return {
-          id: String(row.customer_id),
-          customerCode: row.customer_code || null,
-          customerName: `${row.first_name} ${row.last_name}`.trim(),
-          address: row.address,
-          lat: Number(row.latitude),
-          lng: Number(row.longitude),
-          balance,
-          purchaseVolume: Number(row.purchase_volume) || 0,
-          periodCollected: Number(row.period_collected) || 0,
-          periodSales: Number(row.period_sales) || 0,
-          hasOverdueInvoice,
-          paymentStatus,
-          lastVisit: row.last_collection_date || row.last_sales_visit || null,
-          lastCollection: row.last_collection_date,
-          lastSalesVisit: row.last_sales_visit,
-          collectorId: row.account_manager_id ? String(row.account_manager_id) : null,
-          collectorName: row.collector_name || null,
-          salesAgentId: row.assigned_sales_agent_id ? String(row.assigned_sales_agent_id) : null,
-          salesAgentName: row.sales_agent_name || null,
-          assignedStaff: [row.collector_name, row.sales_agent_name].filter(Boolean).join(' · ') || 'Unassigned',
-          territoryId: row.territory_id,
-          territoryName: row.territory_name,
-          territoryBranchMismatch: row.territory_id != null
-            && row.territory_branch_id != null
-            && Number(row.territory_branch_id) !== Number(row.branch_id),
-          branchId: row.branch_id != null ? Number(row.branch_id) : null,
-          branchName: row.branch_name || null,
-        };
-      });
-    const missingLocationCount = allActiveCustomers.filter(
-      (row) => !validCoord(row.latitude, row.longitude)
-    ).length;
+      .map((row) => applyDelinquencyStanding(
+        mapCustomerRow(row, { includeCoords: true }),
+        row.customer_id
+      ));
+    const accountsMissingLocation = allActiveCustomers
+      .filter((row) => !validCoord(row.latitude, row.longitude))
+      .map((row) => applyDelinquencyStanding(
+        mapCustomerRow(row, { includeCoords: false }),
+        row.customer_id
+      ));
+    const missingLocationCount = accountsMissingLocation.length;
 
     const visits = visitResult.rows
       .filter((row) => validCoord(row.latitude, row.longitude))
@@ -879,6 +930,13 @@ router.get('/map', requireAuth, async (req, res) => {
 
     const territories = territoryResult.rows.map((row) => {
       const hasPin = validCoord(row.latitude, row.longitude);
+      const metrics = delinquencyByTerritory.get(String(row.territory_id)) || {
+        portfolioAccounts: 0,
+        portfolioBalance: 0,
+        overdueExposure: 0,
+        overdueAccounts: 0,
+        parPct: 0,
+      };
       return {
         id: row.territory_id,
         name: row.territory_name,
@@ -896,6 +954,11 @@ router.get('/map', requireAuth, async (req, res) => {
         assignedNames: [],
         branchId: row.branch_id != null ? Number(row.branch_id) : null,
         branchName: row.branch_name || null,
+        activeAccounts: metrics.portfolioAccounts,
+        portfolioBalance: metrics.portfolioBalance,
+        overdueExposure: metrics.overdueExposure,
+        overdueAccounts: metrics.overdueAccounts,
+        parPct: metrics.parPct,
       };
     });
 
@@ -919,32 +982,77 @@ router.get('/map', requireAuth, async (req, res) => {
       };
     });
 
-    return res.status(200).json({
-      success: true,
-      data: {
-        period,
-        range: { start, end },
-        branches: branchResult.rows.map((row) => ({
+    const unassignedByBranch = new Map(
+      (delinquency.territories || [])
+        .filter((row) => row.territoryId == null)
+        .map((row) => [row.branchId == null ? 'none' : String(row.branchId), row])
+    );
+
+    const fullData = {
+      period,
+      range: { start, end },
+      branches: branchResult.rows.map((row) => {
+        const metrics = delinquencyByBranch.get(String(row.id)) || {
+          portfolioAccounts: 0,
+          portfolioBalance: 0,
+          overdueExposure: 0,
+          overdueAccounts: 0,
+          parPct: 0,
+        };
+        const unassigned = unassignedByBranch.get(String(row.id)) || {
+          portfolioAccounts: 0,
+          portfolioBalance: 0,
+          overdueExposure: 0,
+        };
+        return {
           id: row.id,
           name: row.name,
           lat: row.latitude != null ? Number(row.latitude) : null,
           lng: row.longitude != null ? Number(row.longitude) : null,
           address: row.address,
           managerName: row.manager_name || null,
-        })),
-        staff: { collectors, salesAgents },
-        accounts,
-        visits,
-        territories,
-        areaAssignments,
-        summary: {
-          customersOnMap: accounts.length,
-          customersMissingLocation: missingLocationCount,
-          totalActiveCustomers: allActiveCustomers.length,
-          areaAssignments: areaAssignments.length,
-          areaAssignmentsWithPin: areaAssignments.filter((a) => a.hasMapLocation).length,
-        },
+          activeAccounts: metrics.portfolioAccounts,
+          portfolioBalance: metrics.portfolioBalance,
+          overdueExposure: metrics.overdueExposure,
+          overdueAccounts: metrics.overdueAccounts,
+          parPct: metrics.parPct,
+          unassignedAccounts: unassigned.portfolioAccounts,
+          unassignedPortfolioBalance: unassigned.portfolioBalance,
+          unassignedOverdueExposure: unassigned.overdueExposure,
+        };
+      }),
+      staff: { collectors, salesAgents },
+      accounts,
+      accountsMissingLocation,
+      visits,
+      territories,
+      areaAssignments,
+      summary: {
+        customersOnMap: accounts.length,
+        customersMissingLocation: missingLocationCount,
+        totalActiveCustomers: allActiveCustomers.length,
+        areaAssignments: areaAssignments.length,
+        areaAssignmentsWithPin: areaAssignments.filter((a) => a.hasMapLocation).length,
+        asOf: today,
+        delinquencyAsOf: delinquency.asOf,
+        delinquencyDefinition: delinquency.definition,
+        overdueAmount: delinquency.summary.overdueAmount,
+        overdueAccounts: delinquency.summary.overdueAccounts,
+        portfolioBalance: delinquency.summary.portfolioBalance,
+        portfolioAccounts: delinquency.summary.portfolioAccounts,
+        parPct: delinquency.summary.parPct,
+        overdueOnMap: delinquency.summary.overdueOnMap,
+        overdueMissingLocation: delinquency.summary.overdueMissingLocation,
       },
+      delinquency,
+    };
+
+    // OM / Super Admin: aggregates only — no customer names, codes, or per-account pins.
+    const data = branchScoped ? fullData : stripMapPayloadForOrgViewer(fullData);
+
+    return res.status(200).json({
+      success: true,
+      data,
     });
   } catch (err) {
     console.error('[Branch Manager] GET /map error:', err.message);
@@ -1161,18 +1269,29 @@ router.get('/customers/:id', requireAuth, async (req, res) => {
               mgr.full_name AS account_manager_name,
               COALESCE(NULLIF(TRIM(agent.full_name), ''), TRIM(agent.first_name || ' ' || agent.last_name)) AS assigned_sales_agent_name,
               t.territory_name,
-              t.default_sales_agent_id,
-              t.default_collector_id,
-              TRIM(CONCAT_WS(' ', tsa.first_name, tsa.last_name)) AS territory_default_sales_agent_name,
-              TRIM(CONCAT_WS(' ', tcol.first_name, tcol.last_name)) AS territory_default_collector_name,
+              NULL::int AS default_sales_agent_id,
+              (
+                SELECT ta.user_id
+                FROM territory_assignments ta
+                WHERE ta.territory_id = t.territory_id
+                ORDER BY ta.assignment_id
+                LIMIT 1
+              ) AS default_collector_id,
+              NULL::text AS territory_default_sales_agent_name,
+              (
+                SELECT TRIM(CONCAT_WS(' ', u.first_name, u.last_name))
+                FROM territory_assignments ta
+                JOIN users u ON u.id = ta.user_id
+                WHERE ta.territory_id = t.territory_id
+                ORDER BY ta.assignment_id
+                LIMIT 1
+              ) AS territory_default_collector_name,
               (${OVERDUE_CUSTOMER}) AS has_overdue_invoice
        FROM customers c
        JOIN branches b ON b.id = c.branch_id
        LEFT JOIN users mgr ON mgr.id = c.account_manager_id
        LEFT JOIN users agent ON agent.id = c.assigned_sales_agent_id
        LEFT JOIN territories t ON t.territory_id = c.territory_id
-       LEFT JOIN users tsa ON tsa.id = t.default_sales_agent_id
-       LEFT JOIN users tcol ON tcol.id = t.default_collector_id
        WHERE c.customer_id = $1`;
     const params = [req.params.id];
     if (isBranchScoped) {
@@ -1589,13 +1708,27 @@ router.get('/staff/collectors/:id/saw-priority', requireAuth, async (req, res) =
 });
 
 // ──────────────────────────────────────────────────────────────────────────────
-// Collection follow-up (Needs decision / Waiting) — no auto-assign
+// Collection follow-up (Needs decision / On hold / Waiting) — no auto-assign
+// OM may read; only branch_manager + super_admin may acknowledge / decide.
 // ──────────────────────────────────────────────────────────────────────────────
+const collectionCaseWriteRoles = requireRole(['branch_manager', 'super_admin']);
+
 router.get('/collection-follow-up/needs-decision', requireAuth, async (req, res) => {
   try {
     const pool = req.app.locals.pool;
     const { branchScoped: isBranchScoped, bid } = scopeUser(req.currentUser);
-    const { listBmNeedsDecision } = await import('../lib/collectionFollowUp.js');
+    const {
+      listBmNeedsDecision,
+      escalateOverdueCollectionCases,
+      repairOpenFollowUpConsistency,
+    } = await import('../lib/collectionFollowUp.js');
+    const asOfDate = String(req.query.as_of || req.query.date || '').slice(0, 10) || undefined;
+    await repairOpenFollowUpConsistency(pool, { asOfDate });
+    try {
+      await escalateOverdueCollectionCases(pool, { asOfDate: asOfDate || null });
+    } catch (escErr) {
+      console.warn('[Branch Manager] escalate overdue collection cases skipped:', escErr.message);
+    }
     const rows = await listBmNeedsDecision(pool, {
       branchId: isBranchScoped ? bid : null,
       limit: Math.min(200, Math.max(1, Number(req.query.limit) || 100)),
@@ -1604,6 +1737,33 @@ router.get('/collection-follow-up/needs-decision', requireAuth, async (req, res)
   } catch (err) {
     console.error('[Branch Manager] GET /collection-follow-up/needs-decision error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to load Needs decision list.' });
+  }
+});
+
+router.get('/collection-follow-up/on-hold', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const { branchScoped: isBranchScoped, bid } = scopeUser(req.currentUser);
+    const {
+      listBmOnHold,
+      escalateOverdueCollectionCases,
+      repairOpenFollowUpConsistency,
+    } = await import('../lib/collectionFollowUp.js');
+    const asOfDate = String(req.query.as_of || req.query.date || '').slice(0, 10) || undefined;
+    await repairOpenFollowUpConsistency(pool, { asOfDate });
+    try {
+      await escalateOverdueCollectionCases(pool, { asOfDate: asOfDate || null });
+    } catch (escErr) {
+      console.warn('[Branch Manager] escalate overdue collection cases skipped:', escErr.message);
+    }
+    const rows = await listBmOnHold(pool, {
+      branchId: isBranchScoped ? bid : null,
+      limit: Math.min(200, Math.max(1, Number(req.query.limit) || 100)),
+    });
+    return res.status(200).json({ success: true, data: rows, count: rows.length });
+  } catch (err) {
+    console.error('[Branch Manager] GET /collection-follow-up/on-hold error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load On-hold list.' });
   }
 });
 
@@ -1626,7 +1786,7 @@ router.get('/collection-follow-up/waiting', requireAuth, async (req, res) => {
   }
 });
 
-router.post('/collection-follow-up/:reportId/acknowledge', requireAuth, async (req, res) => {
+router.post('/collection-follow-up/:reportId/acknowledge', requireAuth, collectionCaseWriteRoles, async (req, res) => {
   const pool = req.app.locals.pool;
   const reportId = Number(req.params.reportId);
   if (!Number.isFinite(reportId) || reportId <= 0) {
@@ -1655,6 +1815,7 @@ router.post('/collection-follow-up/:reportId/acknowledge', requireAuth, async (r
     const result = await acknowledgeBmFollowUp(client, {
       reportId,
       actorUserId: req.currentUser.id,
+      note: req.body?.note || null,
     });
 
     if (!result.alreadyAcknowledged) {
@@ -1694,17 +1855,21 @@ router.post('/collection-follow-up/:reportId/acknowledge', requireAuth, async (r
   }
 });
 
-router.post('/collection-follow-up/:reportId/resolve', requireAuth, async (req, res) => {
+router.post('/collection-follow-up/:reportId/resolve', requireAuth, collectionCaseWriteRoles, async (req, res) => {
   const pool = req.app.locals.pool;
   const reportId = Number(req.params.reportId);
   if (!Number.isFinite(reportId) || reportId <= 0) {
     return res.status(400).json({ success: false, message: 'Invalid report id.' });
   }
   const action = String(req.body?.action || '').trim();
-  if (!['retry_date', 'reassign_note', 'hold'].includes(action)) {
+  const allowedActions = [
+    'return_visit', 'send_collector', 'hold', 'close',
+    'retry_date', 'reassign_note', // compat → return_visit / send_collector
+  ];
+  if (!allowedActions.includes(action)) {
     return res.status(400).json({
       success: false,
-      message: 'action must be retry_date, reassign_note, or hold.',
+      message: 'action must be return_visit, send_collector, hold, or close.',
     });
   }
 
@@ -1732,27 +1897,34 @@ router.post('/collection-follow-up/:reportId/resolve', requireAuth, async (req, 
       actorUserId: req.currentUser.id,
       action,
       retryDate: req.body?.retry_date || req.body?.retryDate || null,
+      nextVisitDate: req.body?.next_visit_date || req.body?.nextVisitDate || null,
+      reviewBy: req.body?.review_by || req.body?.reviewBy || null,
       note: req.body?.note || req.body?.review_notes || null,
       reassignCollectorId: req.body?.reassign_collector_id || req.body?.reassignCollectorId || null,
+      assigneeCollectorId: req.body?.assignee_collector_id || req.body?.assigneeCollectorId || null,
+      balanceChecked: req.body?.balance_checked ?? req.body?.balanceChecked ?? null,
+      closingReason: req.body?.closing_reason || req.body?.closingReason || null,
     });
 
     await resolveLinkedFieldIncidentAlert(client, {
       reportId,
       actorUserId: req.currentUser.id,
-      action,
+      action: result.action || action,
     });
 
     await writeAuditFromReq(client, req, {
       module: 'Collections',
       activity: 'Follow-up decision',
-      action: `BM follow-up ${action}`,
+      action: `BM follow-up ${result.action || action}`,
       description: [
         `Report #${reportId}`,
         `Customer #${result.customerId}`,
-        action === 'retry_date' ? `Retry ${result.nextVisitDate}` : null,
-        action === 'reassign_note' && result.reassignCollectorId
-          ? `Reassign → collector #${result.reassignCollectorId}`
+        result.action === 'return_visit' ? `Return visit ${result.nextVisitDate}` : null,
+        result.action === 'send_collector' && result.assigneeCollectorId
+          ? `Send collector #${result.assigneeCollectorId}`
           : null,
+        result.action === 'hold' && result.reviewBy ? `Hold until ${result.reviewBy}` : null,
+        result.action === 'close' && result.closingReason ? `Close: ${result.closingReason}` : null,
         String(req.body?.note || req.body?.review_notes || '').trim(),
       ].filter(Boolean).join(' · '),
       status: AUDIT_STATUS.SUCCESS,
@@ -1766,6 +1938,7 @@ router.post('/collection-follow-up/:reportId/resolve', requireAuth, async (req, 
       const { notifyCollectorOfFollowUpDecision } = await import('../lib/fieldOutcomeNotifications.js');
       const meta = await pool.query(
         `SELECT far.user_id AS collector_id,
+                far.assignee_collector_id,
                 c.customer_code,
                 COALESCE(NULLIF(TRIM(CONCAT_WS(' ', c.first_name, c.middle_name, c.last_name)), ''), 'Customer')
                   AS customer_name
@@ -1775,26 +1948,59 @@ router.post('/collection-follow-up/:reportId/resolve', requireAuth, async (req, 
         [reportId]
       );
       const row = meta.rows[0];
-      await notifyCollectorOfFollowUpDecision(pool, {
-        collectorUserId: result.collectorId || row?.collector_id,
-        reportId,
-        customerName: row?.customer_name,
-        customerCode: row?.customer_code,
-        action,
-        retryDate: result.nextVisitDate || null,
-        note: req.body?.note || req.body?.review_notes || null,
-      });
+      const decidedAction = result.action || action;
+      const note = req.body?.note || req.body?.review_notes || null;
+      const customerName = row?.customer_name;
+      const customerCode = row?.customer_code;
+
+      if (decidedAction === 'return_visit') {
+        await notifyCollectorOfFollowUpDecision(pool, {
+          collectorUserId: result.assigneeCollectorId || result.collectorId || row?.collector_id,
+          reportId,
+          customerName,
+          customerCode,
+          action: decidedAction,
+          nextVisitDate: result.nextVisitDate || null,
+          note,
+        });
+      } else if (decidedAction === 'send_collector') {
+        await notifyCollectorOfFollowUpDecision(pool, {
+          collectorUserId: result.assigneeCollectorId || result.reassignCollectorId,
+          reportId,
+          customerName,
+          customerCode,
+          action: decidedAction,
+          nextVisitDate: result.nextVisitDate || null,
+          note,
+          forSelectedCollector: true,
+        });
+      } else {
+        // hold / close → original recorder
+        await notifyCollectorOfFollowUpDecision(pool, {
+          collectorUserId: result.collectorId || row?.collector_id,
+          reportId,
+          customerName,
+          customerCode,
+          action: decidedAction,
+          note,
+        });
+      }
     } catch (notifyErr) {
       console.error('[Branch Manager] follow-up decision notify:', notifyErr.message);
     }
 
+    const decidedAction = result.action || action;
     return res.status(200).json({
       success: true,
-      message: action === 'retry_date'
-        ? `Retry date set to ${result.nextVisitDate}. Publish manually when ready.`
-        : action === 'hold'
-          ? 'Follow-up held (excluded from SAW until resolved).'
-          : 'Decision saved. Confirm & Publish remains manual — no auto-assign.',
+      message: decidedAction === 'return_visit'
+        ? `Return visit set to ${result.nextVisitDate}. Publish manually when ready.`
+        : decidedAction === 'send_collector'
+          ? `Collector #${result.assigneeCollectorId} assigned for ${result.nextVisitDate}. Publish manually when ready.`
+          : decidedAction === 'hold'
+            ? `Case held until ${result.reviewBy} (excluded from SAW until resolved).`
+            : decidedAction === 'close'
+              ? `Case closed (${result.closingReason}).`
+              : 'Decision saved. Confirm & Publish remains manual — no auto-assign.',
       data: result,
     });
   } catch (err) {
@@ -2752,6 +2958,8 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
         daysOverdue,
         follow_up_chip: hasSnap ? (snap.follow_up_chip || null) : null,
         follow_up_reason: hasSnap ? (snap.follow_up_reason || null) : null,
+        followup_remark: hasSnap ? (snap.followup_remark || null) : null,
+        ptp_remark: hasSnap ? (snap.ptp_remark || null) : null,
         status: row.status || 'Pending',
         visitOutcome: row.visit_outcome || null,
         visitReasons,

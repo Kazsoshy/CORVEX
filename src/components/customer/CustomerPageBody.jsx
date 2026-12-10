@@ -10,6 +10,12 @@ import {
   fetchCustomerPortalInvoices,
   fetchCustomerStatementSummary,
 } from '../../api/customerPortalService.js';
+import {
+  CustomerBalancesPage,
+  CustomerDashboardPage,
+  CustomerPurchaseDetailPage,
+  CustomerPurchasesPage,
+} from './customerAccountPages.jsx';
 import { downloadPdf } from '../../utils/dataExport.js';
 import { NotificationsInbox } from '../shared/NotificationsInbox';
 import { formatDisplayDate, formatCurrency, formatPhone } from '../../utils/formatters.js';
@@ -651,6 +657,7 @@ function PaymentHistoryPage({
       method: p.payment_method,
       collector: p.collector_name || '',
       receipt: p.receipt_number || '',
+      invoices: linkedInvoices(p),
       invoice: p.invoice_number || '',
       remaining_balance: p.remaining_balance,
       status: p.ledger_status || p.status || '',
@@ -668,6 +675,7 @@ function PaymentHistoryPage({
       method: selectedPayment.payment_method,
       collector: selectedPayment.collector_name || '',
       receipt: selectedPayment.receipt_number || '',
+      invoices: linkedInvoices(selectedPayment),
       invoice: selectedPayment.invoice_number || '',
       previous_balance: selectedPayment.previous_balance,
       remaining_balance: selectedPayment.remaining_balance,
@@ -800,7 +808,7 @@ function PaymentHistoryPage({
             { label: 'Payment Method', value: selectedPayment.payment_method || '—' },
             { label: 'Collector', value: selectedPayment.collector_name || '—' },
             { label: 'Receipt #', value: <span className="mono-cell">{selectedPayment.receipt_number || '—'}</span> },
-            { label: 'Related invoice', value: selectedPayment.invoice_number || selectedPayment.early_settlement_invoice_number || '—' },
+            { label: 'Related invoice', value: selectedPayment.invoice_number || selectedPayment.early_settlement_invoice_number || linkedInvoices(selectedPayment) },
             {
               label: 'Previous balance',
               value: selectedPayment.previous_balance != null
@@ -862,13 +870,24 @@ function ReceiptsPage({
               <td>{formatDisplayDate(r.receipt_date || r.payment_date)}</td>
               <td>{formatCurrency(Number(r.amount))}</td>
               <td>{r.payment_method || '—'}</td>
-              <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                <RowActionMenu
-                  label={`Actions for receipt ${r.receipt_number || r.receipts_id}`}
-                  items={[
-                    { key: 'view', label: 'View', onSelect: () => navigate(`/customer/receipts/${r.receipts_id}`) },
-                  ]}
-                />
+              <td className="table-actions">
+                <button className="icon-action-button" type="button" title="View" onClick={() => navigate(`/customer/receipts/${r.receipts_id}`)}>
+                  <NavIcon name="view" />
+                </button>
+                <button className="icon-action-button" type="button" title="Download PDF" onClick={() => {
+                  const ok = downloadPdf([{
+                    receipt: r.receipt_number,
+                    date: formatDisplayDate(r.receipt_date || r.payment_date),
+                    amount: r.amount,
+                    method: r.payment_method || '',
+                    collector: r.collector_name || '',
+                    invoices: linkedInvoices(r),
+                  }], { filename: `receipt-${r.receipt_number || r.receipts_id}.pdf`, title: `Receipt ${r.receipt_number || ''}` });
+                  if (ok) showToast('Receipt exported as PDF.', 'success');
+                  else showToast('Nothing to export.', 'error');
+                }}>
+                  <NavIcon name="download" />
+                </button>
               </td>
             </tr>)}
           </tbody>
@@ -925,7 +944,7 @@ function ReceiptDetailPage({
         { label: 'Date', value: formatDisplayDate(receipt.receipt_date || receipt.payment_date) },
         { label: 'Amount', value: formatCurrency(Number(receipt.amount)) },
         { label: 'Payment method', value: receipt.payment_method || '—' },
-        { label: 'Related invoice', value: receipt.invoice_number || receipt.early_settlement_invoice_number || '—' },
+        { label: 'Related invoice', value: receipt.invoice_number || receipt.early_settlement_invoice_number || linkedInvoices(receipt) },
         {
           label: 'Remaining balance',
           value: receipt.remaining_balance != null
@@ -1060,12 +1079,37 @@ function NotificationsPage({
   navigate,
   showToast
 }) {
-  return <NotificationsInbox navigate={navigate} showToast={showToast} roleKey="customer" />;
+  return (
+    <NotificationsInbox
+      navigate={navigate}
+      showToast={showToast}
+      roleKey="customer"
+      resolveRelatedPath={(item) => {
+        const category = String(item.category || '').toLowerCase();
+        if (category.includes('receipt') || category.includes('payment') || category.includes('collection')) return '/customer/payment-history';
+        if (category.includes('invoice') || category.includes('purchase')) return '/customer/purchases';
+        if (category.includes('overdue') || category.includes('due')) return '/customer/balances';
+        if (category.includes('account')) return '/customer/my-profile';
+        return null;
+      }}
+    />
+  );
 }
+function linkedInvoices(payment) {
+  const invoices = Array.isArray(payment?.invoices) ? payment.invoices : [];
+  return invoices.map((invoice) => invoice.invoice_number).filter(Boolean).join(', ') || '—';
+}
+
 function ProfilePage({
   showToast
 }) {
-  return <CustomerProfilePanel showToast={showToast} />;
+  return <CustomerProfilePanel mode="profile" showToast={showToast} />;
+}
+
+function AccountSettingsPage({
+  showToast
+}) {
+  return <CustomerProfilePanel mode="settings" showToast={showToast} />;
 }
 
 export function CustomerPageBody({
@@ -1074,40 +1118,79 @@ export function CustomerPageBody({
   showToast
 }) {
   if (!page) return <EmptyState title="Page not found" description="Use the menu to open a supported screen." />;
+  if (page.pageType === 'login') return <LoginPage navigate={navigate} showToast={showToast} />;
   const props = {
     receiptId: page.params?.receiptId,
+    invoiceId: page.params?.invoiceId,
     statementId: page.params?.statementId,
     navigate,
     showToast
   };
+  let body;
   switch (page.pageType) {
-    case 'login':
-      return <LoginPage {...props} />;
+    case 'dashboard':
+      body = <CustomerDashboardPage {...props} />;
+      break;
     case 'home':
-      return <HomePage {...props} />;
+      body = <HomePage {...props} />;
+      break;
     case 'accountDetails':
-      return <AccountDetailsPage {...props} />;
+      body = <AccountDetailsPage {...props} />;
+      break;
+    case 'purchases':
+      body = <CustomerPurchasesPage {...props} />;
+      break;
+    case 'purchaseDetail':
+      body = <CustomerPurchaseDetailPage {...props} />;
+      break;
+    case 'balances':
+      body = <CustomerBalancesPage {...props} />;
+      break;
     case 'paymentSchedule':
-      return <CustomerPaymentSchedulePage {...props} />;
+      body = <CustomerPaymentSchedulePage {...props} />;
+      break;
     case 'paymentHistory':
-      return <PaymentHistoryPage {...props} />;
+      body = <PaymentHistoryPage {...props} />;
+      break;
     case 'salesHistory':
-      return <CustomerSalesHistoryPage {...props} />;
+      body = <CustomerSalesHistoryPage {...props} />;
+      break;
     case 'receipts':
-      return <ReceiptsPage {...props} />;
+      body = <ReceiptsPage {...props} />;
+      break;
     case 'receiptDetail':
-      return <ReceiptDetailPage {...props} />;
+      body = <ReceiptDetailPage {...props} />;
+      break;
     case 'statements':
-      return <StatementsPage {...props} />;
+      body = <StatementsPage {...props} />;
+      break;
     case 'statementDetail':
-      return <StatementDetailPage {...props} />;
+      body = <StatementDetailPage statementId={page.params?.statementId} {...props} />;
+      break;
     case 'notifications':
-      return <NotificationsPage {...props} />;
+      body = <NotificationsPage {...props} />;
+      break;
+    case 'accountSettings':
+      body = <AccountSettingsPage {...props} />;
+      break;
     case 'settings':
-      return <UserSettingsPanel role="customer" showToast={showToast} />;
+      body = <UserSettingsPanel role="customer" showToast={showToast} />;
+      break;
     case 'profile':
-      return <ProfilePage {...props} />;
+      body = <ProfilePage {...props} />;
+      break;
     default:
-      return <EmptyState title="Page not found" description="This screen is not configured yet." />;
+      body = <EmptyState title="Page not found" description="This screen is not configured yet." />;
   }
+  return (
+    <div className="cp-canvas">
+      {page.pageType !== 'dashboard' && page.pageType !== 'home' ? (
+        <header className="cp-page-head">
+          <h2>{page.title}</h2>
+          {page.description ? <p>{page.description}</p> : null}
+        </header>
+      ) : null}
+      {body}
+    </div>
+  );
 }

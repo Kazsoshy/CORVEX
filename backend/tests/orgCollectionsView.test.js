@@ -64,7 +64,7 @@ test('every active branch has one View branch link; Unassigned and deactivated d
   assert.equal((html.match(/aria-label="View branch Alpha"/g) || []).length, 1);
   assert.equal((html.match(/aria-label="View branch Beta"/g) || []).length, 1);
   assert.doesNotMatch(html, /View branch Unassigned/);
-  assert.match(html, /aria-label="View branch Gamma"[^>]*disabled/);
+  assert.doesNotMatch(html, /aria-label="View branch Gamma"/);
 });
 
 test('a branch with nothing recorded says No data, and totals row is present', () => {
@@ -79,10 +79,10 @@ test('the rate sits next to its size: Collected vs expected (%) then Active acco
   assert.ok(head.indexOf('Active accounts') < head.indexOf('Growth'));
   assert.match(html, /<td[^>]*>50%<\/td><td[^>]*>12<\/td>/); // Alpha: 50% of expected, 12 active accounts
   assert.match(html, /<tfoot>.*<strong>24<\/strong>/); // total accounts
-  assert.match(html, /Active accounts are customers with an open installment balance/);
+  assert.match(html, /About active accounts/);
 });
 
-test('"Usual" appears only when the branch has enough completed periods, with its footnote', () => {
+test('"Usual" appears only when the branch has enough completed periods', () => {
   const usual = { kind: 'month', value: 800, enoughHistory: true, periodsWithData: 3 };
   const notEnough = { kind: 'month', value: null, enoughHistory: false, periodsWithData: 2 };
   const render = (rows) => renderToString(createElement(OrgCollectionsView, {
@@ -92,12 +92,11 @@ test('"Usual" appears only when the branch has enough completed periods, with it
   const withUsual = render([row({ usual }), row({ branchId: 2, branchName: 'Beta', usual: notEnough })]);
   assert.equal((withUsual.match(/Usual ₱800\.00/g) || []).length, 1); // Alpha only
   assert.doesNotMatch(withUsual, /Not enough history/);
-  assert.match(withUsual, /Usual is the average of the last 3 completed months, shown only when all 3 had data/);
   assert.doesNotMatch(html, /Usual/); // no Usual at all outside week / month views
 });
 
-test('stops closed is described as one definition and is not a score', () => {
-  assert.match(html, /Stops closed = \(productive \+ worked, no cash\)/);
+test('stops closed has an info tip and is not a score', () => {
+  assert.match(html, /About stops closed/);
   assert.doesNotMatch(html, /Compliance/);
 });
 

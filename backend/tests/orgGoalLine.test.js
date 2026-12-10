@@ -65,7 +65,11 @@ test('the All branches Collections and Sales views show the sum and never offer 
 
 test('single-branch OM view: the goal is read-only and the Set branch goal modal is not rendered for the OM', () => {
   const src = readFileSync(new URL('../../src/components/branchManager/BranchReportsPage.jsx', import.meta.url), 'utf8');
-  assert.equal((src.match(/readOnly=\{canPickBranch\}/g) || []).length, 2); // Collections + Sales KPI
+  // Collections + Sales KPI: the "Set branch goal" control renders only when the viewer is not OM / Super Admin
+  for (const f of ['BranchCollectionReportView.jsx', 'BranchSalesReportView.jsx']) {
+    const v = readFileSync(new URL(`../../src/components/branchManager/${f}`, import.meta.url), 'utf8');
+    assert.equal((v.match(/\{!canPickBranch && onSetGoal \? \(/g) || []).length, 2, f);
+  }
   assert.match(src, /readOnly \? ' · set by the Branch Manager'/);
   assert.match(src, /Targets apply to week and month views/);
   assert.match(src, /\{canPickBranch \? null : \(\s*<SetBranchGoalModal/);

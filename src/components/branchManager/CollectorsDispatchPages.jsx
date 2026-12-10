@@ -22,6 +22,7 @@ import {
   fetchCoverSuggestions,
   getSpotCashPickups,
   getCollectionFollowUpNeedsDecision,
+  getCollectionFollowUpOnHold,
   getCollectionFollowUpWaiting,
 } from '../../api/branchManagerService.js';
 import { SpotCashPickupsPanel } from './SpotCashPickupsPanel.jsx';
@@ -1103,13 +1104,15 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
   const deskFromQuery = typeof window !== 'undefined'
     ? (new URLSearchParams(window.location.search).get('desk') || 'roster')
     : 'roster';
-  const initialDesk = ['roster', 'needs_decision', 'waiting_follow_up'].includes(deskFromQuery)
+  const initialDesk = ['roster', 'needs_decision', 'on_hold', 'waiting_follow_up'].includes(deskFromQuery)
     ? deskFromQuery
     : 'roster';
   const [deskTab, setDeskTab] = useState(initialDesk);
   const [needsDecisionRows, setNeedsDecisionRows] = useState([]);
+  const [onHoldRows, setOnHoldRows] = useState([]);
   const [waitingFollowUpRows, setWaitingFollowUpRows] = useState([]);
   const [followUpLoading, setFollowUpLoading] = useState(false);
+  const [followUpError, setFollowUpError] = useState(null);
   const [followUpReloadKey, setFollowUpReloadKey] = useState(0);
 
   function syncDeskInUrl(nextDesk) {
@@ -1157,18 +1160,28 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
     let cancelled = false;
     async function loadFollowUps() {
       setFollowUpLoading(true);
-      const [needsRes, waitingRes] = await Promise.all([
+      setFollowUpError(null);
+      const [needsRes, onHoldRes, waitingRes] = await Promise.all([
         getCollectionFollowUpNeedsDecision({ limit: 100 }),
+        getCollectionFollowUpOnHold({ limit: 100 }),
         getCollectionFollowUpWaiting({ limit: 100, as_of: manilaDateInputValue() }),
       ]);
       if (cancelled) return;
       setNeedsDecisionRows(needsRes.success ? (needsRes.data || []) : []);
+      setOnHoldRows(onHoldRes.success ? (onHoldRes.data || []) : []);
       setWaitingFollowUpRows(waitingRes.success ? (waitingRes.data || []) : []);
-      if (!needsRes.success && deskTab === 'needs_decision') {
-        showToast?.(needsRes.message || 'Failed to load Needs decision.', 'error');
-      }
-      if (!waitingRes.success && deskTab === 'waiting_follow_up') {
-        showToast?.(waitingRes.message || 'Failed to load Waiting follow-up.', 'error');
+      const failed = [];
+      if (!needsRes.success) failed.push(needsRes.message || 'Needs decision failed to load.');
+      if (!onHoldRes.success) failed.push(onHoldRes.message || 'On hold failed to load.');
+      if (!waitingRes.success) failed.push(waitingRes.message || 'Waiting follow-up failed to load.');
+      if (failed.length) {
+        const message = failed[0];
+        setFollowUpError(message);
+        if (deskTab === 'needs_decision' || deskTab === 'on_hold' || deskTab === 'waiting_follow_up') {
+          showToast?.(message, 'error');
+        }
+      } else {
+        setFollowUpError(null);
       }
       setFollowUpLoading(false);
     }
@@ -1285,6 +1298,7 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
           {[
             { key: 'roster', label: 'Collectors' },
             { key: 'needs_decision', label: 'Needs decision', count: needsDecisionRows.length },
+            { key: 'on_hold', label: 'On hold', count: onHoldRows.length },
             { key: 'waiting_follow_up', label: 'Waiting on follow-up', count: waitingFollowUpRows.length },
           ].map((item) => (
             <button
@@ -1320,18 +1334,39 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
                 {t('dispatch.history')}
               </button>
             </div>
-            {followUpLoading && !needsDecisionRows.length && !waitingFollowUpRows.length ? (
-              <LoadingState message="Loading follow-up desk..." />
+            {followUpLoading
+              && !needsDecisionRows.length
+              && !onHoldRows.length
+              && !waitingFollowUpRows.length ? (
+              <LoadingState variant="table" message="Loading follow-up desk..." />
+            ) : followUpError
+              && (
+                (deskTab === 'needs_decision' && !needsDecisionRows.length)
+                || (deskTab === 'on_hold' && !onHoldRows.length)
+                || (deskTab === 'waiting_follow_up' && !waitingFollowUpRows.length)
+              ) ? (
+              <EmptyState
+                title="Could not load this desk"
+                description={followUpError}
+                actionLabel="Retry"
+                onAction={() => setFollowUpReloadKey((k) => k + 1)}
+              />
             ) : (
               <CollectionFollowUpDesk
                 deskTab={deskTab}
                 needsDecisionRows={needsDecisionRows}
+                onHoldRows={onHoldRows}
                 waitingFollowUpRows={waitingFollowUpRows}
                 branchCollectors={branchCollectors}
                 navigate={navigate}
                 opsBase={opsBase}
                 showToast={showToast}
                 onChanged={async () => setFollowUpReloadKey((k) => k + 1)}
+                onDispatchDateChange={(date) => {
+                  if (date) setDispatchDate(date);
+                  setDeskTab('roster');
+                  syncDeskInUrl('roster');
+                }}
               />
             )}
           </>

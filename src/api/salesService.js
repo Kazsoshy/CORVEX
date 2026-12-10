@@ -278,6 +278,22 @@ export async function updateCustomer(customerId, payload) {
   }
 }
 
+/** OM/BM: issue a one-time temporary password for an active customer portal login. */
+export async function issueTemporaryPortalPassword(customerId, reason) {
+  try {
+    const response = await apiClient.post(`/customers/${customerId}/temporary-portal-password`, {
+      reason: String(reason || '').trim(),
+    });
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: getApiErrorMessage(error, 'Failed to issue a temporary portal password.'),
+      status: error?.response?.status,
+    };
+  }
+}
+
 /** Sales Agent maker-checker path for protected customer master-data fields. */
 export async function submitCustomerChangeRequest(customerId, payload) {
   try {

@@ -1,4 +1,5 @@
 import apiClient from './apiClient.js';
+import { clearIdleMarkers, stampSessionActivity } from './sessionActivity.js';
 
 function normalizeSessionUser(user) {
   if (!user || typeof user !== 'object') return user;
@@ -21,17 +22,26 @@ function writeSessionUser(user) {
  * @param {string} password
  * @returns {Promise<{success: boolean, user?: object, message?: string}>}
  */
-export async function login(email, password) {
-  const response = await apiClient.post('/auth/login', { email, password });
+export async function login(email, password, { turnstileToken } = {}) {
+  const payload = { email, password };
+  if (turnstileToken) payload.turnstileToken = turnstileToken;
+  const response = await apiClient.post('/auth/login', payload);
   const data = response.data;
 
   if (data.success && data.user && data.token) {
     writeSessionUser(data.user);
     localStorage.setItem('corvex_token', data.token);
+    stampSessionActivity();
     window.dispatchEvent(new Event('corvex-session-ready'));
   }
 
   return data;
+}
+
+/** Public auth flags for the login screen (Turnstile site key when enabled). */
+export async function getAuthPublicConfig() {
+  const response = await apiClient.get('/auth/public-config');
+  return response.data?.data || {};
 }
 
 /**
@@ -69,12 +79,30 @@ export async function completeRequiredPasswordChange(currentPassword, newPasswor
 }
 
 /**
- * Clear the current session from localStorage.
+ * Public forgot-password request. Notifies OM/BM in-app when an account matches.
+ * Always returns a generic success payload from the API (no account-existence leak).
  */
-export function logout() {
+export async function requestPasswordReset({ identifier, contactNote, turnstileToken } = {}) {
+  const response = await apiClient.post('/auth/password-reset-request', {
+    identifier,
+    contactNote: contactNote || undefined,
+    turnstileToken: turnstileToken || undefined,
+  });
+  return response.data;
+}
+
+/**
+ * Clear the current session from localStorage.
+ * `notice` is shown on the next login screen.
+ * `broadcastEnd` redirects every open view of this app to the login page.
+ */
+export function logout({ notice, broadcastEnd = false } = {}) {
+  if (notice) sessionStorage.setItem('corvex_auth_notice', notice);
   localStorage.removeItem('corvex_user');
   localStorage.removeItem('corvex_token');
+  clearIdleMarkers();
   window.dispatchEvent(new Event('corvex-signed-out'));
+  if (broadcastEnd) window.dispatchEvent(new Event('session-ended'));
 }
 
 /**
@@ -149,7 +177,7 @@ const ROLE_SLUG_TO_PATH = {
   inventory_staff:   '/warehouse/dashboard',
   sales_staff:       '/sales/dashboard',
   collector:         '/collector/dashboard',
-  customer:            '/customer/home',
+  customer:            '/customer/dashboard',
 };
 
 /**

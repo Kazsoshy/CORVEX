@@ -14,6 +14,7 @@ import {
   setSidebarCollapsedPref,
 } from '../../settings/preferences.js';
 import { usePreferences } from '../../settings/PreferencesProvider.jsx';
+import { confirmAction } from './confirmAction.jsx';
 import { LANGUAGE_OPTIONS } from '../../i18n/languages.js';
 import { useI18n } from '../../i18n/I18nProvider.jsx';
 
@@ -164,6 +165,15 @@ export function UserSettingsPanel({
   const [section, setSection] = useState('language');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(isSidebarCollapsedPref);
   const [notificationPermission, setNotificationPermission] = useState(desktopNotificationSupport);
+
+  const confirmRestore = async (label, apply) => {
+    const confirmed = await confirmAction({
+      title: 'Restore defaults',
+      message: `This resets your saved ${label} on this device.`,
+      confirmLabel: 'Restore defaults',
+    });
+    if (confirmed) apply();
+  };
 
   useEffect(() => {
     const onSidebar = (event) => setSidebarCollapsed(Boolean(event.detail));
@@ -423,7 +433,7 @@ export function UserSettingsPanel({
                   </div>
                 </aside>
                 <div className="settings-actions">
-                  <button className="button secondary" type="button" onClick={() => resetGroup('accessibility')}>
+                  <button className="button secondary" type="button" onClick={() => confirmRestore('accessibility settings', () => resetGroup('accessibility'))}>
                     {t('settings.a11y.restore')}
                   </button>
                 </div>
@@ -438,11 +448,11 @@ export function UserSettingsPanel({
                 <button
                   className="button secondary"
                   type="button"
-                  onClick={() => {
+                  onClick={() => confirmRestore('appearance settings', () => {
                     setSidebarCollapsed(false);
                     setSidebarCollapsedPref(false);
                     resetGroup('appearance');
-                  }}
+                  })}
                 >
                   {t('settings.appearance.restore')}
                 </button>
@@ -519,7 +529,7 @@ export function UserSettingsPanel({
                   >
                     {t('settings.notifications.sendTest')}
                   </button>
-                  <button className="button ghost" type="button" onClick={() => resetGroup('notifications')}>
+                  <button className="button ghost" type="button" onClick={() => confirmRestore('notification settings', () => resetGroup('notifications'))}>
                     {t('settings.notifications.restore')}
                   </button>
                 </>
@@ -551,7 +561,7 @@ export function UserSettingsPanel({
                   title={t('settings.workspace.thisRole.title')}
                   description={t('settings.workspace.thisRole.description')}
                   footer={(
-                    <button className="button secondary" type="button" onClick={() => resetGroup('workspace')}>
+                    <button className="button secondary" type="button" onClick={() => confirmRestore('workspace settings', () => resetGroup('workspace'))}>
                       {t('settings.workspace.restore')}
                     </button>
                   )}

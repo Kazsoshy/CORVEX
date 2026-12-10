@@ -43,7 +43,7 @@ test('by-branch table: active empty branches show zeros, total row, one link per
   assert.match(html, /Beta<\/strong><\/td><td[^>]*>₱0\.00/);
   assert.match(html, /<tfoot>.*Total.*₱1,500\.00.*7.*25\.9%/);
   assert.equal((html.match(/aria-label="View branch (Alpha|Beta)"/g) || []).length, 2);
-  assert.match(html, /aria-label="View branch Gamma"[^>]*disabled/);
+  assert.doesNotMatch(html, /aria-label="View branch Gamma"/);
   assert.doesNotMatch(html, /View branch Unassigned/);
   assert.ok(html.indexOf('Unassigned') > html.indexOf('Gamma'));
   assert.match(html, /Gamma<\/strong><span class="muted"> \(deactivated\)/);
@@ -95,12 +95,13 @@ test('empty and error states', () => {
   assert.match(err, /Retry/);
 });
 
-test('the page uses the org view only for OM / Super Admin on All branches and hides Product movement', () => {
+test('the page uses the org view only for OM / Super Admin on All branches; OM gets the server-paged product movement', () => {
   const src = readFileSync(new URL('../../src/components/branchManager/BranchReportsPage.jsx', import.meta.url), 'utf8');
+  const orgInv = readFileSync(new URL('../../src/components/branchManager/OrgInventoryView.jsx', import.meta.url), 'utf8');
+  const bmInv = readFileSync(new URL('../../src/components/branchManager/BranchInventoryReportView.jsx', import.meta.url), 'utf8');
   assert.match(src, /canPickBranch && !branchId && inventoryData\?\.byBranch/);
-  assert.match(src, /Open Inventory Overview/);
   assert.doesNotMatch(src, /getReportInventoryMovement/);
-  assert.doesNotMatch(src, /OrgInventoryMovement/);
-  // BM Inventory still shows the in-page Product movement table
-  assert.match(src, /canPickBranch \? null : \([\s\S]*ReportCard title="Product movement"/);
+  // OM: one server-paged product movement table (OrgInventoryView); BM: the in-page Product movement card
+  assert.match(orgInv, /export function OrgInventoryMovement/);
+  assert.match(bmInv, /canPickBranch \? null : \([\s\S]*aria-label="Product movement"/);
 });

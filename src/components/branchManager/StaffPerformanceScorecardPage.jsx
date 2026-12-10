@@ -10,9 +10,11 @@ import {
 } from 'recharts';
 import { getStaffPerformanceScorecard } from '../../api/branchManagerService.js';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
+import { buildCollectorDailyCashChartSentences } from '../../utils/staffPerformanceSummary.js';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { RowActionMenu } from '../shared/RowActionMenu';
+import { DescriptiveCallout } from './ReportsShared.jsx';
 
 function parseScorecardQuery() {
   try {
@@ -112,6 +114,12 @@ export function StaffPerformanceScorecardPage({
     }))
   ), [payload]);
 
+  const dailyCashCallout = useMemo(() => {
+    const series = payload?.cashSeries || [];
+    const total = series.reduce((s, row) => s + (Number(row.amount) || 0), 0);
+    return buildCollectorDailyCashChartSentences({ cashSeries: series, total }).join(' ');
+  }, [payload?.cashSeries]);
+
   if (loading && !payload) {
     return <LoadingState message="Loading scorecard…" />;
   }
@@ -190,6 +198,10 @@ export function StaffPerformanceScorecardPage({
           ) : (
             <EmptyState compact icon="payments" title="No collections in this period." />
           )}
+          <DescriptiveCallout
+            text={dailyCashCallout}
+            empty={!chartRows.some((r) => (Number(r.amount) || 0) > 0)}
+          />
         </section>
       ) : null}
 

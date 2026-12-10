@@ -412,6 +412,19 @@ function visitReasonTooltip(reason, row = {}) {
       ? `FAR Follow-up: ${remark.slice(0, 140)}`
       : 'Flagged from a Field Activity Report — collector marked Follow-up; another visit is needed.';
   }
+  if (label === 'Return visit' || label === 'Assigned by BM') {
+    const remark = String(row.followup_remark || row.far_followup_remark || '').trim();
+    const bmLine = remark
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => /^BM decision:/i.test(line))
+      .pop();
+    if (bmLine) return bmLine.slice(0, 160);
+    if (remark) return remark.slice(0, 140);
+    return label === 'Assigned by BM'
+      ? 'Branch Manager assigned this return visit to another collector.'
+      : 'Branch Manager set a return visit for this customer.';
+  }
   if (label === 'Spot Cash') {
     return 'Spot Cash sale awaiting cash pickup on this visit.';
   }
@@ -579,10 +592,19 @@ export function CollectorDispatchDetailPage({
     // PTP / NA retry return day: still unpaid, even if next installment due_date is later.
     if (row.follow_up_return || row.followUpReturn) return true;
     const chip = String(row.follow_up_chip || row.followUpChip || '');
-    if (chip.startsWith('Retry') || chip === 'PTP due today' || chip === 'Broken promise') return true;
+    if (
+      chip.startsWith('Retry')
+      || chip === 'PTP due today'
+      || chip === 'Broken promise'
+      || chip === 'Return visit'
+      || chip === 'Assigned by BM'
+    ) return true;
     const nextVisit = String(row.next_visit_date || row.nextVisitDate || '').slice(0, 10);
     const fuReason = String(row.follow_up_reason || row.followUpReason || '').toLowerCase();
-    if (asOf && nextVisit && nextVisit <= asOf && (fuReason === 'ptp' || fuReason === 'retry')) {
+    if (
+      asOf && nextVisit && nextVisit <= asOf
+      && (fuReason === 'ptp' || fuReason === 'retry' || fuReason === 'return_visit')
+    ) {
       return true;
     }
     const due = String(row.due_date || row.dueDate || '').slice(0, 10);

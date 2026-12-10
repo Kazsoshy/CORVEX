@@ -134,6 +134,24 @@ test('previousEqualLengthRange mirrors duration ending day before from', () => {
 
 test('trendVsPrevious reports No prior data when previous is zero', () => {
   assert.equal(trendVsPrevious(100, 0).label, 'No prior data');
-  assert.equal(trendVsPrevious(108, 100).label, 'up 8% vs previous period');
+  assert.equal(
+    trendVsPrevious(108, 100, { previousStart: '2026-11-23', previousEnd: '2026-11-30' }).label,
+    'up 8% vs Nov 23 to Nov 30 (PHP 100.00)',
+  );
   assert.equal(trendVsPrevious(90, 100).direction, 'down');
+  assert.match(trendVsPrevious(90, 100).label, /down 10%/);
+});
+
+test('resolveStaffPerformanceRange defaults to this_month when empty', () => {
+  const resolved = resolveStaffPerformanceRange({});
+  assert.equal(resolved.error, undefined);
+  assert.equal(resolved.preset, 'this_month');
+  assert.match(resolved.start, /^\d{4}-\d{2}-01$/);
+});
+
+test('resolveStaffPerformanceRange supports last_7_days', () => {
+  const resolved = resolveStaffPerformanceRange({ preset: 'last_7_days' });
+  assert.equal(resolved.error, undefined);
+  assert.equal(resolved.preset, 'last_7_days');
+  assert.equal(resolved.dayCount, 7);
 });

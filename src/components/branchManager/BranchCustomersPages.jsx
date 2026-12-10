@@ -16,6 +16,7 @@ import {
   MoneyPanel,
   ActivityPanel,
   LocationPanel,
+  TemporaryPortalPasswordModal,
 } from '../shared/customerDetail';
 import { useServerPagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePagination';
 import { formatCurrency } from '../../utils/formatters.js';
@@ -354,6 +355,7 @@ export function BranchCustomerDetailPage({
   const [staffBusy, setStaffBusy] = useState(false);
   const [reviewNote, setReviewNote] = useState('');
   const [reviewBusy, setReviewBusy] = useState(false);
+  const [portalPasswordOpen, setPortalPasswordOpen] = useState(false);
   const backQuery = typeof window !== 'undefined'
     ? window.location.search
     : '';
@@ -556,6 +558,24 @@ export function BranchCustomerDetailPage({
   const backTo = `${opsBase}/customers${backQuery}`;
   const territoryHold = isTerritoryExceptionHold(customer);
   const pinOk = hasValidCoords(customer);
+  const portalActive = String(customer.portal_status || '').toLowerCase() === 'active';
+  const portalRecoveryContent = portalActive ? (
+    <div>
+      <h3 className="customer-detail-section__title" style={{ marginTop: 0 }}>Portal password recovery</h3>
+      <p className="muted" style={{ marginTop: 4 }}>
+        If this customer forgot their portal password, issue a temporary password and hand it over securely
+        (phone or in person). They must change it on next sign-in.
+      </p>
+      <button
+        className="button secondary"
+        type="button"
+        style={{ minHeight: 44, marginTop: 12 }}
+        onClick={() => setPortalPasswordOpen(true)}
+      >
+        Issue temporary portal password
+      </button>
+    </div>
+  ) : null;
 
   const territoryHoldContent = territoryHold ? (
     <section className="panel content-panel" style={{ margin: 0, border: 'none', boxShadow: 'none', padding: 0 }}>
@@ -892,47 +912,57 @@ export function BranchCustomerDetailPage({
   ].filter(Boolean);
 
   return (
-    <CustomerDetailShell
-      role={CUSTOMER_DETAIL_ROLES.branch_manager}
-      customer={customer}
-      backLabel="Back to Customers"
-      onBack={() => navigate(backTo)}
-      primaryActions={primaryActions}
-      overview={(
-        <OverviewPanel
-          role={CUSTOMER_DETAIL_ROLES.branch_manager}
+    <>
+      <CustomerDetailShell
+        role={CUSTOMER_DETAIL_ROLES.branch_manager}
+        customer={customer}
+        backLabel="Back to Customers"
+        onBack={() => navigate(backTo)}
+        primaryActions={primaryActions}
+        overview={(
+          <OverviewPanel
+            role={CUSTOMER_DETAIL_ROLES.branch_manager}
+            customer={customer}
+            territoryHoldContent={territoryHoldContent}
+            portalContent={portalRecoveryContent}
+            eligibilityLabel={accountEligibilityLabel(customer)}
+          />
+        )}
+        money={<MoneyPanel role={CUSTOMER_DETAIL_ROLES.branch_manager} customer={customer} />}
+        activity={(
+          <ActivityPanel
+            role={CUSTOMER_DETAIL_ROLES.branch_manager}
+            customer={customer}
+            supervisionLinks={supervisionLinks}
+          />
+        )}
+        location={(
+          <LocationPanel
+            role={CUSTOMER_DETAIL_ROLES.branch_manager}
+            customer={customer}
+            onNavigate={() => handleCustomerNavigate(customer, showToast)}
+            fieldMapAction={(
+              <button
+                className="button secondary"
+                type="button"
+                style={{ minHeight: 44 }}
+                disabled={!pinOk}
+                onClick={() => navigate(`${opsBase}/leaflet?customer=${encodeURIComponent(customer.customer_id)}`)}
+              >
+                Open on Field Map
+              </button>
+            )}
+          />
+        )}
+        staffing={staffingPanel}
+      />
+      {portalPasswordOpen ? (
+        <TemporaryPortalPasswordModal
           customer={customer}
-          territoryHoldContent={territoryHoldContent}
-          eligibilityLabel={accountEligibilityLabel(customer)}
+          showToast={showToast}
+          onClose={() => setPortalPasswordOpen(false)}
         />
-      )}
-      money={<MoneyPanel role={CUSTOMER_DETAIL_ROLES.branch_manager} customer={customer} />}
-      activity={(
-        <ActivityPanel
-          role={CUSTOMER_DETAIL_ROLES.branch_manager}
-          customer={customer}
-          supervisionLinks={supervisionLinks}
-        />
-      )}
-      location={(
-        <LocationPanel
-          role={CUSTOMER_DETAIL_ROLES.branch_manager}
-          customer={customer}
-          onNavigate={() => handleCustomerNavigate(customer, showToast)}
-          fieldMapAction={(
-            <button
-              className="button secondary"
-              type="button"
-              style={{ minHeight: 44 }}
-              disabled={!pinOk}
-              onClick={() => navigate(`${opsBase}/leaflet?customer=${encodeURIComponent(customer.customer_id)}`)}
-            >
-              Open on Field Map
-            </button>
-          )}
-        />
-      )}
-      staffing={staffingPanel}
-    />
+      ) : null}
+    </>
   );
 }

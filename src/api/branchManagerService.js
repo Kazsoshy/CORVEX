@@ -501,6 +501,22 @@ export async function getCollectionFollowUpNeedsDecision(params = {}) {
   }
 }
 
+export async function getCollectionFollowUpOnHold(params = {}) {
+  try {
+    const response = await apiClient.get('/branch-manager/collection-follow-up/on-hold', {
+      params,
+    });
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to load On hold list.',
+      data: [],
+      count: 0,
+    };
+  }
+}
+
 export async function getCollectionFollowUpWaiting(params = {}) {
   try {
     const response = await apiClient.get('/branch-manager/collection-follow-up/waiting', {
@@ -532,6 +548,16 @@ export async function acknowledgeCollectionFollowUp(reportId) {
   }
 }
 
+/**
+ * Resolve a Needs-decision / On-hold case.
+ * body.action: return_visit | send_collector | hold | close
+ *   (legacy retry_date / reassign_note still accepted by API)
+ * Common: note (required)
+ * return_visit: next_visit_date | retry_date
+ * send_collector: assignee_collector_id | reassign_collector_id, optional next_visit_date
+ * hold: review_by
+ * close: closing_reason; dispute cases may require balance_checked
+ */
 export async function resolveCollectionFollowUp(reportId, body = {}) {
   try {
     const response = await apiClient.post(

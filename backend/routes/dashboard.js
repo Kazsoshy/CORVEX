@@ -261,7 +261,7 @@ router.get('/branch-summary', requireAuth, requireRole(ROLE_SETS.dashboardBranch
           salesResult,
         ] = await Promise.all([
           pool.query(`SELECT COUNT(*) FILTER (WHERE status = 'Active') AS active_staff, COUNT(*) FILTER (WHERE status = 'Inactive') AS inactive_staff, COUNT(*) AS total FROM users`),
-          pool.query(`SELECT COUNT(*) AS total_customers, COUNT(*) FILTER (WHERE status = 'Active') AS active_customers, COALESCE(SUM(outstanding_balance), 0) AS total_outstanding FROM customers`),
+          pool.query(`SELECT COUNT(*) AS total_customers, COUNT(*) FILTER (WHERE status = 'Active') AS active_customers FROM customers`),
           pool.query(`SELECT COALESCE(SUM(outstanding_balance), 0) AS total_outstanding, COALESCE(SUM(purchase_volume), 0) AS total_purchase_volume FROM customer_activity`),
           pool.query(`SELECT CASE WHEN available_stock <= 0 THEN 'Out of Stock' WHEN available_stock <= reorder_level THEN 'Low Stock' ELSE 'Sufficient' END AS stock_status, COUNT(*) AS count, COALESCE(SUM(available_stock), 0) AS total_qty FROM branch_inventory GROUP BY 1`),
           pool.query(`SELECT COUNT(*) AS total_collections, COALESCE(SUM(amount), 0) AS total_amount_collected, COUNT(*) FILTER (WHERE status = 'Pending') AS pending_collections FROM collection_payment WHERE payment_date >= (date_trunc('month', CURRENT_TIMESTAMP AT TIME ZONE '+08'))::DATE`),

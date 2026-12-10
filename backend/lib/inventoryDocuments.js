@@ -128,17 +128,6 @@ export const PENDING_OUTBOUND_SQL = `
     WHERE t.source_branch_id = $1
       AND l.product_id = $2
       AND t.status IN ('Pending Approval', 'Submitted', 'Approved')
-    UNION ALL
-    SELECT t.quantity AS qty
-    FROM inventory_transfers t
-    WHERE t.source_branch_id = $1
-      AND t.product_id = $2
-      AND t.status IN ('Pending Approval', 'Submitted', 'Approved')
-      AND t.quantity IS NOT NULL
-      AND t.quantity > 0
-      AND NOT EXISTS (
-        SELECT 1 FROM inventory_transfer_lines l2 WHERE l2.transfer_id = t.transfer_id
-      )
   ) reserved_rows
 `;
 
@@ -252,9 +241,7 @@ export function summarizeLines(lines) {
 /** Apply restock line quantities to branch stock + movements (after BM approve). */
 export async function postRestockStock(client, {
   restockRef,
-  deliveryRef,
   branchId,
-  supplierId,
   receivedDate,
   postedBy,
   lines,
@@ -266,11 +253,6 @@ export async function postRestockStock(client, {
       [line.product_id]
     );
     const reorder = product.rows[0]?.reorder_point ?? 5;
-    await client.query(
-      `INSERT INTO restocks (product_id, branch_id, delivery_ref, supplier_id, quantity, received_date)
-       VALUES ($1, $2, $3, $4, $5, $6::date)`,
-      [line.product_id, branchId, deliveryRef, supplierId, line.quantity, receivedDate]
-    );
     const stockSnapshot = await upsertBranchInventoryStock(client, {
       branchId,
       productId: line.product_id,

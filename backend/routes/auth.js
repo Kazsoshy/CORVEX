@@ -14,14 +14,42 @@ import { inspectUpload } from '../lib/security/malwareScanner.js';
 import { AUDIT_STATUS, writeAuditLog, clientIp as auditClientIp } from '../lib/auditLog.js';
 import { resolvePermissionCodes } from '../lib/permissions.js';
 import { getMaintenanceState, sendMaintenanceUnavailable } from '../lib/maintenanceMode.js';
+import {
+  createPasswordResetRequest,
+  PASSWORD_RESET_SUCCESS_MESSAGE,
+} from '../lib/passwordResetRequests.js';
+import {
+  isTurnstileEnabled,
+  getTurnstileSiteKey,
+  verifyTurnstileToken,
+} from '../lib/turnstile.js';
 
 const router = express.Router();
+
+// GET /api/auth/public-config — non-secret flags for the login screen (Turnstile site key).
+router.get('/public-config', (_req, res) => {
+  const enabled = isTurnstileEnabled();
+  return res.status(200).json({
+    success: true,
+    data: {
+      turnstile: {
+        enabled,
+        siteKey: enabled ? getTurnstileSiteKey() : null,
+      },
+    },
+  });
+});
 
 /** Unknown-email attempts still tracked in-memory by IP+email */
 const loginAttempts = new Map();
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 export const LOGIN_MAX_ATTEMPTS = 5;
 export const LOCKOUT_MINUTES = 15;
+
+/** Public forgot-password throttle by IP (DB also cooldowns by identifier). */
+const passwordResetAttempts = new Map();
+const PASSWORD_RESET_WINDOW_MS = 15 * 60 * 1000;
+const PASSWORD_RESET_MAX_ATTEMPTS = 8;
 
 function clientAddress(req) {
   return auditClientIp(req);
@@ -127,9 +155,73 @@ async function registerFailedLogin(pool, {
   return { attemptCount: attemptCount ?? 0, locked };
 }
 
+// POST /api/auth/password-reset-request  { identifier, contactNote? }
+// Public: creates an in-app request and notifies OM/BM. Never reveals whether the account exists.
+router.post('/password-reset-request', async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const ip = clientAddress(req);
+    const now = Date.now();
+    const recent = (passwordResetAttempts.get(ip) || []).filter((stamp) => now - stamp < PASSWORD_RESET_WINDOW_MS);
+    if (recent.length >= PASSWORD_RESET_MAX_ATTEMPTS) {
+      return res.status(429).json({
+        success: false,
+        message: 'Too many password reset requests from this network. Try again in a few minutes.',
+      });
+    }
+    recent.push(now);
+    passwordResetAttempts.set(ip, recent);
+
+    const turnstile = await verifyTurnstileToken(
+      req.body?.turnstileToken ?? req.body?.turnstile_token,
+      ip,
+    );
+    if (!turnstile.ok) {
+      return res.status(400).json({ success: false, message: turnstile.message });
+    }
+
+    const identifier = req.body?.identifier ?? req.body?.email ?? req.body?.username;
+    const contactNote = req.body?.contactNote ?? req.body?.contact_note ?? null;
+    const outcome = await createPasswordResetRequest(pool, { identifier, contactNote });
+
+    if (!outcome.ok) {
+      return res.status(outcome.status || 400).json({
+        success: false,
+        message: outcome.message || 'Unable to submit password reset request.',
+      });
+    }
+
+    await writeAuditLog(pool, {
+      userId: outcome.matchedUserId ?? null,
+      userName: String(identifier || '').trim() || 'Unknown',
+      roleName: null,
+      module: 'Authentication',
+      activity: 'Password Reset Requested',
+      action: 'Password Reset Requested',
+      description: outcome.notified
+        ? `Password reset requested for matched ${outcome.accountKind || 'account'} (request #${outcome.requestId}). Managers notified.`
+        : outcome.throttled
+          ? 'Password reset request throttled (recent pending request for same identifier).'
+          : `Password reset requested with no matched Active account (request #${outcome.requestId || 'n/a'}).`,
+      status: AUDIT_STATUS.SUCCESS,
+      ipAddress: ip,
+      affectedRecord: outcome.matchedUserId ? `user:${outcome.matchedUserId}` : null,
+    }).catch(() => {});
+
+    return res.status(200).json({
+      success: true,
+      message: PASSWORD_RESET_SUCCESS_MESSAGE,
+    });
+  } catch (err) {
+    console.error('[Auth] POST /password-reset-request error:', err.message);
+    return res.status(500).json({ success: false, message: 'Unable to submit password reset request.' });
+  }
+});
+
 // POST /api/auth/login
 router.post('/login', async (req, res) => {
   const { email, password } = req.body;
+  const turnstileToken = req.body?.turnstileToken ?? req.body?.turnstile_token;
 
   if (!email || !password) {
     return res.status(400).json({
@@ -143,6 +235,11 @@ router.post('/login', async (req, res) => {
 
   try {
     const pool = req.app.locals.pool;
+
+    const turnstile = await verifyTurnstileToken(turnstileToken, ip);
+    if (!turnstile.ok) {
+      return res.status(400).json({ success: false, message: turnstile.message });
+    }
 
     // Fetch user with role info + lockout fields
     const result = await pool.query(
@@ -163,7 +260,7 @@ router.post('/login', async (req, res) => {
          r.slug AS role_slug,
          b.id AS branch_id,
          b.name AS branch_name,
-         CONCAT(u.first_name, ' ', u.last_name) AS full_name,
+         u.full_name,
          c.customer_id,
          c.customer_code
        FROM users u
@@ -810,17 +907,6 @@ router.put('/me', requireAuth, async (req, res) => {
 
     if (!updates.length) {
       return res.status(400).json({ success: false, message: 'No fields to update.' });
-    }
-
-    if (changingIdentity) {
-      const nextFirst = first_name !== undefined ? String(first_name).trim() : current.first_name;
-      const nextMiddle = middle_name !== undefined
-        ? (middle_name ? String(middle_name).trim() : null)
-        : current.middle_name;
-      const nextLast = last_name !== undefined ? String(last_name).trim() : current.last_name;
-      const fullName = [nextFirst, nextMiddle, nextLast].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
-      updates.push(`full_name = $${pIdx++}`);
-      params.push(fullName || null);
     }
 
     params.push(userId);

@@ -1,6 +1,8 @@
 import { EmptyState } from '../EmptyState';
-import { formatCurrency, formatDisplayDate } from '../../../utils/formatters.js';
+import { StatusBadge } from '../../StatusBadge';
+import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../../utils/formatters.js';
 import { CUSTOMER_DETAIL_ROLES } from '../../../utils/customerDetailModel.js';
+import { buildCollectionCaseTimeline } from '../../../utils/fieldActivityReports.js';
 
 export function ActivityPanel({
   role,
@@ -10,34 +12,37 @@ export function ActivityPanel({
 }) {
   const sales = customer?.recentSales || [];
   const payments = customer?.paymentHistory || [];
-  const showPayments = !hidePayments
-    && role !== CUSTOMER_DETAIL_ROLES.operating_manager;
-  const lightOm = role === CUSTOMER_DETAIL_ROLES.operating_manager;
+  const showPayments = !hidePayments;
+  const isOm = role === CUSTOMER_DETAIL_ROLES.operating_manager;
   const isCollector = role === CUSTOMER_DETAIL_ROLES.collector;
   const activity = customer?.activity || {};
   const lastCollection = activity.last_collection_date
     || customer?.lastFieldVisitDate
     || null;
   const lastSalesVisit = activity.last_sales_visit || null;
-
-  if (lightOm) {
-    return (
-      <section className="panel content-panel customer-detail-section">
-        <h3 className="customer-detail-section__title">Activity</h3>
-        <p className="muted" style={{ marginTop: 0 }}>
-          Last collection {activity.last_collection_date ? formatDisplayDate(activity.last_collection_date) : '—'}
-          {' · '}
-          Last sales visit {activity.last_sales_visit ? formatDisplayDate(activity.last_sales_visit) : '—'}
-        </p>
-        <p className="muted" style={{ fontSize: '0.85rem', marginBottom: 0 }}>
-          Purchase volume {formatCurrency(Number(activity.purchase_volume || 0))}
-        </p>
-      </section>
-    );
-  }
+  const caseTimeline = buildCollectionCaseTimeline(customer?.collectionCases || []);
 
   return (
     <div className="customer-detail-stack">
+      {isOm ? (
+        <section className="panel content-panel customer-detail-section">
+          <h3 className="customer-detail-section__title">Activity summary</h3>
+          <dl className="customer-detail-profile-grid">
+            <div className="customer-detail-profile-grid__item">
+              <dt>Last collection</dt>
+              <dd>{lastCollection ? formatDisplayDate(lastCollection) : '—'}</dd>
+            </div>
+            <div className="customer-detail-profile-grid__item">
+              <dt>Last sales visit</dt>
+              <dd>{lastSalesVisit ? formatDisplayDate(lastSalesVisit) : '—'}</dd>
+            </div>
+            <div className="customer-detail-profile-grid__item">
+              <dt>Purchase volume</dt>
+              <dd>{formatCurrency(Number(activity.purchase_volume || 0))}</dd>
+            </div>
+          </dl>
+        </section>
+      ) : null}
       {isCollector ? (
         <section className="panel content-panel customer-detail-section">
           <h3 className="customer-detail-section__title">Field activity</h3>
@@ -56,6 +61,55 @@ export function ActivityPanel({
           </p>
         </section>
       ) : null}
+
+
+      <section className="panel content-panel customer-detail-section">
+        <h3 className="customer-detail-section__title">Collection case timeline</h3>
+        {caseTimeline.length ? (
+          <ol
+            style={{
+              listStyle: 'none',
+              margin: 0,
+              padding: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+            }}
+          >
+            {caseTimeline.map((entry) => (
+              <li
+                key={entry.key}
+                style={{
+                  borderLeft: '3px solid var(--border, #E2E8F0)',
+                  paddingLeft: 12,
+                }}
+              >
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                  <strong style={{ fontSize: '0.92rem' }}>{entry.title}</strong>
+                  {entry.statusChip && entry.kind === 'visit' ? (
+                    <StatusBadge status={entry.statusChip} />
+                  ) : null}
+                </div>
+                <div className="muted" style={{ fontSize: '0.8rem', marginTop: 2 }}>
+                  {entry.at ? formatDisplayDateTime(entry.at) : '—'}
+                  {entry.collectorName ? ` · ${entry.collectorName}` : ''}
+                  {entry.reportId != null ? ` · FAR-${String(entry.reportId).padStart(6, '0')}` : ''}
+                </div>
+                {entry.detail ? (
+                  <p style={{ margin: '6px 0 0', whiteSpace: 'pre-wrap', fontSize: '0.88rem' }}>
+                    {entry.detail.length > 220 ? `${entry.detail.slice(0, 217)}…` : entry.detail}
+                  </p>
+                ) : null}
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <EmptyState
+            title="No collection cases yet"
+            description="Refused, not available, and BM follow-up steps for this customer appear here."
+          />
+        )}
+      </section>
 
       {showPayments ? (
         <section className="panel content-panel customer-detail-section">

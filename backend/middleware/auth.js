@@ -48,7 +48,10 @@ export const ROLE_SETS = {
   reportsBranch: ['super_admin', 'operating_manager', 'branch_manager', 'inventory_staff'],
   reportsOrg: ['super_admin', 'operating_manager'],
   // Customer payment ledger — not warehouse inventory access.
+  // Collectors keep assigned-customer payment history; consolidated cross-branch is separate.
   creditHistory: ['super_admin', 'operating_manager', 'branch_manager', 'collector'],
+  /** Consolidated cross-branch payment/credit verification (CONTRA-02 → BM + OM). */
+  consolidatedCreditVerification: ['super_admin', 'operating_manager', 'branch_manager'],
   inventory: ['super_admin', 'operating_manager', 'branch_manager', 'inventory_staff'],
   branchOps: ['super_admin', 'operating_manager', 'branch_manager'],
   /** Branch goals (cash / sales per week or month) are set by the Branch Manager only; the OM reads them. */
@@ -131,9 +134,7 @@ export async function requireAuth(req, res, next) {
   if (!session?.userId) {
     return res.status(401).json({
       success: false,
-      message: session?.error === 'idle'
-        ? 'Your session ended after 15 minutes of inactivity. Sign in again.'
-        : 'Authentication required. No valid user session found.',
+      message: 'Authentication required. No valid user session found.',
     });
   }
   const userId = session.userId;

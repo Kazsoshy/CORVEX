@@ -1,4 +1,5 @@
 import express from 'express';
+import bcrypt from 'bcryptjs';
 import { allow, assertSameBranch, canViewCustomerFinancialDetails, isUnscoped, ROLE_SETS } from '../middleware/auth.js';
 import {
   createPortalInvitation,
@@ -14,12 +15,15 @@ import {
   verifyEmailVerificationToken,
 } from '../lib/customerEmailOtp.js';
 import { AUDIT_STATUS, writeAuditFromReq } from '../lib/auditLog.js';
+import { generateTemporaryPassword } from '../lib/initialCredentials.js';
+import { fulfillPasswordResetRequestsForUser } from '../lib/passwordResetRequests.js';
 import {
   PRIVACY_NOTICE_REQUIRED_MESSAGE,
   PRIVACY_NOTICE_VERSION,
 } from '../lib/privacyNotice.js';
 import { requireCreditConsent } from '../lib/creditConsent.js';
 import {
+  notifyCustomerAccountStatus,
   notifyCustomerCreated,
   notifyCustomerProfileUpdated,
   notifyTerritoryReviewDecided,
@@ -1438,6 +1442,19 @@ router.get('/:id', async (req, res) => {
         available_credit: -outstandingBalance,
       };
 
+    let collectionCases = [];
+    if (canViewFinancialDetails) {
+      try {
+        const { listCustomerCollectionCases } = await import('../lib/collectionFollowUp.js');
+        collectionCases = await listCustomerCollectionCases(pool, {
+          customerId: req.params.id,
+          limit: 20,
+        });
+      } catch (caseErr) {
+        console.warn('[Customers] collection cases lookup skipped:', caseErr.message);
+      }
+    }
+
     return res.status(200).json({
       success: true,
       data: {
@@ -1450,6 +1467,7 @@ router.get('/:id', async (req, res) => {
         creditInfo,
         paymentHistory: canViewFinancialDetails ? paymentsResult.rows : [],
         recentSales: canViewFinancialDetails ? recentSales : [],
+        collectionCases: canViewFinancialDetails ? collectionCases : [],
         unpaidInvoiceCount,
         hasOverdueInvoice,
         earliestDueDate,
@@ -2485,6 +2503,100 @@ router.post('/:id/identity-review/resubmit', allow(ROLE_SETS.customerWrite), asy
   }
 });
 
+// POST /api/customers/:id/temporary-portal-password  { reason }
+// OM/BM account recovery for active customer portal logins (shown once; hand over out of band).
+router.post('/:id/temporary-portal-password', allow(ROLE_SETS.branchOps), async (req, res) => {
+  const pool = req.app.locals.pool;
+  const actor = req.currentUser;
+  const reason = String(req.body?.reason || '').trim();
+  if (reason.length < 5 || reason.length > 500) {
+    return res.status(400).json({
+      success: false,
+      message: 'Enter a reason for issuing a temporary password (5–500 characters).',
+    });
+  }
+
+  try {
+    const customerId = Number(req.params.id);
+    const existing = await pool.query(
+      `SELECT c.customer_id, c.branch_id, c.portal_email, c.portal_status, c.user_id,
+              c.first_name, c.last_name, c.customer_code,
+              u.email AS user_email, u.status AS user_status,
+              COALESCE(NULLIF(TRIM(u.full_name), ''), TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), u.email) AS user_name
+         FROM customers c
+         LEFT JOIN users u ON u.id = c.user_id
+        WHERE c.customer_id = $1`,
+      [customerId]
+    );
+    if (!existing.rows.length) {
+      return res.status(404).json({ success: false, message: 'Customer not found.' });
+    }
+    const customer = existing.rows[0];
+    if (!assertSameBranch(res, actor, customer.branch_id)) return;
+
+    if (!customer.user_id) {
+      return res.status(400).json({
+        success: false,
+        message: 'This customer has no portal login yet. Send a portal invitation first.',
+      });
+    }
+    if (String(customer.portal_status || '').toLowerCase() !== 'active'
+      || String(customer.user_status || '') !== 'Active') {
+      return res.status(400).json({
+        success: false,
+        message: 'Issue a temporary password only for an active portal account.',
+      });
+    }
+
+    const temporaryPassword = generateTemporaryPassword();
+    const hash = await bcrypt.hash(temporaryPassword, 12);
+    await pool.query(
+      `UPDATE users
+          SET password_hash = $2,
+              must_change_password = TRUE,
+              session_revoked_at = NOW(),
+              failed_login_count = 0,
+              login_locked_until = NULL,
+              updated_at = NOW()
+        WHERE id = $1`,
+      [customer.user_id, hash]
+    );
+
+    const label = [customer.first_name, customer.last_name].filter(Boolean).join(' ').trim()
+      || customer.customer_code
+      || `Customer #${customer.customer_id}`;
+
+    await writeAuditFromReq(pool, req, {
+      module: 'Customer Portal',
+      activity: 'Temporary Portal Password Issued',
+      action: 'Password Reset',
+      description: `Issued a temporary portal password for ${label} (${customer.portal_email || customer.user_email || `user #${customer.user_id}`}). Reason: ${reason}. Change required at next sign-in; existing sessions ended.`,
+      status: AUDIT_STATUS.PASSWORD_RESET,
+      affectedRecord: `customer:${customer.customer_id}`,
+      branchId: customer.branch_id,
+    });
+    await fulfillPasswordResetRequestsForUser(pool, {
+      userId: customer.user_id,
+      fulfilledBy: actor.id,
+    });
+
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).json({
+      success: true,
+      message: 'Temporary portal password issued. It will not be shown again.',
+      initialCredential: { temporaryPassword, mustChangePassword: true },
+      data: {
+        customer_id: customer.customer_id,
+        email: customer.portal_email || customer.user_email,
+        name: label,
+      },
+    });
+  } catch (err) {
+    console.error('[Customers] temporary-portal-password error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to issue a temporary portal password.' });
+  }
+});
+
 router.post('/:id/portal/resend', async (req, res) => {
   const client = await req.app.locals.pool.connect();
   try {
@@ -2503,10 +2615,6 @@ router.post('/:id/portal/resend', async (req, res) => {
     const portalEmail = String(req.body?.portal_email || customer.portal_email || '').trim();
     if (!portalEmail) {
       return res.status(400).json({ success: false, message: 'Portal email is required to send an invitation.' });
-    }
-
-    if (!isMailConfigured()) {
-      return res.status(503).json({ success: false, message: PORTAL_EMAIL_NOT_CONFIGURED });
     }
 
     await client.query('BEGIN');
@@ -3045,6 +3153,9 @@ router.put('/:id', async (req, res) => {
         actorName,
         changedFields: uniqueChanges,
       });
+      if (uniqueChanges.includes('account status')) {
+        await notifyCustomerAccountStatus(pool, { customerId, status: after.status });
+      }
     }
 
     await writeAuditFromReq(pool, req, {

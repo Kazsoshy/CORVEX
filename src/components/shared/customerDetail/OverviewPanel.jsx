@@ -30,10 +30,15 @@ export function OverviewPanel({
   const secondary = customerSecondaryContact(customer);
   const hold = isTerritoryExceptionHold(customer);
   const showVisit = role === CUSTOMER_DETAIL_ROLES.collector && todayVisit;
-  const showPortal = role === CUSTOMER_DETAIL_ROLES.sales && portalContent;
+  const showPortal = Boolean(portalContent) && (
+    role === CUSTOMER_DETAIL_ROLES.sales
+    || role === CUSTOMER_DETAIL_ROLES.branch_manager
+    || role === CUSTOMER_DETAIL_ROLES.operating_manager
+  );
   const showHold = role === CUSTOMER_DETAIL_ROLES.branch_manager && (hold || territoryHoldContent);
   const showFlag = role === CUSTOMER_DETAIL_ROLES.collector && flagContent;
   const isBm = role === CUSTOMER_DETAIL_ROLES.branch_manager;
+  const isOm = role === CUSTOMER_DETAIL_ROLES.operating_manager;
   const isSales = role === CUSTOMER_DETAIL_ROLES.sales;
   const isCollector = role === CUSTOMER_DETAIL_ROLES.collector;
   const standing = customerPaymentStanding(customer);
@@ -54,7 +59,10 @@ export function OverviewPanel({
     { label: 'Full name', value: name },
     { label: 'Customer ID', value: <span className="customer-detail-mono">{code}</span> },
     phone ? { label: 'Phone', value: formatPhone(phone) || phone } : null,
-    isBm && customer.portal_email ? { label: 'Portal email', value: customer.portal_email } : null,
+    (isBm || isOm) && customer.portal_email ? { label: 'Portal email', value: customer.portal_email } : null,
+    (isBm || isOm) && customer.portal_status
+      ? { label: 'Portal status', value: <StatusBadge status={customer.portal_status} /> }
+      : null,
     altContact ? { label: 'Alternate contact', value: altContact } : null,
     secondaryContact ? { label: 'Secondary contact', value: secondaryContact } : null,
     customer.address ? { label: 'Address', value: customer.address } : null,

@@ -162,7 +162,7 @@ function openInvoicesCteSql({ dueOnOrBeforeAsOf = true, asOfParam = '$3' } = {})
         si.final_obligation,
         si.original_maturity_date,
         CASE
-          WHEN COALESCE(ip.paid, 0) >= si.total_amount THEN 'Paid'
+          WHEN COALESCE(ip.paid, 0) >= COALESCE(si.final_obligation, si.total_amount) THEN 'Paid'
           WHEN COALESCE(ip.paid, 0) > 0 THEN 'Partial'
           ELSE 'Unpaid'
         END AS invoice_status
@@ -246,13 +246,27 @@ export async function fetchSawFollowUpReturnRows(pool, { collectorId, branchId, 
       SELECT DISTINCT ON (far.customer_id)
         far.customer_id,
         far.next_visit_date,
-        far.follow_up_reason
+        far.follow_up_reason,
+        far.assignee_collector_id
       FROM field_activity_reports far
       WHERE far.follow_up_status = 'open'
         AND COALESCE(far.is_superseded, false) = false
-        AND far.follow_up_reason IN ('ptp', 'retry')
-        AND far.next_visit_date IS NOT NULL
-        AND far.next_visit_date <= $3::date
+        AND (
+          (
+            far.follow_up_reason IN ('ptp', 'retry')
+            AND far.next_visit_date IS NOT NULL
+            AND far.next_visit_date <= $3::date
+          )
+          OR (
+            far.follow_up_reason = 'return_visit'
+            AND far.next_visit_date IS NOT NULL
+            AND far.next_visit_date <= $3::date
+            AND (
+              far.assignee_collector_id = $1
+              OR far.assignee_collector_id IS NULL
+            )
+          )
+        )
       ORDER BY far.customer_id, far.created_at DESC
     )
     SELECT
@@ -296,7 +310,16 @@ export async function fetchSawFollowUpReturnRows(pool, { collectorId, branchId, 
     LEFT JOIN territories t ON t.territory_id = c.territory_id
     WHERE c.branch_id = $2
       AND c.status = 'Active'
-      AND c.account_manager_id = $1
+      AND (
+        (fd.follow_up_reason = 'return_visit' AND fd.assignee_collector_id = $1)
+        OR (
+          c.account_manager_id = $1
+          AND (
+            fd.follow_up_reason IN ('ptp', 'retry')
+            OR (fd.follow_up_reason = 'return_visit' AND fd.assignee_collector_id IS NULL)
+          )
+        )
+      )
       AND COALESCE(ca.outstanding_balance, 0) > 0
       AND oi.invoice_status IN ('Unpaid', 'Partial')
       AND b.latitude IS NOT NULL
@@ -346,7 +369,7 @@ export async function fetchCoveredSawSourceRows(pool, {
         si.final_obligation,
         si.original_maturity_date,
         CASE
-          WHEN COALESCE(ip.paid, 0) >= si.total_amount THEN 'Paid'
+          WHEN COALESCE(ip.paid, 0) >= COALESCE(si.final_obligation, si.total_amount) THEN 'Paid'
           WHEN COALESCE(ip.paid, 0) > 0 THEN 'Partial'
           ELSE 'Unpaid'
         END AS invoice_status
@@ -669,7 +692,7 @@ export async function computeCollectorSawPriority(pool, {
     if (ranked.length) {
       const ids = ranked.map((r) => Number(r.customer_id));
       const [excluded, followMap] = await Promise.all([
-        loadSawExcludedCustomerIds(pool, ids, asOf),
+        loadSawExcludedCustomerIds(pool, ids, asOf, { collectorId }),
         loadOpenFollowUpsByCustomer(pool, ids, asOf),
       ]);
       ranked = ranked
@@ -681,9 +704,13 @@ export async function computeCollectorSawPriority(pool, {
           const next = {
             ...row,
             has_promise_to_pay: reason === 'ptp',
-            has_follow_up: reason === 'retry' || reason === 'bm_review' || reason === 'dispute_hold',
+            has_follow_up: reason === 'retry'
+              || reason === 'return_visit'
+              || reason === 'bm_review'
+              || reason === 'dispute_hold',
             ptp_remark: reason === 'ptp' ? (fu?.remarks || null) : null,
-            followup_remark: (reason === 'retry' || reason === 'bm_review' || reason === 'dispute_hold')
+            followup_remark: (reason === 'retry' || reason === 'return_visit'
+              || reason === 'bm_review' || reason === 'dispute_hold')
               ? (fu?.remarks || null)
               : null,
             follow_up_chip: chip,
@@ -702,6 +729,7 @@ export async function computeCollectorSawPriority(pool, {
         if (chip === 'Broken promise') return 2;
         if (chip === 'PTP due today') return 1;
         if (chip && String(chip).startsWith('Retry')) return 1;
+        if (chip === 'Return visit' || chip === 'Assigned by BM') return 1;
         return 0;
       };
       ranked = [...ranked]
@@ -790,7 +818,7 @@ async function fetchNoGpsDispatchCandidates(pool, {
         AND si.due_date <= $3::date
         AND (
           CASE
-            WHEN COALESCE(ip.paid, 0) >= si.total_amount THEN 'Paid'
+            WHEN COALESCE(ip.paid, 0) >= COALESCE(si.final_obligation, si.total_amount) THEN 'Paid'
             WHEN COALESCE(ip.paid, 0) > 0 THEN 'Partial'
             ELSE 'Unpaid'
           END
@@ -922,7 +950,7 @@ export async function fetchOrgSawSourceRows(pool, { asOfDate } = {}) {
         si.final_obligation,
         si.original_maturity_date,
         CASE
-          WHEN COALESCE(ip.paid, 0) >= si.total_amount THEN 'Paid'
+          WHEN COALESCE(ip.paid, 0) >= COALESCE(si.final_obligation, si.total_amount) THEN 'Paid'
           WHEN COALESCE(ip.paid, 0) > 0 THEN 'Partial'
           ELSE 'Unpaid'
         END AS invoice_status
@@ -1104,7 +1132,12 @@ export function buildVisitReasons(row = {}) {
     reasons.push(chip);
     return [...new Set(reasons)];
   }
-  if (chip === 'Needs BM decision' || chip === 'Dispute hold') {
+  if (
+    chip === 'Needs BM decision'
+    || chip === 'Dispute hold'
+    || chip === 'Return visit'
+    || chip === 'Assigned by BM'
+  ) {
     reasons.push(chip);
     return [...new Set(reasons)];
   }
@@ -1166,6 +1199,19 @@ export function visitReasonTooltip(reason, row = {}) {
       ? `FAR Follow-up: ${remark.slice(0, 140)}`
       : 'Flagged from a Field Activity Report — collector marked Follow-up; another visit is needed.';
   }
+  if (label === 'Return visit' || label === 'Assigned by BM') {
+    const remark = String(row.followup_remark || row.far_followup_remark || '').trim();
+    const bmLine = remark
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => /^BM decision:/i.test(line))
+      .pop();
+    if (bmLine) return bmLine.slice(0, 160);
+    if (remark) return remark.slice(0, 140);
+    return label === 'Assigned by BM'
+      ? 'Branch Manager assigned this return visit to you.'
+      : 'Branch Manager set a return visit for this customer.';
+  }
   if (label === 'Spot Cash') {
     return 'Spot Cash sale awaiting cash pickup on this visit.';
   }
@@ -1195,7 +1241,7 @@ export async function loadDispatchRosterSawHints(pool, { collectorIds, workDate 
       SELECT
         si.customer_id,
         CASE
-          WHEN COALESCE(ip.paid, 0) >= si.total_amount THEN 'Paid'
+          WHEN COALESCE(ip.paid, 0) >= COALESCE(si.final_obligation, si.total_amount) THEN 'Paid'
           WHEN COALESCE(ip.paid, 0) > 0 THEN 'Partial'
           ELSE 'Unpaid'
         END AS invoice_status
@@ -1254,7 +1300,7 @@ export async function loadDispatchRosterSawHints(pool, { collectorIds, workDate 
       SELECT
         si.customer_id,
         CASE
-          WHEN COALESCE(ip.paid, 0) >= si.total_amount THEN 'Paid'
+          WHEN COALESCE(ip.paid, 0) >= COALESCE(si.final_obligation, si.total_amount) THEN 'Paid'
           WHEN COALESCE(ip.paid, 0) > 0 THEN 'Partial'
           ELSE 'Unpaid'
         END AS invoice_status
@@ -1905,7 +1951,7 @@ async function loadPublishEligibilityMap(client, {
       SELECT
         si.customer_id,
         CASE
-          WHEN COALESCE(ip.paid, 0) >= si.total_amount THEN 'Paid'
+          WHEN COALESCE(ip.paid, 0) >= COALESCE(si.final_obligation, si.total_amount) THEN 'Paid'
           WHEN COALESCE(ip.paid, 0) > 0 THEN 'Partial'
           ELSE 'Unpaid'
         END AS invoice_status
@@ -1922,7 +1968,7 @@ async function loadPublishEligibilityMap(client, {
       WHERE far.customer_id = ANY($1::int[])
         AND far.follow_up_status = 'open'
         AND COALESCE(far.is_superseded, false) = false
-        AND far.follow_up_reason IN ('ptp', 'retry')
+        AND far.follow_up_reason IN ('ptp', 'retry', 'return_visit')
         AND far.next_visit_date IS NOT NULL
         AND far.next_visit_date <= $3::date
       ORDER BY far.customer_id, far.created_at DESC
@@ -2048,11 +2094,15 @@ async function buildDispatchSnapshots(client, { customerIds, scheduledDate }) {
       sales_invoice_id: row.sales_invoice_id,
       outstanding_balance: Number(row.outstanding_balance) || 0,
       has_promise_to_pay: reason === 'ptp',
-      has_follow_up: reason === 'retry' || reason === 'bm_review' || reason === 'dispute_hold',
+      has_follow_up: reason === 'retry'
+        || reason === 'return_visit'
+        || reason === 'bm_review'
+        || reason === 'dispute_hold',
       follow_up_chip: fu?.chip || null,
       follow_up_reason: reason,
       ptp_remark: reason === 'ptp' ? (fu?.remarks || null) : null,
-      followup_remark: (reason === 'retry' || reason === 'bm_review' || reason === 'dispute_hold')
+      followup_remark: (reason === 'retry' || reason === 'return_visit'
+        || reason === 'bm_review' || reason === 'dispute_hold')
         ? (fu?.remarks || null)
         : null,
     };
@@ -2068,6 +2118,8 @@ async function buildDispatchSnapshots(client, { customerIds, scheduledDate }) {
       visit_reasons: buildVisitReasons(flags),
       follow_up_chip: fu?.chip || null,
       follow_up_reason: reason,
+      followup_remark: flags.followup_remark || null,
+      ptp_remark: flags.ptp_remark || null,
       snapshotted_at: scheduledDate,
     });
   }

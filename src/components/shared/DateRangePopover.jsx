@@ -13,6 +13,7 @@ export const REPORTS_RANGE_PRESETS = [
 
 export const STAFF_PERF_RANGE_PRESETS = [
   { key: 'today', label: 'Today' },
+  { key: 'last_7_days', label: 'Last 7 Days' },
   { key: 'this_week', label: 'This Week' },
   { key: 'this_month', label: 'This Month' },
   { key: 'last_month', label: 'Last Month' },

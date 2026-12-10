@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useEffect } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Mail, Lock, Eye, EyeOff, AlertCircle, ArrowRight } from 'lucide-react';
 import {
@@ -14,6 +14,8 @@ import { LANGUAGE_OPTIONS } from '../../i18n/languages.js';
 import { useI18n } from '../../i18n/I18nProvider.jsx';
 import whiteLogo from '../../assets/corvex-logo.png';
 import bgImage from '../../assets/corvex-bg.png';
+import { ForgotPasswordModal } from './ForgotPasswordModal.jsx';
+import { TurnstileWidget, isTurnstileRequired } from './TurnstileWidget.jsx';
 import './LoginPage.css';
 
 const fieldIconProps = {
@@ -25,10 +27,14 @@ const fieldIconProps = {
 
 export function LoginPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { t, language, setLanguage } = useI18n();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [forgotOpen, setForgotOpen] = useState(() => searchParams.get('forgot') === '1');
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
 
   const [errors, setErrors] = useState({});
   const [apiError, setApiError] = useState('');
@@ -46,6 +52,28 @@ export function LoginPage() {
     const notice = consumeAuthNotice();
     if (notice) setApiError(notice);
   }, []);
+
+  useEffect(() => {
+    if (searchParams.get('forgot') === '1') setForgotOpen(true);
+  }, [searchParams]);
+
+  const openForgotPassword = () => {
+    setForgotOpen(true);
+    if (searchParams.get('forgot') !== '1') {
+      const next = new URLSearchParams(searchParams);
+      next.set('forgot', '1');
+      setSearchParams(next, { replace: true });
+    }
+  };
+
+  const closeForgotPassword = () => {
+    setForgotOpen(false);
+    if (searchParams.has('forgot')) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('forgot');
+      setSearchParams(next, { replace: true });
+    }
+  };
 
   const handlePasswordChange = useCallback(async (e) => {
     e?.preventDefault();
@@ -99,12 +127,18 @@ export function LoginPage() {
       return;
     }
 
+    const needsTurnstile = await isTurnstileRequired();
+    if (needsTurnstile && !turnstileToken) {
+      setApiError('Complete the security check before signing in.');
+      return;
+    }
+
     setErrors({});
     setApiError('');
     setLoading(true);
 
     try {
-      const data = await apiLogin(email.trim(), password);
+      const data = await apiLogin(email.trim(), password, { turnstileToken: turnstileToken || undefined });
       if (data.success && data.user && data.token && data.user.mustChangePassword) {
         setCurrentPassword(password);
         setPassword('');
@@ -114,6 +148,8 @@ export function LoginPage() {
         navigate(entryPath);
       } else {
         setApiError(data.message || t('login.error.failed'));
+        setTurnstileToken('');
+        setTurnstileResetKey((k) => k + 1);
       }
     } catch (err) {
       const msg = err?.response?.data?.message;
@@ -124,10 +160,12 @@ export function LoginPage() {
       } else {
         setApiError(msg || t('login.error.generic'));
       }
+      setTurnstileToken('');
+      setTurnstileResetKey((k) => k + 1);
     } finally {
       setLoading(false);
     }
-  }, [email, password, navigate, t]);
+  }, [email, password, turnstileToken, navigate, t]);
 
   const headline = t('login.headline').split('\n');
 
@@ -326,12 +364,18 @@ export function LoginPage() {
                   <button
                     type="button"
                     className="login-link login-forgot"
-                    onClick={() => navigate('/password-reset')}
+                    onClick={openForgotPassword}
                   >
                     {t('login.forgot')}
                   </button>
                 </div>
               </div>
+
+              <TurnstileWidget
+                resetKey={turnstileResetKey}
+                onToken={setTurnstileToken}
+                onExpire={() => setTurnstileToken('')}
+              />
 
               <button
                 type="submit"
@@ -349,14 +393,11 @@ export function LoginPage() {
               </button>
             </form>
             )}
-
-            <p className="login-secure-note">
-              <Lock size={13} strokeWidth={2} aria-hidden="true" />
-              <span>{t('login.secure')}</span>
-            </p>
           </motion.div>
         </div>
       </div>
+
+      <ForgotPasswordModal open={forgotOpen} onClose={closeForgotPassword} />
     </div>
   );
 }

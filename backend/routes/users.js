@@ -13,6 +13,7 @@ import { recordPermissionChangeEvent } from '../lib/security/detectors.js';
 import { insertUserNotification } from '../lib/creditInvestigationNotifications.js';
 import { notifyOmBranchUserChange } from '../lib/operationalNotifications.js';
 import { generateTemporaryPassword } from '../lib/initialCredentials.js';
+import { fulfillPasswordResetRequestsForUser } from '../lib/passwordResetRequests.js';
 import {
   BRANCH_ROLE_SLUGS,
   NON_EMPLOYEE_ROLE_SLUGS,
@@ -26,6 +27,7 @@ import {
   USER_POLICY_KEY,
   describeMoved,
   disableUserAccount,
+  avatarInitials,
   displayName,
   findActiveBranchManager,
   findInactivityCandidates,
@@ -139,9 +141,7 @@ const USER_SELECT = `
     u.email,
     u.username,
     u.phone,
-    u.contact_number,
     u.employee_id,
-    u.avatar_initials,
     u.status,
     u.created_at,
     u.updated_at,
@@ -662,16 +662,15 @@ router.post('/', requireUsersCreate, async (req, res) => {
     const fullName = [first.value, middle.value, last.value].filter(Boolean).join(' ');
     const inserted = await client.query(
       `INSERT INTO users
-         (first_name, middle_name, last_name, full_name, email, username, password_hash,
-          role_id, branch_id, status, phone, contact_number,
+         (first_name, middle_name, last_name, email, username, password_hash,
+          role_id, branch_id, status, phone,
           must_change_password, status_changed_at, status_changed_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'Active',$10,$10, TRUE, NOW(), $11)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'Active',$9, TRUE, NOW(), $10)
        RETURNING id, employee_id`,
       [
         first.value,
         middle.value,
         last.value,
-        fullName,
         email,
         isSuperAdmin(actor) && body.username ? String(body.username).trim() : null,
         passwordHash,
@@ -773,34 +772,25 @@ router.put('/:id', requireUsersEdit, async (req, res) => {
       params.push(value);
     };
 
-    const nextNames = {
-      first_name: target.first_name,
-      middle_name: target.middle_name,
-      last_name: target.last_name,
-    };
     if (body.first_name !== undefined) {
       const v = cleanName(body.first_name, 'First name');
       if (v.error) return fail(400, v.error);
-      nextNames.first_name = v.value;
       set('first_name', v.value);
     }
     if (body.middle_name !== undefined) {
       const v = cleanName(body.middle_name, 'Middle name', { required: false });
       if (v.error) return fail(400, v.error);
-      nextNames.middle_name = v.value;
       set('middle_name', v.value);
     }
     if (body.last_name !== undefined) {
       const v = cleanName(body.last_name, 'Last name');
       if (v.error) return fail(400, v.error);
-      nextNames.last_name = v.value;
       set('last_name', v.value);
     }
     if (body.contact_number !== undefined || body.phone !== undefined) {
       const v = normalizeContact(body.contact_number ?? body.phone);
       if (v.error) return fail(400, v.error);
       set('phone', v.value);
-      set('contact_number', v.value);
     }
     if (sa && body.username !== undefined) {
       set('username', body.username ? String(body.username).trim() : null);
@@ -882,7 +872,6 @@ router.put('/:id', requireUsersEdit, async (req, res) => {
 
     if (!updates.length) return fail(400, 'No changes to save.');
 
-    set('full_name', [nextNames.first_name, nextNames.middle_name, nextNames.last_name].filter(Boolean).join(' '));
     params.push(target.user_id);
     await client.query(`UPDATE users SET ${updates.join(', ')}, updated_at = NOW() WHERE id = $${pIdx}`, params);
 
@@ -902,7 +891,7 @@ router.put('/:id', requireUsersEdit, async (req, res) => {
         first_name: target.first_name,
         middle_name: target.middle_name,
         last_name: target.last_name,
-        contact: target.contact_number || target.phone,
+        contact: target.phone,
         role: target.role_name,
         branch: target.branch_name,
       },
@@ -910,7 +899,7 @@ router.put('/:id', requireUsersEdit, async (req, res) => {
         first_name: after.first_name,
         middle_name: after.middle_name,
         last_name: after.last_name,
-        contact: after.contact_number || after.phone,
+        contact: after.phone,
         role: after.role_name,
         branch: after.branch_name,
       }
@@ -1219,6 +1208,10 @@ router.post('/:id/temporary-password', requireUsersEdit, async (req, res) => {
       affectedRecord: `user:${target.user_id}`,
       branchId: target.branch_id,
     });
+    await fulfillPasswordResetRequestsForUser(pool, {
+      userId: target.user_id,
+      fulfilledBy: actor.id,
+    });
     await notifyOmIfBmActor(pool, actor, {
       actionLabel: 'issued a temporary password for',
       targetName: displayName(target),
@@ -1244,7 +1237,7 @@ router.post('/:id/temporary-password', requireUsersEdit, async (req, res) => {
 // Helper: format user row for response (never includes password data)
 // ──────────────────────────────────────────────────────────────────────────────
 function formatUser(row) {
-  const contact = row.contact_number || row.phone || null;
+  const contact = row.phone || null;
   return {
     id:            row.user_id,
     user_id:       row.user_id,
@@ -1259,7 +1252,7 @@ function formatUser(row) {
     contact_number: contact,
     employee_id:   row.employee_id || null,
     employeeId:    row.employee_id || null,
-    avatarInitials: row.avatar_initials || null,
+    avatarInitials: avatarInitials(row),
     status:        row.status,
     status_reason: row.status_reason || null,
     status_changed_at: row.status_changed_at || null,

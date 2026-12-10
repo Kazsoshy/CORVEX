@@ -19,7 +19,7 @@ import {
 } from '../../api/notificationService.js';
 import { useSelectedNotificationFlash } from '../../hooks/useNotificationHighlight.js';
 import { navigateWithHighlight } from '../../utils/notificationHighlight.js';
-import { getCurrentUser, getUserAssignedLocation } from '../../api/authService.js';
+import { getCurrentUser } from '../../api/authService.js';
 import { listOfflineRecords } from '../../offline/db.js';
 import { DeviceQueue, loadWaiting } from '../../offline/DeviceQueue.jsx';
 import { flushOfflineQueue } from '../../offline/flushQueue.js';
@@ -29,6 +29,7 @@ import { AccountProfilePanel } from '../shared/AccountProfilePanel';
 import apiClient from '../../api/apiClient.js';
 import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters.js';
 import { InvoiceDetailsPage } from './InvoiceDetailsPage';
+import { InvoiceModal } from './InvoiceModal';
 import { LogSalePage } from './LogSalePage';
 import { AreaAssignmentDetailPage, SchedulePage } from './SalesAreaSchedule';
 import { FieldActivityReportDetailPage, FieldActivityReportsPage } from './SalesFieldReports';
@@ -276,62 +277,6 @@ function DashboardPage({
         </div>
       </section>
 
-      <section className="panel content-panel sa-act-panel">
-        <div className="panel-section-header sa-act-header">
-          <div>
-            <h3>{t('sales.assignments.title')}</h3>
-            <p className="list-section-subtitle">{t('sales.assignments.subtitle')}</p>
-          </div>
-          <div className="dashboard-actions sa-act-actions">
-            <button className="button" type="button" onClick={() => navigate('/sales/log-sale')}>
-              {tn('Log a Sale')}
-            </button>
-            <button className="button secondary" type="button" onClick={() => navigate('/sales/schedule')}>
-              {t('sales.cta.schedule')}
-            </button>
-            <button
-              className="button ghost"
-              type="button"
-              onClick={() => navigate('/sales/customers')}
-              title={tn('Customers')}
-            >
-              {tn('Customers')}
-            </button>
-          </div>
-        </div>
-
-        {assignments.length ? (
-          <ul className="widget-list">
-            {assignments.slice(0, 5).map((assignment) => (
-              <li key={assignment.assignmentId}>
-                <div>
-                  <strong>{assignment.areaName || 'Area'}</strong>
-                  <span className="muted">
-                    {formatDisplayDate(assignment.workDate)}
-                    {assignment.coverageNotes ? ` · ${assignment.coverageNotes}` : ''}
-                  </span>
-                </div>
-                <div className="sa-assignment-actions">
-                  <StatusBadge status={assignment.status} />
-                  <button
-                    className="button ghost"
-                    type="button"
-                    onClick={() => navigate(`/sales/schedule/${assignment.assignmentId}`)}
-                  >
-                    {t('sales.assignments.openArea')}
-                  </button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <EmptyState
-            title={tu('No area assigned for today')}
-            description={tu('Ask your Branch Head to assign today’s schedule.')}
-          />
-        )}
-      </section>
-
       <div className="sa-review-grid sa-review-grid--practical">
         <section className="panel content-panel sa-review-feed">
           <div className="dashboard-panel-heading">
@@ -378,55 +323,59 @@ function DashboardPage({
           )}
         </section>
 
-        <section className="panel content-panel">
-          <div className="dashboard-panel-heading">
+        <section className="panel content-panel sa-act-panel">
+          <div className="panel-section-header sa-act-header">
             <div>
-              <h3>{tn('Notifications')}</h3>
-              <p className="list-section-subtitle">
-                {unreadCount
-                  ? t('sales.notifications.subtitleUnread', { count: unreadCount })
-                  : t('sales.notifications.subtitleDefault')}
-              </p>
+              <h3>{t('sales.assignments.title')}</h3>
+              <p className="list-section-subtitle">{t('sales.assignments.subtitle')}</p>
             </div>
-            <button className="button ghost" type="button" onClick={() => navigate('/sales/notifications')}>
-              {t('sales.viewAll')}
-            </button>
+            <div className="dashboard-actions sa-act-actions">
+              <button className="button" type="button" onClick={() => navigate('/sales/log-sale')}>
+                {tn('Log a Sale')}
+              </button>
+              <button className="button secondary" type="button" onClick={() => navigate('/sales/schedule')}>
+                {t('sales.cta.schedule')}
+              </button>
+              <button
+                className="button ghost"
+                type="button"
+                onClick={() => navigate('/sales/customers')}
+                title={tn('Customers')}
+              >
+                {tn('Customers')}
+              </button>
+            </div>
           </div>
-          {unreadNotifications.length ? (
+
+          {assignments.length ? (
             <ul className="widget-list">
-              {unreadNotifications.map((item) => {
-                const id = item.notification_id ?? item.id;
-                return (
-                  <li
-                    key={id}
-                    className="clickable-row"
-                    style={{ cursor: 'pointer' }}
-                    onClick={() => {
-                      const resolved = resolveNotificationNavForRole(item, 'sales');
-                      if (id) markNotificationRead(id);
-                      if (resolved?.path) {
-                        navigateWithHighlight(navigate, resolved.path, {
-                          id: resolved.id,
-                          notificationId: id,
-                        });
-                        return;
-                      }
-                      navigate('/sales/notifications');
-                    }}
-                  >
-                    <div>
-                      <strong>{item.title || item.category || 'Notification'}</strong>
-                      <span className="muted">
-                        {(item.message || '').slice(0, 90)}
-                        {(item.message || '').length > 90 ? '…' : ''}
-                      </span>
-                    </div>
-                  </li>
-                );
-              })}
+              {assignments.slice(0, 5).map((assignment) => (
+                <li key={assignment.assignmentId}>
+                  <div>
+                    <strong>{assignment.areaName || 'Area'}</strong>
+                    <span className="muted">
+                      {formatDisplayDate(assignment.workDate)}
+                      {assignment.coverageNotes ? ` · ${assignment.coverageNotes}` : ''}
+                    </span>
+                  </div>
+                  <div className="sa-assignment-actions">
+                    <StatusBadge status={assignment.status} />
+                    <button
+                      className="button ghost"
+                      type="button"
+                      onClick={() => navigate(`/sales/schedule/${assignment.assignmentId}`)}
+                    >
+                      {t('sales.assignments.openArea')}
+                    </button>
+                  </div>
+                </li>
+              ))}
             </ul>
           ) : (
-            <EmptyState compact icon="notifications" title={t('sales.notifications.empty')} />
+            <EmptyState
+              title={tu('No area assigned for today')}
+              description={tu('Ask your Branch Head to assign today’s schedule.')}
+            />
           )}
         </section>
       </div>
@@ -599,6 +548,7 @@ function InventoryPage({
   navigate,
   showToast
 }) {
+  const location = useLocation();
   const currentUser = getCurrentUser();
   const branchId = currentUser?.branchId ?? currentUser?.branch?.id;
   const [search, setSearch] = useState('');
@@ -609,6 +559,13 @@ function InventoryPage({
   const [error, setError] = useState(null);
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
+
+  useEffect(() => {
+    // Old product-detail URLs had no SA actions; keep bookmarks on the list.
+    if (/^\/sales\/inventory\/[^/]+$/.test(location.pathname)) {
+      navigate('/sales/inventory', { replace: true });
+    }
+  }, [location.pathname, navigate]);
 
   useEffect(() => {
     async function loadProducts() {
@@ -689,9 +646,6 @@ function InventoryPage({
   return (
     <div className="page">
       <section className="panel content-panel relative overflow-hidden">
-        <div className="list-section-header">
-          <p className="list-section-subtitle">Products and stock at your branch — view only. Warehouse handles restock.</p>
-        </div>
         <div className="list-section-toolbar suppliers-toolbar audit-logs-toolbar">
           <div className="list-section-controls audit-logs-filters">
             <input
@@ -748,7 +702,6 @@ function InventoryPage({
                     <th>Unit Price</th>
                     <th>Available</th>
                     <th>Stock Status</th>
-                    <th>Actions</th>
                   </tr>
                 </thead>
               <tbody>
@@ -756,11 +709,7 @@ function InventoryPage({
                     const qty = availableQty(product);
                     const status = stockStatusLabel(product);
                     return (
-                      <tr
-                        key={product.product_id}
-                        className="clickable-row"
-                        onClick={() => navigate(`/sales/inventory/${product.product_id}`)}
-                      >
+                      <tr key={product.product_id}>
                         <td>
                           <strong>{product.product_name}</strong>
                           {product.sku ? (
@@ -768,22 +717,10 @@ function InventoryPage({
                           ) : null}
                         </td>
                         <td>{product.category_name || '—'}</td>
-                    <td>{formatCurrency(product.unit_price)}</td>
+                        <td>{formatCurrency(product.unit_price)}</td>
                         <td style={{ fontWeight: 600 }}>{qty}</td>
                         <td><StatusBadge status={status} /></td>
-                          <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                            <RowActionMenu
-                              label={`Actions for ${product.product_name}`}
-                              items={[
-                                {
-                                  key: 'view',
-                                  label: 'View',
-                                  onSelect: () => navigate(`/sales/inventory/${product.product_id}`),
-                                },
-                              ]}
-                            />
-                          </td>
-                        </tr>
+                      </tr>
                     );
                   })}
               </tbody>
@@ -804,155 +741,6 @@ function InventoryPage({
   );
 }
 
-function ProductDetailsPage({
-  productId,
-  navigate,
-}) {
-  const currentUser = getCurrentUser();
-  const branchId = currentUser?.branchId ?? currentUser?.branch?.id;
-  const [product, setProduct] = useState(null);
-  const [branchStock, setBranchStock] = useState(null);
-  const [movements, setMovements] = useState([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    async function load() {
-      setLoading(true);
-      try {
-      const res = await apiClient.get(`/products/${productId}`);
-      if (res.data.success) {
-          const data = res.data.data;
-          setProduct(data);
-          const inv = data?.inventory || [];
-          const stock = branchId != null
-            ? inv.find((row) => Number(row.branch_id) === Number(branchId))
-            : inv[0];
-          setBranchStock(stock || null);
-          setMovements(Array.isArray(data?.movements) ? data.movements.slice(0, 8) : []);
-        } else {
-          setProduct(null);
-          setBranchStock(null);
-          setMovements([]);
-        }
-      } catch (err) {
-        console.error('[SalesInventory] detail load error:', err.message);
-        setProduct(null);
-        setBranchStock(null);
-        setMovements([]);
-      }
-      setLoading(false);
-    }
-    load();
-  }, [productId, branchId]);
-
-  if (loading) return <LoadingState message="Loading product…" />;
-  if (!product) {
-    return (
-      <EmptyState
-        title="Product not found"
-        actionLabel="Back to Inventory"
-        onAction={() => navigate('/sales/inventory')}
-      />
-    );
-  }
-
-  const qty = Number(branchStock?.available_stock ?? branchStock?.quantity ?? 0) || 0;
-  const stockLabel = stockStatusLabel({
-    available_stock: qty,
-    stock_status: branchStock?.stock_status,
-    reorder_level: branchStock?.reorder_level ?? product.reorder_point,
-    has_stock_record: Boolean(branchStock),
-  });
-
-  return (
-    <div className="page">
-      <StatsGrid
-        stats={[
-          { label: 'Current Stock', value: String(qty) },
-          { label: 'Unit Price', value: formatCurrency(product.unit_price) },
-          { label: 'Stock Status', value: <StatusBadge status={stockLabel} /> },
-        ]}
-      />
-
-      <section className="panel content-panel">
-        <div className="panel-section-header">
-          <h3>Product Information</h3>
-        </div>
-        <DetailRowsTable
-          rows={[
-            { label: 'Product Name', value: product.product_name || product.name || '—' },
-          { label: 'Category', value: product.category_name || '—' },
-            { label: 'SKU', value: product.sku || '—' },
-            { label: 'Unit Price', value: formatCurrency(product.unit_price) },
-          ]}
-        />
-      </section>
-
-      <section className="panel content-panel">
-        <div className="panel-section-header">
-          <h3>Branch Inventory</h3>
-          <p className="list-section-subtitle">Read-only stock for your assigned branch. Warehouse handles restock.</p>
-      </div>
-        <DetailRowsTable
-          rows={[
-            { label: 'Current Stock', value: String(qty) },
-            {
-              label: 'Reorder Level',
-              value: branchStock?.reorder_level != null || product.reorder_point != null
-                ? `${branchStock?.reorder_level ?? product.reorder_point} units`
-                : '—',
-            },
-            { label: 'Stock Status', value: <StatusBadge status={stockLabel} /> },
-            {
-              label: 'Branch Name',
-              value: branchStock?.branch_name || currentUser?.branch?.name || getUserAssignedLocation(currentUser),
-            },
-          ]}
-        />
-      </section>
-
-      {movements.length ? (
-        <section className="panel content-panel">
-          <div className="panel-section-header">
-            <h3>Recent Stock Movements</h3>
-            <p className="muted">Latest movements for this product at your branch.</p>
-          </div>
-          <div className="corvex-table-wrapper">
-            <table className="corvex-table">
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Movement Type</th>
-                  <th>Quantity</th>
-                  <th>Reference</th>
-                </tr>
-              </thead>
-              <tbody>
-                {movements.map((movement) => (
-                  <tr key={movement.movement_id || `${movement.movement_date}-${movement.type}-${movement.quantity}`}>
-                    <td>{formatDisplayDate(movement.movement_date || movement.created_at)}</td>
-                    <td>{movement.type || movement.movement_type || '—'}</td>
-                    <td>{movement.quantity ?? '—'}</td>
-                    <td>{movement.movement_ref || movement.reference || movement.performed_by_name || '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      ) : null}
-
-      <div className="flex flex-wrap justify-end gap-2 mt-4">
-        <button className="button ghost" type="button" onClick={() => navigate('/sales/inventory')}>
-          Back to Inventory
-        </button>
-        <button className="button" type="button" onClick={() => navigate('/sales/log-sale')}>
-          Log a Sale
-        </button>
-      </div>
-    </div>
-  );
-}
 export function SalesHistoryPage({
   navigate,
   showToast,
@@ -980,6 +768,8 @@ export function SalesHistoryPage({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [deviceSales, setDeviceSales] = useState([]);
+  const [selectedInvoice, setSelectedInvoice] = useState(null);
+  const [invoiceReturnFocus, setInvoiceReturnFocus] = useState(null);
   const filterResetKey = `${statusFilter}|${dateFrom}|${dateTo}`;
   const serverPager = useServerPagination({
     totalRecords: serverTotal,
@@ -992,6 +782,36 @@ export function SalesHistoryPage({
     setDateTo(initialFilters.to);
     setStatusFilter(initialFilters.status);
   }, [initialFilters.from, initialFilters.to, initialFilters.status]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search || '');
+    const invoiceParam = params.get('invoice');
+    if (invoiceParam) {
+      setSelectedInvoice((prev) => prev || { number: invoiceParam, row: null });
+    }
+  }, [location.search]);
+
+  const syncInvoiceQuery = (invoiceNumber) => {
+    const params = new URLSearchParams(location.search || '');
+    if (invoiceNumber) params.set('invoice', invoiceNumber);
+    else params.delete('invoice');
+    const next = params.toString();
+    navigate(`${location.pathname}${next ? `?${next}` : ''}`, { replace: true });
+  };
+
+  const openInvoiceModal = (item, returnFocusEl = null) => {
+    const number = item?.invoice_number;
+    if (!number) return;
+    setInvoiceReturnFocus(returnFocusEl);
+    setSelectedInvoice({ number, row: item });
+    syncInvoiceQuery(number);
+  };
+
+  const closeInvoiceModal = () => {
+    setSelectedInvoice(null);
+    setInvoiceReturnFocus(null);
+    syncInvoiceQuery(null);
+  };
 
   useEffect(() => {
     let active = true;
@@ -1036,7 +856,7 @@ export function SalesHistoryPage({
   const pager = useClientSlice ? clientPager : serverPager;
   const rows = useClientSlice ? clientPager.paginatedData : invoices;
 
-  if (loading) return <LoadingState message="Loading sales history..." />;
+  if (loading && !invoices.length) return <LoadingState message="Loading sales history..." />;
   if (error && !invoices.length) {
     return <div className="page">
       <DeviceQueue rows={deviceSales} />
@@ -1046,10 +866,6 @@ export function SalesHistoryPage({
   return <div className="page">
       <DeviceQueue rows={deviceSales} />
       <section className="panel content-panel relative overflow-hidden">
-        {!embedded ? (
-          <div className="list-section-header">
-          </div>
-        ) : null}
         <div className="list-section-toolbar suppliers-toolbar audit-logs-toolbar">
           <div className="list-section-controls audit-logs-filters">
             <input
@@ -1074,12 +890,17 @@ export function SalesHistoryPage({
             <input className="filter-input" type="date" value={dateTo} onChange={e => setDateTo(e.target.value)} aria-label="To date" />
           </div>
         </div>
-        {rows.length ? <>
+        {loading ? <LoadingState message="Refreshing sales history…" /> : null}
+        {!loading && rows.length ? <>
           <div className="corvex-table-wrapper">
             <table className="corvex-table">
               <thead><tr><th>Invoice Number</th><th>Customer Name</th><th>Total Amount</th><th>Date</th><th>Status</th><th>Actions</th></tr></thead>
               <tbody>
-                {rows.map(item => <tr key={item.invoice_number || item.sales_invoices_id} className="clickable-row" onClick={() => navigate(getInvoiceDetailPath(item.invoice_number))}>
+                {rows.map(item => <tr
+                  key={item.invoice_number || item.sales_invoices_id}
+                  className="clickable-row"
+                  onClick={() => openInvoiceModal(item)}
+                >
                     <td>{item.invoice_number}</td>
                     <td>{item.customer_name || item.first_name + ' ' + item.last_name}</td>
                     <td>{formatCurrency(item.total_amount)}</td>
@@ -1092,14 +913,13 @@ export function SalesHistoryPage({
                           {
                             key: 'view',
                             label: 'View Details',
-                            onSelect: () => navigate(getInvoiceDetailPath(item.invoice_number)),
+                            onSelect: () => {
+                              const trigger = document.querySelector(
+                                `button[aria-label="Actions for ${item.invoice_number}"]`
+                              );
+                              openInvoiceModal(item, trigger);
+                            },
                           },
-                          item.payment_receipt_number ? {
-                            key: 'receipt',
-                            label: 'View Receipt',
-                            onSelect: () => navigate(getInvoiceDetailPath(item.invoice_number)),
-                            title: `Receipt ${item.payment_receipt_number}`,
-                          } : null,
                           item.customer_id ? {
                             key: 'customer',
                             label: 'Open Customer',
@@ -1113,8 +933,16 @@ export function SalesHistoryPage({
             </table>
           </div>
           <Pagination {...pager} />
-        </> : <EmptyState title="No sales records found" description="Adjust your search or filters." />}
+        </> : !loading ? <EmptyState title="No sales records found" description="Adjust your search or filters." /> : null}
       </section>
+      {selectedInvoice?.number ? (
+        <InvoiceModal
+          invoiceNumber={selectedInvoice.number}
+          initialRow={selectedInvoice.row}
+          onClose={closeInvoiceModal}
+          returnFocus={invoiceReturnFocus}
+        />
+      ) : null}
     </div>;
 }
 function manilaToday() {
@@ -1473,8 +1301,6 @@ export function SalesPageBody({
       return <SalesCreditReviewRequestPage {...props} />;
     case 'inventory':
       return <InventoryPage {...props} />;
-    case 'productDetails':
-      return <ProductDetailsPage {...props} />;
     case 'history':
       return <SalesHistoryPage {...props} />;
     case 'invoiceDetails':
