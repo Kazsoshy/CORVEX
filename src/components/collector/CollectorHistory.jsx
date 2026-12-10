@@ -370,13 +370,40 @@ export function CollectionHistoryPage({ navigate, showToast }) {
                             items={[
                               {
                                 key: 'view',
-                                label: 'View Details',
+                                label: 'View details',
                                 onSelect: () => navigate(detailPath),
                               },
                               p.receipts_id ? {
                                 key: 'receipt',
-                                label: 'Open Receipt',
+                                label: 'View receipt',
                                 onSelect: () => navigate(`/collector/receipts/${p.receipts_id}`),
+                              } : null,
+                              {
+                                key: 'pdf',
+                                label: 'Download PDF',
+                                onSelect: () => {
+                                  exportTableToPdf({
+                                    title: `Collection Payment — ${p.receipt_number || `#${p.collectionpayment_id}`}`,
+                                    columns: [
+                                      { key: 'receipt_number', label: 'Receipt Number' },
+                                      { key: 'status', label: 'Status' },
+                                      { key: 'amount', label: 'Amount' },
+                                      { key: 'payment_method', label: 'Method' },
+                                      { key: 'date_time', label: 'Date & Time' },
+                                      { key: 'customer', label: 'Customer' },
+                                      { key: 'branch', label: 'Branch' },
+                                      { key: 'notes', label: 'Notes' },
+                                    ],
+                                    rows: [paymentDetailPdfRow(p)],
+                                    fileName: `payment-${p.receipt_number || p.collectionpayment_id}.pdf`,
+                                  });
+                                  showToast?.('Payment exported as PDF.', 'success');
+                                },
+                              },
+                              p.customer_id ? {
+                                key: 'customer',
+                                label: 'Open customer',
+                                onSelect: () => navigate(`/collector/customers/${p.customer_id}?from=accounts`),
                               } : null,
                             ]}
                           />
