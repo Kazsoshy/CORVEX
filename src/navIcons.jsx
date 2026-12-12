@@ -667,7 +667,6 @@ const LABEL_ICON_KEY = {
   'Branch Comparison': 'compare',
   Login: 'login',
   'Reset password': 'reset',
-  Dashboard: 'dashboard',
   'My Profile': 'profile',
   'My Purchases': 'shopping-cart',
   'Outstanding Balances': 'peso',
