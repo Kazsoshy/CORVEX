@@ -238,7 +238,7 @@ function AgingBarShape(props) {
 
 export default function BranchDelinquencyReportView({
   data,
-  canPickBranch = false,
+  canPickBranch: _canPickBranch = false,
   orgAccountsCard = null,
   onViewCustomer,
 }) {
@@ -371,6 +371,7 @@ export default function BranchDelinquencyReportView({
         <p className="bcr-chart-footnote" style={{ marginTop: '0.75rem' }}>
           Exposure, accounts, and PAR are as of today ({formatDisplayDate(exposure.asOf || data?.asOf)}).
           Aging and the account list below are as of {formatDisplayDate(data?.asOf)} · installment invoices only.
+          Formal credit risk levels for applications remain on Credit Investigations.
         </p>
       </section>
 
@@ -533,10 +534,8 @@ export default function BranchDelinquencyReportView({
         </section>
       </div>
 
-      {/* Overdue accounts */}
-      {canPickBranch && orgAccountsCard ? (
-        orgAccountsCard
-      ) : (
+      {/* Long-overdue account monitoring (shared BM / OM desk) */}
+      {orgAccountsCard || (
         <section className="bcr-card" aria-label="Overdue accounts">
           <div className="bcr-card-head">
             <h3 className="bcr-card-title">Overdue accounts</h3>
@@ -593,7 +592,7 @@ export default function BranchDelinquencyReportView({
                               className="bcr-link-btn"
                               onClick={() => onViewCustomer && onViewCustomer(r.customerId)}
                             >
-                              View customer →
+                              View customer
                             </button>
                           </td>
                         </tr>

@@ -35,12 +35,17 @@ import {
   OVERDUE_CUSTOMER_SQL,
   paymentStandingFromFlags,
 } from '../lib/customerStanding.js';
+import {
+  explainOverdueAccount,
+  loadOverdueExplanations,
+} from '../lib/branchReports.js';
 import { createCreditReview } from '../lib/creditReview.js';
 import {
   findCustomerDuplicates,
   limitedMatchCard,
   digitsOnly,
 } from '../lib/customerDuplicateLookup.js';
+import { assertPrimaryCollectorTerritory } from '../lib/collectorTerritoryStaffing.js';
 import {
   createBranchTransferRequest,
   findOpenBranchTransferForCustomer,
@@ -386,6 +391,31 @@ router.get('/', async (req, res) => {
       conditions.push(`${OUTSTANDING_BALANCE_SQL} <= 0`);
     } else if (standingKey === 'overdue') {
       conditions.push(OVERDUE_CUSTOMER_SQL);
+    } else if (standingKey === 'long_overdue') {
+      // 61+ days past due (same threshold as BM delinquency "long").
+      conditions.push(OVERDUE_CUSTOMER_SQL);
+      conditions.push(`COALESCE(
+        GREATEST(
+          0,
+          (
+            (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date
+            - (
+              SELECT MIN(si.due_date)::date
+              FROM sales_invoices si
+              LEFT JOIN (
+                SELECT sales_id, COALESCE(SUM(payment_amount), 0) AS paid
+                FROM credit_history WHERE sales_id IS NOT NULL GROUP BY sales_id
+              ) ip ON ip.sales_id = si.sales_invoices_id
+              WHERE si.customer_id = c.customer_id
+                AND si.status IN ('Confirmed', 'Pending Review')
+                AND si.due_date IS NOT NULL
+                AND si.due_date < (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date
+                AND COALESCE(ip.paid, 0) < COALESCE(si.final_obligation, si.total_amount)
+            )
+          )
+        ),
+        0
+      ) >= 61`);
     } else if (standingKey === 'assigned_today') {
       if (req.currentUser?.roleSlug !== 'collector' || !req.currentUser?.id) {
         return res.status(403).json({
@@ -1455,6 +1485,29 @@ router.get('/:id', async (req, res) => {
       }
     }
 
+    let overdueReason = null;
+    let overdueReasonCode = null;
+    let overdueReasonDetail = null;
+    let overdueReasonRecordedAt = null;
+    if (hasOverdueInvoice && daysOverdue > 0) {
+      try {
+        const explanationByCustomer = await loadOverdueExplanations(pool, [req.params.id]);
+        const far = explanationByCustomer.get(Number(req.params.id)) || null;
+        const reason = explainOverdueAccount({
+          activityType: far?.activityType,
+          followUpReason: far?.followUpReason,
+          lastPaymentDate: activity?.last_collection_date || null,
+          daysOverdue,
+        });
+        overdueReason = reason.label;
+        overdueReasonCode = reason.code;
+        overdueReasonDetail = far?.remarks || null;
+        overdueReasonRecordedAt = far?.recordedAt || null;
+      } catch (reasonErr) {
+        console.warn('[Customers] overdue reason lookup skipped:', reasonErr.message);
+      }
+    }
+
     return res.status(200).json({
       success: true,
       data: {
@@ -1480,6 +1533,11 @@ router.get('/:id', async (req, res) => {
         daysOverdue,
         paymentStatus,
         paymentStanding: paymentStatus,
+        overdueReason,
+        overdueReasonCode,
+        overdueReasonDetail,
+        overdueReasonRecordedAt,
+        overdueReasonEditable: false,
       },
     });
   } catch (err) {
@@ -1811,6 +1869,25 @@ router.post('/', async (req, res) => {
       resolvedAccountManagerId = req.currentUser.id;
     }
 
+    let crossZonePrimaryException = false;
+    if (resolvedAccountManagerId && resolvedTerritoryId) {
+      const zoneGate = await assertPrimaryCollectorTerritory(client, {
+        collectorId: resolvedAccountManagerId,
+        territoryId: resolvedTerritoryId,
+        allowCrossZone: Boolean(req.body?.allow_cross_zone_assignment),
+        canApproveException: ROLE_SETS.branchOps.includes(req.currentUser?.roleSlug),
+      });
+      if (!zoneGate.ok) {
+        await client.query('ROLLBACK');
+        return res.status(zoneGate.status || 400).json({
+          success: false,
+          message: zoneGate.message,
+          code: zoneGate.code,
+        });
+      }
+      crossZonePrimaryException = Boolean(zoneGate.exception);
+    }
+
     const sourceAssignmentId = Number(sourceAssignmentIdRaw);
     const hasSourceAssignment = Number.isInteger(sourceAssignmentId) && sourceAssignmentId > 0;
     if (hasSourceAssignment) {
@@ -2092,6 +2169,17 @@ router.post('/', async (req, res) => {
       status: AUDIT_STATUS.CREATED,
       affectedRecord: `customer:${customerId}`,
     });
+
+    if (crossZonePrimaryException) {
+      await writeAuditFromReq(req.app.locals.pool, req, {
+        module: 'Customer Management',
+        activity: 'Field staffing',
+        action: 'Approve Cross-Zone Primary Collector',
+        description: `Approved cross-zone Primary Collector #${resolvedAccountManagerId} for ${displayName} (#${customerId}) in territory #${resolvedTerritoryId}.`,
+        status: AUDIT_STATUS.SUCCESS,
+        affectedRecord: `customer:${customerId}`,
+      });
+    }
 
     return res.status(201).json({
       success: true,
@@ -3048,6 +3136,49 @@ router.put('/:id', async (req, res) => {
       }
       return { ok: true };
     };
+
+    const nextTerritoryForCollector = territory_id !== undefined
+      ? (territory_id ? Number(territory_id) : null)
+      : (before.territory_id != null ? Number(before.territory_id) : null);
+    const nextCollectorId = account_manager_id !== undefined
+      ? (account_manager_id ? Number(account_manager_id) : null)
+      : (before.account_manager_id != null ? Number(before.account_manager_id) : null);
+    const prevCollectorId = before.account_manager_id != null ? Number(before.account_manager_id) : null;
+    const prevTerritoryId = before.territory_id != null ? Number(before.territory_id) : null;
+    const staffingZoneChanged = (
+      nextCollectorId
+      && nextTerritoryForCollector
+      && (
+        nextCollectorId !== prevCollectorId
+        || nextTerritoryForCollector !== prevTerritoryId
+      )
+    );
+
+    if (!isSalesAgent && staffingZoneChanged) {
+      const zoneGate = await assertPrimaryCollectorTerritory(pool, {
+        collectorId: nextCollectorId,
+        territoryId: nextTerritoryForCollector,
+        allowCrossZone: Boolean(req.body?.allow_cross_zone_assignment),
+        canApproveException: ROLE_SETS.branchOps.includes(req.currentUser?.roleSlug),
+      });
+      if (!zoneGate.ok) {
+        return res.status(zoneGate.status || 400).json({
+          success: false,
+          message: zoneGate.message,
+          code: zoneGate.code,
+        });
+      }
+      if (zoneGate.exception) {
+        await writeAuditFromReq(pool, req, {
+          module: 'Customer Management',
+          activity: 'Field staffing',
+          action: 'Approve Cross-Zone Primary Collector',
+          description: `Approved cross-zone Primary Collector #${nextCollectorId} for customer #${customerId} in territory #${nextTerritoryForCollector}.`,
+          status: AUDIT_STATUS.SUCCESS,
+          affectedRecord: `customer:${customerId}`,
+        });
+      }
+    }
 
     if (!isSalesAgent && account_manager_id !== undefined) {
       if (account_manager_id) {

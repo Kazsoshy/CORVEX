@@ -70,6 +70,24 @@ export function OverviewPanel({
     isCollector
       ? { label: 'Payment standing', value: <StatusBadge status={standing} /> }
       : null,
+    isCollector && customer.overdueReason
+      ? {
+        label: 'Overdue reason',
+        value: (
+          <span>
+            {customer.overdueReason}
+            <span className="muted" style={{ display: 'block', fontSize: '0.78rem', marginTop: 2 }}>
+              Read-only · from prior visit outcomes
+            </span>
+            {customer.overdueReasonDetail ? (
+              <span className="muted" style={{ display: 'block', fontSize: '0.78rem', marginTop: 2 }}>
+                {customer.overdueReasonDetail}
+              </span>
+            ) : null}
+          </span>
+        ),
+      }
+      : null,
     (isBm || isSales) && customer.id_verification_status
       ? { label: 'ID / KYC', value: <StatusBadge status={customer.id_verification_status || 'Unverified'} /> }
       : null,

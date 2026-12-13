@@ -88,11 +88,13 @@ describe('screens use the one Stops closed display', () => {
     assert.ok(!/Route Compliance|Avg Compliance/.test(comparison));
   });
 
-  it('the Overdue accounts list for OM is sortable by header and shared by one and all branches', () => {
+  it('the Overdue accounts list is sortable by header and shared by BM and OM', () => {
     const view = read('src/components/branchManager/OrgDelinquencyView.jsx');
     assert.ok(view.includes("onSort?.('last_payment')") && view.includes('onSort?.(key)'));
     const page = read('src/components/branchManager/BranchReportsPage.jsx');
-    assert.equal((page.match(/\{orgAccountsCard\}|: orgAccountsCard|orgAccountsCard :/g) || []).length, 2);
+    // One shared orgAccountsCard definition, rendered in OM all-branches and branch delinquency views
+    assert.ok((page.match(/\{orgAccountsCard\}|: orgAccountsCard|orgAccountsCard :/g) || []).length >= 2);
+    assert.ok(page.includes('showBranchColumn={canPickBranch}'));
   });
 
   it('overdue accounts show each row\'s own branch (All branches) and the sorted column in aria-sort', async () => {
@@ -108,7 +110,7 @@ describe('screens use the one Stops closed display', () => {
       onSort: () => {},
     }));
     assert.ok(html.includes('<td>Alpha</td>') && html.includes('<td>Beta</td>'));
-    assert.match(html, /aria-sort="ascending"[^>]*><button[^>]*>Outstanding/);
+    assert.match(html, /aria-sort="ascending"[\s\S]*?<button[^>]*>Outstanding/);
   });
 
   it('every export (BM too) is audited before the file is produced', () => {

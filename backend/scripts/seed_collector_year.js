@@ -343,15 +343,38 @@ async function main() {
     `);
 
     const leftover = (await client.query(`
-      SELECT customer_id, branch_id FROM customers
-      WHERE account_manager_id IS NULL
-         OR account_manager_id NOT IN (SELECT id FROM users u JOIN roles r ON r.role_id = u.role_id WHERE r.slug = 'collector')
-      ORDER BY customer_id
+      SELECT c.customer_id, c.branch_id, c.territory_id
+      FROM customers c
+      WHERE c.account_manager_id IS NULL
+         OR c.account_manager_id NOT IN (
+           SELECT id FROM users u JOIN roles r ON r.role_id = u.role_id WHERE r.slug = 'collector'
+         )
+      ORDER BY c.customer_id
     `)).rows;
     for (const row of leftover) {
       const pack = byBranch.get(row.branch_id);
-      if (!pack) continue;
-      const collector = pack.collectors[row.customer_id % pack.collectors.length];
+      if (!pack?.collectors?.length) continue;
+      let collector = null;
+      if (row.territory_id != null) {
+        const zonePick = await client.query(
+          `SELECT u.id
+           FROM territory_assignments ta
+           JOIN users u ON u.id = ta.user_id
+           JOIN roles r ON r.role_id = u.role_id
+           WHERE ta.territory_id = $1
+             AND r.slug = 'collector'
+             AND u.status = 'Active'
+             AND u.branch_id = $2
+           ORDER BY u.id
+           LIMIT 1`,
+          [row.territory_id, row.branch_id],
+        );
+        collector = zonePick.rows[0] || null;
+      }
+      if (!collector) {
+        // No authorized zone collector — leave unassigned rather than scatter to a distant book.
+        continue;
+      }
       await client.query(
         `UPDATE customers SET account_manager_id = $1, updated_at = NOW() WHERE customer_id = $2`,
         [collector.id, row.customer_id],
@@ -382,7 +405,22 @@ async function main() {
       };
     });
 
-    // Ensure every active collector in a branch has active customers (even if not in territory_assignments).
+    // Ensure collectors staffed on zones have book customers — never move a customer
+    // outside the recipient's authorized territories (prevents Buhangin↔Tibungco scatter).
+    const zoneStaff = (await client.query(`
+      SELECT ta.user_id AS collector_id, ta.territory_id
+      FROM territory_assignments ta
+      JOIN users u ON u.id = ta.user_id
+      JOIN roles r ON r.role_id = u.role_id
+      WHERE r.slug = 'collector' AND u.status = 'Active'
+    `)).rows;
+    const zonesByCollector = new Map();
+    for (const row of zoneStaff) {
+      const cid = Number(row.collector_id);
+      if (!zonesByCollector.has(cid)) zonesByCollector.set(cid, new Set());
+      zonesByCollector.get(cid).add(Number(row.territory_id));
+    }
+
     for (const branch of branches) {
       const pack = byBranch.get(branch.id);
       if (!pack) continue;
@@ -394,21 +432,36 @@ async function main() {
       }
       const emptyCollectors = pack.collectors.filter((col) => (activeByCollector.get(Number(col.id)) || []).length === 0);
       for (const recipient of emptyCollectors) {
-        const recipientList = activeByCollector.get(Number(recipient.id));
+        const recipientId = Number(recipient.id);
+        const recipientZones = zonesByCollector.get(recipientId) || new Set();
+        if (!recipientZones.size) continue;
+        const recipientList = activeByCollector.get(recipientId);
         for (let take = 0; take < 3; take += 1) {
           const donors = pack.collectors
+            .filter((col) => Number(col.id) !== recipientId)
             .filter((col) => (activeByCollector.get(Number(col.id)) || []).length > 2)
             .sort((a, b) => (activeByCollector.get(Number(b.id)).length) - (activeByCollector.get(Number(a.id)).length));
           if (!donors.length) break;
-          const donorList = activeByCollector.get(Number(donors[0].id));
-          const posIdx = donorList.findIndex((c) => Number(c.outstanding) > 0);
-          const pickIdx = posIdx >= 0 ? posIdx : donorList.length - 1;
-          const [moved] = donorList.splice(pickIdx, 1);
-          moved.account_manager_id = recipient.id;
+
+          let moved = null;
+          for (const donor of donors) {
+            const donorList = activeByCollector.get(Number(donor.id));
+            const pickIdx = donorList.findIndex((c) => (
+              Number(c.outstanding) > 0
+              && c.territory_id != null
+              && recipientZones.has(Number(c.territory_id))
+            ));
+            if (pickIdx < 0) continue;
+            [moved] = donorList.splice(pickIdx, 1);
+            break;
+          }
+          if (!moved) break;
+
+          moved.account_manager_id = recipientId;
           recipientList.push(moved);
           await client.query(
             `UPDATE customers SET account_manager_id = $1, updated_at = NOW() WHERE customer_id = $2`,
-            [recipient.id, moved.customer_id],
+            [recipientId, moved.customer_id],
           );
         }
       }

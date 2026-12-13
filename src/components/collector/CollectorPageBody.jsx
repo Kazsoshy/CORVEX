@@ -19,6 +19,8 @@ import {
 } from '../../api/collectorService';
 import { GCashSpotCashPanel } from '../sales/logSale/GCashSpotCashPanel';
 import { AccountsPage, AccountDetailPage } from './CollectorCustomers';
+import { OfficeCollectionPage } from './OfficeCollectionPage';
+import { LongOverduePage } from './LongOverduePage';
 import { VisitOutcomeDrawer } from './VisitOutcomeDrawer';
 import {
   CollectionHistoryPage,
@@ -2915,6 +2917,10 @@ export function CollectorPageBody({
       return <RoutePage pageType={page.pageType} {...props} />;
     case 'accounts':
       return <AccountsPage {...props} />;
+    case 'officeCollection':
+      return <OfficeCollectionPage {...props} />;
+    case 'longOverdue':
+      return <LongOverduePage {...props} />;
     case 'customerMap':
       return <CustomerMapPage {...props} />;
     case 'accountDetail':

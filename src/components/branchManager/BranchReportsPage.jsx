@@ -254,7 +254,9 @@ export function BranchReportsPage({
   const [delinqPageLoading, setDelinqPageLoading] = useState(false);
   // OM / Super Admin: the overdue accounts list is sorted on the server (all pages, and the export, share one order)
   const [delinqSort, setDelinqSort] = useState({ key: 'days', dir: 'desc' });
+  const [delinqAging, setDelinqAging] = useState('all');
   const delinqSortRef = useRef({ key: 'days', dir: 'desc' });
+  const delinqAgingRef = useRef('all');
   const delinqLoadedPage = useRef(1);
   // Each report loads on its own: 'loading' | 'ready' | 'error'. A slow or failed report never blocks the others.
   const [status, setStatus] = useState({
@@ -396,9 +398,13 @@ export function BranchReportsPage({
     sales: { fetch: getReportSales, apply: setSalesData },
     inventory: { fetch: getReportInventory, apply: setInventoryData },
     delinquency: {
-      fetch: (range) => getReportDelinquency(canPickBranch
-        ? { ...range, page: 1, sort: delinqSortRef.current.key, dir: delinqSortRef.current.dir }
-        : range),
+      fetch: (range) => getReportDelinquency({
+        ...range,
+        page: 1,
+        sort: delinqSortRef.current.key,
+        dir: delinqSortRef.current.dir,
+        aging: delinqAgingRef.current,
+      }),
       apply: (data) => {
         delinqLoadedPage.current = 1;
         setDelinqPage(1);
@@ -514,13 +520,17 @@ export function BranchReportsPage({
     reloadCore(rangeParams);
   }, [from, to, preset, branchId, branchesReady]);
 
-  // OM / Super Admin: move through the overdue accounts without reloading the other reports.
+  // Move through overdue accounts without reloading the other reports (BM branch scope + OM).
   const goToDelinqPage = async (nextPage) => {
-    if (!canPickBranch || nextPage === delinqLoadedPage.current) return;
+    if (nextPage === delinqLoadedPage.current) return;
     setDelinqPage(nextPage);
     setDelinqPageLoading(true);
     const res = await getReportDelinquency({
-      ...rangeParams, page: nextPage, sort: delinqSortRef.current.key, dir: delinqSortRef.current.dir,
+      ...rangeParams,
+      page: nextPage,
+      sort: delinqSortRef.current.key,
+      dir: delinqSortRef.current.dir,
+      aging: delinqAgingRef.current,
     });
     if (res.success) {
       delinqLoadedPage.current = res.data?.accountsPagination?.page || nextPage;
@@ -533,9 +543,29 @@ export function BranchReportsPage({
     setDelinqPageLoading(false);
   };
 
+  const filterDelinqAging = async (aging) => {
+    delinqAgingRef.current = aging;
+    setDelinqAging(aging);
+    setDelinqPageLoading(true);
+    const res = await getReportDelinquency({
+      ...rangeParams,
+      page: 1,
+      sort: delinqSortRef.current.key,
+      dir: delinqSortRef.current.dir,
+      aging,
+    });
+    if (res.success) {
+      delinqLoadedPage.current = 1;
+      setDelinqPage(1);
+      setDelinquencyData(res.data);
+    } else {
+      showToast(res.message || 'Failed to apply aging filter.', 'error');
+    }
+    setDelinqPageLoading(false);
+  };
+
   // Click a column heading: same column flips direction, a new column starts ascending (amounts / days: descending).
   const sortDelinqAccounts = async (key) => {
-    if (!canPickBranch) return;
     const dir = delinqSortRef.current.key === key
       ? (delinqSortRef.current.dir === 'asc' ? 'desc' : 'asc')
       : (key === 'outstanding' || key === 'days' || key === 'last_payment' ? 'desc' : 'asc');
@@ -544,7 +574,13 @@ export function BranchReportsPage({
     delinqSortRef.current = next;
     setDelinqSort(next);
     setDelinqPageLoading(true);
-    const res = await getReportDelinquency({ ...rangeParams, page: 1, sort: key, dir });
+    const res = await getReportDelinquency({
+      ...rangeParams,
+      page: 1,
+      sort: key,
+      dir,
+      aging: delinqAgingRef.current,
+    });
     if (res.success) {
       delinqLoadedPage.current = 1;
       setDelinqPage(1);
@@ -611,20 +647,23 @@ export function BranchReportsPage({
   const overdueAccounts = delinquencyData?.accounts || [];
   // KPI strip: current overdue exposure (as of today); falls back to the range-end summary if not provided
   const exposure = delinquencyData?.pointInTime || { ...(delinquencyData?.summary || {}), asOf: delinquencyData?.asOf };
-  // OM / Super Admin: the overdue accounts list at the bottom of the Delinquency tab (one branch or all branches)
-  const orgAccountsCard = canPickBranch ? (
+  // Long-overdue monitoring desk (BM assigned branch + OM one/all branches)
+  const orgAccountsCard = (
     <OrgDelinquencyAccounts
       accounts={overdueAccounts}
       pagination={delinquencyData?.accountsPagination}
-      branchName={selectedBranch?.name || delinquencyData?.scope?.branchName}
+      branchName={selectedBranch?.name || delinquencyData?.scope?.branchName || branchName}
       loading={delinqPageLoading}
       sort={delinqSort}
+      agingFilter={delinqAging}
+      onAgingFilter={filterDelinqAging}
       onSort={sortDelinqAccounts}
       onPage={goToDelinqPage}
+      showBranchColumn={canPickBranch}
       onViewCustomer={(customerId) => navigate(`${opsBase}/customers/${customerId}`)}
       onOpenDispatch={(collectorId) => navigate(`${opsBase}/field-operations/collectors/${collectorId}`)}
     />
-  ) : null;
+  );
   const inventoryItems = inventoryData?.items || inventoryData?.lowStockItems || [];
 
   const sortedCollectors = useMemo(
@@ -797,28 +836,31 @@ export function BranchReportsPage({
           showToast('Delinquency report is unavailable. Retry before exporting.', 'error');
           return;
         }
-        let exportAccounts = sortedOverdue;
-        if (canPickBranch) {
-          // the screen only holds one server page; export the whole list
-          const full = await getReportDelinquency({ ...rangeParams, sort: delinqSortRef.current.key, dir: delinqSortRef.current.dir });
-          if (!full.success) {
-            showToast('Could not load the full overdue list for export.', 'error');
-            return;
-          }
-          exportAccounts = full.data?.accounts || [];
+        // Screen holds one server page; export the full filtered list.
+        const full = await getReportDelinquency({
+          ...rangeParams,
+          sort: delinqSortRef.current.key,
+          dir: delinqSortRef.current.dir,
+          aging: delinqAgingRef.current,
+        });
+        if (!full.success) {
+          showToast('Could not load the full overdue list for export.', 'error');
+          return;
         }
-        if (canPickBranch) {
-          auditDetail = 'Overdue accounts';
-          headerRange = `${rangeHint || periodHint} (overdue as of ${formatDisplayDate(delinquencyData.asOf)})`;
-        }
+        const exportAccounts = full.data?.accounts || [];
+        auditDetail = 'Overdue accounts';
+        headerRange = `${rangeHint || periodHint} (overdue as of ${formatDisplayDate(delinquencyData.asOf)})`;
         rows = exportAccounts.map((r) => ({
           ...(canPickBranch ? { branch: r.branchName || '' } : {}),
           customer: r.customerName,
+          sales_agent: r.salesAgentName || '',
           collector: r.collectorName,
           territory: r.territory,
           outstanding: r.outstanding,
           days_overdue: r.daysOverdue,
           bucket: r.bucket,
+          status: r.statusIndicator || '',
+          overdue_reason: r.overdueReason || '',
           last_payment: r.lastPaymentDate || '',
         }));
         title = `Delinquency as of ${formatDisplayDate(delinquencyData.asOf)} — ${scopeLabel || 'Branch'}`;
@@ -1080,7 +1122,10 @@ export function BranchReportsPage({
         status.delinquency !== 'ready' ? (
           <ReportTabPlaceholder state={status.delinquency === 'error' ? 'error' : 'loading'} layout={REPORT_TAB_LAYOUTS.delinquency} what="delinquency report" onRetry={() => loadReport('delinquency')} />
         ) : canPickBranch && !branchId && delinquencyData?.byBranch ? (
-          <OrgDelinquencyView data={delinquencyData} onViewBranch={applyBranch} />
+          <>
+            <OrgDelinquencyView data={delinquencyData} onViewBranch={applyBranch} />
+            {orgAccountsCard}
+          </>
         ) : (
           <BranchDelinquencyReportView
             data={delinquencyData}

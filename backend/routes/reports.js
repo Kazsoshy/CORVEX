@@ -15,6 +15,7 @@ import {
   loadDelinquencyReport,
   loadInventoryReport,
   DELINQUENCY_PAGE_SIZE,
+  filterDelinquencyAccounts,
 } from '../lib/branchReports.js';
 import { resolveReportBranchScope, describeReportScope } from '../lib/reportBranchScope.js';
 import {
@@ -826,12 +827,23 @@ router.get('/delinquency', requireAuth, async (req, res) => {
     if (dir !== 'asc' && dir !== 'desc') {
       return res.status(400).json({ success: false, message: 'dir must be asc or desc.' });
     }
+    const agingRaw = req.query.aging === undefined ? 'all' : String(req.query.aging).trim().toLowerCase();
+    const agingAllowed = new Set(['all', 'long', 'severe', '1-30', '31-60', '61-90', '90+']);
+    if (!agingAllowed.has(agingRaw)) {
+      return res.status(400).json({ success: false, message: 'Unknown aging filter.' });
+    }
     const data = await loadDelinquencyReport(pool, {
       resolved,
       branchScoped: scope.branchScoped,
       bid: scope.bid,
     });
-    if (sort != null) data.accounts = sortDelinquencyAccounts(data.accounts, sort, dir);
+    // Aging filter applies only to the overdue accounts list (KPIs / by-branch stay full-scope).
+    let listAccounts = filterDelinquencyAccounts(data.accounts, agingRaw);
+    if (sort != null) listAccounts = sortDelinquencyAccounts(listAccounts, sort, dir);
+    else if (agingRaw !== 'all') {
+      // Keep default days-desc order after filtering.
+      listAccounts = sortDelinquencyAccounts(listAccounts, 'days', 'desc');
+    }
     // KPI strip: overdue exposure as of TODAY, same loader and scope as the BM dashboard's "Overdue exposure"
     // card. Aging, trend, by-branch rows and the accounts list stay as of the range end.
     const todayReport = await loadDelinquencyReport(pool, {
@@ -849,21 +861,27 @@ router.get('/delinquency', requireAuth, async (req, res) => {
     const byBranch = scope.mode === 'all'
       ? await loadDelinquencyByBranch(pool, { resolved, org: data.summary })
       : undefined;
-    let accountsPage = {};
+    let pagedAccounts = listAccounts;
+    let accountsPagination;
     if (page != null) {
-      const total = data.accounts.length;
+      const total = listAccounts.length;
       const totalPages = Math.max(1, Math.ceil(total / DELINQUENCY_PAGE_SIZE));
       const current = Math.min(page, totalPages);
-      accountsPage = {
-        accounts: data.accounts.slice((current - 1) * DELINQUENCY_PAGE_SIZE, current * DELINQUENCY_PAGE_SIZE),
-        accountsPagination: { page: current, pageSize: DELINQUENCY_PAGE_SIZE, total, totalPages },
+      pagedAccounts = listAccounts.slice((current - 1) * DELINQUENCY_PAGE_SIZE, current * DELINQUENCY_PAGE_SIZE);
+      accountsPagination = {
+        page: current,
+        pageSize: DELINQUENCY_PAGE_SIZE,
+        total,
+        totalPages,
+        aging: agingRaw,
       };
     }
     return res.status(200).json({
       success: true,
       data: {
         ...data,
-        ...accountsPage,
+        accounts: pagedAccounts,
+        ...(accountsPagination ? { accountsPagination } : {}),
         pointInTime,
         scope: describeReportScope(scope),
         ...(byBranch ? { byBranch } : {}),

@@ -425,6 +425,11 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
   const [tab, setTab] = useState('overview');
   const [customers, setCustomers] = useState([]);
   const [customersLoading, setCustomersLoading] = useState(false);
+  const [customerFilters, setCustomerFilters] = useState({
+    visitStatus: 'All',
+    source: 'All',
+    location: 'All',
+  });
   const [routePreview, setRoutePreview] = useState(null);
   const [routeLoading, setRouteLoading] = useState(false);
   const [startOpen, setStartOpen] = useState(false);
@@ -479,7 +484,10 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
       setRouteLoading(true);
       const result = await previewSalesAreaAssignmentRoute(
         assignment.assignment_id,
-        await readDeviceStartCoords()
+        {
+          mode: 'customer_tour',
+          ...(await readDeviceStartCoords()),
+        }
       );
       if (cancelled) return;
       if (result.success) setRoutePreview(result.data);
@@ -519,6 +527,16 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
     }
   };
 
+  const filteredCustomers = useMemo(() => customers.filter((customer) => {
+    if (customerFilters.visitStatus === 'Pending' && customer.visit_status !== 'Pending') return false;
+    if (customerFilters.visitStatus === 'Completed' && customer.visit_status !== 'Completed') return false;
+    if (customerFilters.visitStatus === 'Unscheduled' && customer.visit_status) return false;
+    if (customerFilters.source !== 'All' && String(customer.referral_source || '') !== customerFilters.source) return false;
+    if (customerFilters.location === 'Mapped' && customer.missing_coords) return false;
+    if (customerFilters.location === 'Unmapped' && !customer.missing_coords) return false;
+    return true;
+  }), [customers, customerFilters]);
+
   if (loading) return <LoadingState message="Loading assigned area..." />;
   if (error || !assignment) {
     return (
@@ -555,16 +573,22 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
   const areaLayers = buildMapLayers([assignment]);
   const routeMarkers = (routePreview?.stops || []).map((stop) => {
     const isOrigin = stop.kind === 'origin' || stop.sequence === 0;
+    const isArea = stop.kind === 'area';
     return {
       id: `stop-${stop.id}`,
       position: [Number(stop.lat), Number(stop.lng)],
-      label: isOrigin ? 'S' : 'A',
-      color: isOrigin ? '#0F766E' : '#0B2133',
+      label: isOrigin ? 'S' : (isArea ? 'A' : String(stop.sequence || '')),
+      color: isOrigin ? '#0F766E' : (isArea ? '#0B2133' : '#b45309'),
       popup: (
         <div>
-          <strong>{stop.label || (isOrigin ? 'Start' : 'Canvassing area')}</strong>
+          <strong>{stop.label || (isOrigin ? 'Start' : (isArea ? 'Canvassing area' : 'Customer'))}</strong>
           {isOrigin && stop.source ? (
             <div style={{ fontStyle: 'italic', marginTop: 2 }}>Origin: {stop.source}</div>
+          ) : null}
+          {!isOrigin && !isArea ? (
+            <div style={{ marginTop: 2 }}>
+              {[stop.referral_source, stop.visit_status].filter(Boolean).join(' · ') || 'Customer stop'}
+            </div>
           ) : null}
         </div>
       ),
@@ -734,12 +758,47 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
             <div>
               <h3>Customers in coverage</h3>
               <p className="muted" style={{ marginTop: 4 }}>
-                Territory match or within the area radius. Ownership is not changed from this list.
+                Referred customers, assigned book accounts, and coverage prospects for this field visit area.
               </p>
             </div>
-            <button className="button secondary" type="button" onClick={() => navigate('/sales/customers')}>
-              Find Customer
-            </button>
+            <div className="list-section-controls" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              <select
+                className="filter-select"
+                value={customerFilters.visitStatus}
+                onChange={(e) => setCustomerFilters((prev) => ({ ...prev, visitStatus: e.target.value }))}
+                aria-label="Visit status filter"
+              >
+                <option value="All">All visit statuses</option>
+                <option value="Pending">Pending visit</option>
+                <option value="Completed">Completed visit</option>
+                <option value="Unscheduled">No visit today</option>
+              </select>
+              <select
+                className="filter-select"
+                value={customerFilters.source}
+                onChange={(e) => setCustomerFilters((prev) => ({ ...prev, source: e.target.value }))}
+                aria-label="Referral source filter"
+              >
+                <option value="All">All sources</option>
+                <option value="Customer referral">Customer referral</option>
+                <option value="Assigned book">Assigned book</option>
+                <option value="Area canvass">Area canvass</option>
+                <option value="Coverage prospect">Coverage prospect</option>
+              </select>
+              <select
+                className="filter-select"
+                value={customerFilters.location}
+                onChange={(e) => setCustomerFilters((prev) => ({ ...prev, location: e.target.value }))}
+                aria-label="Location filter"
+              >
+                <option value="All">All locations</option>
+                <option value="Mapped">Mapped only</option>
+                <option value="Unmapped">Missing map pin</option>
+              </select>
+              <button className="button secondary" type="button" onClick={() => navigate('/sales/customers')}>
+                Find Customer
+              </button>
+            </div>
           </div>
           {customersLoading ? (
             <LoadingState message="Finding customers in this area..." />
@@ -748,20 +807,26 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
               title="No customers found in this coverage"
               description="Use Find Customer if you need a branch-wide search, or add a new customer while In Progress."
             />
+          ) : !filteredCustomers.length ? (
+            <EmptyState
+              title="No customers match these filters"
+              description="Adjust visit status, referral source, or location filters."
+            />
           ) : (
             <div className="corvex-table-wrapper">
               <table className="corvex-table">
                 <thead>
                   <tr>
                     <th>Customer</th>
-                    <th>Territory</th>
+                    <th>Contact / Address</th>
+                    <th>Source</th>
+                    <th>Visit</th>
                     <th>Distance</th>
-                    <th>Flags</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {customers.map((customer) => (
+                  {filteredCustomers.map((customer) => (
                     <tr
                       key={customer.customer_id}
                       className="clickable-row"
@@ -769,22 +834,24 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
                     >
                       <td>
                         <strong>{customer.customer_name || '—'}</strong>
-                        <div className="muted">{customer.contact_phone || customer.customer_code || ''}</div>
+                        <div className="muted">{customer.customer_code || ''}</div>
                       </td>
-                      <td>{customer.territory_name || '—'}</td>
+                      <td>
+                        <div>{customer.contact_phone || '—'}</div>
+                        <div className="muted">{customer.address || 'No address on file'}</div>
+                      </td>
+                      <td>{customer.referral_source || 'Coverage prospect'}</td>
+                      <td>
+                        {customer.visit_status
+                          ? <StatusBadge status={customer.visit_status} />
+                          : <span className="muted">Not scheduled</span>}
+                      </td>
                       <td>
                         {customer.distance_meters != null
                           ? `${customer.distance_meters} m`
                           : customer.missing_coords
                             ? 'No pin'
                             : '—'}
-                      </td>
-                      <td>
-                        {[
-                          customer.in_book ? 'In book' : null,
-                          customer.territory_match ? 'Territory' : null,
-                          customer.missing_coords ? 'Missing coords' : null,
-                        ].filter(Boolean).join(' · ') || '—'}
                       </td>
                       <td className="table-actions" onClick={(e) => e.stopPropagation()}>
                         <RowActionMenu
@@ -795,6 +862,17 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
                               label: 'Open',
                               onSelect: () => navigate(`/sales/customers/${customer.customer_id}?from=schedule`),
                             },
+                            ...(!customer.missing_coords
+                              ? [{
+                                key: 'nav',
+                                label: 'Navigate',
+                                onSelect: () => openExternalNavigation({
+                                  latitude: Number(customer.latitude),
+                                  longitude: Number(customer.longitude),
+                                  address: customer.address,
+                                }),
+                              }]
+                              : []),
                           ]}
                         />
                       </td>
@@ -813,7 +891,7 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
             <div>
               <h3>Route and Map</h3>
               <p className="muted" style={{ marginTop: 4 }}>
-                Directions from your current location (or branch) to the assigned canvassing area — not a customer visit tour.
+                Optimized stop order for referred customers, assigned book accounts, and prospects in this coverage area.
               </p>
             </div>
             {canOperate ? (
@@ -825,14 +903,17 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
                   setRouteLoading(true);
                   const result = await previewSalesAreaAssignmentRoute(
                     assignment.assignment_id,
-                    await readDeviceStartCoords()
+                    {
+                      mode: 'customer_tour',
+                      ...(await readDeviceStartCoords()),
+                    }
                   );
                   setRouteLoading(false);
                   if (result.success) setRoutePreview(result.data);
                   else showToast?.(result.message || 'Failed to refresh route.', 'error');
                 }}
               >
-                {routeLoading ? 'Updating…' : 'Refresh route'}
+                {routeLoading ? 'Updating…' : 'Refresh optimized route'}
               </button>
             ) : null}
           </div>
@@ -853,7 +934,7 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
                     </div>
                   ),
                 })),
-                ...routeMarkers.filter((m) => m.id === 'stop-origin' || String(m.id).includes('origin')),
+                ...routeMarkers,
               ]}
               circles={areaLayers.circles}
               polylines={routePolylines}
@@ -876,13 +957,52 @@ export function AreaAssignmentDetailPage({ assignmentId, navigate, showToast }) 
               <span>Canvassing area (A)</span>
             </span>
             <span className="map-card-footer-legend__item">
+              <span className="map-card-footer-legend__swatch" style={{ background: '#b45309' }} aria-hidden="true" />
+              <span>Customer / prospect stop</span>
+            </span>
+            <span className="map-card-footer-legend__item">
               <span className="map-card-footer-legend__swatch is-boundary" aria-hidden="true" />
               <span>Coverage radius</span>
             </span>
           </div>
 
           {assignment.status !== 'In Progress' ? (
-            <p className="muted" style={{ marginTop: 8 }}>Start the day to generate directions from your location to this canvassing area.</p>
+            <p className="muted" style={{ marginTop: 8 }}>Start the day to generate an optimized customer visit tour for this area.</p>
+          ) : (
+            <p className="muted" style={{ marginTop: 8 }}>
+              {routePreview?.note || 'Route uses geographic distance and visit priority (referrals and assigned book first).'}
+              {routePreview?.distance_km
+                ? ` · ${Number(routePreview.distance_km).toFixed(1)} km · ~${Math.round(Number(routePreview.duration_min) || 0)} min`
+                : ''}
+            </p>
+          )}
+
+          {routePreview?.stops?.filter((stop) => stop.kind === 'customer')?.length ? (
+            <div className="corvex-table-wrapper" style={{ marginTop: 12 }}>
+              <table className="corvex-table">
+                <thead>
+                  <tr>
+                    <th>Seq</th>
+                    <th>Stop</th>
+                    <th>Source</th>
+                    <th>Visit</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {routePreview.stops.filter((stop) => stop.kind === 'customer').map((stop) => (
+                    <tr key={stop.id}>
+                      <td>{stop.sequence}</td>
+                      <td>
+                        <strong>{stop.label}</strong>
+                        <div className="muted">{stop.address || stop.contact_phone || ''}</div>
+                      </td>
+                      <td>{stop.referral_source || '—'}</td>
+                      <td>{stop.visit_status || 'Not scheduled'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           ) : null}
 
           <div className="flex justify-end gap-2 mt-3">

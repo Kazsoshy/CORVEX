@@ -195,16 +195,19 @@ export async function discoverAreaCustomers(pool, assignment, salesAgentId) {
   const hasPin = Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0);
   const agentId = Number(salesAgentId) || Number(assignment.sales_agent_id) || null;
 
+  const asOf = manilaDateString();
   const result = await pool.query(
     `SELECT
        c.customer_id,
        c.customer_code,
        COALESCE(NULLIF(CONCAT_WS(' ', c.first_name, c.middle_name, c.last_name), ''), 'Customer') AS customer_name,
        c.contact_phone,
+       c.address,
        c.status,
        c.territory_id,
        t.territory_name,
        c.assigned_sales_agent_id,
+       c.source_assignment_id,
        c.branch_id,
        c.latitude::float AS latitude,
        c.longitude::float AS longitude,
@@ -234,9 +237,40 @@ export async function discoverAreaCustomers(pool, assignment, salesAgentId) {
            ))
          )
          ELSE NULL
-       END AS distance_meters
+       END AS distance_meters,
+       fv.visit_id,
+       fv.status AS visit_status,
+       fv.scheduled_date::text AS visit_scheduled_date,
+       fv.visit_type,
+       EXISTS (
+         SELECT 1
+         FROM purchase_requests pr
+         WHERE pr.customer_id = c.customer_id
+           AND ($5::int IS NULL OR pr.sales_agent_id = $5::int OR c.assigned_sales_agent_id = $5::int)
+           AND pr.status IN ('Pending', 'In Review')
+       ) AS has_open_referral,
+       CASE
+         WHEN EXISTS (
+           SELECT 1 FROM purchase_requests pr
+           WHERE pr.customer_id = c.customer_id
+             AND ($5::int IS NULL OR pr.sales_agent_id = $5::int OR c.assigned_sales_agent_id = $5::int)
+             AND pr.status IN ('Pending', 'In Review')
+         ) THEN 'Customer referral'
+         WHEN c.source_assignment_id IS NOT NULL THEN 'Area canvass'
+         WHEN $5::int IS NOT NULL AND c.assigned_sales_agent_id = $5::int THEN 'Assigned book'
+         ELSE 'Coverage prospect'
+       END AS referral_source
      FROM customers c
      LEFT JOIN territories t ON t.territory_id = c.territory_id
+     LEFT JOIN LATERAL (
+       SELECT fv2.visit_id, fv2.status, fv2.scheduled_date, fv2.visit_type
+       FROM field_visits fv2
+       WHERE fv2.customer_id = c.customer_id
+         AND ($5::int IS NULL OR fv2.user_id = $5::int)
+         AND fv2.scheduled_date = $8::date
+       ORDER BY fv2.visit_id DESC
+       LIMIT 1
+     ) fv ON TRUE
      WHERE c.branch_id = $1::int
        AND COALESCE(c.status, 'Active') <> 'Deleted'
        AND (
@@ -255,16 +289,26 @@ export async function discoverAreaCustomers(pool, assignment, salesAgentId) {
          )
        )
      ORDER BY
+       CASE WHEN EXISTS (
+         SELECT 1 FROM purchase_requests pr
+         WHERE pr.customer_id = c.customer_id
+           AND ($5::int IS NULL OR pr.sales_agent_id = $5::int OR c.assigned_sales_agent_id = $5::int)
+           AND pr.status IN ('Pending', 'In Review')
+       ) THEN 0 ELSE 1 END,
        CASE WHEN $5::int IS NOT NULL AND c.assigned_sales_agent_id = $5::int THEN 0 ELSE 1 END,
        distance_meters NULLS LAST,
        customer_name ASC
      LIMIT 500`,
-    [branchId, territoryId, hasPin ? lat : 0, hasPin ? lng : 0, agentId, hasPin, radius]
+    [branchId, territoryId, hasPin ? lat : 0, hasPin ? lng : 0, agentId, hasPin, radius, asOf]
   );
 
   return result.rows.map((row) => ({
     ...row,
     distance_meters: row.distance_meters != null ? Math.round(Number(row.distance_meters)) : null,
+    visit_status: row.visit_status || null,
+    visit_scheduled_date: row.visit_scheduled_date || null,
+    referral_source: row.referral_source || 'Coverage prospect',
+    has_open_referral: Boolean(row.has_open_referral),
   }));
 }
 

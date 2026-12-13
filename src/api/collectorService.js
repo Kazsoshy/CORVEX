@@ -100,6 +100,11 @@ function transformCustomerToAccount(customer) {
     outstandingBalance,
     purchaseVolume,
     daysOverdue: Number(customer.daysOverdue) || daysOverdue,
+    overdueReason: customer.overdueReason || customer.overdue_reason || null,
+    overdueReasonCode: customer.overdueReasonCode || customer.overdue_reason_code || null,
+    overdueReasonDetail: customer.overdueReasonDetail || customer.overdue_reason_detail || null,
+    overdueReasonRecordedAt: customer.overdueReasonRecordedAt || customer.overdue_reason_recorded_at || null,
+    overdueReasonEditable: false,
     // Account status = DB customers.status (Active/Inactive)
     status: customer.status || 'Active',
     paymentStanding,
@@ -327,8 +332,9 @@ export function mapSawRowToRouteStop(row, visitByCustomer = new Map()) {
     visitRemarks: row.visit_remarks ?? visit?.visit_remarks ?? null,
     visitedAt: row.visited_at ?? visit?.visited_at ?? null,
     rawStatus: 'Active',
-    latitude: row.latitude,
-    longitude: row.longitude,
+    // API maps cust_lat→latitude; accept either so pins match customer geo.
+    latitude: row.latitude ?? row.cust_lat ?? null,
+    longitude: row.longitude ?? row.cust_lon ?? null,
     invoiceStatus: row.invoice_status,
     dueDate: row.due_date,
     visitReasons,
@@ -342,6 +348,10 @@ export function mapSawRowToRouteStop(row, visitByCustomer = new Map()) {
     accountManagerId: row.account_manager_id ?? row.accountManagerId ?? null,
     accountManagerName: row.account_manager_name || row.accountManagerName || null,
     isCoverStop: String(row.book_status || row.bookStatus || '') === 'coverage',
+    territoryId: row.territory_id != null ? Number(row.territory_id) : null,
+    territory_id: row.territory_id != null ? Number(row.territory_id) : null,
+    territoryName: row.territory_name || row.territoryName || null,
+    territory_name: row.territory_name || row.territoryName || null,
   };
 }
 
@@ -417,6 +427,22 @@ export async function fetchCollectorDashboard() {
   } catch (error) {
     console.error('Failed to fetch collector dashboard:', error);
     return { success: false, data: null, message: error.response?.data?.message || 'Failed to load dashboard.' };
+  }
+}
+
+/** Authorized barangay collection zones for the signed-in collector (map overlays). */
+export async function fetchMyCollectionAreas() {
+  try {
+    const response = await apiClient.get('/collector/collection-areas');
+    return response.data;
+  } catch (error) {
+    console.error('Failed to fetch collection areas:', error);
+    return {
+      success: false,
+      data: [],
+      count: 0,
+      message: error.response?.data?.message || 'Failed to load collection areas.',
+    };
   }
 }
 
@@ -497,6 +523,36 @@ export async function submitCollectionPayment(body) {
       success: false,
       offline: !error.response,
       message: error.response?.data?.message || 'Failed to log collection.',
+    };
+  }
+}
+
+/** Per-member office/walk-in collections — each line posts to that customer account. */
+export async function submitOfficeCollectionBatch(body) {
+  try {
+    const response = await apiClient.post('/collector/payments/office-batch', body);
+    return response.data;
+  } catch (error) {
+    console.error('Failed to submit office collection batch:', error);
+    return {
+      success: false,
+      offline: !error.response,
+      message: error.response?.data?.message || 'Failed to record office collections.',
+    };
+  }
+}
+
+/** Long-overdue accounts in the collector's permanent book (reasons read-only). */
+export async function fetchCollectorLongOverdue({ aging = 'long' } = {}) {
+  try {
+    const response = await apiClient.get('/collector/long-overdue', { params: { aging } });
+    return response.data;
+  } catch (error) {
+    console.error('Failed to fetch long-overdue accounts:', error);
+    return {
+      success: false,
+      data: [],
+      message: error.response?.data?.message || 'Failed to load long-overdue accounts.',
     };
   }
 }

@@ -32,6 +32,7 @@ import {
   bmCiApprovalCeiling,
   filterEscalatedCreditInvestigations,
   omApprovalEmptyCopy,
+  omDecisionRecordedMessage,
 } from '../../utils/omApprovalCenter.js';
 import { mapCreditReviewRow } from '../../utils/creditReview.js';
 import {
@@ -1397,7 +1398,11 @@ export function ApprovalCenterPage({
     });
     setBusyKey(null);
     if (result.success) {
-      showToast?.(result.message || 'Credit investigation approved.', 'success');
+      showToast?.(
+        omDecisionRecordedMessage('Approved escalated credit', { ref: `CI-${ciId}` }),
+        'success',
+      );
+      setConfirmDialog(null);
       reload();
     } else {
       showToast?.(result.message || 'Approve failed.', 'error');
@@ -1418,7 +1423,10 @@ export function ApprovalCenterPage({
         setBusyKey(null);
         setReasonDialog(null);
         if (result.success) {
-          showToast?.(result.message || 'Credit investigation rejected.', 'success');
+          showToast?.(
+            omDecisionRecordedMessage('Rejected escalated credit', { ref: `CI-${ciId}` }),
+            'success',
+          );
           reload();
         } else {
           showToast?.(result.message || 'Reject failed.', 'error');
@@ -1538,10 +1546,34 @@ export function ApprovalCenterPage({
     const result = await patchInventoryTransfer(transferId, { status: 'Approved' });
     setBusyKey(null);
     if (result.success) {
-      showToast?.('Transfer approved. Source warehouse can confirm shipment.', 'success');
+      showToast?.(
+        isOm
+          ? omDecisionRecordedMessage('Approved inventory transfer', { ref: `#${transferId}` })
+          : 'Transfer approved. Source warehouse can confirm shipment.',
+        'success',
+      );
       setTransferDetail(null);
+      setConfirmDialog(null);
       reload();
     } else showToast?.(result.message || 'Approve failed.', 'error');
+  };
+
+  const confirmOmApproveTransfer = (transferRow) => {
+    setConfirmDialog({
+      title: 'Approve inventory transfer',
+      description: 'Review the request details before approving.',
+      confirmLabel: 'Approve',
+      details: [
+        { label: 'Reference', value: transferRow.ref || transferRow.id },
+        { label: 'Route', value: `${transferRow.from || '—'} → ${transferRow.to || '—'}` },
+        { label: 'Requested by', value: transferRow.requestedBy || '—' },
+        { label: 'Submitted', value: formatDisplayDateTime(transferRow.date) },
+        { label: 'Summary', value: `${transferRow.lineCount || 1} line(s) · ${transferRow.qty || 0} units` },
+        { label: 'Reason', value: 'Inter-branch / warehouse transfer requires organization approval', fullWidth: true },
+        { label: 'Status', value: transferRow.status || 'Pending Approval' },
+      ],
+      onConfirm: () => approveTransfer(transferRow.id),
+    });
   };
 
   const rejectTransfer = (transferId) => {
@@ -1556,7 +1588,12 @@ export function ApprovalCenterPage({
           approval_info: reason,
         });
         if (result.success) {
-          showToast?.('Transfer rejected.', 'success');
+          showToast?.(
+            isOm
+              ? omDecisionRecordedMessage('Rejected inventory transfer', { ref: `#${transferId}` })
+              : 'Transfer rejected.',
+            'success',
+          );
           setTransferDetail(null);
           reload();
         } else {
@@ -1581,10 +1618,34 @@ export function ApprovalCenterPage({
     const result = await patchRestockApproval(restockId, { status: 'Approved' });
     setBusyKey(null);
     if (result.success) {
-      showToast?.(result.message || 'Restock approved and posted.', 'success');
+      showToast?.(
+        isOm
+          ? omDecisionRecordedMessage('Approved central restock', { ref: `#${restockId}` })
+          : (result.message || 'Restock approved and posted.'),
+        'success',
+      );
       setRestockDetail(null);
+      setConfirmDialog(null);
       reload();
     } else showToast?.(result.message || 'Approve failed.', 'error');
+  };
+
+  const confirmOmApproveRestock = (row) => {
+    setConfirmDialog({
+      title: 'Approve central restock',
+      description: 'Review the request details before approving.',
+      confirmLabel: 'Approve',
+      details: [
+        { label: 'Reference', value: row.restock_ref || row.restock_id },
+        { label: 'Branch / warehouse', value: row.branch_name || 'Central / warehouse' },
+        { label: 'Requested by', value: row.submitted_by_name || row.recorded_by_name || '—' },
+        { label: 'Submitted', value: formatDisplayDateTime(row.submitted_at || row.received_date) },
+        { label: 'Supplier', value: row.supplier_name || '—' },
+        { label: 'Reason', value: 'Central restock requires Operating Manager approval', fullWidth: true },
+        { label: 'Status', value: row.status || 'Pending Approval' },
+      ],
+      onConfirm: () => approveRestock(row.restock_id),
+    });
   };
 
   const rejectRestock = (restockId) => {
@@ -1599,7 +1660,12 @@ export function ApprovalCenterPage({
           decision_remarks: reason,
         });
         if (result.success) {
-          showToast?.(result.message || 'Restock rejected.', 'success');
+          showToast?.(
+            isOm
+              ? omDecisionRecordedMessage('Rejected central restock', { ref: `#${restockId}` })
+              : (result.message || 'Restock rejected.'),
+            'success',
+          );
           setRestockDetail(null);
           reload();
         } else {
@@ -1913,7 +1979,7 @@ export function ApprovalCenterPage({
     const res = await fetchBranchTransferTargetTerritories(transferId);
     const rows = res.success ? (res.data || []) : [];
     setTargetTerritoryOptionsByTransfer((prev) => ({ ...prev, [transferId]: rows }));
-    const target = transferObj || (branchTransfers || []).find((bt) => Number(bt.transfer_id) === Number(transferId));
+    const target = transferObj || (branchTransferList || []).find((bt) => Number(bt.transfer_id) === Number(transferId));
     if (target && rows.length) {
       const suggestedId = suggestTerritoryFromOptions(target, rows);
       if (suggestedId) {
@@ -2200,7 +2266,12 @@ export function ApprovalCenterPage({
           const result = await omDecideBranchTransfer(transfer.transfer_id, { decision: 'approve' });
           setBusyKey(null);
           if (result.success) {
-            showToast?.(result.message || 'Transfer approved.', 'success');
+            showToast?.(
+              omDecisionRecordedMessage('Approved branch transfer', {
+                ref: transferRefLabel(transfer),
+              }),
+              'success',
+            );
             setConfirmDialog(null);
             closeProfileDrawer();
             reload();
@@ -2229,7 +2300,12 @@ export function ApprovalCenterPage({
           note: reason,
         });
         if (result.success) {
-          showToast?.(result.message || 'Updated.', 'success');
+          showToast?.(
+            omDecisionRecordedMessage('Rejected branch transfer', {
+              ref: transferRefLabel(transfer),
+            }),
+            'success',
+          );
           closeProfileDrawer();
           reload();
         } else {
@@ -2297,6 +2373,12 @@ export function ApprovalCenterPage({
     <div className={`page${isOm ? ' om-approval-page' : ''}`}>
       {isOm ? (
         <section className="panel content-panel om-approval-header" style={{ marginBottom: 12 }}>
+          <div className="list-section-header" style={{ marginBottom: 10 }}>
+            <h3 style={{ margin: 0 }}>Request approval</h3>
+            <p className="list-section-subtitle" style={{ margin: '4px 0 0' }}>
+              Pending requests from branches and staff. Review details, then Approve or Reject. Each decision stores status with date and time.
+            </p>
+          </div>
           <div
             className="segmented-control om-approval-branch-tabs"
             role="tablist"
@@ -2315,6 +2397,26 @@ export function ApprovalCenterPage({
               </button>
             ))}
           </div>
+          {omKpis ? (
+            <div className="om-approval-kpi-strip" aria-label="Approval queue summary">
+              <div className="om-approval-kpi">
+                <span>Pending requests</span>
+                <strong>{omKpis.pending}</strong>
+              </div>
+              <div className="om-approval-kpi">
+                <span>Escalated CI value</span>
+                <strong>{formatCurrency(omKpis.escalatedValue)}</strong>
+              </div>
+              <div className="om-approval-kpi">
+                <span>Inventory / restocks</span>
+                <strong>{omKpis.pendingStock}</strong>
+              </div>
+              <div className="om-approval-kpi">
+                <span>Oldest waiting</span>
+                <strong>{omKpis.oldestLabel}</strong>
+              </div>
+            </div>
+          ) : null}
         </section>
       ) : null}
 
@@ -2358,8 +2460,9 @@ export function ApprovalCenterPage({
                       <th>Branch</th>
                       <th>Requested By</th>
                       <th>Summary / Amount</th>
-                      <th>Escalation Reason</th>
-                      <th>Waiting</th>
+                      <th>Reason</th>
+                      <th>Submitted</th>
+                      <th>Status</th>
                       <th>Actions</th>
                     </tr>
                   </thead>
@@ -2376,13 +2479,26 @@ export function ApprovalCenterPage({
                           </div>
                         </td>
                         <td>
-                          Requested limit exceeds BM ceiling (₱{Number(ciCeiling).toLocaleString('en-PH')})
+                          {row.purpose || row.notes || `Requested limit exceeds BM ceiling (₱${Number(ciCeiling).toLocaleString('en-PH')})`}
                         </td>
-                        <td>{waitingLabel(row.submissionDate) || '—'}</td>
+                        <td>
+                          {formatDisplayDateTime(row.submissionDate)}
+                          {waitingLabel(row.submissionDate) ? (
+                            <div className="muted" style={{ fontSize: '0.75rem' }}>
+                              Waiting {waitingLabel(row.submissionDate)}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td><StatusBadge status={row.status || row.displayStatus || 'Pending'} /></td>
                         <td className="table-actions" onClick={(e) => e.stopPropagation()}>
                           <RowActionMenu
                             label={`Actions for CI-${row.id || row.ci_id}`}
                             items={[
+                              {
+                                key: 'inspect',
+                                label: 'Review details',
+                                onSelect: () => navigate(`${opsBase}/ci-approvals/${row.id || row.ci_id}`),
+                              },
                               {
                                 key: 'approve',
                                 label: 'Approve',
@@ -2395,7 +2511,22 @@ export function ApprovalCenterPage({
                                   }
                                   setConfirmDialog({
                                     title: 'Approve escalated credit',
-                                    description: `Approve CI-${row.id} for ${row.customerName || 'customer'} at ${formatCurrency(limit)}?`,
+                                    description: 'Review the request details before approving.',
+                                    confirmLabel: 'Approve',
+                                    details: [
+                                      { label: 'Reference', value: `CI-${row.id || row.ci_id}` },
+                                      { label: 'Customer', value: row.customerName || '—' },
+                                      { label: 'Branch', value: row.branchName || '—' },
+                                      { label: 'Requested by', value: row.submittedBy || '—' },
+                                      { label: 'Submitted', value: formatDisplayDateTime(row.submissionDate) },
+                                      { label: 'Requested limit', value: formatCurrency(limit) },
+                                      {
+                                        label: 'Reason',
+                                        value: row.purpose || row.notes || `Exceeds BM ceiling (₱${Number(ciCeiling).toLocaleString('en-PH')})`,
+                                        fullWidth: true,
+                                      },
+                                      { label: 'Status', value: row.status || row.displayStatus || 'Pending' },
+                                    ],
                                     onConfirm: () => approveEscalatedCi(row.id || row.ciId || row.ci_id, limit),
                                   });
                                 },
@@ -2405,11 +2536,6 @@ export function ApprovalCenterPage({
                                 label: 'Reject',
                                 disabled: Boolean(busyKey),
                                 onSelect: () => rejectEscalatedCi(row.id || row.ci_id),
-                              },
-                              {
-                                key: 'inspect',
-                                label: 'Inspect',
-                                onSelect: () => navigate(`${opsBase}/ci-approvals/${row.id || row.ci_id}`),
                               },
                             ]}
                           />
@@ -2671,8 +2797,9 @@ export function ApprovalCenterPage({
                           <th>Branch</th>
                           <th>Requested By</th>
                           <th>Summary / Amount</th>
-                          <th>Escalation Reason</th>
-                          <th>Waiting</th>
+                          <th>Reason</th>
+                          <th>Submitted</th>
+                          <th>Status</th>
                           <th>Actions</th>
                         </>
                       ) : (
@@ -2711,28 +2838,36 @@ export function ApprovalCenterPage({
                               <div className="muted" style={{ fontSize: '0.8rem' }}>{transferRow.qty} units</div>
                             </td>
                             <td>Inter-branch / warehouse transfer requires organization approval</td>
-                            <td>{waitingLabel(transferRow.date) || '—'}</td>
+                            <td>
+                              {formatDisplayDateTime(transferRow.date)}
+                              {waitingLabel(transferRow.date) ? (
+                                <div className="muted" style={{ fontSize: '0.75rem' }}>
+                                  Waiting {waitingLabel(transferRow.date)}
+                                </div>
+                              ) : null}
+                            </td>
+                            <td><StatusBadge status={transferRow.status || 'Pending Approval'} /></td>
                             <td className="table-actions" onClick={(e) => e.stopPropagation()}>
                               <RowActionMenu
                                 label={`Actions for transfer ${transferRow.ref || transferRow.id}`}
                                 items={[
                                   {
+                                    key: 'inspect',
+                                    label: 'Review details',
+                                    disabled: Boolean(busyKey),
+                                    onSelect: () => openTransferDetail(transferRow.id),
+                                  },
+                                  {
                                     key: 'approve',
                                     label: 'Approve',
                                     disabled: Boolean(busyKey),
-                                    onSelect: () => approveTransfer(transferRow.id),
+                                    onSelect: () => confirmOmApproveTransfer(transferRow),
                                   },
                                   {
                                     key: 'reject',
                                     label: 'Reject',
                                     disabled: Boolean(busyKey),
                                     onSelect: () => rejectTransfer(transferRow.id),
-                                  },
-                                  {
-                                    key: 'inspect',
-                                    label: 'Inspect',
-                                    disabled: Boolean(busyKey),
-                                    onSelect: () => openTransferDetail(transferRow.id),
                                   },
                                 ]}
                               />
@@ -2804,8 +2939,9 @@ export function ApprovalCenterPage({
                           <th>Branch</th>
                           <th>Requested By</th>
                           <th>Summary / Amount</th>
-                          <th>Escalation Reason</th>
-                          <th>Waiting</th>
+                          <th>Reason</th>
+                          <th>Submitted</th>
+                          <th>Status</th>
                           <th>Actions</th>
                         </>
                       ) : (
@@ -2841,28 +2977,36 @@ export function ApprovalCenterPage({
                               </div>
                             </td>
                             <td>Central warehouse restock awaiting Operating Manager approval</td>
-                            <td>{waitingLabel(row.submitted_at || row.created_at) || '—'}</td>
+                            <td>
+                              {formatDisplayDateTime(row.submitted_at || row.created_at || row.received_date)}
+                              {waitingLabel(row.submitted_at || row.created_at) ? (
+                                <div className="muted" style={{ fontSize: '0.75rem' }}>
+                                  Waiting {waitingLabel(row.submitted_at || row.created_at)}
+                                </div>
+                              ) : null}
+                            </td>
+                            <td><StatusBadge status={row.status || 'Pending Approval'} /></td>
                             <td className="table-actions" onClick={(e) => e.stopPropagation()}>
                               <RowActionMenu
                                 label={`Actions for restock ${row.restock_ref || row.restock_id}`}
                                 items={[
                                   {
+                                    key: 'inspect',
+                                    label: 'Review details',
+                                    disabled: Boolean(busyKey),
+                                    onSelect: () => openRestockDetail(row.restock_id),
+                                  },
+                                  {
                                     key: 'approve',
                                     label: 'Approve',
                                     disabled: Boolean(busyKey),
-                                    onSelect: () => approveRestock(row.restock_id),
+                                    onSelect: () => confirmOmApproveRestock(row),
                                   },
                                   {
                                     key: 'reject',
                                     label: 'Reject',
                                     disabled: Boolean(busyKey),
                                     onSelect: () => rejectRestock(row.restock_id),
-                                  },
-                                  {
-                                    key: 'inspect',
-                                    label: 'Inspect',
-                                    disabled: Boolean(busyKey),
-                                    onSelect: () => openRestockDetail(row.restock_id),
                                   },
                                 ]}
                               />
@@ -3179,8 +3323,9 @@ export function ApprovalCenterPage({
                         <th>Branch</th>
                         <th>Requested By</th>
                         <th>Summary / Amount</th>
-                        <th>Escalation Reason</th>
-                        <th>Waiting</th>
+                        <th>Reason</th>
+                        <th>Submitted</th>
+                        <th>Status</th>
                         <th>Actions</th>
                       </>
                     ) : (
@@ -3222,12 +3367,41 @@ export function ApprovalCenterPage({
                               {formatCustomerDisplayId(transfer)}
                             </div>
                           </td>
-                          <td style={{ whiteSpace: 'normal', maxWidth: 180 }}>Branch confirmations complete</td>
-                          <td style={{ whiteSpace: 'nowrap' }}>{waitingLabel(transfer.created_at || transfer.updated_at) || '—'}</td>
+                          <td style={{ whiteSpace: 'normal', maxWidth: 180 }}>
+                            {transfer.reason || 'Branch confirmations complete — awaiting OM decision'}
+                          </td>
+                          <td style={{ whiteSpace: 'nowrap' }}>
+                            {formatDisplayDateTime(transfer.created_at || transfer.updated_at)}
+                            {waitingLabel(transfer.created_at || transfer.updated_at) ? (
+                              <div className="muted" style={{ fontSize: '0.75rem' }}>
+                                Waiting {waitingLabel(transfer.created_at || transfer.updated_at)}
+                              </div>
+                            ) : null}
+                          </td>
+                          <td><StatusBadge status={transfer.status || 'Pending OM'} /></td>
                           <td className="table-actions" onClick={(e) => e.stopPropagation()}>
                             <RowActionMenu
                               label={`Actions for branch transfer ${transferRefLabel(transfer)}`}
                               items={[
+                                {
+                                  key: 'inspect',
+                                  label: 'Review details',
+                                  onSelect: () => setQueueSummary({
+                                    title: `Branch transfer ${transferRefLabel(transfer)}`,
+                                    rows: [
+                                      { label: 'Customer', value: transferCustomerLabel(transfer) },
+                                      { label: 'Customer ID', value: formatCustomerDisplayId(transfer) },
+                                      { label: 'From → Receiving', value: `${transfer.source_branch_name || transfer.source_branch_id} → ${transfer.target_branch_name || transfer.target_branch_id}` },
+                                      { label: 'Location', value: locationLabel },
+                                      { label: 'Status', value: transfer.status },
+                                      { label: 'Requested by', value: transfer.requester_name || '—' },
+                                      { label: 'Submitted', value: formatDisplayDateTime(transfer.created_at || transfer.updated_at) },
+                                      { label: 'Reason', value: transfer.reason || '—' },
+                                      { label: 'Territory', value: transfer.target_territory_name || transfer.proposed_territory_name || '—' },
+                                      { label: 'Source release note', value: transfer.source_release_note || '—' },
+                                    ],
+                                  }),
+                                },
                                 {
                                   key: 'approve',
                                   label: 'Approve',
@@ -3239,24 +3413,6 @@ export function ApprovalCenterPage({
                                   label: 'Reject',
                                   disabled: Boolean(busyKey) || !omCanDecide,
                                   onSelect: () => decideOmTransfer(transfer, 'reject'),
-                                },
-                                {
-                                  key: 'inspect',
-                                  label: 'Inspect',
-                                  onSelect: () => setQueueSummary({
-                                    title: `Branch transfer ${transferRefLabel(transfer)}`,
-                                    rows: [
-                                      { label: 'Customer', value: transferCustomerLabel(transfer) },
-                                      { label: 'Customer ID', value: formatCustomerDisplayId(transfer) },
-                                      { label: 'From → Receiving', value: `${transfer.source_branch_name || transfer.source_branch_id} → ${transfer.target_branch_name || transfer.target_branch_id}` },
-                                      { label: 'Location', value: locationLabel },
-                                      { label: 'Status', value: transfer.status },
-                                      { label: 'Requested by', value: transfer.requester_name || '—' },
-                                      { label: 'Reason', value: transfer.reason || '—' },
-                                      { label: 'Territory', value: transfer.target_territory_name || transfer.proposed_territory_name || '—' },
-                                      { label: 'Source release note', value: transfer.source_release_note || '—' },
-                                    ],
-                                  }),
                                 },
                               ]}
                             />

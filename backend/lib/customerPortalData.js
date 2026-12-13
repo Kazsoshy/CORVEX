@@ -273,16 +273,67 @@ export async function loadCustomerDashboard(pool, customer) {
   };
 }
 
-export function summarizeBalances(invoices, outstandingBalance) {
+function daysPastDue(invoice, asOfIso) {
+  const due = invoice.next_due_date || invoice.due_date || invoice.first_due_date;
+  if (!due || !asOfIso) return 0;
+  const diff = Math.floor(
+    (new Date(`${String(asOfIso).slice(0, 10)}T12:00:00`)
+      - new Date(`${String(due).slice(0, 10)}T12:00:00`)) / 86400000
+  );
+  return Number.isFinite(diff) && diff > 0 ? diff : 0;
+}
+
+function invoiceStatusReason(invoice, daysOverdue) {
+  const status = String(invoice.payment_status || '');
+  if (status === 'Overdue') {
+    if (daysOverdue >= 61) {
+      return `Long overdue (${daysOverdue} days past the payment deadline). Remaining balance is still unpaid.`;
+    }
+    if (daysOverdue > 0) {
+      return `Past due by ${daysOverdue} day${daysOverdue === 1 ? '' : 's'}. Remaining balance is still unpaid.`;
+    }
+    return 'Past the payment deadline with an unpaid balance.';
+  }
+  if (status === 'Partial') {
+    return 'Part of the invoice balance has been paid; the remainder is still open.';
+  }
+  if (status === 'Unpaid') {
+    return 'No payment has been applied to this invoice yet.';
+  }
+  if (status === 'Paid') {
+    return 'This invoice is settled.';
+  }
+  return '';
+}
+
+function enrichBalanceInvoice(invoice, asOfIso) {
+  const days = daysPastDue(invoice, asOfIso);
+  return {
+    ...invoice,
+    days_overdue: days,
+    overdue_amount: money(invoice.remaining_balance),
+    payment_deadline: invoice.next_due_date || invoice.due_date || invoice.first_due_date || null,
+    status_reason: invoiceStatusReason(invoice, days),
+  };
+}
+
+export function summarizeBalances(invoices, outstandingBalance, asOfIso = null) {
   const open = openInvoices(invoices);
   const groups = { Unpaid: [], Partial: [], Overdue: [] };
   open.forEach((invoice) => {
     if (groups[invoice.payment_status]) groups[invoice.payment_status].push(invoice);
   });
+  const unpaid = groups.Unpaid.map((row) => enrichBalanceInvoice(row, asOfIso));
+  const partial = groups.Partial.map((row) => enrichBalanceInvoice(row, asOfIso));
+  const overdue = groups.Overdue.map((row) => enrichBalanceInvoice(row, asOfIso));
+  const overdueTotal = overdue.reduce((sum, row) => sum + money(row.remaining_balance), 0);
   return {
     outstanding_balance: money(outstandingBalance),
-    unpaid: groups.Unpaid,
-    partial: groups.Partial,
-    overdue: groups.Overdue,
+    unpaid,
+    partial,
+    overdue,
+    overdue_count: overdue.length,
+    overdue_total: money(overdueTotal),
+    settled_hint: 'Settled invoices are omitted from open-balance groups.',
   };
 }

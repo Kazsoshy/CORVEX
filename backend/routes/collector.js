@@ -9,14 +9,25 @@ import {
   persistSawResults,
 } from '../lib/sawCollectionData.js';
 import { osrmDrivingRoute, osrmDrivingTable, osrmDrivingTrip } from '../lib/osrm.js';
-import { nearestNeighborOrder, optimizePriorityAwareRoute, sortStopsBySaw } from '../lib/routeOrder.js';
+import {
+  nearestNeighborOrder,
+  optimizePriorityAwareRoute,
+  optimizeZoneAwareRoute,
+  sortStopsBySaw,
+} from '../lib/routeOrder.js';
 import { manilaDateString } from '../lib/sawCollection.js';
 import {
   applyCollectionPayment,
   assertCollectorCustomerAccess,
+  assertCollectorPermanentBook,
   assertCollectorPublishedVisit,
+  isOfficeCollectionChannel,
   manilaNow,
 } from '../lib/collectionPayment.js';
+import {
+  explainOverdueAccount,
+  loadOverdueExplanations,
+} from '../lib/branchReports.js';
 import { notifyCustomerPaymentEvent } from '../lib/customerNotifications.js';
 import {
   buildCollectionTermsPayload,
@@ -32,6 +43,7 @@ import {
   loadCollectorRouteDaySummary,
   notifyRouteCompletedIfDone,
 } from '../lib/operationalNotifications.js';
+import { listTerritoriesForCollector } from '../lib/collectorTerritoryStaffing.js';
 
 async function rejectIfConfirmedUnavailable(pool, { collectorId, branchId, workDate }) {
   const duty = await loadCollectorDutyStatus(pool, {
@@ -273,6 +285,41 @@ router.post('/saw/recompute', async (req, res) => {
   }
 });
 
+// GET /api/collector/collection-areas — authorized barangay zones for this collector
+router.get('/collection-areas', async (req, res) => {
+  const pool = req.app.locals.pool;
+  const collectorId = req.currentUser.id;
+  const branchId = req.currentUser.branchId;
+  if (branchId == null) {
+    return res.status(400).json({ success: false, message: 'Collector is not assigned to a branch.' });
+  }
+  try {
+    const territories = await listTerritoriesForCollector(pool, { collectorId, branchId });
+    const areas = territories
+      .filter((t) => String(t.status || 'Active') === 'Active')
+      .map((t) => ({
+        territory_id: Number(t.territory_id),
+        territory_name: t.territory_name,
+        barangay_name: t.barangay_name || null,
+        municipality_name: t.municipality_name || null,
+        province_name: t.province_name || null,
+        latitude: t.latitude != null ? Number(t.latitude) : null,
+        longitude: t.longitude != null ? Number(t.longitude) : null,
+        radius_meters: Number(t.radius_meters) || 800,
+        coverage_area: t.coverage_area || null,
+        status: t.status || 'Active',
+      }));
+    return res.status(200).json({
+      success: true,
+      data: areas,
+      count: areas.length,
+    });
+  } catch (error) {
+    console.error('[Collector] GET /collection-areas error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load collection areas.' });
+  }
+});
+
 // GET /api/collector/route/depot — branch start point for road routing
 router.get('/route/depot', async (req, res) => {
   const pool = req.app.locals.pool;
@@ -310,7 +357,7 @@ router.get('/route/depot', async (req, res) => {
  * POST /api/collector/route/driving
  * order_mode:
  * - published — keep Confirm & Publish / visit order (matches BM + Today's Route list)
- * - recommended — Priority-Aware re-order (preview only; do not use for published work lists)
+ * - recommended — zone-aware re-order (finish nearby barangay blocks first; preview only)
  * - saw / travel — alternate orderings
  */
 router.post('/route/driving', async (req, res) => {
@@ -391,10 +438,11 @@ router.post('/route/driving', async (req, res) => {
           distanceMatrixKm = table.distancesKm;
           durationMatrixMin = table.durationsMin;
         } catch {
-          /* fall back to haversine matrix inside optimizePriorityAwareRoute */
+          /* fall back to haversine matrix inside optimizeZoneAwareRoute */
         }
       }
-      orderedStops = optimizePriorityAwareRoute({
+      // Finish one barangay/zone before the next — do not interleave distant areas.
+      orderedStops = optimizeZoneAwareRoute({
         depot: startPoint,
         stops,
         costMatrix,
@@ -1891,11 +1939,13 @@ router.get('/customers/:id/collection-terms', async (req, res) => {
 });
 
 // POST /api/collector/payments — log collection + balance + optional digital receipt
+// Field: requires today's published visit. Office/walk-in: permanent book only (per member).
 router.post('/payments', async (req, res) => {
   const pool = req.app.locals.pool;
   const user = req.currentUser;
   const customerId = Number(req.body.customer_id);
   const amount = Number(req.body.amount);
+  const officeChannel = isOfficeCollectionChannel(req.body);
 
   if (!Number.isFinite(customerId) || !Number.isFinite(amount) || amount <= 0) {
     return res.status(400).json({ success: false, message: 'Valid customer_id and amount greater than zero are required.' });
@@ -1904,9 +1954,16 @@ router.post('/payments', async (req, res) => {
     return res.status(403).json({ success: false, message: 'No branch assigned.' });
   }
 
-  const access = await assertCollectorCustomerAccess(pool, user, customerId);
-  if (!access.ok) {
-    return res.status(access.status).json({ success: false, message: access.message });
+  if (officeChannel) {
+    const bookGate = await assertCollectorPermanentBook(pool, user, customerId);
+    if (!bookGate.ok) {
+      return res.status(bookGate.status).json({ success: false, message: bookGate.message });
+    }
+  } else {
+    const access = await assertCollectorCustomerAccess(pool, user, customerId);
+    if (!access.ok) {
+      return res.status(access.status).json({ success: false, message: access.message });
+    }
   }
 
   const leaveGate = await rejectIfConfirmedUnavailable(pool, {
@@ -1918,14 +1975,18 @@ router.post('/payments', async (req, res) => {
     return res.status(409).json({ success: false, message: leaveGate.message });
   }
 
-  const visitGate = await assertCollectorPublishedVisit(
-    pool,
-    user,
-    customerId,
-    req.body.visit_id ?? req.body.visitId ?? null
-  );
-  if (!visitGate.ok) {
-    return res.status(visitGate.status).json({ success: false, message: visitGate.message });
+  let visitId = null;
+  if (!officeChannel) {
+    const visitGate = await assertCollectorPublishedVisit(
+      pool,
+      user,
+      customerId,
+      req.body.visit_id ?? req.body.visitId ?? null
+    );
+    if (!visitGate.ok) {
+      return res.status(visitGate.status).json({ success: false, message: visitGate.message });
+    }
+    visitId = visitGate.visit?.visit_id ?? null;
   }
 
   const client = await pool.connect();
@@ -1934,7 +1995,11 @@ router.post('/payments', async (req, res) => {
     const applied = await applyCollectionPayment(
       client,
       user,
-      { ...req.body, visit_id: visitGate.visit?.visit_id },
+      {
+        ...req.body,
+        collection_channel: officeChannel ? 'office' : (req.body.collection_channel || 'field'),
+        visit_id: visitId,
+      },
       req.ip
     );
     await client.query('COMMIT');
@@ -1967,6 +2032,7 @@ router.post('/payments', async (req, res) => {
         receipts_id: applied.receiptsId,
         previous_balance: applied.previousBalance,
         remaining_balance: applied.remainingBalance,
+        collection_channel: officeChannel ? 'office' : 'field',
       },
     });
   } catch (error) {
@@ -1982,6 +2048,294 @@ router.post('/payments', async (req, res) => {
     return res.status(500).json({ success: false, message: 'Failed to log collection.' });
   } finally {
     client.release();
+  }
+});
+
+/**
+ * POST /api/collector/payments/office-batch
+ * Per-member office/walk-in collections in one submit. Each line posts to that
+ * customer account — never a lump total across members.
+ * Body: { payment_method, lines: [{ customer_id, amount, notes?, reference_number?, payment_proof_image? }] }
+ */
+router.post('/payments/office-batch', async (req, res) => {
+  const pool = req.app.locals.pool;
+  const user = req.currentUser;
+  const lines = Array.isArray(req.body?.lines) ? req.body.lines : [];
+  const sharedMethod = req.body?.payment_method || 'Cash';
+
+  if (user.branchId == null) {
+    return res.status(403).json({ success: false, message: 'No branch assigned.' });
+  }
+  if (!lines.length) {
+    return res.status(400).json({ success: false, message: 'Add at least one member payment line.' });
+  }
+  if (lines.length > 40) {
+    return res.status(400).json({ success: false, message: 'At most 40 member lines per office batch.' });
+  }
+
+  const leaveGate = await rejectIfConfirmedUnavailable(pool, {
+    collectorId: user.id,
+    branchId: user.branchId,
+    workDate: manilaDateString(),
+  });
+  if (leaveGate.blocked) {
+    return res.status(409).json({ success: false, message: leaveGate.message });
+  }
+
+  const normalized = [];
+  for (const line of lines) {
+    const customerId = Number(line.customer_id);
+    const amount = Number(line.amount);
+    if (!Number.isFinite(customerId) || !Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Each line needs a valid customer_id and amount greater than zero.',
+      });
+    }
+    normalized.push({
+      customer_id: customerId,
+      amount,
+      notes: line.notes,
+      payment_method: line.payment_method || sharedMethod,
+      reference_number: line.reference_number ?? line.gcash_reference,
+      payment_proof_image: line.payment_proof_image ?? line.gcash_payment_proof,
+      generate_receipt: line.generate_receipt !== false,
+    });
+  }
+
+  const seen = new Set();
+  for (const line of normalized) {
+    if (seen.has(line.customer_id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Duplicate customer on the batch. Enter one amount per member.',
+      });
+    }
+    seen.add(line.customer_id);
+  }
+
+  // GCash refs must be unique per payment row — multi-member batches use Cash only.
+  const methodKey = String(sharedMethod || '').trim().toLowerCase();
+  if ((methodKey === 'gcash' || methodKey === 'mobile money') && normalized.length > 1) {
+    return res.status(400).json({
+      success: false,
+      message: 'GCash office batches are limited to one member. Use Cash for multiple members, or submit separate GCash payments.',
+    });
+  }
+
+  const client = await pool.connect();
+  const results = [];
+  try {
+    await client.query('BEGIN');
+    for (const line of normalized) {
+      const bookGate = await assertCollectorPermanentBook(client, user, line.customer_id);
+      if (!bookGate.ok) {
+        await client.query('ROLLBACK');
+        return res.status(bookGate.status).json({
+          success: false,
+          message: bookGate.message,
+          customer_id: line.customer_id,
+        });
+      }
+      const applied = await applyCollectionPayment(
+        client,
+        user,
+        { ...line, collection_channel: 'office', visit_id: null },
+        req.ip
+      );
+      results.push({
+        customer_id: applied.customerId,
+        receipt_number: applied.payment?.receipt_number,
+        amount: applied.payment?.amount,
+        previous_balance: applied.previousBalance,
+        remaining_balance: applied.remainingBalance,
+        receipts_id: applied.receiptsId,
+      });
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch { /* already finished */ }
+    if (error.status || error.conflict) {
+      return res.status(error.status || 409).json({
+        success: false,
+        message: error.message,
+        conflict: Boolean(error.conflict),
+      });
+    }
+    console.error('[Collector] POST /payments/office-batch error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to record office collections.' });
+  } finally {
+    client.release();
+  }
+
+  for (const row of results) {
+    try {
+      await notifyCustomerPaymentEvent(pool, {
+        customerId: row.customer_id,
+        receiptNumber: row.receipt_number,
+        amount: row.amount,
+        kind: 'submitted',
+      });
+    } catch (notifyErr) {
+      console.warn('[Collector] office-batch notify skipped:', notifyErr.message);
+    }
+  }
+
+  try {
+    await notifyRouteCompletedIfDone(pool, {
+      collectorId: user.id,
+      branchId: user.branchId,
+      scheduledDate: manilaDateString(),
+      collectorName: user.fullName || user.name || null,
+    });
+  } catch (notifyErr) {
+    console.warn('[Collector] route-complete notify skipped:', notifyErr.message);
+  }
+
+  return res.status(201).json({
+    success: true,
+    message: `Recorded ${results.length} office collection${results.length === 1 ? '' : 's'} to individual member accounts.`,
+    data: { lines: results, count: results.length },
+  });
+});
+
+/**
+ * GET /api/collector/long-overdue
+ * Long-overdue accounts in the collector's area/book with read-only reasons.
+ * Query: aging=long (61+, default) | severe (90+) | all (any overdue)
+ */
+router.get('/long-overdue', async (req, res) => {
+  const pool = req.app.locals.pool;
+  const user = req.currentUser;
+  if (user.branchId == null) {
+    return res.status(403).json({ success: false, message: 'No branch assigned.' });
+  }
+
+  const agingKey = String(req.query.aging || 'long').trim().toLowerCase();
+  const minDays = agingKey === 'severe' ? 90 : (agingKey === 'all' ? 1 : 61);
+
+  try {
+    const result = await pool.query(
+      `WITH invoice_payments AS (
+         SELECT ch.sales_id, COALESCE(SUM(ch.payment_amount), 0) AS paid
+         FROM credit_history ch
+         WHERE ch.sales_id IS NOT NULL
+         GROUP BY ch.sales_id
+       ),
+       open_overdue AS (
+         SELECT
+           si.customer_id,
+           MIN(si.due_date)::date AS earliest_due,
+           COALESCE(SUM(
+             GREATEST(0, COALESCE(si.final_obligation, si.total_amount) - COALESCE(ip.paid, 0))
+           ), 0)::float AS overdue_amount
+         FROM sales_invoices si
+         LEFT JOIN invoice_payments ip ON ip.sales_id = si.sales_invoices_id
+         WHERE si.status IN ('Confirmed', 'Pending Review')
+           AND si.due_date IS NOT NULL
+           AND si.due_date < (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date
+           AND COALESCE(ip.paid, 0) < COALESCE(si.final_obligation, si.total_amount)
+         GROUP BY si.customer_id
+       )
+       SELECT
+         c.customer_id,
+         c.customer_code,
+         COALESCE(NULLIF(TRIM(CONCAT_WS(' ', c.first_name, c.middle_name, c.last_name)), ''), 'Customer') AS customer_name,
+         c.address,
+         c.address_barangay,
+         c.address_city,
+         c.contact_phone,
+         c.latitude::float AS latitude,
+         c.longitude::float AS longitude,
+         COALESCE(ca.outstanding_balance, 0)::float AS outstanding_balance,
+         ca.last_collection_date::text AS last_payment_date,
+         oo.earliest_due::text AS earliest_due_date,
+         oo.overdue_amount,
+         GREATEST(
+           0,
+           ((CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date - oo.earliest_due)
+         )::int AS days_overdue,
+         EXISTS (
+           SELECT 1 FROM field_visits fv
+           WHERE fv.customer_id = c.customer_id
+             AND fv.user_id = $1
+             AND fv.visit_type = 'Collection'
+             AND fv.scheduled_date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date
+         ) AS on_route_today,
+         (
+           SELECT fv.visit_id FROM field_visits fv
+           WHERE fv.customer_id = c.customer_id
+             AND fv.user_id = $1
+             AND fv.visit_type = 'Collection'
+             AND fv.scheduled_date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date
+           ORDER BY fv.visit_id DESC
+           LIMIT 1
+         ) AS today_visit_id
+       FROM customers c
+       JOIN open_overdue oo ON oo.customer_id = c.customer_id
+       LEFT JOIN customer_activity ca ON ca.customer_id = c.customer_id
+       WHERE c.branch_id = $2
+         AND c.status = 'Active'
+         AND c.account_manager_id = $1
+         AND COALESCE(ca.outstanding_balance, 0) > 0
+         AND GREATEST(0, ((CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date - oo.earliest_due)) >= $3
+       ORDER BY days_overdue DESC, c.last_name ASC, c.first_name ASC
+       LIMIT 200`,
+      [user.id, user.branchId, minDays]
+    );
+
+    const rows = result.rows;
+    const explanationByCustomer = await loadOverdueExplanations(
+      pool,
+      rows.map((r) => r.customer_id),
+    );
+
+    const data = rows.map((row) => {
+      const far = explanationByCustomer.get(Number(row.customer_id)) || null;
+      const reason = explainOverdueAccount({
+        activityType: far?.activityType,
+        followUpReason: far?.followUpReason,
+        lastPaymentDate: row.last_payment_date,
+        daysOverdue: Number(row.days_overdue) || 0,
+      });
+      return {
+        customer_id: row.customer_id,
+        customer_code: row.customer_code,
+        customer_name: row.customer_name,
+        address: row.address,
+        address_barangay: row.address_barangay,
+        address_city: row.address_city,
+        contact_phone: row.contact_phone,
+        latitude: row.latitude,
+        longitude: row.longitude,
+        outstanding_balance: Number(row.outstanding_balance) || 0,
+        overdue_amount: Number(row.overdue_amount) || 0,
+        days_overdue: Number(row.days_overdue) || 0,
+        earliest_due_date: row.earliest_due_date,
+        last_payment_date: row.last_payment_date,
+        on_route_today: Boolean(row.on_route_today),
+        today_visit_id: row.today_visit_id || null,
+        // Reasons are derived from prior field activity — read-only for collectors.
+        overdue_reason: reason.label,
+        overdue_reason_code: reason.code,
+        overdue_reason_detail: far?.remarks || null,
+        overdue_reason_recorded_at: far?.recordedAt || null,
+        reason_editable: false,
+      };
+    });
+
+    return res.json({
+      success: true,
+      data,
+      meta: {
+        aging: agingKey === 'severe' ? 'severe' : (agingKey === 'all' ? 'all' : 'long'),
+        min_days: minDays,
+        count: data.length,
+      },
+    });
+  } catch (error) {
+    console.error('[Collector] GET /long-overdue error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load long-overdue accounts.' });
   }
 });
 

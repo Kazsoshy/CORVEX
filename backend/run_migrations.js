@@ -125,6 +125,7 @@ const MIGRATIONS = [
   { file: '111_normalization_expand.sql', label: '111_normalization_expand.sql' },
   { file: '112_normalization_contract.sql', label: '112_normalization_contract.sql' },
   { file: '113_credit_consent.sql', label: '113_credit_consent.sql' },
+  { file: '114_transfer_delivery_scheduling.sql', label: '114_transfer_delivery_scheduling.sql' },
 ];
 
 async function ensureMigrationsTable() {

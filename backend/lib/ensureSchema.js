@@ -444,6 +444,31 @@ export async function ensureSchema(client) {
     ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS receive_notes TEXT;
   `);
 
+  // Inter-branch delivery scheduling (114) — keep boot resilient if migrate lags.
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS branch_vehicles (
+      vehicle_id SERIAL PRIMARY KEY,
+      branch_id INTEGER NOT NULL REFERENCES branches(id),
+      label VARCHAR(100) NOT NULL,
+      plate_number VARCHAR(32),
+      vehicle_type VARCHAR(50) NOT NULL DEFAULT 'Delivery Truck',
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_branch_vehicles_branch_id ON branch_vehicles (branch_id);
+    ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS requested_delivery_date DATE;
+    ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS confirmed_delivery_date DATE;
+    ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS delivery_status VARCHAR(30) NOT NULL DEFAULT 'Pending';
+    ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS vehicle_id INTEGER REFERENCES branch_vehicles(vehicle_id);
+    ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS source_schedule_confirmed_at TIMESTAMP;
+    ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS source_schedule_confirmed_by INTEGER REFERENCES users(id);
+    ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS destination_schedule_confirmed_at TIMESTAMP;
+    ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS destination_schedule_confirmed_by INTEGER REFERENCES users(id);
+    ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS delivery_schedule_notes TEXT;
+    ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS schedule_updated_at TIMESTAMP;
+  `);
+
   // Restock / stock-count approval columns for existing databases.
   await client.query(`
     ALTER TABLE restock_headers ADD COLUMN IF NOT EXISTS status VARCHAR(30) NOT NULL DEFAULT 'Posted';

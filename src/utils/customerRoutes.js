@@ -2,12 +2,14 @@
 const ROUTE_DEFINITIONS = [
   { pattern: /^\/customer\/login$/, pageType: 'login' },
   { pattern: /^\/customer\/dashboard$/, pageType: 'dashboard' },
-  { pattern: /^\/customer\/home$/, pageType: 'home' },
+  // Legacy bookmark; App redirects to /customer/dashboard
+  { pattern: /^\/customer\/home$/, pageType: 'dashboard' },
   { pattern: /^\/customer\/(?:my-profile|profile)$/, pageType: 'profile' },
   { pattern: /^\/customer\/account-details$/, pageType: 'accountDetails' },
   { pattern: /^\/customer\/purchases$/, pageType: 'purchases' },
   { pattern: /^\/customer\/purchases\/([^/]+)$/, pageType: 'purchaseDetail', params: ['invoiceId'] },
   { pattern: /^\/customer\/balances$/, pageType: 'balances' },
+  { pattern: /^\/customer\/purchase-requests$/, pageType: 'purchaseRequests' },
   { pattern: /^\/customer\/payment-schedule$/, pageType: 'paymentSchedule' },
   { pattern: /^\/customer\/payment-history$/, pageType: 'paymentHistory' },
   { pattern: /^\/customer\/sales-history$/, pageType: 'salesHistory' },
@@ -43,8 +45,6 @@ export function buildCustomerBreadcrumbs(pageType, params = {}) {
       return [{ label: 'Login', to: '/customer/login' }];
     case 'dashboard':
       return [{ label: 'Dashboard', to: '/customer/dashboard' }];
-    case 'home':
-      return [{ label: 'Home', to: '/customer/home' }];
     case 'profile':
       return [...crumbs, { label: 'My Profile', to: '/customer/my-profile' }];
     case 'accountDetails':
@@ -55,6 +55,8 @@ export function buildCustomerBreadcrumbs(pageType, params = {}) {
       return [...crumbs, { label: 'My Purchases', to: '/customer/purchases' }, { label: invoiceLabel, to: `/customer/purchases/${params.invoiceId}` }];
     case 'balances':
       return [...crumbs, { label: 'Outstanding Balances', to: '/customer/balances' }];
+    case 'purchaseRequests':
+      return [...crumbs, { label: 'Sales Agent Referral', to: '/customer/purchase-requests' }];
     case 'paymentSchedule':
       return [...crumbs, { label: 'Payment Schedule', to: '/customer/payment-schedule' }];
     case 'paymentHistory':
@@ -87,12 +89,12 @@ export function resolveCustomerPage(pathname) {
   const titles = {
     login: 'Customer Login',
     dashboard: 'Dashboard',
-    home: 'Home',
     profile: 'My Profile',
     accountDetails: 'Account Details',
     purchases: 'My Purchases',
     purchaseDetail: 'Invoice Details',
     balances: 'Outstanding Balances',
+    purchaseRequests: 'Sales Agent Referral',
     paymentSchedule: 'Payment Schedule',
     paymentHistory: 'Payment History',
     salesHistory: 'Sales History',
@@ -107,13 +109,13 @@ export function resolveCustomerPage(pathname) {
 
   const descriptions = {
     login: 'Sign in with your account number and password.',
-    dashboard: 'Outstanding balance, purchases, payments, and upcoming due dates.',
-    home: 'Your account overview and quick actions.',
+    dashboard: 'Account standing, purchases, payments, and recent activity.',
     profile: 'Your customer record and account status.',
     accountDetails: 'View and update your account information.',
     purchases: 'Invoices, products, and payment status.',
     purchaseDetail: 'Products, quantities, and amounts on this invoice.',
     balances: 'Unpaid, partially paid, and overdue invoices.',
+    purchaseRequests: 'Refer or request help from your sales agent and track request status.',
     paymentSchedule: 'Monthly installment amounts, due dates, and settlement status.',
     paymentHistory: 'Payments, the invoices they covered, and receipts.',
     salesHistory: 'Products and invoices from your previous purchases.',
@@ -139,9 +141,6 @@ export function isCustomerNavActive(fullPath, navTo) {
   if (navTo === '/customer/dashboard') {
     return pathname === '/customer/dashboard' || pathname === '/customer/home';
   }
-  if (navTo === '/customer/home') {
-    return pathname === '/customer/home';
-  }
   if (navTo === '/customer/my-profile') {
     return pathname === '/customer/my-profile' || pathname === '/customer/profile';
   }
@@ -150,6 +149,9 @@ export function isCustomerNavActive(fullPath, navTo) {
   }
   if (navTo === '/customer/purchases') {
     return pathname.startsWith('/customer/purchases');
+  }
+  if (navTo === '/customer/purchase-requests') {
+    return pathname.startsWith('/customer/purchase-requests');
   }
   if (navTo === '/customer/payment-history') {
     return pathname === '/customer/payment-history' || pathname.startsWith('/customer/receipts');

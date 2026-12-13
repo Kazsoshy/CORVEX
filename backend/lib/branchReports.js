@@ -35,6 +35,95 @@ export function agingBucketForDays(days) {
   return agingBucket(days);
 }
 
+/** Map field-activity / follow-up signals to OM-readable overdue reasons. */
+export function explainOverdueAccount({
+  activityType = null,
+  followUpReason = null,
+  lastPaymentDate = null,
+  daysOverdue = 0,
+} = {}) {
+  const activity = String(activityType || '').trim();
+  const followUp = String(followUpReason || '').trim();
+  if (activity === 'Payment Dispute' || followUp === 'dispute_hold') {
+    return { code: 'dispute', label: 'Payment dispute' };
+  }
+  if (
+    activity === 'No Payment'
+    || activity === 'Customer Refused'
+    || followUp === 'bm_review'
+  ) {
+    return { code: 'missed', label: 'Missed payments' };
+  }
+  if (
+    activity === 'Customer Not Available'
+    || activity === 'Customer Unavailable'
+    || activity === 'Promise to Pay'
+    || followUp === 'retry'
+    || followUp === 'ptp'
+    || followUp === 'return_visit'
+  ) {
+    return { code: 'delayed', label: 'Delayed collections' };
+  }
+  if (activity === 'Partial Collection' || activity === 'Partial') {
+    return { code: 'partial', label: 'Partial / incomplete payments' };
+  }
+  if (!lastPaymentDate && Number(daysOverdue) >= 1) {
+    return { code: 'missed', label: 'Missed payments' };
+  }
+  return { code: 'other', label: 'No recorded explanation' };
+}
+
+export async function loadOverdueExplanations(pool, customerIds) {
+  const ids = [...new Set((customerIds || []).map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0))];
+  if (!ids.length) return new Map();
+  const res = await pool.query(
+    `SELECT DISTINCT ON (far.customer_id)
+       far.customer_id,
+       far.activity_type,
+       far.follow_up_reason,
+       far.remarks,
+       far.created_at
+     FROM field_activity_reports far
+     WHERE far.customer_id = ANY($1::int[])
+       AND (
+         far.activity_type IN (
+           'No Payment', 'Payment Dispute', 'Customer Refused',
+           'Customer Not Available', 'Customer Unavailable',
+           'Promise to Pay', 'Partial Collection', 'Partial'
+         )
+         OR far.follow_up_reason IN ('ptp', 'retry', 'bm_review', 'dispute_hold', 'return_visit')
+       )
+     ORDER BY far.customer_id, far.created_at DESC NULLS LAST`,
+    [ids],
+  );
+  const map = new Map();
+  for (const row of res.rows) {
+    map.set(Number(row.customer_id), {
+      activityType: row.activity_type || null,
+      followUpReason: row.follow_up_reason || null,
+      remarks: row.remarks || null,
+      recordedAt: row.created_at || null,
+    });
+  }
+  return map;
+}
+
+/** Filter overdue accounts before OM paging (long = 61+, severe = 90+, or exact bucket). */
+export function filterDelinquencyAccounts(accounts, agingFilter) {
+  const key = String(agingFilter || '').trim().toLowerCase();
+  if (!key || key === 'all') return accounts;
+  if (key === 'long') {
+    return accounts.filter((a) => Number(a.daysOverdue) >= 61);
+  }
+  if (key === 'severe') {
+    return accounts.filter((a) => Number(a.daysOverdue) >= 90);
+  }
+  if (['1-30', '31-60', '61-90', '90+'].includes(key)) {
+    return accounts.filter((a) => String(a.bucket) === key);
+  }
+  return accounts;
+}
+
 async function sumCompletedCollections(pool, start, end, branchScoped, bid) {
   const params = [start, end];
   let sql = `SELECT COALESCE(SUM(amount), 0)::float AS total
@@ -517,6 +606,8 @@ export async function loadDelinquencyReport(pool, { resolved, branchScoped, bid 
          t.territory_name,
          TRIM(am.first_name || ' ' || am.last_name) AS collector_name,
          am.id AS collector_id,
+         TRIM(sa.first_name || ' ' || sa.last_name) AS sales_agent_name,
+         sa.id AS sales_agent_id,
          c.branch_id,
          b.name AS branch_name,
          (
@@ -529,6 +620,7 @@ export async function loadDelinquencyReport(pool, { resolved, branchScoped, bid 
        JOIN customers c ON c.customer_id = oi.customer_id
        LEFT JOIN territories t ON t.territory_id = c.territory_id
        LEFT JOIN users am ON am.id = c.account_manager_id
+       LEFT JOIN users sa ON sa.id = c.assigned_sales_agent_id
        LEFT JOIN branches b ON b.id = c.branch_id
        WHERE oi.remainder > 0`,
       params,
@@ -587,6 +679,8 @@ export async function loadDelinquencyReport(pool, { resolved, branchScoped, bid 
         customerName: row.customer_name,
         collectorName: row.collector_name || '—',
         collectorId: row.collector_id != null ? String(row.collector_id) : null,
+        salesAgentName: row.sales_agent_name || '—',
+        salesAgentId: row.sales_agent_id != null ? String(row.sales_agent_id) : null,
         branchId: row.branch_id != null ? String(row.branch_id) : null,
         branchName: row.branch_name || 'Unassigned',
         territory: row.territory_name || '—',
@@ -606,7 +700,7 @@ export async function loadDelinquencyReport(pool, { resolved, branchScoped, bid 
 
   const agingTotals = { '1-30': 0, '31-60': 0, '61-90': 0, '90+': 0 };
   const agingCounts = { '1-30': 0, '31-60': 0, '61-90': 0, '90+': 0 };
-  const accounts = [...byCustomer.values()].map((e) => {
+  const baseAccounts = [...byCustomer.values()].map((e) => {
     const days = daysOverdueFromDueDate(asOf, e.earliestDue);
     const bucket = agingBucket(days) || '1-30';
     agingTotals[bucket] = money(agingTotals[bucket] + e.outstanding);
@@ -615,6 +709,31 @@ export async function loadDelinquencyReport(pool, { resolved, branchScoped, bid 
       ...e,
       daysOverdue: days,
       bucket,
+    };
+  });
+
+  const explanationByCustomer = await loadOverdueExplanations(
+    pool,
+    baseAccounts.map((a) => a.customerId),
+  );
+
+  const accounts = baseAccounts.map((e) => {
+    const far = explanationByCustomer.get(Number(e.customerId)) || null;
+    const reason = explainOverdueAccount({
+      activityType: far?.activityType,
+      followUpReason: far?.followUpReason,
+      lastPaymentDate: e.lastPaymentDate,
+      daysOverdue: e.daysOverdue,
+    });
+    return {
+      ...e,
+      overdueReason: reason.label,
+      overdueReasonCode: reason.code,
+      overdueReasonDetail: far?.remarks || null,
+      overdueReasonRecordedAt: far?.recordedAt || null,
+      statusIndicator: e.daysOverdue >= 90
+        ? 'severe'
+        : (e.daysOverdue >= 61 ? 'long' : (e.daysOverdue >= 31 ? 'watch' : 'early')),
     };
   }).sort((a, b) => (b.daysOverdue - a.daysOverdue) || a.customerName.localeCompare(b.customerName));
 

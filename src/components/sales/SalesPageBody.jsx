@@ -8,8 +8,11 @@ import {
   fetchInvoices,
   fetchSalesAuditLogs,
   fetchSalesDashboard,
+  previewSalesVisitsRoute,
   updateFieldVisit,
 } from '../../api/salesService';
+import { SalesPurchaseRequestsPage } from './SalesPurchaseRequestsPage';
+import { openExternalNavigation } from '../../utils/mapsNavigation';
 import {
   fetchNotifications,
   markNotificationRead,
@@ -1077,89 +1080,307 @@ function ProfilePage({
       />
     </>;
 }
+function readDeviceStartCoords() {
+  return new Promise((resolve) => {
+    if (!navigator?.geolocation) {
+      resolve({});
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => resolve({
+        start_lat: pos.coords.latitude,
+        start_lng: pos.coords.longitude,
+      }),
+      () => resolve({}),
+      { enableHighAccuracy: true, timeout: 4000, maximumAge: 30000 }
+    );
+  });
+}
+
 function RouteTrackingPage({
-  navigate
+  navigate,
+  showToast,
 }) {
+  const today = manilaTodayIso();
   const [visits, setVisits] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [routePreview, setRoutePreview] = useState(null);
+  const [routeLoading, setRouteLoading] = useState(false);
+  const [filters, setFilters] = useState({
+    status: 'All',
+    schedule: today,
+    location: 'All',
+    source: 'All',
+  });
+
   useEffect(() => {
     async function load() {
       setLoading(true);
-      const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-      const res = await fetchFieldVisits({ scheduled_date: today, status: 'All' });
+      const params = { status: filters.status };
+      if (filters.schedule) params.scheduled_date = filters.schedule;
+      const res = await fetchFieldVisits(params);
       if (res.success) setVisits(res.data || []);
+      else setVisits([]);
       setLoading(false);
     }
     load();
-  }, []);
-  const withCoords = visits.filter(v => v.latitude && v.longitude);
-  const completed = visits.filter(v => v.status === 'Completed');
-  const mapCenter = withCoords.length
-    ? [Number(withCoords[0].latitude), Number(withCoords[0].longitude)]
-    : [7.0731, 125.6128];
-  const markers = withCoords.map(v => ({
-    id: v.visit_id,
-    position: [Number(v.latitude), Number(v.longitude)],
-    label: String(v.visit_id),
-    color: v.status === 'Completed' ? '#153450' : '#f59e0b',
-    popup: `${v.customer_name} — ${v.status}`,
-  }));
-  const polyline = markers.length >= 2
-    ? [{ id: 'route', positions: markers.map(m => m.position), color: 'var(--text)' }]
-    : [];
-  const coverage = visits.length ? Math.round((completed.length / visits.length) * 100) : 0;
-  if (loading) return <LoadingState message="Loading route..." />;
-  return <div className="page">
-      <StatsGrid stats={[{
-      label: 'GPS Pins',
-      value: String(withCoords.length)
-    }, {
-      label: 'Territory Coverage',
-      value: `${coverage}%`
-    }, {
-      label: 'Visits Verified',
-      value: `${completed.length}/${visits.length}`
-    }]} />
-      <section className="panel content-panel">
-        <div className="panel-section-header"><h3>Territory Coverage Map</h3></div>
-        <div style={{
-        marginTop: 16
-      }}>
-          <LeafletMap center={mapCenter} zoom={13} height={500} polylines={isSalesGpsEnabled() ? polyline : []} markers={markers} />
+  }, [filters.schedule, filters.status]);
+
+  const filteredVisits = useMemo(() => visits.filter((visit) => {
+    if (filters.source !== 'All' && String(visit.referral_source || '') !== filters.source) return false;
+    const hasCoords = Number.isFinite(Number(visit.latitude)) && Number.isFinite(Number(visit.longitude))
+      && !(Number(visit.latitude) === 0 && Number(visit.longitude) === 0);
+    if (filters.location === 'Mapped' && !hasCoords) return false;
+    if (filters.location === 'Unmapped' && hasCoords) return false;
+    return true;
+  }), [visits, filters.source, filters.location]);
+
+  const withCoords = filteredVisits.filter((v) => Number.isFinite(Number(v.latitude)) && Number.isFinite(Number(v.longitude))
+    && !(Number(v.latitude) === 0 && Number(v.longitude) === 0));
+  const completed = filteredVisits.filter((v) => v.status === 'Completed');
+  const pending = filteredVisits.filter((v) => v.status === 'Pending');
+
+  const refreshRoute = async () => {
+    setRouteLoading(true);
+    const result = await previewSalesVisitsRoute({
+      scheduled_date: filters.schedule || today,
+      status: filters.status,
+      ...(await readDeviceStartCoords()),
+    });
+    setRouteLoading(false);
+    if (result.success) setRoutePreview(result.data);
+    else {
+      setRoutePreview(null);
+      showToast?.(result.message || 'Could not optimize route.', 'error');
+    }
+  };
+
+  useEffect(() => {
+    if (!isSalesGpsEnabled()) return undefined;
+    let cancelled = false;
+    (async () => {
+      setRouteLoading(true);
+      const result = await previewSalesVisitsRoute({
+        scheduled_date: filters.schedule || today,
+        status: filters.status,
+        ...(await readDeviceStartCoords()),
+      });
+      if (cancelled) return;
+      setRoutePreview(result.success ? result.data : null);
+      setRouteLoading(false);
+    })();
+    return () => { cancelled = true; };
+  }, [filters.schedule, filters.status, today]);
+
+  const orderedIds = useMemo(() => {
+    const map = new Map();
+    (routePreview?.stops || [])
+      .filter((stop) => stop.kind === 'customer')
+      .forEach((stop) => map.set(Number(stop.visit_id), stop.sequence));
+    return map;
+  }, [routePreview]);
+
+  const markers = (routePreview?.stops?.length
+    ? routePreview.stops
+    : withCoords.map((v) => ({
+      id: `visit-${v.visit_id}`,
+      kind: 'customer',
+      visit_id: v.visit_id,
+      lat: v.latitude,
+      lng: v.longitude,
+      label: v.customer_name,
+      status: v.status,
+    }))).map((stop) => {
+    const isOrigin = stop.kind === 'origin';
+    return {
+      id: String(stop.id),
+      position: [Number(stop.lat), Number(stop.lng)],
+      label: isOrigin ? 'S' : String(stop.sequence || orderedIds.get(Number(stop.visit_id)) || ''),
+      color: isOrigin ? '#0F766E' : (stop.status === 'Completed' ? '#153450' : '#b45309'),
+      popup: (
+        <div>
+          <strong>{stop.label || 'Stop'}</strong>
+          <div>{isOrigin ? `Origin · ${stop.source || 'start'}` : `${stop.status || 'Visit'} · ${stop.visit_type || 'Sales'}`}</div>
         </div>
-        <p className="muted">{isSalesGpsEnabled() ? 'Today’s sales visits with customer coordinates on file.' : 'GPS route line is off. Turn it on in Settings to draw the path between visits.'}</p>
-      </section>
+      ),
+    };
+  });
+
+  const polyline = routePreview?.polyline?.length
+    ? [{ id: 'optimized-route', positions: routePreview.polyline, color: 'var(--text)' }]
+    : [];
+  const mapCenter = markers[0]?.position || [7.0731, 125.6128];
+  const coverage = filteredVisits.length ? Math.round((completed.length / filteredVisits.length) * 100) : 0;
+
+  if (loading) return <LoadingState message="Loading assigned visits…" />;
+
+  return (
+    <div className="page">
+      <StatsGrid stats={[
+        { label: 'Assigned visits', value: String(filteredVisits.length) },
+        { label: 'Pending', value: String(pending.length) },
+        { label: 'Completed', value: `${completed.length}/${filteredVisits.length || 0}` },
+        { label: 'Coverage', value: `${coverage}%` },
+      ]} />
+
       <section className="panel content-panel">
-        <div className="panel-section-header"><h3>Visit Verification</h3></div>
-        {completed.length ? (
+        <div className="list-section-header">
+          <div>
+            <h3>Assigned Customer Visits</h3>
+            <p className="muted" style={{ marginTop: 4 }}>
+              Referred and scheduled customers for field visits, with map and optimized route sequence.
+            </p>
+          </div>
+          <div className="list-section-controls" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            <input
+              className="filter-input"
+              type="date"
+              value={filters.schedule}
+              onChange={(e) => setFilters((prev) => ({ ...prev, schedule: e.target.value }))}
+              aria-label="Visit schedule date"
+            />
+            <select
+              className="filter-select"
+              value={filters.status}
+              onChange={(e) => setFilters((prev) => ({ ...prev, status: e.target.value }))}
+              aria-label="Visit status"
+            >
+              <option value="All">All statuses</option>
+              <option value="Pending">Pending</option>
+              <option value="Completed">Completed</option>
+            </select>
+            <select
+              className="filter-select"
+              value={filters.source}
+              onChange={(e) => setFilters((prev) => ({ ...prev, source: e.target.value }))}
+              aria-label="Referral source"
+            >
+              <option value="All">All sources</option>
+              <option value="Customer referral">Customer referral</option>
+              <option value="Assigned book">Assigned book</option>
+              <option value="Area canvass">Area canvass</option>
+              <option value="Scheduled visit">Scheduled visit</option>
+            </select>
+            <select
+              className="filter-select"
+              value={filters.location}
+              onChange={(e) => setFilters((prev) => ({ ...prev, location: e.target.value }))}
+              aria-label="Location filter"
+            >
+              <option value="All">All locations</option>
+              <option value="Mapped">Mapped only</option>
+              <option value="Unmapped">Missing map pin</option>
+            </select>
+            {isSalesGpsEnabled() ? (
+              <button className="button secondary" type="button" disabled={routeLoading} onClick={refreshRoute}>
+                {routeLoading ? 'Optimizing…' : 'Refresh route'}
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        <LeafletMap
+          center={mapCenter}
+          zoom={13}
+          height={420}
+          markers={markers}
+          polylines={isSalesGpsEnabled() ? polyline : []}
+          fitBounds={markers.map((m) => m.position)}
+        />
+        <p className="muted" style={{ marginTop: 8 }}>
+          {isSalesGpsEnabled()
+            ? (routePreview?.note || 'Optimized sequence uses assigned visit locations for this schedule day.')
+            : 'Turn on GPS route line in Settings to draw the optimized path between visits.'}
+          {routePreview?.distance_km
+            ? ` · ${Number(routePreview.distance_km).toFixed(1)} km · ~${Math.round(Number(routePreview.duration_min) || 0)} min`
+            : ''}
+        </p>
+      </section>
+
+      <section className="panel content-panel">
+        <div className="panel-section-header"><h3>Visit list</h3></div>
+        {!filteredVisits.length ? (
+          <EmptyState
+            title="No visits match these filters"
+            description="Adjust status, schedule date, source, or location filters to see assigned customers."
+          />
+        ) : (
           <div className="corvex-table-wrapper">
             <table className="corvex-table">
               <thead>
                 <tr>
+                  <th>Seq</th>
                   <th>Customer</th>
-                  <th>Scheduled Date</th>
+                  <th>Contact / Address</th>
+                  <th>Source</th>
+                  <th>Schedule</th>
                   <th>Status</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {completed.map(v => (
-                  <tr key={v.visit_id}>
-                    <td><strong>{v.customer_name}</strong></td>
-                    <td>{formatDisplayDate(v.scheduled_date)}</td>
-                    <td><StatusBadge status="Verified" /></td>
-                  </tr>
-                ))}
+                {[...filteredVisits]
+                  .sort((a, b) => (orderedIds.get(Number(a.visit_id)) || 999) - (orderedIds.get(Number(b.visit_id)) || 999))
+                  .map((visit) => (
+                    <tr key={visit.visit_id}>
+                      <td>{orderedIds.get(Number(visit.visit_id)) || '—'}</td>
+                      <td>
+                        <strong>{visit.customer_name}</strong>
+                        <div className="muted">{visit.visit_type || 'Sales'}</div>
+                      </td>
+                      <td>
+                        <div>{visit.contact_phone || '—'}</div>
+                        <div className="muted">{visit.address || 'No address on file'}</div>
+                      </td>
+                      <td>{visit.referral_source || 'Scheduled visit'}</td>
+                      <td>{formatDisplayDate(visit.scheduled_date)}</td>
+                      <td><StatusBadge status={visit.status} /></td>
+                      <td className="table-actions">
+                        <RowActionMenu
+                          label={`Actions for ${visit.customer_name}`}
+                          items={[
+                            {
+                              key: 'log',
+                              label: 'Open visit log',
+                              onSelect: () => navigate(`/sales/visit-log/${visit.visit_id}`),
+                            },
+                            {
+                              key: 'customer',
+                              label: 'Open customer',
+                              onSelect: () => navigate(`/sales/customers/${visit.customer_id}?from=schedule`),
+                            },
+                            ...(Number.isFinite(Number(visit.latitude)) && Number.isFinite(Number(visit.longitude))
+                              ? [{
+                                key: 'nav',
+                                label: 'Navigate',
+                                onSelect: () => openExternalNavigation({
+                                  latitude: Number(visit.latitude),
+                                  longitude: Number(visit.longitude),
+                                  address: visit.address,
+                                }),
+                              }]
+                              : []),
+                          ]}
+                        />
+                      </td>
+                    </tr>
+                  ))}
               </tbody>
             </table>
           </div>
-        ) : (
-          <EmptyState title="No completed visits" description="No completed visits yet today." />
         )}
       </section>
-      <div className="flex justify-end mt-4">
-        <button className="button ghost" type="button" onClick={() => navigate('/sales/dashboard')}>Back to Dashboard</button>
+
+      <div className="flex justify-end gap-2 mt-4">
+        <button className="button secondary" type="button" onClick={() => navigate('/sales/purchase-requests')}>
+          Customer referrals
+        </button>
+        <button className="button ghost" type="button" onClick={() => navigate('/sales/dashboard')}>
+          Back to Dashboard
+        </button>
       </div>
-    </div>;
+    </div>
+  );
 }
 function AuditLogPage({
   navigate
@@ -1313,6 +1534,8 @@ export function SalesPageBody({
       return <ProfilePage {...props} />;
     case 'routeTracking':
       return <RouteTrackingPage {...props} />;
+    case 'purchaseRequests':
+      return <SalesPurchaseRequestsPage {...props} />;
     case 'auditLog':
       return <AuditLogPage {...props} />;
     case 'creditHistory':

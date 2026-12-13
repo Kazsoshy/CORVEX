@@ -24,6 +24,8 @@ export const collectorRole = {
       title: 'Customers & Collections',
       items: [
         { label: 'Customers', to: '/collector/accounts' },
+        { label: 'Office Collection', to: '/collector/office-collection' },
+        { label: 'Long Overdue', to: '/collector/long-overdue' },
         { label: 'Collection History', to: '/collector/history' },
       ],
     },
@@ -42,6 +44,8 @@ export const collectorRole = {
     { label: 'Visit Outcomes', to: '/collector/field-reports' },
     { label: 'My Availability', to: '/collector/availability' },
     { label: 'Customers', to: '/collector/accounts' },
+    { label: 'Office Collection', to: '/collector/office-collection' },
+    { label: 'Long Overdue', to: '/collector/long-overdue' },
     { label: 'Collection History', to: '/collector/history' },
     { label: 'Notifications', to: '/collector/notifications' },
     { label: 'Settings', to: '/collector/settings' },

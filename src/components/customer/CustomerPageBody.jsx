@@ -7,7 +7,6 @@ import {
   fetchCustomerPortalPayments,
   fetchCustomerPortalReceiptById,
   fetchCustomerPortalReceipts,
-  fetchCustomerPortalInvoices,
   fetchCustomerStatementSummary,
 } from '../../api/customerPortalService.js';
 import {
@@ -16,9 +15,11 @@ import {
   CustomerPurchaseDetailPage,
   CustomerPurchasesPage,
 } from './customerAccountPages.jsx';
+import { CustomerPurchaseRequestsPage } from './CustomerPurchaseRequestsPage.jsx';
 import { downloadPdf } from '../../utils/dataExport.js';
 import { NotificationsInbox } from '../shared/NotificationsInbox';
 import { formatDisplayDate, formatCurrency, formatPhone } from '../../utils/formatters.js';
+import { paymentStanding, daysOverdue } from '../../utils/customerStanding.js';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
@@ -29,14 +30,7 @@ import { CustomerProfilePanel } from '../shared/CustomerProfilePanel';
 import { CustomerPaymentSchedulePage } from './CustomerPaymentSchedulePage.jsx';
 import { CustomerSalesHistoryPage } from './CustomerSalesHistoryPage.jsx';
 import { NavIcon } from '../../navIcons.jsx';
-import {
-  customerDeadlineDate,
-  customerDaysOverdue,
-  overdueTone,
-} from '../../utils/customerDetailModel.js';
-import { paymentStanding } from '../../utils/customerStanding.js';
-import { useI18n } from '../../i18n/I18nProvider.jsx';
-
+import { useNavigate } from 'react-router-dom';
 function portalStatusLabel(status) {
   switch (String(status || '').toLowerCase()) {
     case 'invited':
@@ -54,7 +48,7 @@ function portalStatusLabel(status) {
 
 function LoginPage({
   navigate,
-  showToast
+  showToast: _showToast,
 }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -132,439 +126,8 @@ function monthStartKey(monthStart) {
   return String(monthStart).slice(0, 10);
 }
 
-function paymentDeadlineCopy(account) {
-  const outstanding = Number(account?.outstanding_balance || 0);
-  if (outstanding <= 0.009) {
-    return {
-      status: 'Fully Paid',
-      badge: 'Fully Paid',
-      remainingLabel: 'No balance due',
-      detail: 'No outstanding balance on this account.',
-      tone: overdueTone(0),
-      severity: 'paid',
-    };
-  }
-  const deadline = customerDeadlineDate(account);
-  const daysOverdue = customerDaysOverdue(account);
-  const daysUntil = account?.days_until_due;
-  const status = account?.payment_status || paymentStanding(account);
-  if (daysOverdue > 0) {
-    return {
-      status,
-      badge: 'Overdue',
-      remainingLabel: `${daysOverdue} day${daysOverdue === 1 ? '' : 's'} overdue`,
-      detail: 'Please settle your payment as soon as possible to avoid further delinquency.',
-      tone: overdueTone(daysOverdue),
-      severity: 'overdue',
-    };
-  }
-  if (daysUntil === 0) {
-    return {
-      status: 'Due Today',
-      badge: 'Due Soon',
-      remainingLabel: 'Due today',
-      detail: 'Please settle your payment today to avoid late fees.',
-      tone: { label: 'Due today', color: 'var(--palette-warning, #b45309)', severity: 'mid' },
-      severity: 'soon',
-    };
-  }
-  if (Number.isFinite(Number(daysUntil)) && Number(daysUntil) > 0) {
-    const remaining = Number(daysUntil);
-    const dueSoon = remaining <= 7;
-    return {
-      status: status || 'Upcoming',
-      badge: dueSoon ? 'Due Soon' : 'On Track',
-      remainingLabel: `${remaining} day${remaining === 1 ? '' : 's'} remaining`,
-      detail: 'Please settle your payment before the due date to avoid late fees.',
-      tone: dueSoon
-        ? { label: 'Due soon', color: 'var(--palette-warning, #b45309)', severity: 'mid' }
-        : { label: 'On track', color: 'var(--palette-success, #15803d)', severity: 'ok' },
-      severity: dueSoon ? 'soon' : 'ok',
-    };
-  }
-  return {
-    status: status || 'Has Balance',
-    badge: 'On Track',
-    remainingLabel: deadline ? 'Deadline on file' : 'No due date',
-    detail: deadline ? `Next deadline ${formatDisplayDate(deadline)}.` : 'No unpaid invoice due date on file.',
-    tone: overdueTone(0),
-    severity: 'ok',
-  };
-}
-
-function buildAccountActivity({ payments = [], invoices = [] }) {
-  const events = [];
-  for (const payment of payments.slice(0, 8)) {
-    events.push({
-      key: `pay-${payment.collectionpayment_id}`,
-      type: 'payment',
-      title: 'Payment Received',
-      detail: `${payment.receipt_number || `Payment #${payment.collectionpayment_id}`} · ${formatCurrency(Number(payment.amount || 0))}`,
-      date: payment.payment_date || payment.receipt_date,
-      sort: String(payment.payment_date || ''),
-    });
-  }
-  for (const invoice of invoices.slice(0, 8)) {
-    events.push({
-      key: `inv-${invoice.sales_invoices_id}`,
-      type: 'invoice',
-      title: 'Invoice Generated',
-      detail: invoice.invoice_number || `Invoice #${invoice.sales_invoices_id}`,
-      date: invoice.invoices_date,
-      sort: String(invoice.invoices_date || ''),
-    });
-    const items = Array.isArray(invoice.items) ? invoice.items : [];
-    if (items[0]) {
-      events.push({
-        key: `buy-${invoice.sales_invoices_id}-${items[0].product_id || 0}`,
-        type: 'purchase',
-        title: 'Purchase Made',
-        detail: `${items[0].product_name || 'Product'}${items[0].quantity != null ? ` · Qty: ${items[0].quantity}` : ''}`,
-        date: invoice.invoices_date,
-        sort: String(invoice.invoices_date || ''),
-      });
-    }
-  }
-  return events
-    .sort((a, b) => String(b.sort).localeCompare(String(a.sort)))
-    .slice(0, 6);
-}
-
-const ACTIVITY_TITLE_KEYS = {
-  'Payment Received': 'customer.activity.paymentReceived',
-  'Invoice Generated': 'customer.activity.invoiceGenerated',
-  'Purchase Made': 'customer.activity.purchaseMade',
-};
-
-function HomePage({ navigate }) {
-  const { t } = useI18n();
-  const [account, setAccount] = useState(null);
-  const [payments, setPayments] = useState([]);
-  const [invoices, setInvoices] = useState([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    async function load() {
-      setLoading(true);
-      const [meRes, payRes, invRes] = await Promise.all([
-        fetchCustomerPortalMe(),
-        fetchCustomerPortalPayments(),
-        fetchCustomerPortalInvoices(),
-      ]);
-      if (meRes.success) setAccount(meRes.data);
-      if (payRes.success) setPayments(payRes.data || []);
-      if (invRes.success) setInvoices(invRes.data || []);
-      setLoading(false);
-    }
-    load();
-  }, []);
-
-  const outstanding = Number(account?.outstanding_balance || 0);
-  const amountPaid = useMemo(
-    () => payments.reduce((sum, row) => sum + Number(row.amount || 0), 0),
-    [payments]
-  );
-  const customerName = account
-    ? `${account.first_name || ''} ${account.last_name || ''}`.trim() || t('customer.defaultName')
-    : t('customer.defaultName');
-  const accountNumber = account?.customer_code || '—';
-  const deadlineInfo = paymentDeadlineCopy(account);
-  const monthlyAmount = Number(account?.monthly_amount || 0);
-  const deadline = customerDeadlineDate(account);
-  const paymentTerms = monthlyAmount > 0 || invoices.some((inv) => {
-    const payType = String(inv.pay_type || '').toLowerCase();
-    const arrangement = String(inv.payment_arrangement || '').toLowerCase();
-    return payType === 'installment' || payType === 'monthly' || arrangement === 'installment';
-  })
-    ? 'Monthly'
-    : (invoices.length ? 'Spot Cash' : '—');
-  const activity = useMemo(
-    () => buildAccountActivity({ payments, invoices }),
-    [payments, invoices]
-  );
-  const paymentsPagination = usePagination(payments, 5);
-  const paymentTermsDisplay = paymentTerms === 'Monthly'
-    ? t('customer.terms.monthly')
-    : paymentTerms === 'Spot Cash'
-      ? t('customer.terms.spotCash')
-      : paymentTerms;
-
-  if (loading) return <LoadingState message={t('customer.loadingAccount')} />;
-
-  return (
-    <div className="page customer-page">
-      <div className="customer-home-main customer-dash">
-        <section className="customer-dash-banner">
-          <div className="customer-dash-welcome">
-            <div className="customer-dash-welcome__identity">
-              <div>
-                <p className="customer-dash-welcome__eyebrow">{t('customer.welcomeBack')}</p>
-                <h2 className="customer-dash-welcome__name">{customerName}</h2>
-                <p className="customer-dash-welcome__account">{t('customer.accountNo', { number: accountNumber })}</p>
-              </div>
-            </div>
-            <svg
-              className="customer-dash-welcome__art"
-              viewBox="0 0 460 120"
-              fill="none"
-              xmlns="http://www.w3.org/2000/svg"
-              aria-hidden="true"
-              focusable="false"
-            >
-              {/* Soft orbital arcs */}
-              <path
-                d="M110 126C160 66 218 46 286 60C350 73 400 42 456 -8"
-                stroke="#153450"
-                strokeOpacity="0.08"
-                strokeWidth="1.5"
-              />
-              <path
-                d="M180 132C225 84 282 76 346 88C395 97 434 74 470 36"
-                stroke="#153450"
-                strokeOpacity="0.07"
-                strokeWidth="1.5"
-              />
-              <path
-                d="M250 -10C284 38 338 56 410 38"
-                stroke="#153450"
-                strokeOpacity="0.06"
-                strokeWidth="1.5"
-              />
-
-              {/* Faint background document / receipt / calendar silhouettes */}
-              <g opacity="0.1" fill="#153450">
-                <rect x="138" y="14" width="22" height="26" rx="5" transform="rotate(-12 138 14)" />
-                <rect x="242" y="10" width="24" height="20" rx="5" transform="rotate(10 242 10)" />
-                <circle cx="94" cy="96" r="14" />
-              </g>
-
-              {/* Floating CORVEX-palette nodes (clustered right, cropped cleanly) */}
-              <g>
-                <circle cx="176" cy="86" r="18" fill="#153450" fillOpacity="0.14" />
-                <path d="M170 86h12M176 80v12" stroke="#153450" strokeOpacity="0.55" strokeWidth="2" strokeLinecap="round" />
-
-                <circle cx="222" cy="54" r="11" fill="#0F766E" fillOpacity="0.18" />
-                <path d="M218 54l3 3 5-6" stroke="#0F766E" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-
-                <circle cx="256" cy="94" r="15" fill="#D97706" fillOpacity="0.18" />
-                <circle cx="256" cy="94" r="5" stroke="#B45309" strokeWidth="1.8" />
-
-                <circle cx="294" cy="48" r="20" fill="#153450" fillOpacity="0.88" />
-                <rect x="286" y="42" width="16" height="12" rx="2.5" stroke="#FFFFFF" strokeWidth="1.7" />
-                <path d="M286 46h16" stroke="#FFFFFF" strokeWidth="1.5" />
-
-                <circle cx="332" cy="96" r="22" fill="#1E4B73" fillOpacity="0.85" />
-                <path d="M325 97l4 4 9-10" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-
-                <circle cx="364" cy="42" r="14" fill="#15803D" fillOpacity="0.2" />
-                <circle cx="364" cy="42" r="5" fill="#15803D" fillOpacity="0.7" />
-
-                <circle cx="394" cy="80" r="16" fill="#D97706" fillOpacity="0.22" />
-                <path d="M394 74v12M390 78h6.5a2 2 0 0 1 0 4H390" stroke="#B45309" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
-
-                <circle cx="430" cy="36" r="24" fill="#153450" fillOpacity="0.12" />
-                <circle cx="430" cy="36" r="12" fill="#153450" fillOpacity="0.22" />
-
-                <circle cx="442" cy="102" r="19" fill="#0F766E" fillOpacity="0.16" />
-                <circle cx="204" cy="106" r="8" fill="#153450" fillOpacity="0.18" />
-                <circle cx="342" cy="18" r="7" fill="#D97706" fillOpacity="0.25" />
-                <circle cx="272" cy="18" r="6" fill="#153450" fillOpacity="0.16" />
-              </g>
-            </svg>
-          </div>
-
-          <div className="customer-dash-summary" aria-label={t('customer.paymentSummary')}>
-            <article className="customer-dash-card customer-dash-summary-card">
-              <div className="customer-dash-icon customer-dash-icon--brand" aria-hidden="true">
-                <NavIcon name="package" />
-              </div>
-              <div className="customer-dash-card__body">
-                <p className="customer-dash-kicker">{t('customer.outstandingBalance')}</p>
-                <p className="customer-dash-value customer-dash-value--md kpi-money">{formatCurrency(outstanding)}</p>
-              </div>
-            </article>
-            <article className="customer-dash-card customer-dash-summary-card">
-              <div className="customer-dash-icon customer-dash-icon--success" aria-hidden="true">
-                <NavIcon name="check-circle" />
-              </div>
-              <div className="customer-dash-card__body">
-                <p className="customer-dash-kicker">{t('customer.amountPaid')}</p>
-                <p className="customer-dash-value customer-dash-value--md kpi-money">{formatCurrency(amountPaid)}</p>
-              </div>
-            </article>
-            <article className="customer-dash-card customer-dash-summary-card">
-              <div className="customer-dash-icon customer-dash-icon--muted" aria-hidden="true">
-                <NavIcon name="calendar" />
-              </div>
-              <div className="customer-dash-card__body">
-                <p className="customer-dash-kicker">{t('customer.paymentTerms')}</p>
-                <p className="customer-dash-value customer-dash-value--md">{paymentTermsDisplay}</p>
-              </div>
-            </article>
-          </div>
-        </section>
-
-        <section className="customer-dash-priority">
-          <article className="customer-dash-card customer-dash-priority-card">
-            <div className="customer-dash-icon customer-dash-icon--brand" aria-hidden="true">
-              <NavIcon name="calendar" />
-            </div>
-            <div className="customer-dash-priority-card__center">
-              <p className="customer-dash-value">
-                {deadline ? formatDisplayDate(deadline) : '—'}
-              </p>
-              <span className={`customer-dash-pill customer-dash-pill--${deadlineInfo.severity}`}>
-                <NavIcon name="clock" />
-                {deadlineInfo.remainingLabel}
-              </span>
-            </div>
-            <p className="customer-dash-kicker">{t('customer.paymentDeadline')}</p>
-          </article>
-
-          <article className="customer-dash-card customer-dash-priority-card">
-            <div className="customer-dash-icon customer-dash-icon--brand" aria-hidden="true">
-              <NavIcon name={deadlineInfo.severity === 'overdue' ? 'alert-triangle' : 'check-circle'} />
-            </div>
-            <div className="customer-dash-priority-card__center">
-              <span className={`customer-dash-pill customer-dash-pill--${deadlineInfo.severity}`}>
-                {deadlineInfo.badge}
-              </span>
-              <p className="customer-dash-hint">{deadlineInfo.detail}</p>
-            </div>
-            <p className="customer-dash-kicker">{t('customer.paymentStatus')}</p>
-          </article>
-
-          <article className="customer-dash-card customer-dash-priority-card">
-            <div className="customer-dash-icon customer-dash-icon--brand" aria-hidden="true">
-              <NavIcon name="philippine-peso" />
-            </div>
-            <div className="customer-dash-priority-card__center">
-              <p className="customer-dash-value">
-                {monthlyAmount > 0
-                  ? formatCurrency(monthlyAmount)
-                  : (paymentTerms === 'Spot Cash' ? '—' : formatCurrency(0))}
-              </p>
-              {monthlyAmount <= 0 && paymentTerms === 'Spot Cash' ? (
-                <p className="customer-dash-hint">{t('customer.terms.spotCash')}</p>
-              ) : null}
-            </div>
-            <p className="customer-dash-kicker">{t('customer.monthlyPayment')}</p>
-          </article>
-        </section>
-
-        <section className="customer-dash-bottom">
-          <article className="customer-dash-card customer-dash-payments">
-            <div className="customer-dash-section-header">
-              <div className="customer-dash-section-header__title">
-                <NavIcon name="philippine-peso" />
-                <h3>{t('customer.recentPayments')}</h3>
-              </div>
-              <button
-                type="button"
-                className="customer-dash-view-all"
-                onClick={() => navigate('/customer/payment-history')}
-              >
-                {t('customer.viewAll')} <NavIcon name="chevronRight" />
-              </button>
-            </div>
-            {payments.length ? (
-              <>
-                <div className="corvex-table-wrapper">
-                  <table className="corvex-table customer-dash-table">
-                    <thead>
-                      <tr>
-                        <th>{t('customer.receiptNo')}</th>
-                        <th>{t('customer.paymentDate')}</th>
-                        <th>{t('customer.amount')}</th>
-                        <th>{t('customer.paymentMethod')}</th>
-                        <th>{t('customer.status')}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {paymentsPagination.paginatedData.map((p) => (
-                        <tr key={p.collectionpayment_id}>
-                          <td>
-                            <button
-                              type="button"
-                              className="customer-dash-linkish"
-                              onClick={() => {
-                                if (p.receipts_id) navigate(`/customer/receipts/${p.receipts_id}`);
-                                else navigate('/customer/payment-history');
-                              }}
-                            >
-                              {p.receipt_number || `PAY-${p.collectionpayment_id}`}
-                            </button>
-                          </td>
-                          <td>{formatDisplayDate(p.payment_date)}</td>
-                          <td>{formatCurrency(Number(p.amount))}</td>
-                          <td>
-                            <span className="customer-dash-method">
-                              <NavIcon name={/gcash|transfer|bank|card/i.test(String(p.payment_method || '')) ? 'credit-card' : 'philippine-peso'} />
-                              {p.payment_method || '—'}
-                            </span>
-                          </td>
-                          <td>
-                            <StatusBadge status={p.ledger_status || p.status || 'Paid'} />
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                <Pagination {...paymentsPagination} />
-              </>
-            ) : (
-              <EmptyState
-                title={t('customer.noPaymentsYet')}
-                description={t('customer.noPaymentsDesc')}
-              />
-            )}
-          </article>
-
-          <article className="customer-dash-card customer-dash-activity">
-            <div className="customer-dash-section-header">
-              <div className="customer-dash-section-header__title">
-                <NavIcon name="clock" />
-                <h3>{t('customer.accountActivity')}</h3>
-              </div>
-              <button
-                type="button"
-                className="customer-dash-view-all"
-                onClick={() => navigate('/customer/sales-history')}
-              >
-                {t('customer.viewAll')} <NavIcon name="chevronRight" />
-              </button>
-            </div>
-            {activity.length ? (
-              <ol className="customer-dash-timeline">
-                {activity.map((event) => (
-                  <li key={event.key} className={`customer-dash-timeline__item customer-dash-timeline__item--${event.type}`}>
-                    <span className="customer-dash-timeline__dot" aria-hidden="true" />
-                    <div className="customer-dash-timeline__body">
-                      <div className="customer-dash-timeline__copy">
-                        <strong>{ACTIVITY_TITLE_KEYS[event.title] ? t(ACTIVITY_TITLE_KEYS[event.title]) : event.title}</strong>
-                        <span>{event.detail}</span>
-                      </div>
-                      <time dateTime={String(event.date || '').slice(0, 10)}>
-                        {event.date ? formatDisplayDate(event.date) : '—'}
-                      </time>
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            ) : (
-              <EmptyState
-                title={t('customer.noActivityYet')}
-                description={t('customer.noActivityDesc')}
-              />
-            )}
-          </article>
-        </section>
-      </div>
-    </div>
-  );
-}
 function AccountDetailsPage() {
+  const navigate = useNavigate();
   const [account, setAccount] = useState(null);
   const [loading, setLoading] = useState(true);
   useEffect(() => {
@@ -577,16 +140,21 @@ function AccountDetailsPage() {
   }, []);
   if (loading) return <LoadingState message="Loading account details…" />;
   if (!account) return <EmptyState title="Account unavailable" description="Could not load your customer record." />;
+  const standing = paymentStanding(account);
+  const overdueDays = daysOverdue({
+    ...account,
+    daysOverdue: account.days_overdue,
+    has_overdue_invoice: account.has_overdue_invoice,
+  });
   return <div className="page customer-page">
     <section className="panel content-panel relative overflow-hidden">
-      <div className="list-section-header"><h3>Account Information</h3></div>
+      <div className="list-section-header"><h3>Personal Information</h3></div>
       <DetailRowsTable rows={[
         { label: 'Customer Name', value: <strong>{`${account.first_name || ''} ${account.last_name || ''}`.trim() || '—'}</strong> },
         { label: 'Account Number', value: <span className="mono-cell">{account.customer_code || account.customer_id || '—'}</span> },
-        { label: 'Address', value: account.address || '—' },
+        { label: 'Address', value: account.complete_address || account.address || '—' },
         { label: 'Branch', value: account.branch_name || '—' },
-        { label: 'Account Status', value: <StatusBadge status={account.status || '—'} /> },
-        { label: 'Portal Status', value: <StatusBadge status={portalStatusLabel(account.portal_status)} /> },
+        { label: 'Territory', value: account.territory_name || '—' },
       ]} />
     </section>
 
@@ -594,8 +162,61 @@ function AccountDetailsPage() {
       <div className="list-section-header"><h3>Contact Information</h3></div>
       <DetailRowsTable rows={[
         { label: 'Contact Number', value: formatPhone(account.contact_phone) },
-        { label: 'Email', value: account.portal_email || '—' },
+        { label: 'Portal Email', value: account.portal_email || '—' },
+        { label: 'Sign-in Email', value: account.sign_in_email || '—' },
       ]} />
+    </section>
+
+    <section className="panel content-panel relative overflow-hidden">
+      <div className="list-section-header"><h3>Account Status & Credit</h3></div>
+      <DetailRowsTable rows={[
+        { label: 'Account Status', value: <StatusBadge status={account.status || '—'} /> },
+        { label: 'Portal Status', value: <StatusBadge status={portalStatusLabel(account.portal_status)} /> },
+        { label: 'Account Standing', value: <StatusBadge status={standing} /> },
+        { label: 'Payment Status', value: <StatusBadge status={account.payment_status || '—'} /> },
+        { label: 'Credit Limit', value: formatCurrency(Number(account.credit_limit || 0)) },
+        { label: 'Outstanding Balance', value: <strong>{formatCurrency(Number(account.outstanding_balance || 0))}</strong> },
+        {
+          label: 'Overdue Duration',
+          value: overdueDays > 0 ? `${overdueDays} day${overdueDays === 1 ? '' : 's'}` : 'None',
+        },
+        {
+          label: 'Payment Due Day',
+          value: account.payment_due_day ? `Day ${account.payment_due_day}` : '—',
+        },
+      ]} />
+    </section>
+
+    <section className="panel content-panel relative overflow-hidden">
+      <div className="list-section-header"><h3>Assigned Sales Agent & Schedule</h3></div>
+      <DetailRowsTable rows={[
+        { label: 'Assigned Sales Agent', value: account.assigned_sales_agent_name || 'Not assigned yet' },
+        {
+          label: 'Agent Employee ID',
+          value: account.assigned_sales_agent_employee_id || '—',
+        },
+        {
+          label: 'Next Payment Deadline',
+          value: account.earliest_due_date ? formatDisplayDate(account.earliest_due_date) : '—',
+        },
+        {
+          label: 'Monthly Payment',
+          value: Number(account.monthly_amount) > 0
+            ? formatCurrency(Number(account.monthly_amount))
+            : '—',
+        },
+      ]} />
+      <div className="flex flex-wrap gap-2 mt-3">
+        <button className="button secondary" type="button" onClick={() => navigate('/customer/payment-schedule')}>
+          Open payment schedule
+        </button>
+        <button className="button secondary" type="button" onClick={() => navigate('/customer/purchase-requests')}>
+          Contact sales agent
+        </button>
+        <button className="button secondary" type="button" onClick={() => navigate('/customer/balances')}>
+          View overdue accounts
+        </button>
+      </div>
     </section>
   </div>;
 }
@@ -1131,9 +752,6 @@ export function CustomerPageBody({
     case 'dashboard':
       body = <CustomerDashboardPage {...props} />;
       break;
-    case 'home':
-      body = <HomePage {...props} />;
-      break;
     case 'accountDetails':
       body = <AccountDetailsPage {...props} />;
       break;
@@ -1145,6 +763,9 @@ export function CustomerPageBody({
       break;
     case 'balances':
       body = <CustomerBalancesPage {...props} />;
+      break;
+    case 'purchaseRequests':
+      body = <CustomerPurchaseRequestsPage {...props} />;
       break;
     case 'paymentSchedule':
       body = <CustomerPaymentSchedulePage {...props} />;

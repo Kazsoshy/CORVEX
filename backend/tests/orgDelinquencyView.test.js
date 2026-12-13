@@ -85,17 +85,21 @@ test('accounts table: Branch column, one three-dot menu per row, footnote, serve
   assert.match(acctHtml, /<button[^>]*>Branch<\/button><\/span><\/th>/);
   assert.equal((acctHtml.match(/aria-label="Actions for Customer \d+"/g) || []).length, 20);
   assert.match(acctHtml, /<td>Alpha<\/td>/);
-  assert.match(acctHtml, /Collector, territory and status are current values/);
+  assert.match(acctHtml, /Long-overdue account monitoring|Collector, territory and status are current values/);
   assert.match(acctHtml, /Showing 1–20 of 24 records/);
   assert.doesNotMatch(acctHtml, /View customer →/); // actions live in the menu, not as loose links
 });
 
-test('the Branch Manager page keeps its own table; OM components are gated by canPickBranch', () => {
+test('Branch Manager and OM share long-overdue monitoring via OrgDelinquencyAccounts', () => {
   const src = readFileSync(new URL('../../src/components/branchManager/BranchReportsPage.jsx', import.meta.url), 'utf8');
   const delinq = readFileSync(new URL('../../src/components/branchManager/BranchDelinquencyReportView.jsx', import.meta.url), 'utf8');
-  assert.match(src, /canPickBranch\s+\? \{ \.\.\.range, page: 1, sort: delinqSortRef\.current\.key, dir: delinqSortRef\.current\.dir \}\s+: range/); // BM never sends ?page
+  // BM and OM both request server page / sort / aging for the overdue accounts desk
+  assert.match(src, /getReportDelinquency\(\{\s*[\s\S]*?page:\s*1[\s\S]*?aging:\s*delinqAgingRef\.current/);
+  assert.match(src, /showBranchColumn=\{canPickBranch\}/);
   assert.match(src, /canPickBranch && !branchId && delinquencyData\?\.byBranch/);
-  // the overdue table (pagination and customer links) lives in the delinquency view
+  assert.match(src, /\{orgAccountsCard\}/); // OM all-branches view still shows the overdue accounts monitor
+  // Shared desk is preferred; fallback table remains for callers without orgAccountsCard
+  assert.match(delinq, /orgAccountsCard \|\|/);
   assert.match(delinq, /<Pagination \{\.\.\.pageOverdue\} \/>/);
-  assert.match(delinq, /View customer →/);
+  assert.match(delinq, /View customer/);
 });

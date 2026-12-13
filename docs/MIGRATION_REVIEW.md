@@ -1,6 +1,34 @@
 # Migration review checklist
 
-## Current change: `113_credit_consent.sql` (merged from `This`, renumbered from `108`)
+## Current change: `114_transfer_delivery_scheduling.sql`
+
+### 1. Search first
+
+- [x] Extends existing `inventory_transfers` (REQ-INV-03 / FR-22…25); no parallel transfer tables
+- [x] No existing vehicle/fleet table; adds minimal `branch_vehicles` for transfer logistics only
+- [x] Reuses transfer notifications pattern in `inventoryTransferNotifications.js`
+
+### 2. Justify
+
+- [x] Warehouse inter-branch delivery date + transport availability on existing transfer workflow
+- [x] Unique `114_` prefix; registered in `run_migrations.js`
+- [x] Non-destructive (`CREATE TABLE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`, seed INSERT only when empty)
+
+### 3. Safety
+
+- [x] No DROP TABLE / TRUNCATE / mass DELETE of business rows
+- [x] Existing transfers remain valid (`requested_delivery_date` nullable for legacy rows; new creates require it in API)
+- [x] Idempotent column/table adds
+
+### 4. Verify
+
+- [x] `npm run check:migrations`
+- [x] Local migrate smoke (`114_transfer_delivery_scheduling.sql`)
+- [x] No production execution without separate approval
+
+---
+
+## Previous change: `113_credit_consent.sql` (merged from `This`, renumbered from `108`)
 
 ### 1. Search first
 

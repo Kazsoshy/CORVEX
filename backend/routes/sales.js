@@ -52,6 +52,7 @@ import {
   withProducts,
 } from '../lib/salesAreaAssignments.js';
 import { optimizeFieldStops } from '../lib/fieldRouteOptimize.js';
+import { manilaDateString } from '../lib/sawCollection.js';
 import {
   SALES_ASSIGNMENT_OUTCOMES,
   isValidSalesFarOutcome,
@@ -1381,6 +1382,19 @@ router.get('/visits', async (req, res) => {
          c.contact_person_lname,
          c.contact_person_phone,
          c.status AS customer_status,
+         c.source_assignment_id,
+         c.assigned_sales_agent_id,
+         CASE
+           WHEN EXISTS (
+             SELECT 1 FROM purchase_requests pr
+             WHERE pr.customer_id = c.customer_id
+               AND (pr.sales_agent_id = fv.user_id OR c.assigned_sales_agent_id = fv.user_id)
+               AND pr.status IN ('Pending', 'In Review')
+           ) THEN 'Customer referral'
+           WHEN c.source_assignment_id IS NOT NULL THEN 'Area canvass'
+           WHEN c.assigned_sales_agent_id = fv.user_id THEN 'Assigned book'
+           ELSE 'Scheduled visit'
+         END AS referral_source,
          fv.user_id,
          u.first_name AS agent_first_name,
          u.last_name AS agent_last_name,
@@ -1658,6 +1672,197 @@ router.put('/visits/:id', async (req, res) => {
   }
 });
 
+router.post('/visits/route-preview', async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const userId = req.currentUser.id;
+    const scheduledDate = isValidDate(req.body?.scheduled_date)
+      ? req.body.scheduled_date
+      : manilaDateString();
+    const statusFilter = typeof req.body?.status === 'string' && req.body.status.trim() && req.body.status !== 'All'
+      ? req.body.status.trim()
+      : null;
+
+    const conditions = ['fv.user_id = $1', 'fv.scheduled_date = $2'];
+    const params = [userId, scheduledDate];
+    if (statusFilter) {
+      conditions.push('fv.status = $3');
+      params.push(statusFilter);
+    }
+
+    const visits = await pool.query(
+      `SELECT
+         fv.visit_id,
+         fv.customer_id,
+         fv.status,
+         fv.visit_type,
+         COALESCE(NULLIF(CONCAT_WS(' ', c.first_name, c.middle_name, c.last_name), ''), 'Customer') AS customer_name,
+         c.latitude::float AS latitude,
+         c.longitude::float AS longitude,
+         c.address,
+         c.contact_phone
+       FROM field_visits fv
+       JOIN customers c ON c.customer_id = fv.customer_id
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY fv.visit_id ASC`,
+      params
+    );
+
+    const seenCustomers = new Set();
+    const stops = [];
+    let skippedMissingCoords = 0;
+    let skippedDuplicates = 0;
+    for (const row of visits.rows) {
+      const customerKey = Number(row.customer_id);
+      if (seenCustomers.has(customerKey)) {
+        skippedDuplicates += 1;
+        continue;
+      }
+      const lat = Number(row.latitude);
+      const lng = Number(row.longitude);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
+        skippedMissingCoords += 1;
+        continue;
+      }
+      seenCustomers.add(customerKey);
+      stops.push({
+        id: `visit-${row.visit_id}`,
+        visit_id: row.visit_id,
+        customer_id: row.customer_id,
+        lat,
+        lng,
+        label: row.customer_name,
+        status: row.status,
+        visit_type: row.visit_type,
+        address: row.address || null,
+        contact_phone: row.contact_phone || null,
+      });
+    }
+
+    const bodyLat = Number(req.body?.start_lat ?? req.body?.latitude);
+    const bodyLng = Number(req.body?.start_lng ?? req.body?.longitude);
+    const hasLiveStart = Number.isFinite(bodyLat) && Number.isFinite(bodyLng)
+      && !(bodyLat === 0 && bodyLng === 0)
+      && Math.abs(bodyLat) <= 90
+      && Math.abs(bodyLng) <= 180;
+
+    let start = null;
+    let startSource = null;
+    if (hasLiveStart) {
+      start = { lat: bodyLat, lng: bodyLng };
+      startSource = 'device';
+    } else if (req.currentUser.branchId) {
+      const branch = await pool.query(
+        `SELECT name, latitude::float AS lat, longitude::float AS lng
+         FROM branches WHERE id = $1`,
+        [req.currentUser.branchId]
+      );
+      const branchLat = Number(branch.rows[0]?.lat);
+      const branchLng = Number(branch.rows[0]?.lng);
+      if (Number.isFinite(branchLat) && Number.isFinite(branchLng) && !(branchLat === 0 && branchLng === 0)) {
+        start = { lat: branchLat, lng: branchLng };
+        startSource = 'branch';
+      }
+    }
+
+    if (!start) {
+      return res.status(400).json({
+        success: false,
+        message: 'Could not determine a starting point. Allow location access or set a map pin on the branch.',
+      });
+    }
+
+    if (!stops.length) {
+      return res.status(200).json({
+        success: true,
+        data: {
+          mode: 'visit_tour',
+          scheduled_date: scheduledDate,
+          start: { ...start, label: startSource === 'device' ? 'Your current location' : 'Branch location', source: startSource },
+          provider: 'none',
+          note: 'No visit stops with coordinates are available for this day.',
+          distance_km: 0,
+          duration_min: 0,
+          stops: [{
+            id: 'origin',
+            sequence: 0,
+            kind: 'origin',
+            label: startSource === 'device' ? 'Your current location' : 'Branch location',
+            lat: start.lat,
+            lng: start.lng,
+            source: startSource,
+          }],
+          polyline: [],
+          skipped_missing_coords: skippedMissingCoords,
+          skipped_duplicates: skippedDuplicates,
+        },
+      });
+    }
+
+    const optimized = await optimizeFieldStops(start, stops);
+    const stopById = new Map(stops.map((s) => [String(s.id), s]));
+    const orderedStops = (optimized.ordered || []).map((row, index) => {
+      const original = stopById.get(String(row.id)) || {};
+      return {
+        id: row.id,
+        sequence: index + 1,
+        kind: 'customer',
+        label: row.label || original.label,
+        lat: row.lat,
+        lng: row.lng,
+        visit_id: original.visit_id || null,
+        customer_id: original.customer_id || null,
+        status: original.status || null,
+        visit_type: original.visit_type || null,
+        address: original.address || null,
+        contact_phone: original.contact_phone || null,
+      };
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        mode: 'visit_tour',
+        scheduled_date: scheduledDate,
+        start: {
+          ...start,
+          label: startSource === 'device' ? 'Your current location' : 'Branch location',
+          source: startSource,
+        },
+        provider: optimized.provider,
+        note: [
+          startSource === 'device'
+            ? 'Optimized visit sequence from your current location.'
+            : 'Optimized visit sequence from your branch (device location unavailable).',
+          optimized.provider.startsWith('osrm')
+            ? 'Road network via OSRM (no live traffic).'
+            : 'Straight-line fallback; road network unavailable.',
+        ].join(' '),
+        distance_km: optimized.distanceKm,
+        duration_min: optimized.durationMin,
+        stops: [
+          {
+            id: 'origin',
+            sequence: 0,
+            kind: 'origin',
+            label: startSource === 'device' ? 'Your current location' : 'Branch location',
+            lat: start.lat,
+            lng: start.lng,
+            source: startSource,
+          },
+          ...orderedStops,
+        ],
+        polyline: optimized.polyline,
+        skipped_missing_coords: skippedMissingCoords,
+        skipped_duplicates: skippedDuplicates,
+      },
+    });
+  } catch (error) {
+    console.error('[Sales] POST /visits/route-preview error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to build visit route preview.' });
+  }
+});
+
 // ──────────────────────────────────────────────────────────────────────────────
 // Collection Payments — scoped to the logged-in collector
 // GET /api/sales/payments
@@ -1719,8 +1924,9 @@ router.get('/purchase-requests', async (req, res) => {
 
     const result = await pool.query(
       `SELECT pr.request_id, pr.status, pr.notes, pr.agent_reply, pr.created_at, pr.updated_at,
-              pr.sales_invoices_id,
-              c.customer_id, c.customer_code,
+              pr.sales_invoices_id, pr.sales_agent_id,
+              c.customer_id, c.customer_code, c.contact_phone, c.address,
+              c.latitude::float AS latitude, c.longitude::float AS longitude,
               c.first_name || ' ' || c.last_name AS customer_name
        FROM purchase_requests pr
        JOIN customers c ON c.customer_id = pr.customer_id
@@ -1757,7 +1963,16 @@ router.get('/purchase-requests', async (req, res) => {
       data: result.rows.map((row) => {
         const items = itemsByRequest[row.request_id] || [];
         const estimated_total = items.reduce((sum, item) => sum + item.unit_price * item.quantity, 0);
-        return { ...row, items, estimated_total };
+        const notes = String(row.notes || '');
+        const isAssistance = !items.length || /^\[Assistance\]/i.test(notes);
+        return {
+          ...row,
+          items,
+          estimated_total,
+          request_type: isAssistance ? 'assistance' : 'purchase',
+          display_notes: notes.replace(/^\[Assistance\]\s*/i, ''),
+          referral_source: 'Customer referral',
+        };
       }),
     });
   } catch (err) {
@@ -2744,40 +2959,171 @@ router.post('/area-assignments/:id/route-preview', async (req, res) => {
       });
     }
 
-    const destination = {
-      id: `area-${assignment.assignment_id}`,
-      lat: areaLat,
-      lng: areaLng,
-      label: assignment.area_name || 'Canvassing area',
-    };
-
-    const optimized = await optimizeFieldStops(start, [destination]);
+    const routeMode = String(req.body?.mode || 'customer_tour').trim().toLowerCase() === 'agent_to_area'
+      ? 'agent_to_area'
+      : 'customer_tour';
 
     const startLabel = startSource === 'device'
       ? 'Your current location'
       : 'Branch location';
-    const noteParts = [
-      startSource === 'device'
-        ? 'Route from your current location to the assigned canvassing area.'
-        : 'Route from your branch to the assigned canvassing area (device location unavailable).',
-      optimized.provider.startsWith('osrm')
-        ? 'Road network via OSRM (no live traffic).'
-        : 'Straight-line fallback; road network unavailable.',
-    ];
+
+    if (routeMode === 'agent_to_area') {
+      const destination = {
+        id: `area-${assignment.assignment_id}`,
+        lat: areaLat,
+        lng: areaLng,
+        label: assignment.area_name || 'Canvassing area',
+      };
+      const optimized = await optimizeFieldStops(start, [destination]);
+      const noteParts = [
+        startSource === 'device'
+          ? 'Route from your current location to the assigned canvassing area.'
+          : 'Route from your branch to the assigned canvassing area (device location unavailable).',
+        optimized.provider.startsWith('osrm')
+          ? 'Road network via OSRM (no live traffic).'
+          : 'Straight-line fallback; road network unavailable.',
+      ];
+
+      return res.status(200).json({
+        success: true,
+        data: {
+          mode: 'agent_to_area',
+          start: { ...start, label: startLabel, source: startSource },
+          destination: {
+            lat: areaLat,
+            lng: areaLng,
+            label: destination.label,
+            radius_meters: assignment.radius_meters || null,
+          },
+          provider: optimized.provider,
+          note: noteParts.join(' '),
+          distance_km: optimized.distanceKm,
+          duration_min: optimized.durationMin,
+          stops: [
+            {
+              id: 'origin',
+              sequence: 0,
+              kind: 'origin',
+              label: startLabel,
+              lat: start.lat,
+              lng: start.lng,
+              source: startSource,
+            },
+            {
+              id: destination.id,
+              sequence: 1,
+              kind: 'area',
+              label: destination.label,
+              lat: areaLat,
+              lng: areaLng,
+            },
+          ],
+          polyline: optimized.polyline,
+          skipped_missing_coords: 0,
+          skipped_duplicates: 0,
+        },
+      });
+    }
+
+    const areaCustomers = await discoverAreaCustomers(pool, assignment, user.id);
+    const priorityFilter = String(req.body?.priority || 'all').trim().toLowerCase();
+    const seenCustomers = new Set();
+    const stops = [];
+    let skippedMissingCoords = 0;
+    let skippedDuplicates = 0;
+
+    const prioritized = [...areaCustomers].sort((a, b) => {
+      const score = (row) => {
+        let value = 0;
+        if (row.has_open_referral) value += 40;
+        if (row.in_book) value += 20;
+        if (row.visit_status === 'Pending') value += 15;
+        if (row.territory_match) value += 5;
+        if (row.distance_meters != null) value += Math.max(0, 10 - (Number(row.distance_meters) / 500));
+        return value;
+      };
+      return score(b) - score(a);
+    });
+
+    for (const row of prioritized) {
+      if (priorityFilter === 'referred' && !(row.has_open_referral || row.referral_source === 'Customer referral')) continue;
+      if (priorityFilter === 'book' && !row.in_book) continue;
+      if (priorityFilter === 'pending_visit' && row.visit_status !== 'Pending') continue;
+      if (priorityFilter === 'prospect' && (row.in_book || row.has_open_referral)) continue;
+
+      const customerKey = Number(row.customer_id);
+      if (seenCustomers.has(customerKey)) {
+        skippedDuplicates += 1;
+        continue;
+      }
+      const lat = Number(row.latitude);
+      const lng = Number(row.longitude);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
+        skippedMissingCoords += 1;
+        continue;
+      }
+      seenCustomers.add(customerKey);
+      stops.push({
+        id: `customer-${row.customer_id}`,
+        customer_id: row.customer_id,
+        lat,
+        lng,
+        label: row.customer_name,
+        referral_source: row.referral_source,
+        visit_status: row.visit_status,
+        in_book: Boolean(row.in_book),
+        address: row.address || null,
+        contact_phone: row.contact_phone || null,
+        score: row.has_open_referral ? 3 : (row.in_book ? 2 : 1),
+        rank: row.has_open_referral ? 1 : (row.in_book ? 2 : 3),
+      });
+    }
+
+    // Cap tour size for practical field days while keeping highest-priority stops.
+    const cappedStops = stops.slice(0, 25);
+    const optimized = await optimizeFieldStops(start, cappedStops);
+    const stopById = new Map(cappedStops.map((s) => [String(s.id), s]));
+    const orderedStops = (optimized.ordered || []).map((row, index) => {
+      const original = stopById.get(String(row.id)) || {};
+      return {
+        id: row.id,
+        sequence: index + 1,
+        kind: 'customer',
+        label: row.label || original.label,
+        lat: row.lat,
+        lng: row.lng,
+        customer_id: original.customer_id || null,
+        referral_source: original.referral_source || null,
+        visit_status: original.visit_status || null,
+        in_book: Boolean(original.in_book),
+        address: original.address || null,
+        contact_phone: original.contact_phone || null,
+      };
+    });
 
     return res.status(200).json({
       success: true,
       data: {
-        mode: 'agent_to_area',
+        mode: 'customer_tour',
         start: { ...start, label: startLabel, source: startSource },
         destination: {
           lat: areaLat,
           lng: areaLng,
-          label: destination.label,
+          label: assignment.area_name || 'Canvassing area',
           radius_meters: assignment.radius_meters || null,
         },
         provider: optimized.provider,
-        note: noteParts.join(' '),
+        note: [
+          startSource === 'device'
+            ? 'Optimized stop order for customers and prospects in this coverage area.'
+            : 'Optimized stop order from your branch for customers and prospects in this coverage area.',
+          optimized.provider.startsWith('osrm')
+            ? 'Road network via OSRM (no live traffic).'
+            : 'Straight-line fallback; road network unavailable.',
+          cappedStops.length < stops.length
+            ? `Showing the first ${cappedStops.length} priority stops of ${stops.length}.`
+            : null,
+        ].filter(Boolean).join(' '),
         distance_km: optimized.distanceKm,
         duration_min: optimized.durationMin,
         stops: [
@@ -2790,17 +3136,11 @@ router.post('/area-assignments/:id/route-preview', async (req, res) => {
             lng: start.lng,
             source: startSource,
           },
-          {
-            id: destination.id,
-            sequence: 1,
-            kind: 'area',
-            label: destination.label,
-            lat: areaLat,
-            lng: areaLng,
-          },
+          ...orderedStops,
         ],
         polyline: optimized.polyline,
-        skipped_missing_coords: 0,
+        skipped_missing_coords: skippedMissingCoords,
+        skipped_duplicates: skippedDuplicates,
       },
     });
   } catch (error) {

@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -19,6 +19,22 @@ import { InfoTip } from '../shared/InfoTip.jsx';
 import { Pagination } from '../shared/Pagination.jsx';
 import { StatusBadge } from '../StatusBadge.jsx';
 import './BranchCollectionReportView.css';
+
+const MOVEMENT_FILTERS = [
+  { key: 'all', label: 'All SKUs' },
+  { key: 'attention', label: 'Needs attention' },
+  { key: 'sold', label: 'Sold in period' },
+  { key: 'zero-sale', label: 'On hand, no sales' },
+];
+
+function isAttentionStatus(status) {
+  const s = String(status || '').toLowerCase();
+  return s.includes('out') || s.includes('low') || s.includes('critical');
+}
+
+function isZeroSaleWithStock(item) {
+  return (Number(item.available_stock) || 0) > 0 && (Number(item.unitsSold) || 0) <= 0;
+}
 
 const STATUS_COLORS = {
   Sufficient: '#153450',
@@ -199,6 +215,7 @@ export default function BranchInventoryReportView({
   canPickBranch = false,
   onOpenInventory,
 }) {
+  const [movementFilter, setMovementFilter] = useState('all');
   const stockValue = Number(data?.stockValue) || 0;
   const unitsSold = Number(data?.unitsSold) || 0;
   const avgStockValuePerSku = Number(data?.avgStockValuePerSku) || 0;
@@ -211,6 +228,26 @@ export default function BranchInventoryReportView({
 
   const byCategory = useMemo(() => data?.stockValueByCategory || [], [data?.stockValueByCategory]);
   const items = useMemo(() => data?.items || data?.lowStockItems || [], [data?.items, data?.lowStockItems]);
+
+  const analysisCounts = useMemo(() => {
+    let attention = 0;
+    let sold = 0;
+    let zeroSale = 0;
+    for (const item of items) {
+      if (isAttentionStatus(item.status) || Number(item.available_stock) <= 0) attention += 1;
+      if ((Number(item.unitsSold) || 0) > 0) sold += 1;
+      if (isZeroSaleWithStock(item)) zeroSale += 1;
+    }
+    return { attention, sold, zeroSale };
+  }, [items]);
+
+  const topByUnitsSold = useMemo(() => {
+    return [...items]
+      .filter((i) => (Number(i.unitsSold) || 0) > 0)
+      .sort((a, b) => (Number(b.unitsSold) || 0) - (Number(a.unitsSold) || 0)
+        || (Number(b.revenue) || 0) - (Number(a.revenue) || 0))
+      .slice(0, 5);
+  }, [items]);
 
   const statusRows = useMemo(
     () => [
@@ -265,17 +302,28 @@ export default function BranchInventoryReportView({
     }));
   }, [byCategory]);
 
-  const sortedItems = useMemo(
-    () => [...items].sort((a, b) => (Number(b.revenue) || 0) - (Number(a.revenue) || 0) || (Number(b.unitsSold) || 0) - (Number(a.unitsSold) || 0)),
-    [items]
-  );
+  const sortedItems = useMemo(() => {
+    const filtered = items.filter((item) => {
+      if (movementFilter === 'attention') {
+        return isAttentionStatus(item.status) || Number(item.available_stock) <= 0;
+      }
+      if (movementFilter === 'sold') return (Number(item.unitsSold) || 0) > 0;
+      if (movementFilter === 'zero-sale') return isZeroSaleWithStock(item);
+      return true;
+    });
+    return filtered.sort((a, b) => (Number(b.revenue) || 0) - (Number(a.revenue) || 0)
+      || (Number(b.unitsSold) || 0) - (Number(a.unitsSold) || 0));
+  }, [items, movementFilter]);
 
   const maxItemRev = useMemo(
     () => sortedItems.reduce((m, i) => Math.max(m, Number(i.revenue) || 0), 0),
     [sortedItems]
   );
 
-  const pageInventory = usePagination(sortedItems, 10);
+  const pageInventory = usePagination(sortedItems, {
+    pageSize: 10,
+    resetKey: movementFilter,
+  });
 
   return (
     <div className="bcr-root">
@@ -504,14 +552,95 @@ export default function BranchInventoryReportView({
         </section>
       </div>
 
+      {/* Inventory analysis from existing status / sell-through / movement figures */}
+      {canPickBranch ? null : (
+        <section className="bcr-card" aria-label="Inventory analysis">
+          <div className="bcr-card-head">
+            <h3 className="bcr-card-title">
+              Inventory analysis
+              <InfoTip
+                label="About inventory analysis"
+                text="Uses existing stock status bands (Sufficient / Low / Critical / Out), sell-through, and units sold in this period. No separate fast-mover or excess-stock thresholds."
+              />
+            </h3>
+            <span className="bcr-card-sub">
+              {sellThroughPct != null ? `${sellThroughPct}% sell-through` : 'No sell-through in range'}
+            </span>
+          </div>
+          <div className="map-standing-chips" role="group" aria-label="Analysis summary" style={{ marginBottom: 12 }}>
+            <div className="map-standing-chip" style={{ cursor: 'default' }}>
+              Needs attention
+              <em>{analysisCounts.attention}</em>
+            </div>
+            <div className="map-standing-chip" style={{ cursor: 'default' }}>
+              Sold in period
+              <em>{analysisCounts.sold}</em>
+            </div>
+            <div className="map-standing-chip" style={{ cursor: 'default' }}>
+              On hand, no sales
+              <em>{analysisCounts.zeroSale}</em>
+            </div>
+          </div>
+          {topByUnitsSold.length ? (
+            <>
+              <h4 className="bcr-card-title" style={{ fontSize: '0.9rem', margin: '0 0 8px' }}>
+                Highest units sold
+              </h4>
+              <ul className="bcr-method-list" style={{ marginBottom: 4 }}>
+                {topByUnitsSold.map((item) => (
+                  <li key={`top-${item.sku || item.product_name}`} className="bcr-method-row">
+                    <span className="bcr-method-name">{item.product_name}</span>
+                    <span className="bcr-method-amt">{item.unitsSold} units</span>
+                    <span className="bcr-method-pct">{formatCurrency(item.revenue || 0)}</span>
+                  </li>
+                ))}
+              </ul>
+              <p className="bcr-chart-footnote">
+                Ranked by units sold from Confirmed invoices in this period. Not a separate product class.
+              </p>
+            </>
+          ) : (
+            <EmptyState
+              title="No sales movement"
+              description="No Confirmed invoice units were sold in this period for monitored SKUs."
+            />
+          )}
+        </section>
+      )}
+
       {/* Product movement */}
       {canPickBranch ? null : (
         <section className="bcr-card" aria-label="Product movement">
           <div className="bcr-card-head">
             <h3 className="bcr-card-title">Product movement</h3>
           </div>
+          <div
+            className="segmented-control"
+            role="group"
+            aria-label="Product movement filter"
+            style={{ marginBottom: 12, flexWrap: 'wrap' }}
+          >
+            {MOVEMENT_FILTERS.map((f) => (
+              <button
+                key={f.key}
+                type="button"
+                className={movementFilter === f.key ? 'segment active' : 'segment'}
+                onClick={() => setMovementFilter(f.key)}
+              >
+                {f.label}
+                {f.key === 'attention' ? ` (${analysisCounts.attention})` : ''}
+                {f.key === 'sold' ? ` (${analysisCounts.sold})` : ''}
+                {f.key === 'zero-sale' ? ` (${analysisCounts.zeroSale})` : ''}
+              </button>
+            ))}
+          </div>
           {!sortedItems.length ? (
-            <EmptyState title="No inventory" description="No monitored stock products for this branch." />
+            <EmptyState
+              title={movementFilter === 'all' ? 'No inventory' : 'No matching SKUs'}
+              description={movementFilter === 'all'
+                ? 'No monitored stock products for this branch.'
+                : 'No products match this movement filter for the selected period.'}
+            />
           ) : (
             <>
               <div className="bcr-table-scroll" role="region" aria-label="Product movement table" tabIndex={0}>
@@ -555,7 +684,7 @@ export default function BranchInventoryReportView({
                               className="bcr-link-btn"
                               onClick={() => onOpenInventory && onOpenInventory()}
                             >
-                              Open inventory →
+                              Open inventory
                             </button>
                           </td>
                         </tr>

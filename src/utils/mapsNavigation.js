@@ -24,20 +24,37 @@ export function collectorMapPath(accountId, parentContext = 'accounts') {
 }
 
 /** Open Google Maps directions or search in a new tab using actual coordinates or address. */
-export function openExternalNavigation({ latitude, longitude, address, originLatitude, originLongitude } = {}) {
+export function openExternalNavigation({
+  latitude,
+  longitude,
+  address,
+  originLatitude,
+  originLongitude,
+  /** When true (default), prefer the street address so directions match the listed address. */
+  preferAddress = true,
+} = {}) {
   const lat = Number(latitude);
   const lng = Number(longitude);
   const origLat = Number(originLatitude);
   const origLng = Number(originLongitude);
   const hasOrigin = Number.isFinite(origLat) && Number.isFinite(origLng);
+  const cleanAddress = address && String(address).trim() && String(address).trim() !== '—'
+    ? String(address).trim()
+    : '';
+  const hasCoords = Number.isFinite(lat) && Number.isFinite(lng);
 
   let url;
-  if (Number.isFinite(lat) && Number.isFinite(lng)) {
+  if (preferAddress && cleanAddress) {
+    const dest = encodeURIComponent(cleanAddress);
+    url = hasOrigin
+      ? `https://www.google.com/maps/dir/?api=1&origin=${origLat},${origLng}&destination=${dest}`
+      : `https://www.google.com/maps/search/?api=1&query=${dest}`;
+  } else if (hasCoords) {
     url = `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}${
       hasOrigin ? `&origin=${origLat},${origLng}` : ''
     }`;
-  } else if (address && String(address).trim() && String(address).trim() !== '—') {
-    const dest = encodeURIComponent(String(address).trim());
+  } else if (cleanAddress) {
+    const dest = encodeURIComponent(cleanAddress);
     url = hasOrigin
       ? `https://www.google.com/maps/dir/?api=1&origin=${origLat},${origLng}&destination=${dest}`
       : `https://www.google.com/maps/search/?api=1&query=${dest}`;

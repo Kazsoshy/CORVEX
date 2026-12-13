@@ -66,6 +66,7 @@ import { formatCurrency, formatDisplayDate, formatDisplayDateTime, formatDocumen
 import { BranchInventoryViewPage } from '../inventory/BranchInventoryViewPage.jsx';
 import { ProductImagePicker } from '../shared/ProductImagePicker';
 import { TransferDocumentForm } from './TransferDocumentForm.jsx';
+import { TransferDeliveryPanel } from './TransferDeliveryPanel.jsx';
 import { RestockDocumentForm } from './RestockDocumentForm.jsx';
 import { StockCountDocumentForm } from './StockCountDocumentForm.jsx';
 import { confirmAction } from '../shared/confirmAction.jsx';
@@ -2485,8 +2486,10 @@ function TransfersPage({
                     <th>Products</th>
                     <th>Total units</th>
                     <th>Submitted</th>
+                    <th>Delivery</th>
                     <th>By</th>
                     <th>Status</th>
+                    <th>Delivery status</th>
                     <th className="cell-actions">Actions</th>
                   </tr>
                 </thead>
@@ -2515,8 +2518,12 @@ function TransfersPage({
                         <td>{lineCount}</td>
                         <td>{t.total_quantity ?? t.quantity ?? 0}</td>
                         <td style={{ fontSize: '0.82rem' }}>{formatDisplayDate(t.submitted_date)}</td>
+                        <td style={{ fontSize: '0.82rem' }}>
+                          {formatDisplayDate(t.confirmed_delivery_date || t.requested_delivery_date) || '—'}
+                        </td>
                         <td>{t.submitted_by_name || '—'}</td>
                         <td><StatusBadge status={t.status} /></td>
+                        <td><StatusBadge status={t.delivery_status || 'Pending'} /></td>
                         <td className="table-actions cell-actions" onClick={(e) => e.stopPropagation()}>
                           <RowActionMenu
                             label={`Actions for ${formatDocumentRef(t.transfer_ref)}`}
@@ -2593,7 +2600,8 @@ function TransferDetailPage({
   );
   const isRejected = transfer.status === 'Rejected';
   const isPending = isTransferPendingApproval(transfer.status);
-  const canShip = transfer.status === 'Approved' && isSourceBranch && lines.length > 0;
+  const scheduleReady = transfer.delivery_status === 'Scheduled';
+  const canShip = transfer.status === 'Approved' && isSourceBranch && lines.length > 0 && scheduleReady;
   const canReceive = transfer.status === 'Shipped' && isDestinationBranch && lines.length > 0;
 
   const confirmShip = async () => {
@@ -2601,13 +2609,18 @@ function TransferDetailPage({
       showToast('This transfer has no product lines to ship. Contact support to repair the document.', 'error');
       return;
     }
+    if (!scheduleReady) {
+      showToast('Confirm delivery date and transportation with both branches before shipping.', 'error');
+      return;
+    }
     if (completing) return;
     const preview = lines.slice(0, 4).map((line) => `${line.product_name} · ${line.quantity}`).join(', ');
     const extra = lines.length > 4 ? ` and ${lines.length - 4} more` : '';
+    const deliveryLabel = formatDisplayDate(transfer.confirmed_delivery_date || transfer.requested_delivery_date) || 'unset';
     const confirmed = await confirmAction({
       title: 'Ship transfer',
       message: `This deducts stock at ${transfer.source_branch} only. ${transfer.destination_branch} receives the stock separately.`,
-      detail: `${formatDocumentRef(transfer.transfer_ref)} · ${lineCount} product${lineCount === 1 ? '' : 's'} · ${totalQty} units${preview ? ` · ${preview}${extra}` : ''}`,
+      detail: `${formatDocumentRef(transfer.transfer_ref)} · ${lineCount} product${lineCount === 1 ? '' : 's'} · ${totalQty} units · delivery ${deliveryLabel}${transfer.vehicle_label ? ` · ${transfer.vehicle_label}` : ''}${preview ? ` · ${preview}${extra}` : ''}`,
       confirmLabel: 'Ship transfer',
       warning: 'Source stock changes as soon as you confirm.',
     });
@@ -2690,6 +2703,18 @@ function TransferDetailPage({
         <DetailRowsTable rows={[
           { label: 'Submitted by', value: transfer.submitted_by_name || '—' },
           { label: 'Submitted', value: formatDisplayDate(transfer.submitted_date) },
+          {
+            label: 'Requested delivery',
+            value: formatDisplayDate(transfer.requested_delivery_date) || '—',
+          },
+          {
+            label: 'Expected arrival',
+            value: formatDisplayDate(transfer.confirmed_delivery_date || transfer.requested_delivery_date) || '—',
+          },
+          {
+            label: 'Delivery status',
+            value: <StatusBadge status={transfer.delivery_status || 'Pending'} />,
+          },
           ...(transfer.notes ? [{ label: 'Notes', value: transfer.notes }] : []),
           ...(transfer.approved_by_name ? [{ label: 'Approved by', value: transfer.approved_by_name }] : []),
           ...(transfer.shipped_at ? [{ label: 'Shipped', value: formatDisplayDateTime(transfer.shipped_at) }] : []),
@@ -2699,6 +2724,14 @@ function TransferDetailPage({
           ...(transfer.approval_info && !isRejected ? [{ label: 'Approval note', value: transfer.approval_info }] : []),
         ]} />
       </section>
+
+      <TransferDeliveryPanel
+        transfer={transfer}
+        isSourceBranch={isSourceBranch}
+        isDestinationBranch={isDestinationBranch}
+        showToast={showToast}
+        onUpdated={reload}
+      />
 
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header">
@@ -2739,10 +2772,18 @@ function TransferDetailPage({
         </section>
       ) : null}
 
-      {transfer.status === 'Approved' && isSourceBranch && lines.length > 0 ? (
+      {transfer.status === 'Approved' && isSourceBranch && lines.length > 0 && scheduleReady ? (
         <section className="panel content-panel">
           <p className="muted" style={{ margin: 0 }}>
-            Approved. Confirm shipment to deduct stock at {transfer.source_branch}. Destination receives separately.
+            Approved and scheduled. Confirm shipment to deduct stock at {transfer.source_branch}. Destination receives separately.
+          </p>
+        </section>
+      ) : null}
+
+      {transfer.status === 'Approved' && isSourceBranch && lines.length > 0 && !scheduleReady ? (
+        <section className="panel content-panel">
+          <p className="muted" style={{ margin: 0 }}>
+            Approved. Confirm the delivery date and vehicle above, then wait for {transfer.destination_branch} to confirm before shipping.
           </p>
         </section>
       ) : null}

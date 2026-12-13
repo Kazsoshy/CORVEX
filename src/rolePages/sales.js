@@ -16,6 +16,7 @@ export const salesRole = {
       title: 'Field Work',
       items: [
         { label: "Today's Schedule", to: '/sales/schedule' },
+        { label: 'Field Visits', to: '/sales/route-tracking' },
         { label: 'Log a Sale', to: '/sales/log-sale' },
         { label: 'Visit Outcomes', to: '/sales/field-reports' },
       ],
@@ -24,6 +25,7 @@ export const salesRole = {
       title: 'Customers & Credit',
       items: [
         { label: 'Customers', to: '/sales/customers' },
+        { label: 'Customer Referrals', to: '/sales/purchase-requests' },
         { label: 'Credit Reviews', to: '/sales/credit-investigations' },
       ],
     },
@@ -46,9 +48,11 @@ export const salesRole = {
   navPages: [
     { label: 'Dashboard', to: '/sales/dashboard' },
     { label: "Today's Schedule", to: '/sales/schedule' },
+    { label: 'Field Visits', to: '/sales/route-tracking' },
     { label: 'Log a Sale', to: '/sales/log-sale' },
     { label: 'Visit Outcomes', to: '/sales/field-reports' },
     { label: 'Customers', to: '/sales/customers' },
+    { label: 'Customer Referrals', to: '/sales/purchase-requests' },
     { label: 'Credit Reviews', to: '/sales/credit-investigations' },
     { label: 'Sales History', to: '/sales/history' },
     { label: 'Inventory', to: '/sales/inventory' },

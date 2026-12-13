@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  createBranchVehicle,
   createInventoryTransfer,
   fetchBranchInventory,
+  fetchBranchVehicles,
   fetchInventoryBranches,
 } from '../../api/inventoryService.js';
 import { getCurrentUser } from '../../api/authService.js';
@@ -11,6 +13,15 @@ import { QuantityStepper } from '../shared/QuantityStepper.jsx';
 import { NavIcon } from '../../navIcons';
 import { ProductSearchSelect } from './ProductSearchSelect.jsx';
 import { confirmAction } from '../shared/confirmAction.jsx';
+
+function manilaTodayInput() {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Manila',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
 
 /**
  * Multi-product transfer request form.
@@ -29,6 +40,13 @@ export function TransferDocumentForm({
   const [loading, setLoading] = useState(true);
   const [destination, setDestination] = useState('');
   const [notes, setNotes] = useState('');
+  const [deliveryDate, setDeliveryDate] = useState(manilaTodayInput());
+  const [vehicleId, setVehicleId] = useState('');
+  const [vehicles, setVehicles] = useState([]);
+  const [loadingVehicles, setLoadingVehicles] = useState(false);
+  const [newVehicleLabel, setNewVehicleLabel] = useState('');
+  const [newVehiclePlate, setNewVehiclePlate] = useState('');
+  const [addingVehicle, setAddingVehicle] = useState(false);
   const [lines, setLines] = useState([]);
   const [errors, setErrors] = useState({});
   const [submitting, setSubmitting] = useState(false);
@@ -47,6 +65,24 @@ export function TransferDocumentForm({
     }
     load();
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadVehicles() {
+      if (!deliveryDate) {
+        setVehicles([]);
+        return;
+      }
+      setLoadingVehicles(true);
+      const result = await fetchBranchVehicles({ date: deliveryDate });
+      if (cancelled) return;
+      setLoadingVehicles(false);
+      if (result.success) setVehicles(result.data || []);
+      else setVehicles([]);
+    }
+    loadVehicles();
+    return () => { cancelled = true; };
+  }, [deliveryDate]);
 
   const availOf = (row) => Number(
     row.available_to_transfer ?? Math.max(0, Number(row.available_stock ?? 0) - Number(row.pending_outbound ?? 0))
@@ -105,9 +141,23 @@ export function TransferDocumentForm({
     setLines((prev) => prev.filter((line) => Number(line.product_id) !== Number(productId)));
   };
 
+  const selectedVehicle = useMemo(
+    () => vehicles.find((v) => String(v.vehicle_id) === String(vehicleId)),
+    [vehicles, vehicleId]
+  );
+
   const validateTransfer = () => {
     const nextErrors = {};
     if (!destination) nextErrors.destination = 'Select destination branch.';
+    if (!deliveryDate) nextErrors.deliveryDate = 'Expected delivery date is required.';
+    else if (deliveryDate < manilaTodayInput()) {
+      nextErrors.deliveryDate = 'Expected delivery date cannot be in the past.';
+    }
+    if (!vehicleId) {
+      nextErrors.vehicle = 'Select an available delivery truck for the expected date.';
+    } else if (selectedVehicle?.available === false) {
+      nextErrors.vehicle = 'Selected vehicle is already booked on this date.';
+    }
     if (!lines.length) nextErrors.lines = 'Add at least one product.';
     const normalized = [];
     for (const line of lines) {
@@ -129,6 +179,31 @@ export function TransferDocumentForm({
       return null;
     }
     return normalized;
+  };
+
+  const addVehicle = async () => {
+    if (addingVehicle) return;
+    const label = newVehicleLabel.trim();
+    if (!label) {
+      showToast('Enter a vehicle label.', 'error');
+      return;
+    }
+    setAddingVehicle(true);
+    const result = await createBranchVehicle({
+      label,
+      plate_number: newVehiclePlate.trim() || undefined,
+    });
+    setAddingVehicle(false);
+    if (!result.success) {
+      showToast(result.message || 'Could not add vehicle.', 'error');
+      return;
+    }
+    setNewVehicleLabel('');
+    setNewVehiclePlate('');
+    setVehicleId(String(result.data.vehicle_id));
+    showToast('Vehicle added.', 'success');
+    const refreshed = await fetchBranchVehicles({ date: deliveryDate });
+    if (refreshed.success) setVehicles(refreshed.data || []);
   };
 
   const openConfirm = () => {
@@ -169,6 +244,8 @@ export function TransferDocumentForm({
     const result = await createInventoryTransfer({
       destination_branch_id: Number(destination),
       notes: notes.trim(),
+      requested_delivery_date: deliveryDate,
+      vehicle_id: vehicleId ? Number(vehicleId) : null,
       lines: normalized,
     });
     setSubmitting(false);
@@ -269,6 +346,81 @@ export function TransferDocumentForm({
         </div>
 
         <div className="form-group">
+          <label>Expected delivery date<span className="required">*</span></label>
+          <input
+            type="date"
+            className="filter-select"
+            min={manilaTodayInput()}
+            value={deliveryDate}
+            onChange={(e) => setDeliveryDate(e.target.value)}
+          />
+          {errors.deliveryDate ? <p className="form-error">{errors.deliveryDate}</p> : null}
+        </div>
+
+        <div className="form-group">
+          <label>Transportation availability<span className="required">*</span></label>
+          <p className="muted" style={{ margin: '0 0 8px', fontSize: '0.85rem' }}>
+            Pick a delivery truck that is free on the expected date. Add a vehicle below if none are listed.
+          </p>
+          {loadingVehicles ? (
+            <LoadingState message="Checking vehicles…" />
+          ) : (
+            <select
+              className="filter-select"
+              value={vehicleId}
+              onChange={(e) => setVehicleId(e.target.value)}
+            >
+              <option value="">Select available vehicle</option>
+              {vehicles.map((v) => (
+                <option
+                  key={v.vehicle_id}
+                  value={v.vehicle_id}
+                  disabled={v.available === false}
+                >
+                  {v.label}
+                  {v.plate_number ? ` · ${v.plate_number}` : ''}
+                  {v.available === false
+                    ? ` (booked: ${v.conflict?.transfer_ref || 'another transfer'})`
+                    : ' (available)'}
+                </option>
+              ))}
+            </select>
+          )}
+          {errors.vehicle ? <p className="form-error">{errors.vehicle}</p> : null}
+          {!vehicles.length && !loadingVehicles ? (
+            <p className="muted" style={{ marginTop: 8, fontSize: '0.85rem' }}>
+              No vehicles registered for your branch yet. Add one below before submitting.
+            </p>
+          ) : null}
+          <div className="flex flex-wrap gap-2" style={{ marginTop: 10, alignItems: 'center' }}>
+            <input
+              className="filter-select"
+              style={{ minWidth: 160, flex: 1 }}
+              placeholder="New vehicle label"
+              value={newVehicleLabel}
+              onChange={(e) => setNewVehicleLabel(e.target.value)}
+              disabled={addingVehicle || submitting}
+            />
+            <input
+              className="filter-select"
+              style={{ minWidth: 120, flex: 1 }}
+              placeholder="Plate (optional)"
+              value={newVehiclePlate}
+              onChange={(e) => setNewVehiclePlate(e.target.value)}
+              disabled={addingVehicle || submitting}
+            />
+            <button
+              className="button secondary"
+              type="button"
+              disabled={addingVehicle || submitting}
+              onClick={addVehicle}
+            >
+              {addingVehicle ? 'Adding…' : 'Add vehicle'}
+            </button>
+          </div>
+        </div>
+
+        <div className="form-group">
           <label>Notes</label>
           <textarea
             value={notes}
@@ -331,6 +483,10 @@ export function TransferDocumentForm({
               </div>
               <div className="muted" style={{ fontSize: '0.85rem', marginTop: 4 }}>
                 Destination: {destinationName}
+              </div>
+              <div className="muted" style={{ fontSize: '0.85rem', marginTop: 4 }}>
+                Expected delivery: {deliveryDate || '—'}
+                {selectedVehicle ? ` · ${selectedVehicle.label}` : ''}
               </div>
             </div>
             <div className="modal-actions">

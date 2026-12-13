@@ -84,9 +84,41 @@ export function mapInventoryTransferRow(row) {
     submittedByUserId: row.submitted_by,
     requestedBy: row.submitted_by_name || '—',
     date: row.submitted_date,
+    requestedDeliveryDate: row.requested_delivery_date || null,
+    confirmedDeliveryDate: row.confirmed_delivery_date || null,
+    deliveryStatus: row.delivery_status || null,
+    vehicleId: row.vehicle_id || null,
+    vehicleLabel: row.vehicle_label || null,
     status: row.status,
     value: 0,
   };
+}
+
+export async function fetchBranchVehicles(params = {}) {
+  try {
+    const response = await apiClient.get('/inventory/vehicles', { params });
+    return response.data;
+  } catch (err) {
+    console.error('Failed to fetch vehicles:', err);
+    return {
+      success: false,
+      message: err.response?.data?.message || 'Failed to load vehicles.',
+      data: [],
+    };
+  }
+}
+
+export async function createBranchVehicle(body) {
+  try {
+    const response = await apiClient.post('/inventory/vehicles', body);
+    return response.data;
+  } catch (err) {
+    console.error('Failed to create vehicle:', err);
+    return {
+      success: false,
+      message: err.response?.data?.message || 'Failed to add vehicle.',
+    };
+  }
 }
 
 export async function fetchRestocks(params = {}) {

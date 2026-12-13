@@ -9,6 +9,8 @@ const ROUTE_DEFINITIONS = [
   { pattern: /^\/collector\/field-reports$/, pageType: 'fieldActivityReports' },
   { pattern: /^\/collector\/availability$/, pageType: 'availability' },
   { pattern: /^\/collector\/accounts$/, pageType: 'accounts' },
+  { pattern: /^\/collector\/office-collection$/, pageType: 'officeCollection' },
+  { pattern: /^\/collector\/long-overdue$/, pageType: 'longOverdue' },
   { pattern: /^\/collector\/customers\/(\d+)$/, pageType: 'accountDetail', params: ['accountId'] },
   { pattern: /^\/collector\/history$/, pageType: 'history' },
   { pattern: /^\/collector\/history\/([^/]+)$/, pageType: 'collectionPaymentDetail', params: ['paymentId'] },
@@ -97,6 +99,12 @@ export function buildCollectorBreadcrumbs(pageType, params = {}, parentContext =
     case 'accounts':
       return [...crumbs, { label: 'Customers', to: '/collector/accounts' }];
 
+    case 'officeCollection':
+      return [...crumbs, { label: 'Office Collection', to: '/collector/office-collection' }];
+
+    case 'longOverdue':
+      return [...crumbs, { label: 'Long Overdue', to: '/collector/long-overdue' }];
+
     case 'customerMap': {
       const parentCrumb =
         parentContext === 'route'
@@ -181,6 +189,8 @@ export function resolveCollectorPage(pathname, search = '') {
     fieldActivityReportDetail: 'Visit Outcome',
     availability: 'My Availability',
     accounts: 'Customers',
+    officeCollection: 'Office Collection',
+    longOverdue: 'Long Overdue',
     accountDetail: 'Customer Detail',
     customerMap: 'Customer Map',
     collectionLog: 'Collection Log',

@@ -94,6 +94,7 @@ export function AccountsPage({ navigate, showToast }) {
       else if (statusFilter === 'Inactive') params.status = 'Inactive';
       if (standingFilter === 'Assigned Today') params.standing = 'assigned_today';
       else if (standingFilter === 'Overdue') params.standing = 'overdue';
+      else if (standingFilter === 'Long Overdue') params.standing = 'long_overdue';
       else if (standingFilter === 'With Balance') params.standing = 'with_balance';
 
       const res = await fetchAccounts(params);
@@ -155,7 +156,7 @@ export function AccountsPage({ navigate, showToast }) {
             onChange={(e) => setStandingFilter(e.target.value)}
             aria-label="Collection standing"
           >
-            {['All Standing', 'Assigned Today', 'Overdue', 'With Balance'].map((option) => (
+            {['All Standing', 'Assigned Today', 'Overdue', 'Long Overdue', 'With Balance'].map((option) => (
               <option key={option} value={option}>{option}</option>
             ))}
           </select>
@@ -348,6 +349,7 @@ export function AccountDetailPage({
     </div>
   );
 
+  const daysOverdue = customerDaysOverdue(customer);
   const primaryActions = [
     {
       key: 'navigate',
@@ -362,6 +364,18 @@ export function AccountDetailPage({
         label: outstanding > 0 ? 'Log Collection' : 'No Balance',
         disabled: outstanding <= 0,
         onClick: () => navigate(`/collector/collection-log/${customerId}?from=route`),
+      }
+      : null,
+    onRouteToday && daysOverdue >= 61
+      ? {
+        key: 'na-proof',
+        label: 'Not-present proof',
+        variant: 'secondary',
+        onClick: () => navigate(
+          `/collector/field-reports?customer=${customerId}${
+            todayVisit?.visit_id ? `&visitId=${todayVisit.visit_id}` : ''
+          }&from=route`
+        ),
       }
       : null,
   ].filter(Boolean);

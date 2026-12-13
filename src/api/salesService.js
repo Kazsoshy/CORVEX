@@ -658,3 +658,16 @@ export async function previewSalesAreaAssignmentRoute(id, payload = {}) {
     };
   }
 }
+
+export async function previewSalesVisitsRoute(payload = {}) {
+  try {
+    const response = await apiClient.post('/sales/visits/route-preview', payload);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      data: null,
+      message: error?.response?.data?.message || 'Failed to preview visit route.',
+    };
+  }
+}

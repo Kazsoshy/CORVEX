@@ -11108,6 +11108,13 @@ table td.table-actions > .button:not(:first-child) {
   box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.12);
 }
 
+.route-map-legend__swatch--ring {
+  background: transparent;
+  border-style: dashed;
+  border-width: 2px;
+  box-shadow: none;
+}
+
 .route-map-legend__note {
   margin: 8px 0 0;
   font-size: 0.8rem;

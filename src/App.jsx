@@ -64,7 +64,14 @@ const ROUTE_REGISTRY = Object.assign({}, ...ROLES.map((role) => role.routes));
 
 /** Primary bottom-nav shortcuts per role (path prefixes; first 4 matched links win). */
 const MOBILE_TAB_PATHS_BY_ROLE = {
-  collector: ['/collector/dashboard', '/collector/route', '/collector/history', '/collector/accounts'],
+  collector: [
+    '/collector/dashboard',
+    '/collector/route',
+    '/collector/history',
+    '/collector/accounts',
+    '/collector/office-collection',
+    '/collector/long-overdue',
+  ],
   sales: ['/sales/dashboard', '/sales/schedule', '/sales/log-sale', '/sales/customers'],
   warehouse: ['/warehouse/dashboard', '/warehouse/transfers', '/warehouse/branch-stock', '/warehouse/products'],
   operatingManager: [
@@ -80,7 +87,7 @@ const MOBILE_TAB_PATHS_BY_ROLE = {
     '/branch-manager/customers',
   ],
   customer: [
-    '/customer/home',
+    '/customer/dashboard',
     '/customer/payment-schedule',
     '/customer/payment-history',
     '/customer/receipts',
@@ -807,6 +814,8 @@ function PrototypeShell() {
                   <BranchManagerPageBody page={page} navigate={navigate} showToast={showToast} currentUser={getCurrentUser()} />
                   <Toast toast={toast} onDismiss={clearToast} />
                 </>
+              ) : isCustomer && location.pathname === '/customer/home' ? (
+                <Navigate to="/customer/dashboard" replace />
               ) : isCustomer && location.pathname.startsWith('/customer/statements') ? (
                 <Navigate to="/customer/dashboard" replace />
               ) : isCustomer ? (

@@ -1,0 +1,243 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  fetchSalesPurchaseRequestById,
+  fetchSalesPurchaseRequests,
+  updateSalesPurchaseRequestStatus,
+} from '../../api/salesService';
+import { formatCurrency, formatDisplayDateTime, formatPhone } from '../../utils/formatters.js';
+import { EmptyState } from '../shared/EmptyState';
+import { LoadingState } from '../shared/LoadingState';
+import { StatusBadge } from '../StatusBadge';
+import { DetailRowsTable } from '../shared/DetailRowsTable';
+import LeafletMap from '../common/LeafletMap';
+
+const NEXT_ACTIONS = {
+  Pending: ['In Review', 'Rejected', 'Cancelled'],
+  'In Review': ['Confirmed', 'Rejected', 'Cancelled'],
+  Confirmed: ['Cancelled'],
+  Rejected: ['In Review'],
+  Cancelled: [],
+};
+
+export function SalesPurchaseRequestsPage({ navigate, showToast }) {
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [statusFilter, setStatusFilter] = useState('Open');
+  const [selected, setSelected] = useState(null);
+  const [reply, setReply] = useState('');
+  const [updating, setUpdating] = useState(false);
+
+  const reload = async () => {
+    setLoading(true);
+    const result = await fetchSalesPurchaseRequests();
+    setRows(result.success ? (result.data || []) : []);
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    reload();
+  }, []);
+
+  const filtered = useMemo(() => {
+    if (statusFilter === 'All') return rows;
+    if (statusFilter === 'Open') {
+      return rows.filter((row) => row.status === 'Pending' || row.status === 'In Review');
+    }
+    return rows.filter((row) => row.status === statusFilter);
+  }, [rows, statusFilter]);
+
+  const mapMarkers = useMemo(() => filtered
+    .filter((row) => Number.isFinite(Number(row.latitude)) && Number.isFinite(Number(row.longitude))
+      && !(Number(row.latitude) === 0 && Number(row.longitude) === 0))
+    .map((row) => ({
+      id: `pr-${row.request_id}`,
+      position: [Number(row.latitude), Number(row.longitude)],
+      label: String(row.customer_name || 'C').slice(0, 1).toUpperCase(),
+      color: row.status === 'Confirmed' ? '#153450' : '#b45309',
+      popup: (
+        <div>
+          <strong>{row.customer_name}</strong>
+          <div>{row.request_type === 'assistance' ? 'Assistance' : 'Purchase'} · {row.status}</div>
+        </div>
+      ),
+    })), [filtered]);
+
+  const openDetail = async (requestId) => {
+    const result = await fetchSalesPurchaseRequestById(requestId);
+    if (result.success && result.data) {
+      setSelected(result.data);
+      setReply(result.data.agent_reply || '');
+    } else {
+      showToast?.(result.message || 'Could not open request.', 'error');
+    }
+  };
+
+  const moveStatus = async (nextStatus) => {
+    if (!selected) return;
+    setUpdating(true);
+    const result = await updateSalesPurchaseRequestStatus(selected.request_id, nextStatus, {
+      reply: reply.trim() || undefined,
+    });
+    setUpdating(false);
+    if (result.success) {
+      showToast?.(result.message || `Marked ${nextStatus}.`, 'success');
+      setSelected(result.data || { ...selected, status: nextStatus, agent_reply: reply });
+      await reload();
+    } else {
+      showToast?.(result.message || 'Could not update status.', 'error');
+    }
+  };
+
+  if (loading) return <LoadingState message="Loading customer referrals…" />;
+
+  return (
+    <div className="page">
+      <section className="panel content-panel">
+        <div className="list-section-header">
+          <div>
+            <h3>Customer Referrals</h3>
+            <p className="muted" style={{ marginTop: 4 }}>
+              Assistance and purchase requests from your assigned customers.
+            </p>
+          </div>
+          <select
+            className="filter-select"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            aria-label="Filter by status"
+          >
+            <option value="Open">Open</option>
+            <option value="All">All statuses</option>
+            <option value="Pending">Pending</option>
+            <option value="In Review">In Review</option>
+            <option value="Confirmed">Confirmed</option>
+            <option value="Rejected">Rejected</option>
+            <option value="Cancelled">Cancelled</option>
+          </select>
+        </div>
+
+        {mapMarkers.length ? (
+          <div style={{ marginBottom: 16 }}>
+            <LeafletMap
+              center={mapMarkers[0].position}
+              zoom={12}
+              height={280}
+              markers={mapMarkers}
+              fitBounds={mapMarkers.map((m) => m.position)}
+            />
+          </div>
+        ) : null}
+
+        {!filtered.length ? (
+          <EmptyState
+            title="No referrals in this filter"
+            description="When customers request assistance or products, they appear here for review."
+          />
+        ) : (
+          <div className="corvex-table-wrapper">
+            <table className="corvex-table">
+              <thead>
+                <tr>
+                  <th>Customer</th>
+                  <th>Contact</th>
+                  <th>Type</th>
+                  <th>Submitted</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((row) => (
+                  <tr key={row.request_id}>
+                    <td>
+                      <strong>{row.customer_name || '—'}</strong>
+                      <div className="muted">{row.customer_code || ''}</div>
+                    </td>
+                    <td>
+                      <div>{formatPhone(row.contact_phone)}</div>
+                      <div className="muted">{row.address || '—'}</div>
+                    </td>
+                    <td>{row.request_type === 'assistance' ? 'Assistance' : 'Purchase'}</td>
+                    <td>{formatDisplayDateTime(row.created_at)}</td>
+                    <td><StatusBadge status={row.status} /></td>
+                    <td className="table-actions">
+                      <button className="button secondary" type="button" onClick={() => openDetail(row.request_id)}>
+                        Review
+                      </button>
+                      <button
+                        className="button ghost"
+                        type="button"
+                        onClick={() => navigate(`/sales/customers/${row.customer_id}?from=customers`)}
+                      >
+                        Customer
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {selected ? (
+        <div
+          className="modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="sales-referral-detail-title"
+          onClick={() => setSelected(null)}
+        >
+          <div className="modal-content" style={{ maxWidth: 640 }} onClick={(e) => e.stopPropagation()}>
+            <div className="flex justify-between items-start gap-3 mb-4">
+              <div>
+                <h3 id="sales-referral-detail-title" style={{ margin: 0 }}>
+                  Referral #{selected.request_id}
+                </h3>
+                <p className="muted" style={{ margin: '4px 0 0' }}>{selected.customer_name}</p>
+              </div>
+              <StatusBadge status={selected.status} />
+            </div>
+            <DetailRowsTable rows={[
+              { label: 'Customer code', value: selected.customer_code || '—' },
+              { label: 'Contact', value: formatPhone(selected.contact_phone) },
+              { label: 'Type', value: (!selected.items?.length || /^\[Assistance\]/i.test(String(selected.notes || ''))) ? 'Assistance' : 'Purchase' },
+              { label: 'Notes', value: String(selected.notes || '').replace(/^\[Assistance\]\s*/i, '') || '—' },
+              { label: 'Estimated total', value: formatCurrency(selected.estimated_total || 0) },
+              ...(selected.items?.length
+                ? [{
+                  label: 'Items',
+                  value: selected.items.map((item) => `${item.product_name} × ${item.quantity}`).join(', '),
+                }]
+                : []),
+            ]} />
+            <label style={{ display: 'block', marginTop: 12 }}>
+              Reply to customer
+              <textarea
+                className="filter-input"
+                rows={3}
+                value={reply}
+                onChange={(e) => setReply(e.target.value)}
+                placeholder="Optional note the customer can see."
+              />
+            </label>
+            <div className="modal-actions flex flex-wrap gap-2">
+              {(NEXT_ACTIONS[selected.status] || []).map((status) => (
+                <button
+                  key={status}
+                  className="button secondary"
+                  type="button"
+                  disabled={updating}
+                  onClick={() => moveStatus(status)}
+                >
+                  Mark {status}
+                </button>
+              ))}
+              <button className="button" type="button" onClick={() => setSelected(null)}>Close</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

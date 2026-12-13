@@ -35,7 +35,7 @@ const SUCCESS_TERMS = [
   'reviewed', 'acknowledged', 'settled', 'operational', 'configured',
 ];
 
-const INFO_TERMS = ['shipped', 'informational', 'info', 'updated', 'exported', 'imported', 'password'];
+const INFO_TERMS = ['shipped', 'in transit', 'informational', 'info', 'updated', 'exported', 'imported', 'password'];
 
 /**
  * Maps a status label to a semantic tone used for colored text.

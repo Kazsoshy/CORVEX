@@ -65,7 +65,7 @@ export async function notifyTransferDecision(pool, {
   let message = `Transfer ${transferRef} was ${status.toLowerCase()}.`;
   if (status === 'Rejected' && rejectionReason) message += ` Reason: ${rejectionReason}`;
   if (status === 'Approved') {
-    message += ' Source-branch warehouse can confirm shipment (stock leaves source). Destination receives separately.';
+    message += ' Confirm delivery date and vehicle with the destination branch, then ship (stock leaves source). Destination receives separately.';
   }
   await insertUserNotification(pool, {
     userId: submitterId,
@@ -220,6 +220,70 @@ export async function notifyTransferShipped(pool, {
       })
     )
   );
+}
+
+async function notifyTransferBranchStaff(pool, {
+  branchIds,
+  title,
+  message,
+  transferId,
+  includeManagers = true,
+}) {
+  const roles = includeManagers
+    ? ['inventory_staff', 'branch_manager']
+    : ['inventory_staff'];
+  const recipients = await pool.query(
+    `SELECT DISTINCT u.id FROM users u
+     JOIN roles r ON r.role_id = u.role_id
+     WHERE u.status = 'Active'
+       AND r.slug = ANY($1::text[])
+       AND u.branch_id = ANY($2::int[])`,
+    [roles, branchIds.filter((id) => id != null)]
+  );
+  await Promise.all(
+    recipients.rows.map((row) =>
+      insertUserNotification(pool, {
+        userId: row.id,
+        title,
+        message,
+        category: 'Transfer',
+        relatedEntity: 'transfer',
+        relatedId: transferId,
+      })
+    )
+  );
+}
+
+/** Notify both branches when a delivery schedule is approved, changed, or delayed. */
+export async function notifyTransferScheduleChange(pool, {
+  transferId,
+  transferRef,
+  sourceBranchId,
+  destinationBranchId,
+  kind,
+  deliveryDate,
+  vehicleLabel,
+}) {
+  const dateLabel = deliveryDate || 'unset';
+  const vehicleBit = vehicleLabel ? ` Vehicle: ${vehicleLabel}.` : '';
+  let title = 'Transfer delivery schedule updated';
+  let message = `Transfer ${transferRef} delivery date is ${dateLabel}.${vehicleBit}`;
+  if (kind === 'approved') {
+    title = 'Transfer delivery schedule approved';
+    message = `Transfer ${transferRef} delivery is confirmed for ${dateLabel}.${vehicleBit}`;
+  } else if (kind === 'scheduled') {
+    title = 'Transfer delivery scheduled';
+    message = `Transfer ${transferRef} is scheduled for ${dateLabel}.${vehicleBit} Both branches confirmed.`;
+  } else if (kind === 'delayed' || kind === 'rescheduled') {
+    title = 'Transfer delivery rescheduled';
+    message = `Transfer ${transferRef} delivery was moved to ${dateLabel}.${vehicleBit} Re-confirm if needed.`;
+  }
+  await notifyTransferBranchStaff(pool, {
+    branchIds: [sourceBranchId, destinationBranchId],
+    title,
+    message,
+    transferId,
+  });
 }
 
 export async function notifyTransferCompleted(pool, {

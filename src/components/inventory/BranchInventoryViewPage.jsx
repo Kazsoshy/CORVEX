@@ -336,7 +336,11 @@ export function BranchInventoryViewPage({
               {records.length}
               {' '}
               on hand
+              {triageCounts.out ? ` · ${triageCounts.out} out of stock` : ''}
+              {triageCounts.low ? ` · ${triageCounts.low} low or critical` : ''}
+              {triageCounts.attention ? ` · ${triageCounts.attention} need attention` : ''}
               {catalogExtras.length ? ` · ${catalogExtras.length} never stocked in catalog` : ''}
+              . Stock is limited to your assigned branch.
             </p>
           </div>
           {navigate ? (

@@ -182,7 +182,9 @@ export function BranchCustomersPage({ navigate, opsBase, showToast }) {
       count={totalRecords}
       subtitle={(
         <>
-          
+          Payment standing uses Current, With Balance, and Overdue from live installment records.
+          Filter Overdue to identify accounts that need collection follow-up.
+          Credit risk High / Medium / Low for formal reviews stays on Credit Investigations.
           {agentFilter
             ? ` Showing permanent book for Sales Agent${agentLabel ? ` ${agentLabel}` : ''} (#${agentFilter}).`
             : ''}
@@ -514,6 +516,9 @@ export function BranchCustomerDetailPage({
     const result = await updateCustomer(customer.customer_id, {
       assigned_sales_agent_id: staffConfirm.assigned_sales_agent_id,
       account_manager_id: staffConfirm.account_manager_id,
+      ...(staffConfirm.crossZone && staffConfirm.crossZoneAck
+        ? { allow_cross_zone_assignment: true }
+        : {}),
     });
     setStaffBusy(false);
     if (result.success) {

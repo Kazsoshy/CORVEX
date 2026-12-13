@@ -71,3 +71,20 @@ export function formatWaitingAge(fromIso) {
   const days = Math.floor(hours / 24);
   return `${days}d`;
 }
+
+/** Toast copy after an OM approve/reject — status + decision timestamp. */
+export function omDecisionRecordedMessage(verb, { ref = '', atIso = null } = {}) {
+  const when = atIso || new Date().toISOString();
+  const stamp = (() => {
+    try {
+      return new Date(when).toLocaleString('en-PH', {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+      });
+    } catch {
+      return when;
+    }
+  })();
+  const subject = ref ? ` ${ref}` : '';
+  return `${verb}${subject}. Status recorded ${stamp}.`;
+}

@@ -436,11 +436,35 @@ async function ensureStaffForBranch(client, branch, roles) {
   return created;
 }
 
+/**
+ * Partition barangays into geographically contiguous collector books.
+ * Avoids round-robin that pairs distant zones (e.g. Buhangin + Tibungco) on one collector.
+ */
+function clusterTerritoriesForCollectors(defs, collectors) {
+  if (!defs.length || !collectors.length) return [];
+  const sorted = [...defs]
+    .map((t, idx) => ({ ...t, _defIndex: idx }))
+    .sort((a, b) => Number(a.lat) - Number(b.lat) || Number(a.lon) - Number(b.lon) || String(a.name).localeCompare(String(b.name)));
+
+  const nCollectors = collectors.length;
+  const chunkSize = Math.max(1, Math.ceil(sorted.length / nCollectors));
+  return sorted.map((t, idx) => {
+    const primaryIdx = Math.min(nCollectors - 1, Math.floor(idx / chunkSize));
+    // Secondary is adjacent cluster owner for backup staffing — not a second Primary book.
+    const secondaryIdx = Math.min(nCollectors - 1, Math.max(0, primaryIdx === nCollectors - 1 ? primaryIdx - 1 : primaryIdx + 1));
+    return {
+      ...t,
+      primaryCollector: collectors[primaryIdx],
+      secondaryCollector: collectors[secondaryIdx] || collectors[primaryIdx],
+    };
+  });
+}
+
 async function seedTerritories(client, branch, collectors, roleCollector) {
   const defs = BRANCH_TERRITORIES[branch.key] || BRANCH_TERRITORIES.davao;
+  const clustered = clusterTerritoriesForCollectors(defs, collectors);
   const rows = [];
-  for (let i = 0; i < defs.length; i += 1) {
-    const t = defs[i];
+  for (const t of clustered) {
     const ins = await client.query(
       `INSERT INTO territories (
          territory_name, branch_id, coverage_area, status,
@@ -459,9 +483,10 @@ async function seedTerritories(client, branch, collectors, roleCollector) {
       ]
     );
     const territoryId = ins.rows[0].territory_id;
-    const c1 = collectors[i % collectors.length];
-    const c2 = collectors[(i + 1) % collectors.length];
-    for (const c of [c1, c2]) {
+    const c1 = t.primaryCollector;
+    const c2 = t.secondaryCollector;
+    const staff = c1.id === c2.id ? [c1] : [c1, c2];
+    for (const c of staff) {
       await client.query(
         `INSERT INTO territory_assignments (territory_id, user_id, role_id)
          VALUES ($1,$2,$3)

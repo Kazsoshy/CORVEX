@@ -153,9 +153,44 @@ export async function assertCollectorCustomerAccess(pool, user, customerId) {
   return { ok: true, row };
 }
 
+/** True when payment was taken at the branch office (not a field stop). */
+export function isOfficeCollectionChannel(body = {}) {
+  const channel = String(body.collection_channel ?? body.collectionChannel ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/-/g, '_');
+  return channel === 'office' || channel === 'walk_in' || channel === 'walkin';
+}
+
+/**
+ * Office collections: permanent book only (Primary Collector).
+ * Cover stops and directory browsing alone are not enough.
+ */
+export async function assertCollectorPermanentBook(pool, user, customerId) {
+  const result = await pool.query(
+    `SELECT customer_id, branch_id, account_manager_id, first_name, last_name
+     FROM customers WHERE customer_id = $1`,
+    [customerId]
+  );
+  if (!result.rows.length) return { ok: false, status: 404, message: 'Customer not found.' };
+  const row = result.rows[0];
+  if (user.branchId != null && row.branch_id !== user.branchId) {
+    return { ok: false, status: 403, message: 'Customer is outside your branch.' };
+  }
+  if (Number(row.account_manager_id) !== Number(user.id)) {
+    return {
+      ok: false,
+      status: 403,
+      message: 'Office collections are limited to customers in your permanent book.',
+    };
+  }
+  return { ok: true, row };
+}
+
 /**
  * Collections may only be logged against a published Collection visit for this collector.
  * Directory browsing alone must not authorize a payment.
+ * Office / walk-in payments use assertCollectorPermanentBook instead.
  */
 export async function assertCollectorPublishedVisit(pool, user, customerId, visitId = null) {
   const todayRes = await pool.query(
@@ -314,16 +349,26 @@ export async function applyCollectionPayment(client, user, body, ipAddress = '12
   }
   const paymentProofImage = canonicalMethod === 'GCash' && rawProof ? rawProof : null;
 
-  const access = await assertCollectorCustomerAccess(client, user, customerId);
-  if (!access.ok) throw new ApplyError(access.message, access.status);
+  const officeChannel = isOfficeCollectionChannel(body);
 
-  const visitGate = await assertCollectorPublishedVisit(
-    client,
-    user,
-    customerId,
-    body.visit_id ?? body.visitId ?? null
-  );
-  if (!visitGate.ok) throw new ApplyError(visitGate.message, visitGate.status);
+  let access;
+  let visitGate;
+  if (officeChannel) {
+    access = await assertCollectorPermanentBook(client, user, customerId);
+    if (!access.ok) throw new ApplyError(access.message, access.status);
+    visitGate = { ok: true, visit: null };
+  } else {
+    access = await assertCollectorCustomerAccess(client, user, customerId);
+    if (!access.ok) throw new ApplyError(access.message, access.status);
+
+    visitGate = await assertCollectorPublishedVisit(
+      client,
+      user,
+      customerId,
+      body.visit_id ?? body.visitId ?? null
+    );
+    if (!visitGate.ok) throw new ApplyError(visitGate.message, visitGate.status);
+  }
 
   // Spot Cash Cash pickup visits must be collected in full (Log a Sale same-day rule).
   const spotVisitId = Number(visitGate.visit?.visit_id || body.visit_id || body.visitId);
@@ -449,6 +494,7 @@ export async function applyCollectionPayment(client, user, body, ipAddress = '12
   const receiptNumber = await nextReceiptNumber(client);
   const { date, time } = manilaNow();
   const combinedNotes = [
+    officeChannel ? 'Office collection' : null,
     earlyPlan
       ? `Early settlement (1st month): paid PHP ${earlyPlan.settleAmount.toFixed(2)}, discount PHP ${earlyPlan.savingsAmount.toFixed(2)}`
       : null,

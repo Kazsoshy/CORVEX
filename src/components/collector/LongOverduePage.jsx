@@ -1,0 +1,150 @@
+import { useEffect, useState } from 'react';
+import { fetchCollectorLongOverdue } from '../../api/collectorService.js';
+import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
+import { formatCustomerDisplayId } from '../../utils/customerDisplay';
+import { CustomerListShell } from '../shared/CustomerListShell';
+import { RowActionMenu } from '../shared/RowActionMenu';
+import { StatusBadge } from '../StatusBadge';
+import { overdueTone } from '../../utils/customerDetailModel.js';
+import { useServerPagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePagination';
+
+/**
+ * Long-overdue desk for collectors: reasons are read-only.
+ * Proof of "not present" is recorded via Visit Outcomes when the stop is on today's route.
+ */
+export function LongOverduePage({ navigate, showToast }) {
+  const [aging, setAging] = useState('long');
+  const [loading, setLoading] = useState(true);
+  const [rows, setRows] = useState([]);
+  const pagination = useServerPagination({
+    totalRecords: rows.length,
+    pageSize: DEFAULT_PAGE_SIZE,
+    resetKey: aging,
+  });
+
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      setLoading(true);
+      const res = await fetchCollectorLongOverdue({ aging });
+      if (!active) return;
+      if (res.success) setRows(res.data || []);
+      else {
+        setRows([]);
+        showToast?.(res.message || 'Failed to load long-overdue accounts.', 'error');
+      }
+      setLoading(false);
+    }
+    load();
+    return () => { active = false; };
+  }, [aging, showToast]);
+
+  const pageRows = rows.slice(
+    (pagination.currentPage - 1) * DEFAULT_PAGE_SIZE,
+    pagination.currentPage * DEFAULT_PAGE_SIZE
+  );
+
+  return (
+    <CustomerListShell
+      title="Long overdue"
+      count={rows.length}
+      loading={loading}
+      loadingMessage="Loading long-overdue accounts…"
+      hasRows={rows.length > 0}
+      pagination={pagination}
+      emptyTitle="No long-overdue accounts in your book"
+      emptyDescription="Accounts at 61+ days past due in your permanent book will appear here."
+      filters={(
+        <select
+          className="filter-select"
+          value={aging}
+          onChange={(e) => setAging(e.target.value)}
+          aria-label="Aging filter"
+        >
+          <option value="long">Long overdue (61+ days)</option>
+          <option value="severe">Severe (90+ days)</option>
+          <option value="all">All overdue</option>
+        </select>
+      )}
+      tableHead={(
+        <tr>
+          <th>Customer</th>
+          <th>Days overdue</th>
+          <th>Outstanding</th>
+          <th>Reason</th>
+          <th>On route today</th>
+          <th>Actions</th>
+        </tr>
+      )}
+    >
+      {pageRows.map((row) => {
+        const days = Number(row.days_overdue) || 0;
+        const tone = overdueTone(days);
+        const detailPath = `/collector/customers/${row.customer_id}?from=accounts`;
+        const code = formatCustomerDisplayId(row);
+        return (
+          <tr
+            key={row.customer_id}
+            className="clickable-row"
+            onClick={() => navigate(detailPath)}
+          >
+            <td>
+              <strong>{row.customer_name}</strong>
+              {code !== '—' ? (
+                <div className="muted" style={{ fontSize: '0.78rem' }}>{code}</div>
+              ) : null}
+              {row.earliest_due_date ? (
+                <div className="muted" style={{ fontSize: '0.75rem' }}>
+                  Due {formatDisplayDate(row.earliest_due_date)}
+                </div>
+              ) : null}
+            </td>
+            <td>
+              <span style={{ color: tone.color, fontWeight: 600 }}>{days}d</span>
+              <div className="muted" style={{ fontSize: '0.75rem' }}>{tone.label}</div>
+            </td>
+            <td>{formatCurrency(row.outstanding_balance)}</td>
+            <td>
+              <div>{row.overdue_reason || 'No recorded explanation'}</div>
+              {row.overdue_reason_detail ? (
+                <div className="muted" style={{ fontSize: '0.75rem', marginTop: 2 }} title={row.overdue_reason_detail}>
+                  {String(row.overdue_reason_detail).length > 48
+                    ? `${String(row.overdue_reason_detail).slice(0, 47)}…`
+                    : row.overdue_reason_detail}
+                </div>
+              ) : null}
+              <div className="muted" style={{ fontSize: '0.72rem', marginTop: 2 }}>Read-only</div>
+            </td>
+            <td>
+              <StatusBadge status={row.on_route_today ? 'On route' : 'Not today'} />
+            </td>
+            <td className="table-actions" onClick={(e) => e.stopPropagation()}>
+              <RowActionMenu
+                label={`Actions for ${row.customer_name}`}
+                items={[
+                  {
+                    key: 'view',
+                    label: 'View details',
+                    onSelect: () => navigate(detailPath),
+                  },
+                  row.on_route_today
+                    ? {
+                      key: 'proof',
+                      label: 'Add not-present proof',
+                      onSelect: () => navigate(
+                        `/collector/field-reports?customer=${row.customer_id}${
+                          row.today_visit_id ? `&visitId=${row.today_visit_id}` : ''
+                        }&from=route`
+                      ),
+                    }
+                    : null,
+                ]}
+              />
+            </td>
+          </tr>
+        );
+      })}
+      {!loading && !rows.length ? null : null}
+    </CustomerListShell>
+  );
+}

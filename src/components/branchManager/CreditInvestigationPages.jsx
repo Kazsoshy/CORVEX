@@ -227,7 +227,7 @@ export function CreditInvestigationQueuePage({ navigate, opsBase, showToast, isO
             <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
               {isOmQueue
                 ? 'Read-only investigation history for this customer. High-limit escalations are decided in Approval Center.'
-                : 'Review credit applications and prior Branch Manager decisions for this branch.'}
+                : 'Review credit applications and prior Branch Manager decisions for this branch. Risk High / Medium / Low comes from the existing credit assessment (payment standing, utilization, overdue invoices, and KYC evidence).'}
             </p>
           </div>
         </div>

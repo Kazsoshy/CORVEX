@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { StatsGrid } from '../shared/StatsGrid';
 import { usePagination } from '../../hooks/usePagination';
@@ -15,10 +15,19 @@ import {
   fetchCustomerPortalDashboard,
   fetchCustomerPortalInvoice,
   fetchCustomerPortalInvoices,
+  fetchCustomerPortalMe,
   fetchCustomerPortalPayments,
 } from '../../api/customerPortalService.js';
-import { getCurrentUser } from '../../api/authService.js';
 import { resolveProductImage } from '../../utils/productImage.js';
+import {
+  customerDeadlineDate,
+} from '../../utils/customerDetailModel.js';
+import {
+  buildAccountActivity,
+  paymentDeadlineCopy,
+  resolvePaymentTerms,
+} from '../../utils/customerPortalOverview.js';
+import { paymentStanding, daysOverdue } from '../../utils/customerStanding.js';
 
 function PurchasePhoto({ name, imageUrl, large = false }) {
   const [failed, setFailed] = useState(false);
@@ -88,7 +97,7 @@ function invoiceRows(invoices) {
   }));
 }
 
-function BalanceTable({ title, rows, onOpen }) {
+function BalanceTable({ title, rows, onOpen, showOverdueDetails = false }) {
   const pagination = usePagination(rows);
   return (
     <section className="panel content-panel relative overflow-hidden">
@@ -104,7 +113,9 @@ function BalanceTable({ title, rows, onOpen }) {
                   <th>Original Amount</th>
                   <th>Amount Paid</th>
                   <th>Remaining Balance</th>
-                  <th>Due Date</th>
+                  <th>Payment Deadline</th>
+                  {showOverdueDetails ? <th>Overdue</th> : null}
+                  <th>Status</th>
                   <th>Actions</th>
                 </tr>
               </thead>
@@ -116,7 +127,16 @@ function BalanceTable({ title, rows, onOpen }) {
                     <td>{formatCurrency(invoice.total_amount)}</td>
                     <td>{formatCurrency(invoice.amount_paid)}</td>
                     <td>{formatCurrency(invoice.remaining_balance)}</td>
-                    <td>{formatDisplayDate(invoice.next_due_date || invoice.due_date || invoice.first_due_date)}</td>
+                    <td>{formatDisplayDate(invoice.payment_deadline || invoice.next_due_date || invoice.due_date || invoice.first_due_date)}</td>
+                    {showOverdueDetails ? (
+                      <td>
+                        <div>{invoice.days_overdue > 0 ? `${invoice.days_overdue} day${invoice.days_overdue === 1 ? '' : 's'}` : '—'}</div>
+                        <div className="muted" title={invoice.status_reason || ''}>
+                          {invoice.status_reason || 'Past due with unpaid balance'}
+                        </div>
+                      </td>
+                    ) : null}
+                    <td><span className={paymentPill(invoice.payment_status)}>{invoice.payment_status}</span></td>
                     <td className="table-actions">
                       <button className="icon-action-button" type="button" title="View invoice" onClick={() => onOpen(invoice.sales_invoices_id)}>
                         <NavIcon name="view" />
@@ -142,35 +162,6 @@ function paymentPill(status) {
   return 'cp-pill cp-pill--unpaid';
 }
 
-function dueParts(value) {
-  const date = new Date(`${String(value || '').slice(0, 10)}T00:00:00`);
-  if (Number.isNaN(date.getTime())) return { month: '—', day: '—' };
-  return {
-    month: date.toLocaleDateString('en-US', { month: 'short' }).toUpperCase(),
-    day: String(date.getDate()),
-  };
-}
-
-function localTodayKey(date = new Date()) {
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${date.getFullYear()}-${month}-${day}`;
-}
-
-function isOnOrAfterToday(value, date = new Date()) {
-  const day = String(value || '').slice(0, 10);
-  return /^\d{4}-\d{2}-\d{2}$/.test(day) && day >= localTodayKey(date);
-}
-
-function dueTone(value) {
-  const date = new Date(`${String(value || '').slice(0, 10)}T00:00:00`);
-  if (Number.isNaN(date.getTime())) return 'Upcoming';
-  const days = Math.ceil((date.getTime() - new Date().setHours(0, 0, 0, 0)) / 86400000);
-  if (days < 0) return 'Overdue';
-  if (days <= 7) return 'Due Soon';
-  return 'Upcoming';
-}
-
 function timeGreeting(date = new Date()) {
   const hour = date.getHours();
   if (hour >= 5 && hour < 12) return 'Good Morning';
@@ -178,101 +169,208 @@ function timeGreeting(date = new Date()) {
   return 'Good Evening';
 }
 
-function greetingName(name, date = new Date()) {
-  const first = String(name || 'there').trim().split(/\s+/)[0];
-  return `${timeGreeting(date)}, ${first}!`;
-}
-
+/** Single customer landing: KPIs + payment standing + purchases/payments/activity (no Home twin). */
 export function CustomerDashboardPage() {
   const navigate = useNavigate();
-  const user = getCurrentUser();
   const [data, setData] = useState(null);
-  const [purchases, setPurchases] = useState([]);
-  const [openInvoices, setOpenInvoices] = useState([]);
-  const [nextDue, setNextDue] = useState(null);
+  const [account, setAccount] = useState(null);
+  const [invoices, setInvoices] = useState([]);
   const [payments, setPayments] = useState([]);
   const [loading, setLoading] = useState(true);
+
   useEffect(() => {
     let active = true;
     async function load() {
-      const [dash, invoiceRes, paymentRes] = await Promise.all([
+      const [dash, meRes, invoiceRes, paymentRes] = await Promise.all([
         fetchCustomerPortalDashboard(),
+        fetchCustomerPortalMe(),
         fetchCustomerPortalInvoices(),
         fetchCustomerPortalPayments(),
       ]);
       if (!active) return;
       if (dash.success) setData(dash.data);
-      const invoices = invoiceRes.success ? (invoiceRes.data || []) : [];
-      setPurchases(invoices.filter((invoice) => invoice.workflow_status === 'Confirmed').slice(0, 4));
-      const open = invoices.filter((invoice) => (
-        invoice.workflow_status === 'Confirmed'
-        && ['Unpaid', 'Partial', 'Overdue'].includes(invoice.payment_status)
-      ));
-      setOpenInvoices(open.slice(0, 3));
-      setNextDue(open
-        .filter((invoice) => isOnOrAfterToday(invoice.next_due_date))
-        .sort((a, b) => String(a.next_due_date).localeCompare(String(b.next_due_date)))[0] || null);
-      setPayments((paymentRes.success ? paymentRes.data || [] : []).filter((payment) => payment.status !== 'Cancelled').slice(0, 3));
+      if (meRes.success) setAccount(meRes.data);
+      setInvoices(invoiceRes.success ? (invoiceRes.data || []) : []);
+      setPayments(
+        (paymentRes.success ? paymentRes.data || [] : []).filter((payment) => payment.status !== 'Cancelled')
+      );
       setLoading(false);
     }
     load();
     return () => { active = false; };
   }, []);
+
+  const purchases = useMemo(
+    () => invoices.filter((invoice) => invoice.workflow_status === 'Confirmed').slice(0, 4),
+    [invoices]
+  );
+  const deadlineInfo = useMemo(() => paymentDeadlineCopy(account || data), [account, data]);
+  const deadline = useMemo(() => customerDeadlineDate(account || data), [account, data]);
+  const monthlyAmount = Number(account?.monthly_amount || data?.monthly_amount || 0);
+  const paymentTerms = useMemo(
+    () => resolvePaymentTerms(account || data, invoices),
+    [account, data, invoices]
+  );
+  const activity = useMemo(
+    () => buildAccountActivity({ payments, invoices }),
+    [payments, invoices]
+  );
+  const paymentsPagination = usePagination(payments, 5);
+
   if (loading) return <LoadingState message="Loading your dashboard…" />;
-  if (!data) return <EmptyState title="Dashboard unavailable" description="Could not load your account summary." />;
-  const due = dueParts(nextDue?.next_due_date);
-  const tone = nextDue ? dueTone(nextDue.next_due_date) : '';
-  const displayName = user?.fullName || user?.name || 'there';
-  const downloadPayment = (payment) => {
-    const ok = downloadPdf([{
-      reference: payment.receipt_number,
-      date: formatDisplayDate(payment.payment_date),
-      amount: payment.amount,
-      method: payment.payment_method || '',
-    }], { filename: `receipt-${payment.receipt_number || payment.collectionpayment_id}.pdf`, title: `Receipt ${payment.receipt_number || ''}` });
-    return ok;
-  };
+  if (!data && !account) {
+    return <EmptyState title="Dashboard unavailable" description="Could not load your account summary." />;
+  }
+
+  const summary = data || {};
+  const customerName = account
+    ? `${account.first_name || ''} ${account.last_name || ''}`.trim() || 'Customer'
+    : 'Customer';
+  const accountNumber = account?.customer_code || '—';
+  const outstanding = Number(summary.outstanding_balance ?? account?.outstanding_balance ?? 0);
+  const totalPurchases = Number(summary.total_purchases ?? 0);
+  const totalPayments = Number(summary.total_payments ?? 0);
+  const activeInvoices = summary.active_unpaid_invoices || 0;
+  const standing = paymentStanding(account || data);
+  const overdueDays = daysOverdue({
+    ...(account || data || {}),
+    daysOverdue: account?.days_overdue ?? data?.days_overdue,
+    has_overdue_invoice: account?.has_overdue_invoice ?? data?.has_overdue_invoice,
+  });
+
   return (
-    <div className="cp-dash">
-      <section className="cp-hero">
-        <h2>{greetingName(displayName)}</h2>
-        <p>Here's an overview of your account.</p>
-      </section>
-      <div className="cp-stats">
-        <button className="cp-stat cp-stat--blue" type="button" onClick={() => navigate('/customer/balances')}>
-          <span className="cp-stat-icon"><NavIcon name="peso" /></span>
-          <span>Outstanding Balance</span>
-          <strong>{formatCurrency(data.outstanding_balance)}</strong>
-        </button>
-        <button className="cp-stat cp-stat--mint" type="button" onClick={() => navigate('/customer/purchases')}>
-          <span className="cp-stat-icon"><NavIcon name="package" /></span>
-          <span>Total Purchases</span>
-          <strong>{formatCurrency(data.total_purchases)}</strong>
-        </button>
-        <button className="cp-stat cp-stat--green" type="button" onClick={() => navigate('/customer/payment-history')}>
-          <span className="cp-stat-icon"><NavIcon name="credit-card" /></span>
-          <span>Total Payments</span>
-          <strong>{formatCurrency(data.total_payments)}</strong>
-        </button>
-        <button className="cp-stat cp-stat--lilac" type="button" onClick={() => navigate('/customer/purchases')}>
-          <span className="cp-stat-icon"><NavIcon name="reports" /></span>
-          <span>Active Invoices</span>
-          <strong>{data.active_unpaid_invoices || 0}</strong>
-        </button>
-      </div>
-      <div className="cp-dash-mid">
+    <div className="page customer-page">
+      <div className="customer-home-main customer-dash">
+        <section className="customer-dash-banner">
+          <div className="customer-dash-welcome">
+            <div className="customer-dash-welcome__identity">
+              <div>
+                <p className="customer-dash-welcome__eyebrow">{timeGreeting()}</p>
+                <h2 className="customer-dash-welcome__name">{customerName}</h2>
+                <p className="customer-dash-welcome__account">Account No. {accountNumber}</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="cp-stats" aria-label="Account summary">
+            <button className="cp-stat cp-stat--blue" type="button" onClick={() => navigate('/customer/balances')}>
+              <span className="cp-stat-icon"><NavIcon name="peso" /></span>
+              <span>Outstanding Balance</span>
+              <strong>{formatCurrency(outstanding)}</strong>
+            </button>
+            <button className="cp-stat cp-stat--mint" type="button" onClick={() => navigate('/customer/purchases')}>
+              <span className="cp-stat-icon"><NavIcon name="package" /></span>
+              <span>Total Purchases</span>
+              <strong>{formatCurrency(totalPurchases)}</strong>
+            </button>
+            <button className="cp-stat cp-stat--green" type="button" onClick={() => navigate('/customer/payment-history')}>
+              <span className="cp-stat-icon"><NavIcon name="credit-card" /></span>
+              <span>Total Payments</span>
+              <strong>{formatCurrency(totalPayments)}</strong>
+            </button>
+            <button className="cp-stat cp-stat--lilac" type="button" onClick={() => navigate('/customer/purchases')}>
+              <span className="cp-stat-icon"><NavIcon name="reports" /></span>
+              <span>Active Invoices</span>
+              <strong>{activeInvoices}</strong>
+            </button>
+          </div>
+        </section>
+
+        <section className="customer-dash-priority">
+          <article className="customer-dash-card customer-dash-priority-card">
+            <div className="customer-dash-icon customer-dash-icon--brand" aria-hidden="true">
+              <NavIcon name="check-circle" />
+            </div>
+            <div className="customer-dash-priority-card__center">
+              <span className={`customer-dash-pill customer-dash-pill--${standing === 'Overdue' ? 'overdue' : (standing === 'Has Balance' ? 'due-soon' : 'on-track')}`}>
+                {standing}
+              </span>
+              <p className="customer-dash-hint">
+                {standing === 'Overdue'
+                  ? `${overdueDays} day${overdueDays === 1 ? '' : 's'} past due`
+                  : standing === 'Has Balance'
+                    ? 'Open balance, still within due dates'
+                    : 'No outstanding balance'}
+              </p>
+            </div>
+            <p className="customer-dash-kicker">Account Ranking</p>
+          </article>
+
+          <article className="customer-dash-card customer-dash-priority-card">
+            <div className="customer-dash-icon customer-dash-icon--brand" aria-hidden="true">
+              <NavIcon name="calendar" />
+            </div>
+            <div className="customer-dash-priority-card__center">
+              <p className="customer-dash-value">
+                {deadline ? formatDisplayDate(deadline) : '—'}
+              </p>
+              <span className={`customer-dash-pill customer-dash-pill--${deadlineInfo.severity || 'ok'}`}>
+                <NavIcon name="clock" />
+                {deadlineInfo.remainingLabel}
+              </span>
+            </div>
+            <p className="customer-dash-kicker">Payment Deadline</p>
+          </article>
+
+          <article className="customer-dash-card customer-dash-priority-card">
+            <div className="customer-dash-icon customer-dash-icon--brand" aria-hidden="true">
+              <NavIcon name={deadlineInfo.severity === 'overdue' ? 'alert-triangle' : 'check-circle'} />
+            </div>
+            <div className="customer-dash-priority-card__center">
+              <span className={`customer-dash-pill customer-dash-pill--${deadlineInfo.severity || 'ok'}`}>
+                {deadlineInfo.badge}
+              </span>
+              <p className="customer-dash-hint">{deadlineInfo.detail}</p>
+            </div>
+            <p className="customer-dash-kicker">Payment Status</p>
+          </article>
+
+          <article className="customer-dash-card customer-dash-priority-card">
+            <div className="customer-dash-icon customer-dash-icon--brand" aria-hidden="true">
+              <NavIcon name="philippine-peso" />
+            </div>
+            <div className="customer-dash-priority-card__center">
+              <p className="customer-dash-value">
+                {monthlyAmount > 0
+                  ? formatCurrency(monthlyAmount)
+                  : (paymentTerms === 'Spot Cash' ? '—' : formatCurrency(0))}
+              </p>
+              {monthlyAmount <= 0 && paymentTerms === 'Spot Cash' ? (
+                <p className="customer-dash-hint">Spot Cash</p>
+              ) : paymentTerms === 'Monthly' ? (
+                <p className="customer-dash-hint">Monthly terms</p>
+              ) : null}
+            </div>
+            <p className="customer-dash-kicker">Monthly Payment</p>
+          </article>
+        </section>
+
         <section className="cp-card">
           <header>
             <h3><NavIcon name="package" /> Recent Purchases</h3>
             <button type="button" onClick={() => navigate('/customer/purchases')}>View All</button>
           </header>
-          {purchases.length === 0 ? <EmptyState title="No purchases yet" description="Confirmed invoices will appear here." /> : (
+          {purchases.length === 0 ? (
+            <EmptyState title="No purchases yet" description="Confirmed invoices will appear here." />
+          ) : (
             <div className="corvex-table-wrapper">
               <table className="corvex-table cp-table">
-                <thead><tr><th>Invoice #</th><th>Date</th><th>Products</th><th>Terms</th><th>Total Amount</th><th>Status</th></tr></thead>
+                <thead>
+                  <tr>
+                    <th>Invoice #</th>
+                    <th>Date</th>
+                    <th>Products</th>
+                    <th>Terms</th>
+                    <th>Total Amount</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
                 <tbody>
                   {purchases.map((invoice) => (
-                    <tr key={invoice.sales_invoices_id} onClick={() => navigate(`/customer/purchases/${invoice.sales_invoices_id}`)}>
+                    <tr
+                      key={invoice.sales_invoices_id}
+                      onClick={() => navigate(`/customer/purchases/${invoice.sales_invoices_id}`)}
+                    >
                       <td>{invoice.invoice_number}</td>
                       <td>{formatDisplayDate(invoice.invoices_date)}</td>
                       <td><PurchasePreview invoice={invoice} /></td>
@@ -286,79 +384,114 @@ export function CustomerDashboardPage() {
             </div>
           )}
         </section>
-        <section className="cp-due">
-          <header><h3><NavIcon name="clock" /> Upcoming Payment Due</h3></header>
-          {nextDue ? (
-            <>
-              <div className="cp-due-body">
-                <div className="cp-due-date"><small>{due.month}</small><strong>{due.day}</strong></div>
-                <div>
-                  <p>{nextDue.invoice_number}</p>
-                  <strong>{formatCurrency(nextDue.remaining_balance)}</strong>
-                  <small className="cp-terms">{termsLabel(nextDue)}</small>
-                  <span className={tone === 'Overdue' ? 'cp-pill cp-pill--overdue' : 'cp-pill cp-pill--soon'}>{tone}</span>
-                </div>
+
+        <section className="customer-dash-bottom">
+          <article className="customer-dash-card customer-dash-payments">
+            <div className="customer-dash-section-header">
+              <div className="customer-dash-section-header__title">
+                <NavIcon name="philippine-peso" />
+                <h3>Recent Payments</h3>
               </div>
-              <button type="button" onClick={() => navigate('/customer/balances')}>View Outstanding Balances</button>
-            </>
-          ) : <p className="cp-due-empty">No upcoming payment due.</p>}
-        </section>
-      </div>
-      <div className="cp-dash-low">
-        <section className="cp-card">
-          <header>
-            <h3><NavIcon name="peso" /> Outstanding Balances</h3>
-            <button type="button" onClick={() => navigate('/customer/balances')}>View Details</button>
-          </header>
-          {openInvoices.length === 0 ? <EmptyState title="Nothing outstanding" description="Open invoices will appear here." /> : (
-            <ul className="cp-balance-list">
-              {openInvoices.map((invoice) => (
-                <li key={invoice.sales_invoices_id}>
-                  <button type="button" onClick={() => navigate(`/customer/purchases/${invoice.sales_invoices_id}`)}>
-                    <span>{invoice.invoice_number}</span>
-                    <span className={paymentPill(invoice.payment_status)}>{invoice.payment_status}</span>
-                  </button>
-                  <div>
-                    <strong>{formatCurrency(invoice.remaining_balance)}</strong>
-                    <small className="cp-terms">{termsLabel(invoice)}</small>
-                    <small>Due {formatDisplayDate(invoice.next_due_date || invoice.due_date)}</small>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-          <div className="cp-balance-total">
-            <span>Total Outstanding Balance</span>
-            <strong>{formatCurrency(data.outstanding_balance)}</strong>
-          </div>
-        </section>
-        <section className="cp-card">
-          <header>
-            <h3><NavIcon name="clock" /> Payment History</h3>
-            <button type="button" onClick={() => navigate('/customer/payment-history')}>View All</button>
-          </header>
-          {payments.length === 0 ? <EmptyState title="No payments yet" description="Collections will appear here." /> : (
-            <div className="corvex-table-wrapper">
-              <table className="corvex-table cp-table">
-                <thead><tr><th>Payment Ref.</th><th>Date</th><th>Amount</th><th>Method</th><th>Receipt</th></tr></thead>
-                <tbody>
-                  {payments.map((payment) => (
-                    <tr key={payment.collectionpayment_id}>
-                      <td>{payment.receipt_number || '—'}</td>
-                      <td>{formatDisplayDate(payment.payment_date)}</td>
-                      <td>{formatCurrency(Number(payment.amount))}</td>
-                      <td>{payment.payment_method || '—'}</td>
-                      <td>
-                        <button className="cp-download" type="button" title="Download receipt" onClick={() => downloadPayment(payment)}>
-                          <NavIcon name="download" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              <button
+                type="button"
+                className="customer-dash-view-all"
+                onClick={() => navigate('/customer/payment-history')}
+              >
+                View All <NavIcon name="chevronRight" />
+              </button>
             </div>
-          )}
+            {payments.length ? (
+              <>
+                <div className="corvex-table-wrapper">
+                  <table className="corvex-table customer-dash-table">
+                    <thead>
+                      <tr>
+                        <th>Receipt No.</th>
+                        <th>Payment Date</th>
+                        <th>Amount</th>
+                        <th>Method</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {paymentsPagination.paginatedData.map((payment) => (
+                        <tr key={payment.collectionpayment_id}>
+                          <td>
+                            <button
+                              type="button"
+                              className="customer-dash-linkish"
+                              onClick={() => {
+                                if (payment.receipts_id) navigate(`/customer/receipts/${payment.receipts_id}`);
+                                else navigate('/customer/payment-history');
+                              }}
+                            >
+                              {payment.receipt_number || `PAY-${payment.collectionpayment_id}`}
+                            </button>
+                          </td>
+                          <td>{formatDisplayDate(payment.payment_date)}</td>
+                          <td>{formatCurrency(Number(payment.amount))}</td>
+                          <td>
+                            <span className="customer-dash-method">
+                              <NavIcon name={/gcash|transfer|bank|card/i.test(String(payment.payment_method || '')) ? 'credit-card' : 'philippine-peso'} />
+                              {payment.payment_method || '—'}
+                            </span>
+                          </td>
+                          <td>
+                            <StatusBadge status={payment.ledger_status || payment.status || 'Paid'} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <Pagination {...paymentsPagination} />
+              </>
+            ) : (
+              <EmptyState
+                title="No payments yet"
+                description="Your payment history will appear here after collections are recorded."
+              />
+            )}
+          </article>
+
+          <article className="customer-dash-card customer-dash-activity">
+            <div className="customer-dash-section-header">
+              <div className="customer-dash-section-header__title">
+                <NavIcon name="clock" />
+                <h3>Account Activity</h3>
+              </div>
+              <button
+                type="button"
+                className="customer-dash-view-all"
+                onClick={() => navigate('/customer/sales-history')}
+              >
+                View All <NavIcon name="chevronRight" />
+              </button>
+            </div>
+            {activity.length ? (
+              <ol className="customer-dash-timeline">
+                {activity.map((event) => (
+                  <li key={event.key} className={`customer-dash-timeline__item customer-dash-timeline__item--${event.type}`}>
+                    <span className="customer-dash-timeline__dot" aria-hidden="true" />
+                    <div className="customer-dash-timeline__body">
+                      <div className="customer-dash-timeline__copy">
+                        <strong>{event.title}</strong>
+                        <span>{event.detail}</span>
+                      </div>
+                      <time dateTime={String(event.date || '').slice(0, 10)}>
+                        {event.date ? formatDisplayDate(event.date) : '—'}
+                      </time>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <EmptyState
+                title="No activity yet"
+                description="Payments and invoices will show up here as they are recorded."
+              />
+            )}
+          </article>
         </section>
       </div>
     </div>
@@ -545,17 +678,76 @@ export function CustomerBalancesPage() {
   if (loading) return <LoadingState message="Loading outstanding balances…" />;
   if (!data) return <EmptyState title="Balances unavailable" description="Could not load your open invoices." />;
   const open = (invoice) => navigate(`/customer/purchases/${invoice}`);
+  const overdueRows = data.overdue || [];
+  const longestOverdue = overdueRows.reduce((max, row) => Math.max(max, Number(row.days_overdue) || 0), 0);
   return (
     <div className="page customer-page">
       <StatsGrid stats={[
         { label: 'Total Outstanding Balance', value: formatCurrency(data.outstanding_balance) },
-        { label: 'Unpaid Invoices', value: String((data.unpaid || []).length) },
-        { label: 'Partially Paid Invoices', value: String((data.partial || []).length) },
-        { label: 'Overdue Invoices', value: String((data.overdue || []).length) },
+        { label: 'Total Overdue Balance', value: formatCurrency(data.overdue_total || 0) },
+        { label: 'Overdue Payments', value: String(data.overdue_count ?? overdueRows.length) },
+        { label: 'Longest Overdue', value: longestOverdue > 0 ? `${longestOverdue} day${longestOverdue === 1 ? '' : 's'}` : 'None' },
       ]} />
+
+      <section className="panel content-panel relative overflow-hidden">
+        <div className="list-section-header">
+          <div>
+            <h3>Overdue Account Monitoring</h3>
+            <p className="list-section-subtitle">
+              Open invoices past their payment deadline, with remaining balances and recorded overdue reasons.
+            </p>
+          </div>
+        </div>
+        {!overdueRows.length ? (
+          <EmptyState
+            title="No overdue accounts"
+            description="You have no invoices past their payment deadline right now."
+          />
+        ) : (
+          <div className="corvex-table-wrapper">
+            <table className="corvex-table">
+              <thead>
+                <tr>
+                  <th>Invoice</th>
+                  <th>Outstanding</th>
+                  <th>Overdue Amount</th>
+                  <th>Payment Deadline</th>
+                  <th>Duration</th>
+                  <th>Reason / Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {overdueRows.map((invoice) => (
+                  <tr key={`monitor-${invoice.sales_invoices_id}`}>
+                    <td>
+                      <strong>{invoice.invoice_number}</strong>
+                      <div className="muted">{termsLabel(invoice)}</div>
+                    </td>
+                    <td>{formatCurrency(invoice.total_amount)}</td>
+                    <td>{formatCurrency(invoice.overdue_amount ?? invoice.remaining_balance)}</td>
+                    <td>{formatDisplayDate(invoice.payment_deadline || invoice.next_due_date || invoice.due_date)}</td>
+                    <td>{invoice.days_overdue > 0 ? `${invoice.days_overdue} day${invoice.days_overdue === 1 ? '' : 's'}` : '—'}</td>
+                    <td>
+                      <span className={paymentPill(invoice.payment_status)}>{invoice.payment_status}</span>
+                      <div className="muted" style={{ marginTop: 4 }}>{invoice.status_reason || 'Past due with unpaid balance'}</div>
+                    </td>
+                    <td className="table-actions">
+                      <button className="button secondary" type="button" onClick={() => open(invoice.sales_invoices_id)}>
+                        Details
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
       <BalanceTable title="Unpaid Invoices" rows={data.unpaid || []} onOpen={open} />
       <BalanceTable title="Partially Paid Invoices" rows={data.partial || []} onOpen={open} />
-      <BalanceTable title="Overdue Invoices" rows={data.overdue || []} onOpen={open} />
+      <BalanceTable title="Overdue Invoices" rows={overdueRows} onOpen={open} showOverdueDetails />
     </div>
   );
 }

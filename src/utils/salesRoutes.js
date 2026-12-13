@@ -27,6 +27,7 @@ const ROUTE_DEFINITIONS = [
   { pattern: /^\/sales\/notifications$/, pageType: 'notifications' },
   { pattern: /^\/sales\/profile$/, pageType: 'profile' },
   { pattern: /^\/sales\/route-tracking$/, pageType: 'routeTracking' },
+  { pattern: /^\/sales\/purchase-requests$/, pageType: 'purchaseRequests' },
   { pattern: /^\/sales\/payment-history$/, pageType: 'creditHistory' },
   { pattern: /^\/sales\/payment-history\/([^/]+)$/, pageType: 'creditDetail', params: ['creditId'] },
   { pattern: /^\/sales\/credit-history$/, pageType: 'creditHistory' },
@@ -175,7 +176,10 @@ export function buildSalesBreadcrumbs(pageType, params = {}, parentContext = 'cu
       return [...crumbs, { label: 'Profile', to: '/sales/profile' }];
 
     case 'routeTracking':
-      return [...crumbs, { label: 'Route Tracking', to: '/sales/route-tracking' }];
+      return [...crumbs, { label: 'Field Visits', to: '/sales/route-tracking' }];
+
+    case 'purchaseRequests':
+      return [...crumbs, { label: 'Customer Referrals', to: '/sales/purchase-requests' }];
 
     case 'auditLog':
       return [...crumbs, { label: 'Audit Log', to: '/sales/audit-log' }];
@@ -214,7 +218,8 @@ export function resolveSalesPage(pathname, search = '') {
     inventory: 'Inventory',
     notifications: 'Notifications',
     profile: 'Profile',
-    routeTracking: 'Route Tracking',
+    routeTracking: 'Field Visits',
+    purchaseRequests: 'Customer Referrals',
     auditLog: 'Audit Log',
     creditHistory: 'Payment History',
     creditDetail: 'Payment Details',
@@ -232,7 +237,9 @@ export function resolveSalesPage(pathname, search = '') {
 
 export function isSalesNavActive(fullPath, navTo) {
   const pathname = fullPath.split('?')[0];
-  if (navTo === '/sales/dashboard') return pathname === '/sales/dashboard' || pathname === '/sales/route-tracking' || pathname === '/sales/audit-log';
+  if (navTo === '/sales/dashboard') return pathname === '/sales/dashboard' || pathname === '/sales/audit-log';
+  if (navTo === '/sales/route-tracking') return pathname === '/sales/route-tracking';
+  if (navTo === '/sales/purchase-requests') return pathname.startsWith('/sales/purchase-requests');
   if (navTo === '/sales/log-sale') return pathname.startsWith('/sales/log-sale');
   if (navTo === '/sales/schedule') {
     return pathname.startsWith('/sales/schedule')

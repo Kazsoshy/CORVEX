@@ -258,6 +258,8 @@ function sortRows(rows, { tab, sortKey, sortDir }) {
       cmp = (Number(a.newCustomers) || 0) - (Number(b.newCustomers) || 0);
     } else if (sortKey === 'invoices') {
       cmp = (Number(a.invoiceCount) || 0) - (Number(b.invoiceCount) || 0);
+    } else if (sortKey === 'visits') {
+      cmp = (Number(a.visitsCompleted) || 0) - (Number(b.visitsCompleted) || 0);
     } else {
       cmp = (Number(a.confirmedRevenue) || 0) - (Number(b.confirmedRevenue) || 0);
     }
@@ -265,6 +267,74 @@ function sortRows(rows, { tab, sortKey, sortDir }) {
     return String(a.name || '').localeCompare(String(b.name || ''));
   });
   return list;
+}
+
+/** Highest value among rows; ties break alphabetically. Returns null when no positive value. */
+function pickLeader(rows, getValue) {
+  let best = null;
+  let bestVal = -Infinity;
+  for (const row of rows) {
+    const val = Number(getValue(row)) || 0;
+    if (val <= 0) continue;
+    if (
+      val > bestVal
+      || (val === bestVal && String(row.name || '').localeCompare(String(best?.name || '')) < 0)
+    ) {
+      best = row;
+      bestVal = val;
+    }
+  }
+  return best ? { row: best, value: bestVal } : null;
+}
+
+function PeriodLeaders({ items }) {
+  const visible = (items || []).filter(Boolean);
+  if (!visible.length) return null;
+  return (
+    <div
+      className="map-standing-chips"
+      role="list"
+      aria-label="Period leaders"
+      style={{ marginTop: 12 }}
+    >
+      {visible.map((item) => (
+        <div
+          key={item.key}
+          role="listitem"
+          className="map-standing-chip"
+          style={{ cursor: 'default' }}
+          title={item.tip || undefined}
+        >
+          <span>
+            <span className="muted" style={{ display: 'block', fontSize: '0.72rem', fontWeight: 600 }}>
+              {item.label}
+            </span>
+            <strong style={{ fontWeight: 700 }}>{item.name}</strong>
+          </span>
+          <em>{item.valueLabel}</em>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function RankMark({ rank }) {
+  if (rank == null || Number(rank) <= 0) return null;
+  return (
+    <span
+      className="muted"
+      style={{
+        display: 'inline-block',
+        marginRight: 6,
+        fontSize: '0.75rem',
+        fontWeight: 700,
+        fontVariantNumeric: 'tabular-nums',
+      }}
+      title={`Rank ${rank} among staff with assignments in this period`}
+    >
+      #{rank}
+    </span>
+  );
 }
 
 function DayBarChart({ series, groupBy, valueLabel }) {
@@ -568,6 +638,8 @@ export function StaffPerformanceListPage({
             sales_agent: a.name,
             status: a.status || '',
             confirmed_revenue: formatCurrency(a.confirmedRevenue || 0),
+            visits_completed: a.visitsCompleted ?? 0,
+            visits_assigned: a.visitsAssigned ?? 0,
             new_customers: a.newCustomers ?? 0,
             invoices: a.invoiceCount ?? 0,
             last_activity: formatLastActivity(a.lastActivityAt),
@@ -726,6 +798,49 @@ export function StaffPerformanceListPage({
     () => buildSalesSummarySentences({ summary }).join(' '),
     [summary],
   );
+
+  const collectorLeaders = useMemo(() => {
+    const assigned = collectors.filter((c) => c.hasAssignments);
+    const topCash = pickLeader(assigned, (c) => c.collectedAmount);
+    const topStops = pickLeader(assigned, (c) => c.productiveVisits);
+    return [
+      topCash ? {
+        key: 'collections',
+        label: 'Highest collections',
+        name: topCash.row.name,
+        valueLabel: formatCurrency(topCash.value),
+        tip: 'Highest completed collections among collectors with assigned stops in this period.',
+      } : null,
+      topStops ? {
+        key: 'stops',
+        label: 'Most stops closed',
+        name: topStops.row.name,
+        valueLabel: `${topStops.value} closed`,
+        tip: 'Most Collected / Partial / Early Settlement stops among collectors with assignments.',
+      } : null,
+    ];
+  }, [collectors]);
+
+  const salesLeaders = useMemo(() => {
+    const topRevenue = pickLeader(salesAgents, (a) => a.confirmedRevenue);
+    const topVisits = pickLeader(salesAgents, (a) => a.visitsCompleted);
+    return [
+      topRevenue ? {
+        key: 'sales',
+        label: 'Highest sales',
+        name: topRevenue.row.name,
+        valueLabel: formatCurrency(topRevenue.value),
+        tip: 'Highest confirmed invoice revenue in this period.',
+      } : null,
+      topVisits ? {
+        key: 'visits',
+        label: 'Most visits completed',
+        name: topVisits.row.name,
+        valueLabel: `${topVisits.value} visits`,
+        tip: 'Most completed Sales field visits in this period.',
+      } : null,
+    ];
+  }, [salesAgents]);
 
   const stopDonutData = useMemo(() => {
     const o = payload?.stopOutcomes || {};
@@ -895,6 +1010,10 @@ export function StaffPerformanceListPage({
                 ? noCollectorStops
                 : ((Number(summary.totalConfirmedRevenue) || 0) <= 0 && (Number(summary.invoices) || 0) <= 0)}
             />
+            <PeriodLeaders items={tab === 'collectors' ? collectorLeaders : salesLeaders} />
+            <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.75rem' }}>
+              Leaders use the same figures as the ranking table below. There is no composite performance score.
+            </p>
           </ReportCard>
 
           {loading ? (
@@ -1049,7 +1168,10 @@ export function StaffPerformanceListPage({
                           return (
                             <tr key={c.id}>
                               <td>
-                                <strong>{c.name}</strong>
+                                <strong>
+                                  <RankMark rank={c.rank} />
+                                  {c.name}
+                                </strong>
                                 <div className="muted" style={{ fontSize: '0.75rem', marginTop: 2 }}>
                                   {formatLastActivity(c.lastActivityAt)}
                                 </div>
@@ -1130,10 +1252,11 @@ export function StaffPerformanceListPage({
                   <div className="corvex-table-wrapper" role="region" aria-label="Sales agents table" tabIndex={0}>
                     <table className="corvex-table" style={{ tableLayout: 'fixed', width: '100%' }}>
                       <colgroup>
-                        <col style={{ width: showBranchCol ? '28%' : '32%' }} />
-                        {showBranchCol ? <col style={{ width: '14%' }} /> : null}
-                        <col style={{ width: '20%' }} />
-                        <col style={{ width: '14%' }} />
+                        <col style={{ width: showBranchCol ? '24%' : '28%' }} />
+                        {showBranchCol ? <col style={{ width: '12%' }} /> : null}
+                        <col style={{ width: '18%' }} />
+                        <col style={{ width: '12%' }} />
+                        <col style={{ width: '12%' }} />
                         <col style={{ width: '14%' }} />
                         <col style={{ width: '80px' }} />
                       </colgroup>
@@ -1154,6 +1277,14 @@ export function StaffPerformanceListPage({
                             sortable
                             sortDir={sortKey === 'revenue' ? sortDir : null}
                             onSort={() => toggleSort('revenue')}
+                          />
+                          <TipHeader
+                            label="Visits"
+                            tip="Completed Sales field visits out of assigned visits in the range."
+                            align="right"
+                            sortable
+                            sortDir={sortKey === 'visits' ? sortDir : null}
+                            onSort={() => toggleSort('visits')}
                           />
                           <TipHeader
                             label="New customers"
@@ -1178,7 +1309,10 @@ export function StaffPerformanceListPage({
                         {paginationSales.paginatedData.map((a) => (
                           <tr key={a.id}>
                             <td>
-                              <strong>{a.name}</strong>
+                              <strong>
+                                <RankMark rank={a.rank} />
+                                {a.name}
+                              </strong>
                               <div className="muted" style={{ fontSize: '0.75rem', marginTop: 2 }}>
                                 {formatLastActivity(a.lastActivityAt)}
                               </div>
@@ -1191,6 +1325,11 @@ export function StaffPerformanceListPage({
                                   ? branchSalesGoal / salesAgents.length
                                   : 0}
                               />
+                            </td>
+                            <td style={{ textAlign: 'right' }}>
+                              {a.visitsAssigned > 0
+                                ? `${a.visitsCompleted ?? 0} of ${a.visitsAssigned}`
+                                : (a.visitsCompleted > 0 ? String(a.visitsCompleted) : <span className="muted">—</span>)}
                             </td>
                             <td style={{ textAlign: 'right' }}>{a.newCustomers ?? 0}</td>
                             <td style={{ textAlign: 'right' }}>{a.invoiceCount ?? 0}</td>

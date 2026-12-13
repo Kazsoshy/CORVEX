@@ -19,7 +19,18 @@ Builds synthetic operational history for **2025-12-09 → 2026-12-08** without t
 - Clears operational tables only (`customers`, invoices, collections, inventory docs, etc.).
 - Keeps `users`, `roles`, `branches`, and BM `manager_id` links.
 - Creates missing collectors / sales / warehouse per branch (password `Corvex@2026` for **new** staff only).
+- Assigns barangay territories in **geographic clusters** (contiguous lat/lon chunks) so one collector’s permanent book is not scattered across distant zones (e.g. Buhangin vs Tibungco).
 - Refuses non-localhost unless `CONFIRM_DEFENSE_SEED=YES`.
+
+### Repair cross-zone Primary books (without full reseed)
+
+```bash
+# dry run
+node backend/scripts/repair_collector_geo_assignments.js
+
+# apply Primary Collector realignment to zone-staffed collectors
+APPLY=1 node backend/scripts/repair_collector_geo_assignments.js
+```
 
 ## Recommended flow
 
@@ -52,3 +63,19 @@ CONFIRM_CONSOLIDATED_CI_SEED=YES npm run seed:consolidated-ci
 ```
 
 Creates a **Pending** Davao CI plus a linked General Santos customer (same phone + verified ID) with unsettled balance so BM can open **Credit Investigations → Consolidated obligations** and test the acknowledgment gate. Script: `backend/scripts/seed_consolidated_ci_demo.js`.
+
+---
+
+## Related: Operating Manager demo (Approval Center + Delinquency)
+
+Additive seed only (no user wipe):
+
+```bash
+# local
+npm run seed:om-demo
+
+# deployed / non-localhost
+CONFIRM_OM_SEED=YES npm run seed:om-demo
+```
+
+Seeds pending OM Approval Center queues (escalated CI above BM ceiling, inventory transfers, central restocks, Pending OM branch transfers) plus overdue installment accounts across aging buckets for Reports → Delinquency. Script: `backend/scripts/seed_operating_manager_demo.js`. Marker: `om-demo-seed` / `OM-DEMO-*`.

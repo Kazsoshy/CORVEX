@@ -20,9 +20,12 @@ async function getLinkedCustomer(pool, userId) {
             c.address, c.address_street, c.address_barangay, c.address_city, c.address_province,
             c.address_region, c.address_zip, c.contact_phone, c.portal_email, c.portal_status,
             c.status, c.created_at, c.territory_id,
+            c.assigned_sales_agent_id,
             t.territory_name,
             u.email AS sign_in_email,
             b.name AS branch_name,
+            COALESCE(NULLIF(CONCAT_WS(' ', agent.first_name, agent.last_name), ''), NULL) AS assigned_sales_agent_name,
+            agent.employee_id AS assigned_sales_agent_employee_id,
             COALESCE(ca.outstanding_balance, 0) AS outstanding_balance,
             COALESCE(ca.purchase_volume, 0) AS purchase_volume,
             COALESCE(cci.credit_limit, 0) AS credit_limit,
@@ -33,6 +36,7 @@ async function getLinkedCustomer(pool, userId) {
      LEFT JOIN branches b ON b.id = c.branch_id
      LEFT JOIN territories t ON t.territory_id = c.territory_id
      LEFT JOIN users u ON u.id = c.user_id
+     LEFT JOIN users agent ON agent.id = c.assigned_sales_agent_id
      LEFT JOIN customer_activity ca ON ca.customer_id = c.customer_id
      LEFT JOIN customer_credit_info cci ON cci.customer_id = c.customer_id
      WHERE c.user_id = $1
@@ -346,7 +350,7 @@ router.get('/balances', async (req, res) => {
     const invoices = await listCustomerInvoices(pool, customer.customer_id);
     return res.status(200).json({
       success: true,
-      data: summarizeBalances(invoices, customer.outstanding_balance),
+      data: summarizeBalances(invoices, customer.outstanding_balance, manilaTodayIso()),
     });
   } catch (err) {
     console.error('[CustomerPortal] GET /balances error:', err.message);
@@ -382,6 +386,40 @@ router.get('/products', async (req, res) => {
   }
 });
 
+router.get('/sales-agents', async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const customer = await getLinkedCustomer(pool, req.currentUser.id);
+    if (!customer) {
+      return res.status(404).json({ success: false, message: 'Customer record not found.' });
+    }
+
+    const result = await pool.query(
+      `SELECT u.id AS sales_agent_id,
+              COALESCE(NULLIF(CONCAT_WS(' ', u.first_name, u.last_name), ''), 'Sales Agent') AS sales_agent_name,
+              u.employee_id,
+              CASE WHEN c.assigned_sales_agent_id = u.id THEN TRUE ELSE FALSE END AS is_assigned
+       FROM users u
+       JOIN roles r ON r.role_id = u.role_id AND r.slug = 'sales_staff'
+       LEFT JOIN customers c ON c.customer_id = $1
+       WHERE u.branch_id = $2
+         AND COALESCE(u.status, 'Active') = 'Active'
+       ORDER BY is_assigned DESC, sales_agent_name ASC`,
+      [customer.customer_id, customer.branch_id]
+    );
+
+    return res.status(200).json({
+      success: true,
+      data: result.rows,
+      assigned_sales_agent_id: customer.assigned_sales_agent_id || null,
+      assigned_sales_agent_name: customer.assigned_sales_agent_name || null,
+    });
+  } catch (err) {
+    console.error('[CustomerPortal] GET /sales-agents error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load sales agents.' });
+  }
+});
+
 router.get('/purchase-requests', async (req, res) => {
   try {
     const pool = req.app.locals.pool;
@@ -392,6 +430,7 @@ router.get('/purchase-requests', async (req, res) => {
 
     const result = await pool.query(
       `SELECT pr.request_id, pr.status, pr.notes, pr.agent_reply, pr.reviewed_at, pr.created_at, pr.updated_at,
+              pr.sales_agent_id,
               COALESCE(u.first_name || ' ' || u.last_name, 'Unassigned') AS sales_agent_name
        FROM purchase_requests pr
        LEFT JOIN users u ON u.id = pr.sales_agent_id
@@ -418,10 +457,17 @@ router.get('/purchase-requests', async (req, res) => {
       }, {});
     }
 
-    const data = result.rows.map((row) => ({
-      ...row,
-      items: itemsByRequest[row.request_id] || [],
-    }));
+    const data = result.rows.map((row) => {
+      const items = itemsByRequest[row.request_id] || [];
+      const notes = String(row.notes || '');
+      const isAssistance = !items.length || /^\[Assistance\]/i.test(notes);
+      return {
+        ...row,
+        items,
+        request_type: isAssistance ? 'assistance' : 'purchase',
+        display_notes: notes.replace(/^\[Assistance\]\s*/i, ''),
+      };
+    });
 
     return res.status(200).json({ success: true, data });
   } catch (err) {
@@ -438,12 +484,24 @@ router.post('/purchase-requests', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Customer record not found.' });
     }
 
-    const { items, notes, payment_terms, pay_type } = req.body;
-    if (!Array.isArray(items) || !items.length) {
+    const { items, notes, payment_terms, pay_type, request_type, sales_agent_id } = req.body;
+    const requestType = String(request_type || 'purchase').trim().toLowerCase();
+    const isAssistance = requestType === 'assistance' || requestType === 'referral';
+    const noteText = notes ? String(notes).trim() : '';
+    const itemRows = Array.isArray(items) ? items : [];
+
+    if (isAssistance) {
+      if (!noteText) {
+        return res.status(400).json({
+          success: false,
+          message: 'Describe the assistance you need so your sales agent can follow up.',
+        });
+      }
+    } else if (!itemRows.length) {
       return res.status(400).json({ success: false, message: 'At least one product line is required.' });
     }
 
-    const normalized = items.map((item) => ({
+    const normalized = itemRows.map((item) => ({
       product_id: Number(item.product_id),
       quantity: Number(item.quantity),
       notes: item.notes ? String(item.notes).trim() : null,
@@ -455,9 +513,11 @@ router.post('/purchase-requests', async (req, res) => {
     }
 
     const requestedPayType = String(pay_type || payment_terms || 'cash').trim().toLowerCase();
-    const isCreditPurchase = requestedPayType === 'installment'
+    const isCreditPurchase = !isAssistance && (
+      requestedPayType === 'installment'
       || requestedPayType === 'credit'
-      || Number(req.body.term_months) > 0;
+      || Number(req.body.term_months) > 0
+    );
     if (isCreditPurchase && Number(customer.credit_limit) <= 0) {
       return res.status(403).json({
         success: false,
@@ -465,13 +525,40 @@ router.post('/purchase-requests', async (req, res) => {
       });
     }
 
-    const salesAgentId = await resolveSalesAgentIdForCustomer(pool, customer.customer_id);
+    let salesAgentId = await resolveSalesAgentIdForCustomer(pool, customer.customer_id);
+    const requestedAgentId = Number(sales_agent_id);
+    if (Number.isInteger(requestedAgentId) && requestedAgentId > 0) {
+      const agentCheck = await pool.query(
+        `SELECT id
+         FROM users
+         WHERE id = $1
+           AND role_id = (SELECT role_id FROM roles WHERE slug = 'sales_staff' LIMIT 1)
+           AND branch_id = $2
+           AND COALESCE(status, 'Active') = 'Active'
+         LIMIT 1`,
+        [requestedAgentId, customer.branch_id]
+      );
+      if (!agentCheck.rows.length) {
+        return res.status(400).json({
+          success: false,
+          message: 'The selected sales agent is not available for your branch.',
+        });
+      }
+      // Prefer the customer's assigned agent; allow explicit branch sales agent only for assistance.
+      if (isAssistance || !salesAgentId) {
+        salesAgentId = requestedAgentId;
+      }
+    }
     if (!salesAgentId) {
       return res.status(400).json({
         success: false,
         message: 'No sales agent is assigned to your account yet. Please contact your branch.',
       });
     }
+
+    const storedNotes = isAssistance
+      ? `[Assistance] ${noteText}`
+      : (noteText || null);
 
     const client = await pool.connect();
     try {
@@ -480,7 +567,7 @@ router.post('/purchase-requests', async (req, res) => {
         `INSERT INTO purchase_requests (customer_id, branch_id, sales_agent_id, status, notes)
          VALUES ($1, $2, $3, 'Pending', $4)
          RETURNING request_id, status, created_at`,
-        [customer.customer_id, customer.branch_id, salesAgentId, notes ? String(notes).trim() : null]
+        [customer.customer_id, customer.branch_id, salesAgentId, storedNotes]
       );
       const requestId = requestResult.rows[0].request_id;
 
@@ -495,8 +582,14 @@ router.post('/purchase-requests', async (req, res) => {
 
       return res.status(201).json({
         success: true,
-        message: 'Purchase request submitted. Your sales agent will review it.',
-        data: { request_id: requestId, ...requestResult.rows[0] },
+        message: isAssistance
+          ? 'Assistance request submitted. Your sales agent will review it.'
+          : 'Purchase request submitted. Your sales agent will review it.',
+        data: {
+          request_id: requestId,
+          ...requestResult.rows[0],
+          request_type: isAssistance ? 'assistance' : 'purchase',
+        },
       });
     } catch (err) {
       await client.query('ROLLBACK');

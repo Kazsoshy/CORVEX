@@ -106,6 +106,15 @@ export async function fetchCustomerPurchaseRequests() {
   }
 }
 
+export async function fetchCustomerSalesAgents() {
+  try {
+    const response = await apiClient.get('/customer-portal/sales-agents');
+    return response.data;
+  } catch (error) {
+    return { success: false, data: [], assigned_sales_agent_id: null };
+  }
+}
+
 export async function submitCustomerPurchaseRequest(payload) {
   try {
     const response = await apiClient.post('/customer-portal/purchase-requests', payload);

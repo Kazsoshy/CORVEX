@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -10,7 +10,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
+import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters.js';
 import {
   branchConcentration,
   buildAgingChartNarrative,
@@ -20,6 +20,9 @@ import { InfoTip } from '../shared/InfoTip.jsx';
 import { RowActionMenu } from '../shared/RowActionMenu.jsx';
 import { Pagination } from '../shared/Pagination.jsx';
 import { EmptyState } from '../shared/EmptyState';
+import { LoadingState } from '../shared/LoadingState';
+import { StatusBadge } from '../StatusBadge';
+import { getCreditHistory } from '../../api/reportsService.js';
 import {
   ChartEmpty,
   DescriptiveCallout,
@@ -31,6 +34,152 @@ import {
   sortRows,
 } from './ReportsShared.jsx';
 import './OrgSalesView.css';
+
+const AGING_FILTERS = [
+  { key: 'all', label: 'All overdue' },
+  { key: 'long', label: 'Long overdue (61+)' },
+  { key: 'severe', label: 'Severe (90+)' },
+  { key: '61-90', label: '61–90 days' },
+  { key: '90+', label: '90+ days' },
+];
+
+function overdueStatusLabel(indicator, daysOverdue) {
+  if (indicator === 'severe' || Number(daysOverdue) >= 90) return 'Severe overdue';
+  if (indicator === 'long' || Number(daysOverdue) >= 61) return 'Long overdue';
+  if (indicator === 'watch' || Number(daysOverdue) >= 31) return 'Needs attention';
+  return 'Overdue';
+}
+
+function OverdueAccountInspectDrawer({ account, onClose, onViewCustomer }) {
+  const [payments, setPayments] = useState(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!account?.customerId) return undefined;
+    let active = true;
+    getCreditHistory({ customer_id: account.customerId, limit: 12 })
+      .then((res) => {
+        if (!active) return;
+        if (res.success) {
+          setPayments(Array.isArray(res.data) ? res.data : []);
+          setError('');
+        } else {
+          setPayments([]);
+          setError(res.message || 'Could not load payment history.');
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setPayments([]);
+        setError('Could not load payment history.');
+      });
+    return () => { active = false; };
+  }, [account?.customerId]);
+
+  if (!account) return null;
+  const loading = payments == null;
+
+  return (
+    <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="overdue-inspect-title" onClick={onClose}>
+      <div className="modal-content" style={{ maxWidth: 640 }} onClick={(e) => e.stopPropagation()}>
+        <div className="flex flex-col md:flex-row justify-between gap-3 items-start md:items-center mb-3">
+          <div>
+            <h3 id="overdue-inspect-title" style={{ margin: 0 }}>{account.customerName}</h3>
+            <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
+              {account.branchName || '—'} · {account.territory || '—'}
+            </p>
+          </div>
+          <StatusBadge status={overdueStatusLabel(account.statusIndicator, account.daysOverdue)} />
+        </div>
+
+        <dl className="account-detail-grid two-up" style={{ marginBottom: 16 }}>
+          <div>
+            <dt className="muted">Outstanding</dt>
+            <dd style={{ margin: 0 }}>{formatCurrency(account.outstanding)}</dd>
+          </div>
+          <div>
+            <dt className="muted">Overdue duration</dt>
+            <dd style={{ margin: 0 }}>{account.daysOverdue}d · {account.bucket}</dd>
+          </div>
+          <div>
+            <dt className="muted">Sales Agent</dt>
+            <dd style={{ margin: 0 }}>{account.salesAgentName || '—'}</dd>
+          </div>
+          <div>
+            <dt className="muted">Collector</dt>
+            <dd style={{ margin: 0 }}>{account.collectorName || '—'}</dd>
+          </div>
+          <div style={{ gridColumn: '1 / -1' }}>
+            <dt className="muted">Overdue reason</dt>
+            <dd style={{ margin: 0 }}>
+              {account.overdueReason || 'No recorded explanation'}
+              {account.overdueReasonDetail ? (
+                <div className="muted" style={{ fontSize: '0.8rem', marginTop: 4 }}>{account.overdueReasonDetail}</div>
+              ) : null}
+              {account.overdueReasonRecordedAt ? (
+                <div className="muted" style={{ fontSize: '0.75rem', marginTop: 2 }}>
+                  Recorded {formatDisplayDateTime(account.overdueReasonRecordedAt)}
+                </div>
+              ) : null}
+            </dd>
+          </div>
+          <div>
+            <dt className="muted">Last payment</dt>
+            <dd style={{ margin: 0 }}>
+              {account.lastPaymentDate ? formatDisplayDate(account.lastPaymentDate) : 'No payment'}
+            </dd>
+          </div>
+        </dl>
+
+        <h4 style={{ margin: '0 0 8px', fontSize: '0.95rem' }}>Payment history</h4>
+        {loading ? (
+          <LoadingState message="Loading payments…" />
+        ) : error ? (
+          <p className="muted">{error}</p>
+        ) : !payments.length ? (
+          <EmptyState title="No payments on file" description="No credit history rows for this customer yet." />
+        ) : (
+          <div className="corvex-table-wrapper">
+            <table className="corvex-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Amount</th>
+                  <th>Method</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {payments.map((p) => (
+                  <tr key={p.credit_history_id || p.id || `${p.transaction_date}-${p.payment_amount}`}>
+                    <td>{formatDisplayDate(p.transaction_date || p.payment_date)}</td>
+                    <td>{formatCurrency(p.payment_amount ?? p.amount)}</td>
+                    <td>{p.payment_method || p.method || '—'}</td>
+                    <td>{p.status || p.payment_status || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        <div className="flex justify-end gap-2" style={{ marginTop: 16 }}>
+          <button type="button" className="button secondary" onClick={onClose}>Close</button>
+          <button
+            type="button"
+            className="button"
+            onClick={() => {
+              onViewCustomer?.(account.customerId);
+              onClose();
+            }}
+          >
+            Open customer record
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 const NO_DATA = 'No data';
 const NAVY = '#153450';
@@ -458,8 +607,8 @@ export function OrgDelinquencyView({ data, onViewBranch }) {
         </div>
         <p className="muted osv-footnote">
           Branch rows add up to the total. PAR is shown next to the portfolio it is measured against. Overdue vs
-          previous compares each branch with its own previous period; a rise is shown in red. The overdue accounts
-          list is available after you pick a branch.
+          previous compares each branch with its own previous period; a rise is shown in red. Long-overdue accounts
+          for monitoring appear in the list below (filter by aging bucket as needed).
         </p>
       </ReportCard>
 
@@ -534,21 +683,50 @@ export function OrgDelinquencyAccounts({
   branchName,
   loading,
   sort = { key: 'days', dir: 'desc' },
+  agingFilter = 'all',
+  onAgingFilter,
   onSort,
   onPage,
   onViewCustomer,
   onOpenDispatch,
+  showBranchColumn = true,
 }) {
+  const [inspectAccount, setInspectAccount] = useState(null);
   const p = pagination || { page: 1, pageSize: 20, total: accounts?.length || 0, totalPages: 1 };
   const startRecord = p.total === 0 ? 0 : (p.page - 1) * p.pageSize + 1;
   const endRecord = Math.min(p.page * p.pageSize, p.total);
+  const sortColumns = [
+    ['name', 'Customer'],
+    ...(showBranchColumn ? [['branch', 'Branch']] : []),
+    ['sales_agent', 'Sales Agent'],
+    ['collector', 'Collector'],
+    ['outstanding', 'Outstanding', 'right'],
+    ['days', 'Days overdue', 'right'],
+  ];
   return (
-    <ReportCard title="Overdue accounts">
+    <ReportCard title="Long-overdue account monitoring">
       <p className="muted" style={{ margin: '0 0 8px', fontSize: '0.85rem' }}>
-        Collector, territory and status are current values. Click a column heading to sort the whole list.
+        Sales agent, collector, territory and overdue reason use current field records. Filter by aging, then inspect an account for payment history. Status uses existing Days Past Due bands (long = 61+, severe = 90+).
       </p>
+      <div className="segmented-control" role="group" aria-label="Overdue aging filter" style={{ marginBottom: 12, flexWrap: 'wrap' }}>
+        {AGING_FILTERS.map((f) => (
+          <button
+            key={f.key}
+            type="button"
+            className={agingFilter === f.key ? 'segment active' : 'segment'}
+            onClick={() => onAgingFilter?.(f.key)}
+          >
+            {f.label}
+          </button>
+        ))}
+      </div>
       {!accounts?.length ? (
-        <EmptyState title="No overdue accounts" description="No installment accounts are overdue as of the range end." />
+        <EmptyState
+          title="No overdue accounts"
+          description={agingFilter !== 'all'
+            ? 'No accounts match this aging filter as of the range end.'
+            : 'No installment accounts are overdue as of the range end.'}
+        />
       ) : (
         <>
           <div
@@ -562,17 +740,11 @@ export function OrgDelinquencyAccounts({
             <table className="corvex-table">
               <thead>
                 <tr>
-                  {[
-                    ['name', 'Customer'],
-                    ['branch', 'Branch'],
-                    ['collector', 'Collector'],
-                    ['territory', 'Territory'],
-                    ['outstanding', 'Outstanding', 'right'],
-                    ['days', 'Days overdue', 'right'],
-                  ].map(([key, label, align]) => (
+                  {sortColumns.map(([key, label, align]) => (
                     <SortTh key={key} label={label} align={align} active={sort.key === key} dir={sort.dir} onClick={() => onSort?.(key)} />
                   ))}
-                  <th>Bucket</th>
+                  <th>Status</th>
+                  <SortTh label="Reason" active={sort.key === 'reason'} dir={sort.dir} onClick={() => onSort?.('reason')} />
                   <SortTh label="Last payment" active={sort.key === 'last_payment'} dir={sort.dir} onClick={() => onSort?.('last_payment')} />
                   <th style={{ textAlign: 'right' }}>Actions</th>
                 </tr>
@@ -581,17 +753,27 @@ export function OrgDelinquencyAccounts({
                 {accounts.map((r) => (
                   <tr key={r.customerId}>
                     <td><strong>{r.customerName}</strong></td>
-                    <td>{r.branchName || branchName || '—'}</td>
+                    {showBranchColumn ? <td>{r.branchName || branchName || '—'}</td> : null}
+                    <td>{r.salesAgentName || '—'}</td>
                     <td>{r.collectorName}</td>
-                    <td>{r.territory}</td>
                     <td style={{ textAlign: 'right' }}>{formatCurrency(r.outstanding)}</td>
                     <td style={{ textAlign: 'right' }}>{r.daysOverdue}</td>
-                    <td>{r.bucket}</td>
+                    <td>
+                      <StatusBadge status={overdueStatusLabel(r.statusIndicator, r.daysOverdue)} />
+                      <div className="muted" style={{ fontSize: '0.75rem' }}>{r.bucket}</div>
+                    </td>
+                    <td>
+                      <div>{r.overdueReason || 'No recorded explanation'}</div>
+                      {r.overdueReasonDetail ? (
+                        <div className="muted" style={{ fontSize: '0.75rem' }}>{r.overdueReasonDetail}</div>
+                      ) : null}
+                    </td>
                     <td>{r.lastPaymentDate ? formatDisplayDate(r.lastPaymentDate) : '—'}</td>
                     <td className="table-actions" style={{ textAlign: 'right' }}>
                       <RowActionMenu
                         label={`Actions for ${r.customerName}`}
                         items={[
+                          { key: 'inspect', label: 'Inspect account', onSelect: () => setInspectAccount(r) },
                           { key: 'customer', label: 'View customer', onSelect: () => onViewCustomer?.(r.customerId) },
                           {
                             key: 'dispatch',
@@ -621,6 +803,18 @@ export function OrgDelinquencyAccounts({
           />
         </>
       )}
+      <p className="muted osv-footnote" style={{ marginTop: 8 }}>
+        Collector, territory and status are current values. Showing {startRecord}–{endRecord} of {p.total} records
+        {agingFilter !== 'all' ? ` · filter ${AGING_FILTERS.find((f) => f.key === agingFilter)?.label || agingFilter}` : ''}.
+      </p>
+      {inspectAccount ? (
+        <OverdueAccountInspectDrawer
+          key={inspectAccount.customerId}
+          account={inspectAccount}
+          onClose={() => setInspectAccount(null)}
+          onViewCustomer={onViewCustomer}
+        />
+      ) : null}
     </ReportCard>
   );
 }

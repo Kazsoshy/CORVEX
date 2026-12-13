@@ -1,6 +1,7 @@
 ﻿import { useEffect, useMemo, useRef, useState } from 'react';
 import LeafletMap, { createCustomIcon } from '../common/LeafletMap';
 import { fetchDrivingRoute, fetchRouteDepot } from '../../api/routingService';
+import { fetchMyCollectionAreas } from '../../api/collectorService';
 import { formatCurrency, formatPhone } from '../../utils/formatters.js';
 import {
   hasCallablePhone,
@@ -9,7 +10,10 @@ import {
 } from '../../utils/mapsNavigation';
 import { StatusBadge } from '../StatusBadge';
 import { LoadingState } from '../shared/LoadingState';
-import { RouteMapLegend } from '../shared/RouteMapLegend';
+import {
+  COLLECTION_AREA_LEGEND_ITEM,
+  RouteMapLegend,
+} from '../shared/RouteMapLegend';
 import { NavIcon } from '../../navIcons';
 import { brand, brandDark, textMuted } from '../../theme/palette.js';
 import {
@@ -18,6 +22,11 @@ import {
   routeMapCompletionSummary,
   ROUTE_MAP_PIN,
 } from '../../utils/routeMapPins.js';
+import {
+  buildCollectionAreaCircles,
+  collectionAreaFitPoints,
+  normalizeCollectionAreas,
+} from '../../utils/collectionAreaLayers.js';
 
 function stopCoords(stop) {
   const lat = Number(stop.latitude);
@@ -53,6 +62,7 @@ export default function CollectionRouteMap({
 }) {
   const [depot, setDepot] = useState(null);
   const [routeData, setRouteData] = useState(null);
+  const [collectionAreas, setCollectionAreas] = useState([]);
   const [loading, setLoading] = useState(true);
   const [selectedId, setSelectedId] = useState(null);
   const [isMaximized, setIsMaximized] = useState(false);
@@ -76,6 +86,9 @@ export default function CollectionRouteMap({
   useEffect(() => {
     fetchRouteDepot().then((r) => {
       if (r.success) setDepot(r.data);
+    });
+    fetchMyCollectionAreas().then((r) => {
+      if (r.success) setCollectionAreas(normalizeCollectionAreas(r.data || []));
     });
   }, []);
 
@@ -110,6 +123,8 @@ export default function CollectionRouteMap({
           status: s.status === 'Completed' ? 'Completed' : 'Pending',
           visit_outcome: s.visitOutcome || null,
           phone: s.phone,
+          territory_id: s.territoryId ?? s.territory_id ?? null,
+          territory_name: s.territoryName ?? s.territory_name ?? null,
         }));
       // Keep Confirm & Publish order (same # as BM / Today's Route list).
       const res = await fetchDrivingRoute('published', payload);
@@ -213,8 +228,24 @@ export default function CollectionRouteMap({
         points.push([s.latitude, s.longitude]);
       }
     });
+    points.push(...collectionAreaFitPoints(collectionAreas));
     return points.length >= 2 ? points : null;
-  }, [depot, orderedStops]);
+  }, [depot, orderedStops, collectionAreas]);
+
+  const areaCircles = useMemo(
+    () => buildCollectionAreaCircles(collectionAreas, {
+      popupFor: (area) => (
+        <div style={{ minWidth: 160 }}>
+          <strong>{area.label}</strong>
+          <div style={{ fontSize: '0.82rem', marginTop: 4, color: textMuted }}>
+            Your authorized collection area
+            {area.radiusMeters ? ` · ${area.radiusMeters >= 1000 ? `${(area.radiusMeters / 1000).toFixed(1)} km` : `${area.radiusMeters} m`} zone` : ''}
+          </div>
+        </div>
+      ),
+    }),
+    [collectionAreas]
+  );
 
   const handleCallStop = (stop) => {
     if (!openPhoneCall(stop?.phone)) {
@@ -223,12 +254,15 @@ export default function CollectionRouteMap({
   };
 
   const handleNavigateStop = (stop) => {
+    // Prefer street address so Google directions match the listed address
+    // (stored pins can drift from the address text).
     const ok = openExternalNavigation({
       latitude: stop?.latitude,
       longitude: stop?.longitude,
       address: stop?.address,
       originLatitude: depot?.latitude,
       originLongitude: depot?.longitude,
+      preferAddress: true,
     });
     if (!ok) {
       showToastRef.current?.('Location coordinates or address unavailable for navigation.', 'error');
@@ -436,12 +470,18 @@ export default function CollectionRouteMap({
           height={isMaximized ? 760 : 480}
           markers={markers}
           polylines={polylines}
+          circles={areaCircles}
           fitBounds={fitBounds}
           showFullscreen
         />
       )}
 
-      <RouteMapLegend note="Selected stop uses a darker navy pin. Green means the stop is finished for today." />
+      <RouteMapLegend
+        areaItems={collectionAreas.length ? [COLLECTION_AREA_LEGEND_ITEM] : null}
+        note={collectionAreas.length
+          ? 'Dashed navy rings are your authorized barangay zones. Numbered pins are today\'s customer stops.'
+          : 'Selected stop uses a darker navy pin. Green means the stop is finished for today.'}
+      />
 
       {selectedStop ? (() => {
         const selectedSummary = routeMapCompletionSummary({
@@ -486,7 +526,13 @@ export default function CollectionRouteMap({
                     : 'No contact number'}
                 </span>
                 {selectedStop.address && selectedStop.address !== '—' ? (
-                  <span>{selectedStop.address}</span>
+                  <span>
+                    <strong style={{ color: brandDark }}>Address:</strong>{' '}
+                    {selectedStop.address}
+                    <span className="muted" style={{ display: 'block', fontSize: '0.75rem', marginTop: 2 }}>
+                      Navigate uses this address (map pin is the stored coordinate).
+                    </span>
+                  </span>
                 ) : null}
               </div>
             </div>

@@ -551,6 +551,7 @@ export default function LeafletMap({
               fillColor: circle.fillColor || circle.color || brand,
               fillOpacity: circle.fillOpacity ?? 0.22,
               opacity: circle.opacity ?? 0.8,
+              dashArray: circle.dashArray,
             }}
           >
             <OverlayPopup overlay={circle} />

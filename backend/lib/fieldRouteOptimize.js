@@ -11,15 +11,15 @@ export async function optimizeFieldStops(start, stops = []) {
   const validStops = (stops || []).filter((s) => (
     Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lng))
     && !(Number(s.lat) === 0 && Number(s.lng) === 0)
-  )).map((s) => ({
+  )).map((s, index) => ({
     ...s,
     id: s.id,
     label: s.label || s.customer_name || null,
     lat: Number(s.lat),
     lon: Number(s.lng),
     lng: Number(s.lng),
-    score: 1,
-    rank: 1,
+    score: Number.isFinite(Number(s.score)) ? Number(s.score) : 1,
+    rank: Number.isFinite(Number(s.rank)) ? Number(s.rank) : (index + 1),
   }));
 
   if (!validStops.length) {

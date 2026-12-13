@@ -193,10 +193,12 @@ export const DELINQUENCY_SORT_KEYS = {
   name: (a) => a.customerName,
   branch: (a) => a.branchName,
   collector: (a) => a.collectorName,
+  sales_agent: (a) => a.salesAgentName,
   territory: (a) => a.territory,
   outstanding: (a) => a.outstanding,
   days: (a) => a.daysOverdue,
   last_payment: (a) => a.lastPaymentDate || '',
+  reason: (a) => a.overdueReason || '',
 };
 
 /** Returns a sorted copy of the overdue accounts; ties fall back to customer name so pages never overlap. */

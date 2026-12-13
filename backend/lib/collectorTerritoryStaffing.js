@@ -11,7 +11,18 @@ export async function listTerritoriesForCollector(pool, { collectorId, branchId 
     branchSql = ` AND t.branch_id = $${params.length}`;
   }
   const result = await pool.query(
-    `SELECT t.territory_id, t.territory_name, t.status, t.branch_id
+    `SELECT
+       t.territory_id,
+       t.territory_name,
+       t.status,
+       t.branch_id,
+       t.barangay_name,
+       t.municipality_name,
+       t.province_name,
+       t.latitude::float AS latitude,
+       t.longitude::float AS longitude,
+       t.radius_meters,
+       t.coverage_area
      FROM territory_assignments ta
      JOIN territories t ON t.territory_id = ta.territory_id
      WHERE ta.user_id = $1
@@ -235,4 +246,39 @@ export async function collectorCoversTerritory(pool, { collectorId, territoryId 
     [collectorId, territoryId]
   );
   return result.rows.length > 0;
+}
+
+/**
+ * Primary Collector must cover the customer's territory unless an authorized
+ * manager explicitly allows a cross-zone exception.
+ *
+ * @returns {{ ok: true } | { ok: false, status: number, message: string, code?: string }}
+ */
+export async function assertPrimaryCollectorTerritory(pool, {
+  collectorId,
+  territoryId,
+  allowCrossZone = false,
+  canApproveException = false,
+}) {
+  if (!collectorId) return { ok: true };
+  if (!territoryId) return { ok: true };
+
+  const covers = await collectorCoversTerritory(pool, {
+    collectorId: Number(collectorId),
+    territoryId: Number(territoryId),
+  });
+  if (covers) return { ok: true };
+
+  if (allowCrossZone && canApproveException) {
+    return { ok: true, exception: true };
+  }
+
+  return {
+    ok: false,
+    status: 400,
+    code: 'CROSS_ZONE_COLLECTOR',
+    message: allowCrossZone && !canApproveException
+      ? 'Only Branch Manager or Operating Manager can approve a cross-zone Primary Collector assignment.'
+      : 'Primary Collector is not staffed on this customer\'s collection territory. Assign a zone collector, or have an authorized manager approve a cross-zone exception.',
+  };
 }

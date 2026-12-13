@@ -7,7 +7,10 @@ import { Pagination } from '../shared/Pagination';
 import { usePagination } from '../../hooks/usePagination';
 import { StatusBadge } from '../StatusBadge';
 import LeafletMap from '../common/LeafletMap';
-import { RouteMapLegend } from '../shared/RouteMapLegend';
+import {
+  COLLECTION_AREA_LEGEND_ITEM,
+  RouteMapLegend,
+} from '../shared/RouteMapLegend';
 import {
   resolveRouteMapPinKind,
   routeMapPinColor,
@@ -19,8 +22,15 @@ import {
 } from '../../utils/visitStopChips.js';
 import { formatCurrency, formatDisplayDate, formatPhone } from '../../utils/formatters.js';
 import {
+  buildCollectionAreaCircles,
+  collectionAreaFitPoints,
+  normalizeCollectionAreas,
+} from '../../utils/collectionAreaLayers.js';
+import { textMuted } from '../../theme/palette.js';
+import {
   getBranchCollectorDetail,
   fetchCollectorSawPriority,
+  fetchCollectorTerritories,
   previewCollectorCollectionRoute,
   assignCollectorCollectionRoute,
   unpublishCollectorCollectionRoute,
@@ -520,6 +530,7 @@ export function CollectorDispatchDetailPage({
   const [closeoutContinued, setCloseoutContinued] = useState(false);
   const [ptpReviewed, setPtpReviewed] = useState(false);
   const [actionConfirm, setActionConfirm] = useState(null);
+  const [collectionAreas, setCollectionAreas] = useState([]);
   const dragIdRef = useRef(null);
   const suppressAutoPreviewRef = useRef(false);
   const previewRequestIdRef = useRef(0);
@@ -577,6 +588,25 @@ export function CollectorDispatchDetailPage({
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [collectorId, scheduledDate]);
+
+  useEffect(() => {
+    if (!collectorId) {
+      setCollectionAreas([]);
+      return undefined;
+    }
+    let cancelled = false;
+    fetchCollectorTerritories(collectorId).then((res) => {
+      if (cancelled) return;
+      if (res.success) {
+        setCollectionAreas(normalizeCollectionAreas(
+          (res.data || []).filter((t) => String(t.status || 'Active') === 'Active')
+        ));
+      } else {
+        setCollectionAreas([]);
+      }
+    });
+    return () => { cancelled = true; };
+  }, [collectorId]);
 
   const profile = detail?.profile;
   const publishedRoute = useMemo(
@@ -923,6 +953,20 @@ export function CollectorDispatchDetailPage({
     return [];
   }, [previewPolyline, publishedPolylines]);
 
+  const areaCircles = useMemo(
+    () => buildCollectionAreaCircles(collectionAreas, {
+      popupFor: (area) => (
+        <div style={{ minWidth: 160 }}>
+          <strong>{area.label}</strong>
+          <div style={{ fontSize: '0.82rem', marginTop: 4, color: textMuted }}>
+            Collector authorized collection area
+          </div>
+        </div>
+      ),
+    }),
+    [collectionAreas]
+  );
+
   const mapBounds = useMemo(() => {
     const pts = mapMarkers.map((m) => m.position);
     mapPolylines.forEach((line) => {
@@ -930,9 +974,13 @@ export function CollectorDispatchDetailPage({
         if (Array.isArray(p) && p.length >= 2) pts.push([p[0], p[1]]);
       });
     });
+    pts.push(...collectionAreaFitPoints(collectionAreas));
     return pts;
-  }, [mapMarkers, mapPolylines]);
-  const mapCenter = mapMarkers[0]?.position || null;
+  }, [mapMarkers, mapPolylines, collectionAreas]);
+  const mapCenter = mapMarkers[0]?.position
+    || (collectionAreas[0]
+      ? [collectionAreas[0].latitude, collectionAreas[0].longitude]
+      : null);
   const selectedMissingCoords = selectedRows.filter((row) => !validLatLng(
     row.latitude ?? row.lat ?? row.customer_latitude,
     row.longitude ?? row.lng ?? row.customer_longitude
@@ -2203,8 +2251,15 @@ export function CollectorDispatchDetailPage({
             </p>
           ) : null}
 
-          {mapMarkers.length ? (
+          {(mapMarkers.length || areaCircles.length) ? (
             <>
+              {collectionAreas.length ? (
+                <p className="muted" style={{ marginBottom: 8, marginTop: 0, fontSize: '0.85rem' }}>
+                  Collection areas:
+                  {' '}
+                  {collectionAreas.map((a) => a.label).join(', ')}
+                </p>
+              ) : null}
               <div style={{ position: 'relative', zIndex: 0, overflow: 'hidden', borderRadius: 12 }}>
                 <LeafletMap
                   center={mapCenter}
@@ -2214,14 +2269,21 @@ export function CollectorDispatchDetailPage({
                   showFullscreen
                   polylines={mapPolylines}
                   markers={mapMarkers}
+                  circles={areaCircles}
                 />
               </div>
               {hasPublished && !selectedOrder.length ? (
                 <RouteMapLegend
-                  note="Numbered pins match Visit Order (not SAW Rank). Completed pins use outcome colors below."
+                  areaItems={collectionAreas.length
+                    ? [{ ...COLLECTION_AREA_LEGEND_ITEM, label: 'Collector collection area' }]
+                    : null}
+                  note="Dashed rings are this collector's authorized zones. Numbered pins match Visit Order (not SAW Rank)."
                 />
               ) : (
                 <p className="muted" style={{ marginTop: 8, marginBottom: 0, fontSize: '0.85rem' }}>
+                  {collectionAreas.length
+                    ? 'Dashed navy rings are this collector\'s authorized collection areas. '
+                    : ''}
                   Numbered pins match Visit Order (not SAW Rank). Blue = own book, purple = covering, grey = unselected eligible.
                   {routeGeometryBusy
                     ? ' Loading road-network path…'
