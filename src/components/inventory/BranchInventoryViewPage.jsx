@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import apiClient from '../../api/apiClient.js';
-import { fetchBranchAvailability, fetchBranchInventory } from '../../api/inventoryService.js';
+import {
+  fetchBranchAvailability,
+  fetchBranchInventory,
+  fetchStockMovements,
+} from '../../api/inventoryService.js';
 import { getCurrentUser } from '../../api/authService.js';
 import { formatSupplierCode } from '../../utils/catalogCodes.js';
+import { formatDisplayDate } from '../../utils/formatters.js';
 import { usePagination } from '../../hooks/usePagination';
 import { Pagination } from '../shared/Pagination';
 import { EmptyState } from '../shared/EmptyState';
@@ -49,6 +54,7 @@ export function BranchInventoryViewPage({
   const [availabilitySearch, setAvailabilitySearch] = useState('');
   const [detailProduct, setDetailProduct] = useState(null);
   const [detailBranches, setDetailBranches] = useState([]);
+  const [detailMovements, setDetailMovements] = useState([]);
   const [detailLoading, setDetailLoading] = useState(false);
   const [records, setRecords] = useState([]);
   const [catalogExtras, setCatalogExtras] = useState([]);
@@ -111,6 +117,8 @@ export function BranchInventoryViewPage({
             available_stock: 0,
             reorder_level: p.reorder_point ?? null,
             pending_outbound: 0,
+            pending_inbound: 0,
+            next_delivery_date: null,
             stock_status: null,
             never_stocked: true,
           }));
@@ -154,6 +162,7 @@ export function BranchInventoryViewPage({
       out: 0,
       low: 0,
       pending: 0,
+      incoming: 0,
       never: catalogExtras.length,
     };
     for (const row of records) {
@@ -162,6 +171,7 @@ export function BranchInventoryViewPage({
       if (status === 'Out of Stock') counts.out += 1;
       if (status === 'Low Stock' || status === 'Critical Stock') counts.low += 1;
       if (Number(row.pending_outbound) > 0) counts.pending += 1;
+      if (Number(row.pending_inbound) > 0) counts.incoming += 1;
     }
     return counts;
   }, [records, catalogExtras.length]);
@@ -190,6 +200,7 @@ export function BranchInventoryViewPage({
         return status === 'Low Stock' || status === 'Critical Stock';
       }
       if (statusFilter === 'Pending') return Number(row.pending_outbound) > 0;
+      if (statusFilter === 'Incoming') return Number(row.pending_inbound) > 0;
       if (statusFilter === 'Never Stocked') return Boolean(row.never_stocked);
       return status === statusFilter;
     });
@@ -245,17 +256,33 @@ export function BranchInventoryViewPage({
   const openProductDetail = useCallback(async (row) => {
     setDetailProduct(row);
     setDetailBranches([]);
+    setDetailMovements([]);
     setDetailLoading(true);
     try {
-      const res = await fetchBranchAvailability({ search: row.sku || row.product_name || '' });
-      if (res?.success) {
-        const matches = (res.data || []).filter(
+      const [availRes, moveRes] = await Promise.all([
+        fetchBranchAvailability({ search: row.sku || row.product_name || '' }),
+        fetchStockMovements({
+          product_id: row.product_id,
+          flat: 1,
+          date_from: (() => {
+            const d = new Date();
+            d.setDate(d.getDate() - 90);
+            return d.toISOString().slice(0, 10);
+          })(),
+        }),
+      ]);
+      if (availRes?.success) {
+        const matches = (availRes.data || []).filter(
           (r) => Number(r.product_id) === Number(row.product_id)
         );
         setDetailBranches(matches);
       }
+      if (moveRes?.success) {
+        setDetailMovements((moveRes.data || []).slice(0, 20));
+      }
     } catch {
       setDetailBranches([]);
+      setDetailMovements([]);
     } finally {
       setDetailLoading(false);
     }
@@ -335,10 +362,12 @@ export function BranchInventoryViewPage({
               {' · '}
               {records.length}
               {' '}
-              on hand
+              {records.length === 1 ? 'product' : 'products'}
+              {' tracked'}
               {triageCounts.out ? ` · ${triageCounts.out} out of stock` : ''}
               {triageCounts.low ? ` · ${triageCounts.low} low or critical` : ''}
               {triageCounts.attention ? ` · ${triageCounts.attention} need attention` : ''}
+              {triageCounts.incoming ? ` · ${triageCounts.incoming} with incoming transfers` : ''}
               {catalogExtras.length ? ` · ${catalogExtras.length} never stocked in catalog` : ''}
               . Stock is limited to your assigned branch.
             </p>
@@ -386,6 +415,14 @@ export function BranchInventoryViewPage({
           >
             Pending out
             <em>{triageCounts.pending}</em>
+          </button>
+          <button
+            type="button"
+            className={`map-standing-chip${statusFilter === 'Incoming' ? ' is-active' : ''}`}
+            onClick={() => applyTriage('Incoming')}
+          >
+            Incoming
+            <em>{triageCounts.incoming}</em>
           </button>
           <button
             type="button"
@@ -478,6 +515,8 @@ export function BranchInventoryViewPage({
                     <th style={{ textAlign: 'right' }}>On hand</th>
                     <th style={{ textAlign: 'right' }}>Reorder</th>
                     <th style={{ textAlign: 'right' }}>Pending out</th>
+                    <th style={{ textAlign: 'right' }}>Incoming</th>
+                    <th>Next delivery</th>
                     <th>Alert</th>
                     <th className="cell-actions">Actions</th>
                   </tr>
@@ -511,6 +550,10 @@ export function BranchInventoryViewPage({
                       <td style={{ textAlign: 'right' }}>
                         {row.never_stocked ? '—' : (Number(row.pending_outbound) || 0)}
                       </td>
+                      <td style={{ textAlign: 'right' }}>
+                        {row.never_stocked ? '—' : (Number(row.pending_inbound) || 0)}
+                      </td>
+                      <td>{row.next_delivery_date ? formatDisplayDate(row.next_delivery_date) : '—'}</td>
                       <td>{alertBadge(row)}</td>
                       <td className="table-actions cell-actions" onClick={(e) => e.stopPropagation()}>
                         <RowActionMenu
@@ -567,7 +610,7 @@ export function BranchInventoryViewPage({
           isOpen
           onClose={() => setDetailProduct(null)}
           title={detailProduct.product_name || 'Product details'}
-          size="md"
+          size="lg"
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '10px 16px', fontSize: '0.88rem' }}>
@@ -604,6 +647,64 @@ export function BranchInventoryViewPage({
                   {detailProduct.never_stocked ? '—' : (Number(detailProduct.pending_outbound) || 0)}
                 </div>
               </div>
+              <div>
+                <div className="muted" style={{ fontSize: '0.74rem', textTransform: 'uppercase' }}>Incoming / Next delivery</div>
+                <div>
+                  {detailProduct.never_stocked ? '—' : (Number(detailProduct.pending_inbound) || 0)}
+                  {' / '}
+                  {detailProduct.next_delivery_date ? formatDisplayDate(detailProduct.next_delivery_date) : '—'}
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <h4 style={{ margin: '0 0 8px', fontSize: '0.9rem' }}>
+                Recent stock movements
+              </h4>
+              <p className="muted" style={{ margin: '0 0 8px', fontSize: '0.8rem' }}>
+                Own-branch ledger for the last 90 days (restock, transfer in/out, sale deduction, adjustments).
+              </p>
+              {detailLoading ? (
+                <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }}>Loading movements…</p>
+              ) : detailMovements.length ? (
+                <div style={{ maxHeight: 220, overflow: 'auto' }}>
+                  <table className="corvex-table" style={{ fontSize: '0.85rem' }}>
+                    <thead>
+                      <tr>
+                        <th>Date</th>
+                        <th>Type</th>
+                        <th style={{ textAlign: 'right' }}>Qty</th>
+                        <th>Ref</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {detailMovements.map((m) => {
+                        const qty = Number(m.quantity ?? 0);
+                        const signed = qty > 0 ? `+${qty}` : String(qty);
+                        return (
+                          <tr key={m.movement_id || `${m.movement_ref}-${m.movement_date}-${qty}`}>
+                            <td>{m.movement_date ? String(m.movement_date).slice(0, 10) : '—'}</td>
+                            <td>{m.type || '—'}</td>
+                            <td style={{
+                              textAlign: 'right',
+                              fontWeight: 600,
+                              color: qty < 0 ? '#b91c1c' : qty > 0 ? '#166534' : undefined,
+                            }}
+                            >
+                              {signed}
+                            </td>
+                            <td className="mono-cell">{m.movement_ref || '—'}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }}>
+                  No stock movements recorded for this product at your branch in the last 90 days.
+                </p>
+              )}
             </div>
 
             <div>

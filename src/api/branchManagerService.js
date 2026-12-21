@@ -602,6 +602,23 @@ export async function getSalesAgentAreaAssignments(agentId, params = {}) {
   }
 }
 
+/** Referred customers, book accounts, and prospects for one sales area — read-only. */
+export async function getSalesAreaAssignmentCustomers(agentId, assignmentId) {
+  try {
+    const response = await apiClient.get(
+      `/branch-manager/staff/sales/${agentId}/area-assignments/${assignmentId}/customers`
+    );
+    return response.data;
+  } catch (error) {
+    console.error('Failed to fetch area customers:', error);
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to load area customers.',
+      data: [],
+    };
+  }
+}
+
 /** Branch-wide (or agent-filtered) sales assignment history — read-only. */
 export async function getSalesAreaAssignmentHistory(params = {}) {
   try {

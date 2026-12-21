@@ -110,9 +110,21 @@ function CompactGoalLine({ actual, goal, prefix = 'Goal' }) {
   );
 }
 
-function KpiScorecard({ label, value, delta, meta, footer, band, title }) {
+function KpiScorecard({ label, value, delta, meta, footer, band, title, onClick }) {
   return (
-    <article className={`bm-kpi-card${band ? ` bm-kpi-card--${band}` : ''}`} title={title}>
+    <article
+      className={`bm-kpi-card${band ? ` bm-kpi-card--${band}` : ''}${onClick ? ' is-clickable' : ''}`}
+      title={title}
+      role={onClick ? 'button' : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      onClick={onClick}
+      onKeyDown={onClick ? (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onClick();
+        }
+      } : undefined}
+    >
       <span className="bm-kpi-card__label">{label}</span>
       <strong className={`bm-kpi-card__value${isMonetaryKpiValue(value) ? ' kpi-money' : ''}`}>{value}</strong>
       {delta ? <div className="bm-kpi-card__delta">{delta}</div> : null}
@@ -223,6 +235,7 @@ export function OmDashboardPage({ navigate, showToast }) {
   const [queue, setQueue] = useState({
     escalatedCi: 0,
     inventoryPending: 0,
+    branchTransfersPendingOm: 0,
     openAlerts: 0,
     lowScoreBranches: 0,
   });
@@ -260,6 +273,7 @@ export function OmDashboardPage({ navigate, showToast }) {
       const escalatedCi = filterEscalatedCreditInvestigations(ciRows, ceiling).length;
       const summary = summaryRes?.success ? summaryRes.data : null;
       const inventoryPending = Number(summary?.transfers_pending || 0) + Number(summary?.restocks_pending || 0);
+      const branchTransfersPendingOm = Number(summary?.branch_transfers_pending_om || 0);
       const alerts = alertsRes?.success ? (alertsRes.data || alertsRes.alerts || []) : [];
       const openAlerts = alerts.filter((row) => {
         const sev = String(row.severity || row.priority || '').toLowerCase();
@@ -269,6 +283,7 @@ export function OmDashboardPage({ navigate, showToast }) {
         ...prev,
         escalatedCi,
         inventoryPending,
+        branchTransfersPendingOm,
         openAlerts,
       }));
     }
@@ -333,7 +348,11 @@ export function OmDashboardPage({ navigate, showToast }) {
   const stops = stopsClosedDisplay(summary);
   const score = Number(summary.performanceScore) || 0;
   const scoreBand = scoreTone(score);
-  const alertsBadge = queueCounts.escalatedCi + queueCounts.inventoryPending + queueCounts.openAlerts + queueCounts.lowScoreBranches;
+  const alertsBadge = queueCounts.escalatedCi
+    + queueCounts.inventoryPending
+    + (queueCounts.branchTransfersPendingOm || 0)
+    + queueCounts.openAlerts
+    + queueCounts.lowScoreBranches;
   const periodLabel = data.filters?.label
     || (filters.preset !== 'custom'
       ? (REPORTS_RANGE_PRESETS.find((p) => p.key === filters.preset)?.label || 'Selected period')
@@ -445,6 +464,7 @@ export function OmDashboardPage({ navigate, showToast }) {
           )}
           band={overdueAccounts > 0 ? 'amber' : 'green'}
           title={DASHBOARD_KPI_TIPS.overdue}
+          onClick={() => navigate('/operating-manager/reports?tab=delinquency')}
         />
         <KpiScorecard
           label={<KpiLabel tip={DASHBOARD_KPI_TIPS.stopsClosed}>Stops closed</KpiLabel>}
@@ -737,6 +757,12 @@ export function OmDashboardPage({ navigate, showToast }) {
                 label: 'Pending inventory transfers / central restocks',
                 count: queueCounts.inventoryPending,
                 to: '/operating-manager/operations/approval-center?tab=transfers',
+              },
+              {
+                key: 'branch-transfers',
+                label: 'Branch transfers awaiting OM decision',
+                count: queueCounts.branchTransfersPendingOm || 0,
+                to: '/operating-manager/operations/approval-center?tab=branch-transfers',
               },
               {
                 key: 'alerts',

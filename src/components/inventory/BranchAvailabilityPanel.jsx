@@ -7,6 +7,7 @@ import { Pagination } from '../shared/Pagination';
 import { StatusBadge } from '../StatusBadge';
 import { NavIcon } from '../../navIcons';
 import { RowActionMenu } from '../shared/RowActionMenu';
+import { formatDisplayDate } from '../../utils/formatters.js';
 
 function shortBranchName(name) {
   return String(name || '').replace(/\s*Branch\s*$/i, '').trim() || name || '—';
@@ -21,10 +22,12 @@ function urgencyRank(status) {
 }
 
 /**
- * Warehouse-only read-only cross-branch stock desk (FR-25 Option B).
+ * Read-only cross-branch stock desk (FR-25 Option B) for Warehouse and Branch Manager.
  * One row per product; branch stock sits in columns for easy comparison.
+ * Without `navigate` (Branch Manager) the per-product action column is not shown.
  */
 export function BranchAvailabilityPanel({ showToast, navigate, ownBranchId, initialSearch = '' }) {
+  const canAct = Boolean(navigate);
   const [rows, setRows] = useState([]);
   const [branches, setBranches] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -174,8 +177,9 @@ export function BranchAvailabilityPanel({ showToast, navigate, ownBranchId, init
         <div>
           <h3 style={{ margin: 0 }}>Branch availability</h3>
           <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
-            One row per product. Compare on-hand stock across branches before requesting a transfer.
-            Stock changes stay on your branch only.
+            {canAct
+              ? 'One row per product. Compare on-hand stock and incoming transfers across branches before requesting a transfer. Stock changes stay on your branch only.'
+              : 'One row per product. Compare on-hand stock across branches. Your branch is shown first and highlighted.'}
           </p>
         </div>
         <span className="muted" style={{ fontSize: '0.8rem', fontWeight: 600 }}>
@@ -234,7 +238,7 @@ export function BranchAvailabilityPanel({ showToast, navigate, ownBranchId, init
                       </th>
                     );
                   })}
-                  <th className="cell-actions">At your branch</th>
+                  {canAct ? <th className="cell-actions">At your branch</th> : null}
                 </tr>
               </thead>
               <tbody>
@@ -272,11 +276,19 @@ export function BranchAvailabilityPanel({ showToast, navigate, ownBranchId, init
                             <div style={{ marginTop: 4, display: 'flex', justifyContent: 'flex-end' }}>
                               <StatusBadge status={cell.stock_status || '—'} />
                             </div>
+                            {Number(cell.pending_inbound) > 0 || cell.next_delivery_date ? (
+                              <div className="muted" style={{ marginTop: 4, fontSize: '0.75rem' }}>
+                                {Number(cell.pending_inbound) > 0 ? `${Number(cell.pending_inbound)} incoming` : null}
+                                {Number(cell.pending_inbound) > 0 && cell.next_delivery_date ? ' · ' : null}
+                                {cell.next_delivery_date ? `Delivery ${formatDisplayDate(cell.next_delivery_date)}` : null}
+                              </div>
+                            ) : null}
                           </td>
                         );
                       })}
+                      {canAct ? (
                       <td className="table-actions cell-actions">
-                        {ownCell && navigate ? (
+                        {ownCell ? (
                           <RowActionMenu
                             label={`Actions for ${product.product_name || 'product'} at your branch`}
                             items={[
@@ -306,6 +318,7 @@ export function BranchAvailabilityPanel({ showToast, navigate, ownBranchId, init
                           <span className="muted" style={{ fontSize: '0.8rem' }}>Not stocked here</span>
                         )}
                       </td>
+                      ) : null}
                     </tr>
                   );
                 })}

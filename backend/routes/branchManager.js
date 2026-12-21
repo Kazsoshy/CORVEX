@@ -28,6 +28,7 @@ import {
   AREA_ASSIGNMENT_FROM,
   AREA_ASSIGNMENT_SELECT,
   AREA_ASSIGNMENT_STATUSES,
+  discoverAreaCustomers,
   expireStaleAssignments,
   findAreaAssignmentConflicts,
   isValidDate,
@@ -4201,6 +4202,56 @@ router.get('/staff/sales/:id/area-assignments', requireAuth, async (req, res) =>
   } catch (err) {
     console.error('[Branch Manager] GET sales area-assignments error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to load area assignments.' });
+  }
+});
+
+// Read-only: referred customers, assigned book, and coverage prospects for one
+// sales area assignment (same discovery the sales agent sees).
+router.get('/staff/sales/:id/area-assignments/:assignmentId/customers', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const agentId = positiveInteger(req.params.id);
+    const assignmentId = positiveInteger(req.params.assignmentId);
+    if (!agentId || !assignmentId) {
+      return res.status(400).json({ success: false, message: 'Invalid sales agent or assignment ID.' });
+    }
+    const allowed = await assertStaffInBranch(pool, user, agentId, 'sales_staff');
+    if (!allowed) {
+      return res.status(404).json({ success: false, message: 'Sales agent not found.' });
+    }
+
+    const { branchScoped, bid } = scopeUser(user);
+    const params = [assignmentId, agentId];
+    let branchSql = '';
+    if (branchScoped) {
+      params.push(bid);
+      branchSql = ' AND saa.branch_id = $3';
+    }
+    const assignment = await pool.query(
+      `SELECT ${AREA_ASSIGNMENT_SELECT}
+       ${AREA_ASSIGNMENT_FROM}
+       WHERE saa.assignment_id = $1 AND saa.sales_agent_id = $2${branchSql}`,
+      params
+    );
+    if (!assignment.rows.length) {
+      return res.status(404).json({ success: false, message: 'Area assignment not found.' });
+    }
+
+    const customers = await discoverAreaCustomers(pool, assignment.rows[0], agentId);
+    return res.status(200).json({
+      success: true,
+      data: customers,
+      count: customers.length,
+      meta: {
+        read_only: true,
+        territory_id: assignment.rows[0].territory_id,
+        radius_meters: assignment.rows[0].radius_meters,
+      },
+    });
+  } catch (err) {
+    console.error('[Branch Manager] GET sales area-assignment customers error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load area customers.' });
   }
 });
 

@@ -10,6 +10,12 @@ import {
   notifyPurchaseRequestCustomer,
 } from '../lib/purchaseRequests.js';
 import {
+  FIELD_VISIT_STATUS_SET,
+  ACTIVE_FIELD_VISIT_STATUSES,
+  CLOSED_FIELD_VISIT_STATUS_SET,
+  normalizeFieldVisitStatus,
+} from '../lib/fieldVisitStatuses.js';
+import {
   CREDIT_INVESTIGATION_FROM,
   CREDIT_INVESTIGATION_SELECT,
 } from '../lib/creditInvestigationQueries.js';
@@ -65,7 +71,7 @@ import {
 const router = express.Router();
 
 const VISIT_TYPES = new Set(['Collection', 'Sales']);
-const VISIT_STATUSES = new Set(['Pending', 'Completed']);
+const VISIT_STATUSES = FIELD_VISIT_STATUS_SET;
 
 async function getInvoice(invoiceIdentifier, user) {
   const pool = user.pool;
@@ -198,6 +204,9 @@ async function getVisit(pool, visitId, userId) {
        fv.visit_type,
        fv.scheduled_date::text AS scheduled_date,
        fv.status,
+       fv.visit_outcome,
+       fv.visit_remarks,
+       fv.visited_at,
        fv.created_at,
        fv.updated_at
      FROM field_visits fv
@@ -1402,6 +1411,9 @@ router.get('/visits', async (req, res) => {
          fv.visit_type,
          fv.scheduled_date::text AS scheduled_date,
          fv.status,
+         fv.visit_outcome,
+         fv.visit_remarks,
+         fv.visited_at,
          fv.created_at,
          fv.updated_at
        FROM field_visits fv
@@ -1459,7 +1471,9 @@ router.post('/visits', async (req, res) => {
   const customerId = positiveInteger(req.body.customer_id);
   const visitType = typeof req.body.visit_type === 'string' ? req.body.visit_type.trim() : '';
   const scheduledDate = req.body.scheduled_date;
-  const status = req.body.status === undefined ? 'Pending' : req.body.status;
+  const status = normalizeFieldVisitStatus(
+    req.body.status === undefined ? 'Pending Visit' : req.body.status
+  );
 
   if (!customerId || !VISIT_TYPES.has(visitType) || !isValidDate(scheduledDate)) {
     return res.status(400).json({
@@ -1468,10 +1482,10 @@ router.post('/visits', async (req, res) => {
     });
   }
 
-  if (!VISIT_STATUSES.has(status)) {
+  if (!status) {
     return res.status(400).json({
       success: false,
-      message: 'status must be Pending or Completed.',
+      message: `status must be one of: ${[...VISIT_STATUSES].join(', ')}.`,
     });
   }
 
@@ -1510,7 +1524,7 @@ router.post('/visits', async (req, res) => {
       await assignSalesAgentToCustomer(pool, customerId, req.currentUser.id);
     }
 
-    if (status === 'Pending') {
+    if (ACTIVE_FIELD_VISIT_STATUSES.includes(status)) {
       const nameRow = await pool.query(
         `SELECT COALESCE(NULLIF(TRIM(CONCAT_WS(' ', first_name, last_name)), ''), 'Customer') AS customer_name
          FROM customers WHERE customer_id = $1`,
@@ -1552,7 +1566,13 @@ router.post('/visits', async (req, res) => {
 router.put('/visits/:id', async (req, res) => {
   const pool = req.app.locals.pool;
   const visitId = positiveInteger(req.params.id);
-  const { status, scheduled_date: scheduledDate, visit_type: visitType } = req.body;
+  const {
+    status,
+    scheduled_date: scheduledDate,
+    visit_type: visitType,
+    visit_remarks: visitRemarks,
+    visit_outcome: visitOutcome,
+  } = req.body;
   const updates = [];
   const params = [];
   let paramIndex = 1;
@@ -1570,14 +1590,16 @@ router.put('/visits/:id', async (req, res) => {
     });
   }
 
+  let nextStatus = null;
   if (status !== undefined) {
-    if (!VISIT_STATUSES.has(status)) {
+    nextStatus = normalizeFieldVisitStatus(status);
+    if (!nextStatus) {
       return res.status(400).json({
         success: false,
-        message: 'status must be Pending or Completed.',
+        message: `status must be one of: ${[...VISIT_STATUSES].join(', ')}.`,
       });
     }
-    addUpdate('status', status);
+    addUpdate('status', nextStatus);
   }
 
   if (scheduledDate !== undefined) {
@@ -1601,6 +1623,16 @@ router.put('/visits/:id', async (req, res) => {
     addUpdate('visit_type', normalizedVisitType);
   }
 
+  if (visitRemarks !== undefined) {
+    const remarks = visitRemarks == null ? null : String(visitRemarks).trim();
+    addUpdate('visit_remarks', remarks || null);
+  }
+
+  if (visitOutcome !== undefined) {
+    const outcome = visitOutcome == null ? null : String(visitOutcome).trim();
+    addUpdate('visit_outcome', outcome || null);
+  }
+
   if (updates.length === 0) {
     return res.status(400).json({
       success: false,
@@ -1613,7 +1645,7 @@ router.put('/visits/:id', async (req, res) => {
 
   try {
     const priorVisit = await pool.query(
-      `SELECT customer_id, visit_type, status
+      `SELECT customer_id, visit_type, status, visit_remarks
        FROM field_visits
        WHERE visit_id = $1 AND user_id = $2`,
       [visitId, req.currentUser.id]
@@ -1625,6 +1657,31 @@ router.put('/visits/:id', async (req, res) => {
       });
     }
     const prior = priorVisit.rows[0];
+
+    // Terminal statuses require a recorded result (remarks or outcome) so visits
+    // are not marked done without confirmation from the agent.
+    const effectiveStatus = nextStatus || prior.status;
+    if (
+      CLOSED_FIELD_VISIT_STATUS_SET.has(effectiveStatus)
+      && nextStatus
+      && nextStatus !== prior.status
+    ) {
+      const remarksText = visitRemarks !== undefined
+        ? String(visitRemarks || '').trim()
+        : String(prior.visit_remarks || '').trim();
+      const outcomeText = visitOutcome !== undefined
+        ? String(visitOutcome || '').trim()
+        : '';
+      if (!remarksText && !outcomeText) {
+        return res.status(400).json({
+          success: false,
+          message: 'Record visit remarks or an outcome before marking this visit closed.',
+        });
+      }
+      if (!updates.some((clause) => clause.startsWith('visited_at'))) {
+        updates.push('visited_at = COALESCE(visited_at, NOW())');
+      }
+    }
 
     await pool.query(
       `UPDATE field_visits
@@ -1643,9 +1700,9 @@ router.put('/visits/:id', async (req, res) => {
       });
     }
 
-    const effectiveStatus = status !== undefined ? status : visit.status;
+    const savedStatus = nextStatus || visit.status;
     const effectiveType = visitType !== undefined ? String(visitType).trim() : (visit.visit_type || prior.visit_type);
-    if (effectiveStatus === 'Completed' && effectiveType === 'Sales' && req.currentUser.roleSlug === 'sales_staff') {
+    if (savedStatus === 'Completed' && effectiveType === 'Sales' && req.currentUser.roleSlug === 'sales_staff') {
       await assignSalesAgentToCustomer(pool, visit.customer_id, req.currentUser.id);
     }
 
@@ -1653,7 +1710,7 @@ router.put('/visits/:id', async (req, res) => {
       module: 'Sales',
       activity: 'Edit Field Visit',
       action: 'Edit Field Visit',
-      description: `Updated field visit #${visitId} (status: ${effectiveStatus}).`,
+      description: `Updated field visit #${visitId} (status: ${savedStatus}).`,
       status: AUDIT_STATUS.UPDATED,
       affectedRecord: `visit:${visitId}`,
     });
@@ -1679,15 +1736,21 @@ router.post('/visits/route-preview', async (req, res) => {
     const scheduledDate = isValidDate(req.body?.scheduled_date)
       ? req.body.scheduled_date
       : manilaDateString();
-    const statusFilter = typeof req.body?.status === 'string' && req.body.status.trim() && req.body.status !== 'All'
-      ? req.body.status.trim()
-      : null;
+    const rawStatus = typeof req.body?.status === 'string' ? req.body.status.trim() : '';
+    const statusFilter = rawStatus && rawStatus !== 'All' ? normalizeFieldVisitStatus(rawStatus) : null;
+    const visitTypeFilter = typeof req.body?.visit_type === 'string' && VISIT_TYPES.has(req.body.visit_type.trim())
+      ? req.body.visit_type.trim()
+      : 'Sales';
 
-    const conditions = ['fv.user_id = $1', 'fv.scheduled_date = $2'];
-    const params = [userId, scheduledDate];
+    const conditions = ['fv.user_id = $1', 'fv.scheduled_date = $2', 'fv.visit_type = $3'];
+    const params = [userId, scheduledDate, visitTypeFilter];
     if (statusFilter) {
-      conditions.push('fv.status = $3');
+      conditions.push(`fv.status = $${params.length + 1}`);
       params.push(statusFilter);
+    } else {
+      // Default active route: open visits only (exclude completed/cancelled/etc.).
+      conditions.push(`fv.status = ANY($${params.length + 1}::text[])`);
+      params.push([...ACTIVE_FIELD_VISIT_STATUSES]);
     }
 
     const visits = await pool.query(
@@ -1834,9 +1897,9 @@ router.post('/visits/route-preview', async (req, res) => {
           startSource === 'device'
             ? 'Optimized visit sequence from your current location.'
             : 'Optimized visit sequence from your branch (device location unavailable).',
-          optimized.provider.startsWith('osrm')
+          String(optimized.provider || '').startsWith('osrm')
             ? 'Road network via OSRM (no live traffic).'
-            : 'Straight-line fallback; road network unavailable.',
+            : 'Stop order optimized; road geometry unavailable (no straight-line path drawn).',
         ].join(' '),
         distance_km: optimized.distanceKm,
         duration_min: optimized.durationMin,

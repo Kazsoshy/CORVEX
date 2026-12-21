@@ -471,13 +471,31 @@ router.patch('/credit-investigations/:id', async (req, res) => {
     if (status === 'Approved') {
       const scope = branchFilter(user, 'ci', 2);
       const ciRes = await client.query(
-        `SELECT ci.ci_id, ci.customer_id, ci.branch_id, ci.status
+        `SELECT ci.ci_id, ci.customer_id, ci.branch_id, ci.status, ci.requested_credit_limit
          FROM credit_investigations ci
          WHERE ci.ci_id = $1 AND ${scope.sql}`,
         [ciId, ...scope.params]
       );
       if (!ciRes.rows.length) {
         return res.status(404).json({ success: false, message: 'Credit review not found.' });
+      }
+      // BM cannot approve above the org first-limit ceiling; those stay OM escalations.
+      if (user.roleSlug === 'branch_manager') {
+        const policies = await loadCreditPolicies(client);
+        const ceiling = Number(policies.max_first_limit);
+        const requested = Number(ciRes.rows[0].requested_credit_limit);
+        const approved = approvedCreditLimit != null && approvedCreditLimit !== ''
+          ? Number(approvedCreditLimit)
+          : requested;
+        const limitToApply = Number.isFinite(approved) && approved > 0 ? approved : requested;
+        if (Number.isFinite(ceiling) && ceiling > 0
+          && Number.isFinite(limitToApply) && limitToApply > ceiling) {
+          return res.status(403).json({
+            success: false,
+            code: 'CI_ESCALATION_REQUIRED',
+            message: `This credit limit exceeds the Branch Manager ceiling (₱${ceiling.toLocaleString('en-PH')}). Escalate to Operating Manager.`,
+          });
+        }
       }
       const consolidated = await buildConsolidatedCreditVerification(client, ciRes.rows[0].customer_id, {
         actorBranchId: isUnscoped(user) ? null : user.branchId,
@@ -1219,7 +1237,7 @@ router.get('/center-summary', async (req, res) => {
     const scopePay = branchFilter(user, 'cp');
     const branchParams = isUnscoped(user) ? [] : [user.branchId];
 
-    const [ciPending, transfersPending, invoicesPending, collectionsPending, restocksPending, countsPending, customerChangesPending, identityPending] =
+    const [ciPending, transfersPending, invoicesPending, collectionsPending, restocksPending, countsPending, customerChangesPending, identityPending, branchTransfersPendingOm] =
       await Promise.all([
         pool.query(
           `SELECT COUNT(*)::int AS count
@@ -1268,6 +1286,13 @@ router.get('/center-summary', async (req, res) => {
            ${isUnscoped(user) ? '' : 'AND c.branch_id = $1'}`,
           branchParams
         ),
+        pool.query(
+          `SELECT COUNT(*)::int AS count
+           FROM customer_branch_transfers cbt
+           WHERE cbt.status = 'Pending OM'
+           ${isUnscoped(user) ? '' : 'AND (cbt.source_branch_id = $1 OR cbt.target_branch_id = $1)'}`,
+          branchParams
+        ),
       ]);
 
     const ci_pending = ciPending.rows[0]?.count || 0;
@@ -1278,6 +1303,7 @@ router.get('/center-summary', async (req, res) => {
     const stock_counts_pending = countsPending.rows[0]?.count || 0;
     const customer_changes_pending = customerChangesPending.rows[0]?.count || 0;
     const identity_pending = identityPending.rows[0]?.count || 0;
+    const branch_transfers_pending_om = branchTransfersPendingOm.rows[0]?.count || 0;
 
     return res.status(200).json({
       success: true,
@@ -1290,6 +1316,7 @@ router.get('/center-summary', async (req, res) => {
         customer_changes_pending,
         identity_pending,
         ci_pending,
+        branch_transfers_pending_om,
         needs_action:
           collections_pending
           + invoices_pending
@@ -1298,7 +1325,8 @@ router.get('/center-summary', async (req, res) => {
           + stock_counts_pending
           + customer_changes_pending
           + identity_pending
-          + ci_pending,
+          + ci_pending
+          + branch_transfers_pending_om,
       },
     });
   } catch (err) {

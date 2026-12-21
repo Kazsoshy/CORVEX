@@ -18,8 +18,10 @@ import {
   deliverySelectColumns,
   findVehicleDeliveryConflicts,
   listBranchVehiclesWithAvailability,
+  loadDeliveryHistory,
   loadVehicleForBranch,
   parseIsoDateOnly,
+  recordDeliveryHistory,
 } from '../lib/inventoryTransferDelivery.js';
 import {
   getAvailableToTransfer,
@@ -30,6 +32,7 @@ import {
   nextRestockRef,
   nextStockCountRef,
   nextTransferRef,
+  openTransferFlowJoinSql,
   parseDocumentLines,
   receiveTransferStock,
   shipTransferStock,
@@ -577,11 +580,13 @@ router.get('/transfers/:id', requireAuth, async (req, res) => {
 
     const lines = await loadTransferLines(pool, result.rows[0].transfer_id);
     const summary = summarizeLines(lines);
+    const deliveryHistory = await loadDeliveryHistory(pool, result.rows[0].transfer_id);
     // Prefer live lines; if still empty, surface header qty honestly (do not invent products).
     const payload = {
       ...result.rows[0],
       ...summary,
       lines,
+      delivery_history: deliveryHistory,
     };
     return res.status(200).json({
       success: true,
@@ -690,11 +695,18 @@ async function applyTransferScheduleUpdate(client, {
   body,
 }) {
   const transferStatus = transferRow.status;
-  if (['Rejected', 'Received', 'Completed', 'Shipped'].includes(transferStatus)) {
+  if (['Rejected', 'Received', 'Completed'].includes(transferStatus)) {
     return {
       ok: false,
       status: 400,
-      message: 'Delivery schedule cannot change after shipment, receipt, or rejection.',
+      message: 'Delivery schedule cannot change after receipt or rejection.',
+    };
+  }
+  if (transferStatus === 'Shipped' && !body.mark_delayed) {
+    return {
+      ok: false,
+      status: 400,
+      message: 'Only a delay mark is allowed after the transfer has shipped.',
     };
   }
 
@@ -720,6 +732,7 @@ async function applyTransferScheduleUpdate(client, {
   const clearVehicle = body.vehicle_id === null || body.vehicle_id === '';
   const vehicleIdRaw = body.vehicle_id;
   const hasVehicleField = Object.prototype.hasOwnProperty.call(body, 'vehicle_id');
+  const hasTransportField = Object.prototype.hasOwnProperty.call(body, 'transport_available');
   const requestedDate = Object.prototype.hasOwnProperty.call(body, 'requested_delivery_date')
     ? parseIsoDateOnly(body.requested_delivery_date)
     : undefined;
@@ -729,6 +742,8 @@ async function applyTransferScheduleUpdate(client, {
   const notes = Object.prototype.hasOwnProperty.call(body, 'delivery_schedule_notes')
     ? String(body.delivery_schedule_notes || '').trim() || null
     : undefined;
+  const markDelayed = Boolean(body.mark_delayed);
+  const cancelDelivery = Boolean(body.cancel_delivery);
 
   if (requestedDate === null && Object.prototype.hasOwnProperty.call(body, 'requested_delivery_date')) {
     return { ok: false, status: 400, message: 'Invalid requested delivery date.' };
@@ -741,21 +756,86 @@ async function applyTransferScheduleUpdate(client, {
     requested_delivery_date: transferRow.requested_delivery_date,
     confirmed_delivery_date: transferRow.confirmed_delivery_date,
     vehicle_id: transferRow.vehicle_id,
+    transport_available: transferRow.transport_available !== false,
     source_schedule_confirmed_at: transferRow.source_schedule_confirmed_at,
     source_schedule_confirmed_by: transferRow.source_schedule_confirmed_by,
     destination_schedule_confirmed_at: transferRow.destination_schedule_confirmed_at,
     destination_schedule_confirmed_by: transferRow.destination_schedule_confirmed_by,
     delivery_schedule_notes: transferRow.delivery_schedule_notes,
+    delivery_status: transferRow.delivery_status,
   };
 
   const reschedule = Boolean(body.reschedule);
   let scheduleKind = 'updated';
+  let eventType = 'updated';
 
-  if (isSource) {
+  if (markDelayed) {
+    if (!['Approved', 'Scheduled', 'In Transit', 'Delayed'].includes(String(transferRow.delivery_status || ''))
+      && transferStatus !== 'Shipped'
+      && transferStatus !== 'Approved') {
+      return {
+        ok: false,
+        status: 400,
+        message: 'Only approved, scheduled, or in-transit deliveries can be marked Delayed.',
+      };
+    }
+    const delayReason = String(body.delay_reason || notes || '').trim();
+    if (delayReason.length < 4) {
+      return {
+        ok: false,
+        status: 400,
+        message: 'Add a delay reason (at least 4 characters).',
+      };
+    }
+    next.delivery_status = 'Delayed';
+    next.delivery_schedule_notes = delayReason;
+    scheduleKind = 'delayed';
+    eventType = 'delayed';
+  } else if (cancelDelivery) {
+    if (!isSource && !TRANSFER_APPROVER_ROLES.has(user.roleSlug)) {
+      return {
+        ok: false,
+        status: 403,
+        message: 'Only the supplying branch or a manager can cancel the delivery schedule.',
+      };
+    }
+    if (['Shipped', 'Received', 'Completed'].includes(transferStatus)) {
+      return {
+        ok: false,
+        status: 400,
+        message: 'Cannot cancel delivery after stock has shipped.',
+      };
+    }
+    next.delivery_status = 'Cancelled';
+    next.source_schedule_confirmed_at = null;
+    next.source_schedule_confirmed_by = null;
+    next.destination_schedule_confirmed_at = null;
+    next.destination_schedule_confirmed_by = null;
+    if (notes !== undefined) next.delivery_schedule_notes = notes;
+    scheduleKind = 'cancelled';
+    eventType = 'cancelled';
+  } else if (isSource) {
     if (requestedDate !== undefined) next.requested_delivery_date = requestedDate;
     if (confirmedDate !== undefined) next.confirmed_delivery_date = confirmedDate;
     else if (requestedDate !== undefined && !next.confirmed_delivery_date) {
       next.confirmed_delivery_date = requestedDate;
+    }
+    if (hasTransportField) {
+      next.transport_available = !(
+        body.transport_available === false
+        || body.transport_available === 'false'
+        || body.transport_available === 0
+        || body.transport_available === '0'
+      );
+      if (!next.transport_available) {
+        next.vehicle_id = null;
+        next.source_schedule_confirmed_at = null;
+        next.source_schedule_confirmed_by = null;
+        next.destination_schedule_confirmed_at = null;
+        next.destination_schedule_confirmed_by = null;
+        scheduleKind = 'transport_unavailable';
+        eventType = 'transport_unavailable';
+      }
     }
     if (hasVehicleField) {
       if (clearVehicle) {
@@ -774,6 +854,7 @@ async function applyTransferScheduleUpdate(client, {
           };
         }
         next.vehicle_id = vehicleId;
+        next.transport_available = true;
       }
     }
     if (notes !== undefined) next.delivery_schedule_notes = notes;
@@ -784,10 +865,20 @@ async function applyTransferScheduleUpdate(client, {
       || (hasVehicleField && Number(next.vehicle_id || 0) !== Number(transferRow.vehicle_id || 0))) {
       next.destination_schedule_confirmed_at = null;
       next.destination_schedule_confirmed_by = null;
-      scheduleKind = 'rescheduled';
+      if (scheduleKind !== 'transport_unavailable') {
+        scheduleKind = 'rescheduled';
+        eventType = 'rescheduled';
+      }
     }
 
     if (confirmAs === 'source' || body.confirm_source === true) {
+      if (!next.transport_available) {
+        return {
+          ok: false,
+          status: 400,
+          message: 'Transportation is unavailable. Assign a truck or keep coordinating alternatives before confirming.',
+        };
+      }
       if (!next.confirmed_delivery_date && !next.requested_delivery_date) {
         return { ok: false, status: 400, message: 'Set a delivery date before confirming the schedule.' };
       }
@@ -801,7 +892,10 @@ async function applyTransferScheduleUpdate(client, {
       if (!next.confirmed_delivery_date) next.confirmed_delivery_date = next.requested_delivery_date;
       next.source_schedule_confirmed_at = new Date();
       next.source_schedule_confirmed_by = user.id;
-      if (scheduleKind !== 'rescheduled') scheduleKind = 'approved';
+      if (scheduleKind !== 'rescheduled') {
+        scheduleKind = 'approved';
+        eventType = 'source_confirmed';
+      }
     }
   } else if (isDestination) {
     if (confirmAs === 'destination' || body.confirm_destination === true) {
@@ -815,8 +909,10 @@ async function applyTransferScheduleUpdate(client, {
       next.destination_schedule_confirmed_at = new Date();
       next.destination_schedule_confirmed_by = user.id;
       scheduleKind = 'scheduled';
+      eventType = 'destination_confirmed';
     } else if (notes !== undefined) {
       next.delivery_schedule_notes = notes;
+      eventType = 'notes_updated';
     } else {
       return {
         ok: false,
@@ -826,59 +922,89 @@ async function applyTransferScheduleUpdate(client, {
     }
   }
 
-  const conflictDate = next.confirmed_delivery_date || next.requested_delivery_date;
-  if (next.vehicle_id != null && conflictDate) {
-    const conflicts = await findVehicleDeliveryConflicts(client, {
-      vehicleId: next.vehicle_id,
-      deliveryDate: String(conflictDate).slice(0, 10),
-      excludeTransferId: transferRow.transfer_id,
+  if (!markDelayed && !cancelDelivery) {
+    const conflictDate = next.confirmed_delivery_date || next.requested_delivery_date;
+    if (next.vehicle_id != null && conflictDate) {
+      const conflicts = await findVehicleDeliveryConflicts(client, {
+        vehicleId: next.vehicle_id,
+        deliveryDate: String(conflictDate).slice(0, 10),
+        excludeTransferId: transferRow.transfer_id,
+      });
+      if (conflicts.length) {
+        const hit = conflicts[0];
+        return {
+          ok: false,
+          status: 409,
+          message: `Vehicle already assigned to ${hit.transfer_ref} on ${String(hit.delivery_date).slice(0, 10)}. Reschedule or pick another vehicle.`,
+          conflicts,
+        };
+      }
+    }
+
+    // Reschedule / confirm clears Delayed|Cancelled so status can advance again.
+    const deliveryStatus = computeDeliveryStatus({
+      ...transferRow,
+      ...next,
+      status: transferStatus,
+      delivery_status: ['Delayed', 'Cancelled'].includes(String(next.delivery_status || ''))
+        ? 'Pending'
+        : next.delivery_status,
     });
-    if (conflicts.length) {
-      const hit = conflicts[0];
-      return {
-        ok: false,
-        status: 409,
-        message: `Vehicle already assigned to ${hit.transfer_ref} on ${String(hit.delivery_date).slice(0, 10)}. Reschedule or pick another vehicle.`,
-        conflicts,
-      };
+    next.delivery_status = deliveryStatus;
+    if (deliveryStatus === 'Scheduled') {
+      scheduleKind = 'scheduled';
+      eventType = eventType === 'destination_confirmed' ? 'destination_confirmed' : 'scheduled';
+    } else if (deliveryStatus === 'Approved' && scheduleKind === 'updated') {
+      scheduleKind = 'approved';
     }
   }
-
-  const deliveryStatus = computeDeliveryStatus({
-    ...transferRow,
-    ...next,
-  });
-  if (deliveryStatus === 'Scheduled') scheduleKind = 'scheduled';
-  else if (deliveryStatus === 'Approved' && scheduleKind === 'updated') scheduleKind = 'approved';
 
   const updated = await client.query(
     `UPDATE inventory_transfers
      SET requested_delivery_date = $1,
          confirmed_delivery_date = $2,
          vehicle_id = $3,
-         source_schedule_confirmed_at = $4,
-         source_schedule_confirmed_by = $5,
-         destination_schedule_confirmed_at = $6,
-         destination_schedule_confirmed_by = $7,
-         delivery_schedule_notes = $8,
-         delivery_status = $9,
+         transport_available = $4,
+         source_schedule_confirmed_at = $5,
+         source_schedule_confirmed_by = $6,
+         destination_schedule_confirmed_at = $7,
+         destination_schedule_confirmed_by = $8,
+         delivery_schedule_notes = $9,
+         delivery_status = $10,
          schedule_updated_at = CURRENT_TIMESTAMP,
          updated_at = CURRENT_TIMESTAMP
-     WHERE transfer_id = $10
+     WHERE transfer_id = $11
      RETURNING *`,
     [
       next.requested_delivery_date,
       next.confirmed_delivery_date,
       next.vehicle_id,
+      next.transport_available,
       next.source_schedule_confirmed_at,
       next.source_schedule_confirmed_by,
       next.destination_schedule_confirmed_at,
       next.destination_schedule_confirmed_by,
       next.delivery_schedule_notes,
-      deliveryStatus,
+      next.delivery_status,
       transferRow.transfer_id,
     ]
   );
+
+  await recordDeliveryHistory(client, {
+    transferId: transferRow.transfer_id,
+    eventType,
+    deliveryStatus: next.delivery_status,
+    requestedDeliveryDate: next.requested_delivery_date
+      ? String(next.requested_delivery_date).slice(0, 10)
+      : null,
+    confirmedDeliveryDate: next.confirmed_delivery_date
+      ? String(next.confirmed_delivery_date).slice(0, 10)
+      : null,
+    vehicleId: next.vehicle_id,
+    transportAvailable: next.transport_available,
+    remarks: next.delivery_schedule_notes,
+    changedBy: user.id,
+  });
 
   let vehicleLabel = null;
   if (next.vehicle_id != null) {
@@ -905,11 +1031,14 @@ router.patch('/transfers/:id', requireAuth, async (req, res) => {
       Object.prototype.hasOwnProperty.call(req.body, 'requested_delivery_date')
       || Object.prototype.hasOwnProperty.call(req.body, 'confirmed_delivery_date')
       || Object.prototype.hasOwnProperty.call(req.body, 'vehicle_id')
+      || Object.prototype.hasOwnProperty.call(req.body, 'transport_available')
       || Object.prototype.hasOwnProperty.call(req.body, 'confirm_as')
       || Object.prototype.hasOwnProperty.call(req.body, 'confirm_source')
       || Object.prototype.hasOwnProperty.call(req.body, 'confirm_destination')
       || Object.prototype.hasOwnProperty.call(req.body, 'delivery_schedule_notes')
       || req.body.reschedule === true
+      || req.body.mark_delayed === true
+      || req.body.cancel_delivery === true
     );
 
     if (!Number.isFinite(transferId)) {
@@ -972,6 +1101,12 @@ router.patch('/transfers/:id', requireAuth, async (req, res) => {
           });
         }
         await client.query('COMMIT');
+        const branchNames = await pool.query(
+          `SELECT
+             (SELECT name FROM branches WHERE id = $1) AS source_branch,
+             (SELECT name FROM branches WHERE id = $2) AS destination_branch`,
+          [transferRow.source_branch_id, transferRow.destination_branch_id]
+        );
         await notifyTransferScheduleChange(pool, {
           transferId,
           transferRef: transferRow.transfer_ref,
@@ -984,6 +1119,11 @@ router.patch('/transfers/:id', requireAuth, async (req, res) => {
             || ''
           ).slice(0, 10) || null,
           vehicleLabel: scheduleResult.vehicleLabel,
+          sourceBranchName: branchNames.rows[0]?.source_branch || null,
+          destinationBranchName: branchNames.rows[0]?.destination_branch || null,
+          deliveryStatus: scheduleResult.row.delivery_status,
+          remarks: scheduleResult.row.delivery_schedule_notes,
+          transportAvailable: scheduleResult.row.transport_available !== false,
         });
         await logWarehouseAudit(
           pool,
@@ -992,13 +1132,20 @@ router.patch('/transfers/:id', requireAuth, async (req, res) => {
           `${transferRow.transfer_ref} → ${scheduleResult.row.delivery_status}`,
           req.ip
         );
+        const scheduleMessage = scheduleResult.row.delivery_status === 'Scheduled'
+          ? 'Delivery schedule confirmed by both branches.'
+          : scheduleResult.scheduleKind === 'rescheduled'
+            ? 'Delivery schedule updated. Destination must re-confirm.'
+            : scheduleResult.scheduleKind === 'delayed'
+              ? 'Delivery marked Delayed. Branches and managers were notified.'
+              : scheduleResult.scheduleKind === 'cancelled'
+                ? 'Delivery schedule cancelled.'
+                : scheduleResult.scheduleKind === 'transport_unavailable'
+                  ? 'Transportation marked unavailable. Coordinate an alternative or reschedule.'
+                  : 'Delivery schedule saved.';
         return res.status(200).json({
           success: true,
-          message: scheduleResult.row.delivery_status === 'Scheduled'
-            ? 'Delivery schedule confirmed by both branches.'
-            : scheduleResult.scheduleKind === 'rescheduled'
-              ? 'Delivery schedule updated. Destination must re-confirm.'
-              : 'Delivery schedule saved.',
+          message: scheduleMessage,
           data: scheduleResult.row,
         });
       }
@@ -1018,7 +1165,11 @@ router.patch('/transfers/:id', requireAuth, async (req, res) => {
         await client.query('ROLLBACK');
         return res.status(400).json({
           success: false,
-          message: 'Confirm delivery date and transportation with both branches before shipping.',
+          message: transferRow.delivery_status === 'Delayed'
+            ? 'Delivery is Delayed. Reschedule and reconfirm with both branches before shipping.'
+            : transferRow.delivery_status === 'Cancelled'
+              ? 'Delivery schedule was cancelled. Reconfirm date and vehicle before shipping.'
+              : 'Confirm delivery date and transportation with both branches before shipping.',
         });
       }
 
@@ -1044,11 +1195,13 @@ router.patch('/transfers/:id', requireAuth, async (req, res) => {
         stockSnapshot = await receiveTransferStock(client, transferRow, lines, user.id);
       }
 
-      const nextDeliveryStatus = persistedStatus === 'Shipped'
-        ? 'In Transit'
-        : persistedStatus === 'Received'
-          ? 'Delivered'
-          : transferRow.delivery_status;
+      const nextDeliveryStatus = persistedStatus === 'Rejected'
+        ? 'Rejected'
+        : persistedStatus === 'Shipped'
+          ? 'In Transit'
+          : persistedStatus === 'Received'
+            ? 'Delivered'
+            : transferRow.delivery_status;
 
       const result = await client.query(
         `UPDATE inventory_transfers
@@ -1079,8 +1232,42 @@ router.patch('/transfers/:id', requireAuth, async (req, res) => {
         ]
       );
 
+      await recordDeliveryHistory(client, {
+        transferId,
+        eventType: persistedStatus === 'Rejected'
+          ? 'rejected'
+          : persistedStatus === 'Shipped'
+            ? 'in_transit'
+            : persistedStatus === 'Received'
+              ? 'delivered'
+              : persistedStatus === 'Approved'
+                ? 'transfer_approved'
+                : 'status_changed',
+        deliveryStatus: nextDeliveryStatus,
+        requestedDeliveryDate: transferRow.requested_delivery_date
+          ? String(transferRow.requested_delivery_date).slice(0, 10)
+          : null,
+        confirmedDeliveryDate: transferRow.confirmed_delivery_date
+          ? String(transferRow.confirmed_delivery_date).slice(0, 10)
+          : null,
+        vehicleId: transferRow.vehicle_id,
+        transportAvailable: transferRow.transport_available !== false,
+        remarks: approvalInfo ? String(approvalInfo).trim() : receiveNotes,
+        changedBy: user.id,
+      });
+
       await client.query('COMMIT');
       if (stockSnapshot) await publishStockAlerts(pool, [stockSnapshot]);
+
+      const branchNames = await pool.query(
+        `SELECT
+           (SELECT name FROM branches WHERE id = $1) AS source_branch,
+           (SELECT name FROM branches WHERE id = $2) AS destination_branch`,
+        [transferRow.source_branch_id, transferRow.destination_branch_id]
+      );
+      const deliveryDateLabel = String(
+        transferRow.confirmed_delivery_date || transferRow.requested_delivery_date || ''
+      ).slice(0, 10) || null;
 
       if (status === 'Approved' || status === 'Rejected') {
         await notifyTransferDecision(pool, {
@@ -1089,12 +1276,20 @@ router.patch('/transfers/:id', requireAuth, async (req, res) => {
           transferRef: transferRow.transfer_ref,
           status,
           rejectionReason: approvalInfo,
+          sourceBranchName: branchNames.rows[0]?.source_branch || null,
+          destinationBranchName: branchNames.rows[0]?.destination_branch || null,
+          deliveryDate: deliveryDateLabel,
+          deliveryStatus: nextDeliveryStatus,
         });
       }
       if (status === 'Shipped') {
         if (!lines.length) lines = await loadTransferLines(pool, transferId);
         const summary = summarizeLines(lines);
-        const srcName = await pool.query(`SELECT name FROM branches WHERE id = $1`, [transferRow.source_branch_id]);
+        let vehicleLabel = null;
+        if (transferRow.vehicle_id != null) {
+          const vehicle = await loadVehicleForBranch(pool, transferRow.vehicle_id, null);
+          vehicleLabel = vehicle?.label || null;
+        }
         await notifyTransferShipped(pool, {
           transferId,
           transferRef: transferRow.transfer_ref,
@@ -1102,7 +1297,10 @@ router.patch('/transfers/:id', requireAuth, async (req, res) => {
           lineCount: summary.line_count,
           totalQuantity: summary.total_quantity,
           destinationBranchId: transferRow.destination_branch_id,
-          sourceBranchName: srcName.rows[0]?.name,
+          sourceBranchName: branchNames.rows[0]?.source_branch || null,
+          destinationBranchName: branchNames.rows[0]?.destination_branch || null,
+          deliveryDate: deliveryDateLabel,
+          vehicleLabel,
         });
       }
       if (isReceive) {
@@ -1115,6 +1313,9 @@ router.patch('/transfers/:id', requireAuth, async (req, res) => {
           lineCount: summary.line_count,
           totalQuantity: summary.total_quantity,
           destinationBranchId: transferRow.destination_branch_id,
+          sourceBranchName: branchNames.rows[0]?.source_branch || null,
+          destinationBranchName: branchNames.rows[0]?.destination_branch || null,
+          deliveryDate: deliveryDateLabel,
         });
       }
 
@@ -1322,10 +1523,13 @@ router.get('/branch-availability', requireAuth, requireRole(BRANCH_AVAILABILITY_
          p.name AS product_name,
          p.sku,
          bi.available_stock,
-         bi.stock_status
+         bi.stock_status,
+         COALESCE(flow.pending_inbound, 0)::int AS pending_inbound,
+         flow.next_delivery_date
        FROM branch_inventory bi
        JOIN branches b ON b.id = bi.branch_id
        JOIN products p ON p.id = bi.product_id
+       ${openTransferFlowJoinSql({ branchColumn: 'bi.branch_id', productColumn: 'bi.product_id' })}
        WHERE ${conditions.join(' AND ')}
        ORDER BY p.name, b.name`,
       params
@@ -1339,6 +1543,8 @@ router.get('/branch-availability', requireAuth, requireRole(BRANCH_AVAILABILITY_
       sku: row.sku,
       available_stock: Number(row.available_stock) || 0,
       stock_status: row.stock_status,
+      pending_inbound: Number(row.pending_inbound) || 0,
+      next_delivery_date: row.next_delivery_date || null,
       is_own_branch: ownBranchId != null && Number(row.branch_id) === ownBranchId,
     }));
 
@@ -1408,6 +1614,8 @@ router.get('/branch-inventory', requireAuth, async (req, res) => {
          bi.available_stock,
          COALESCE(pending.reserved, 0)::int AS pending_outbound,
          GREATEST(0, bi.available_stock - COALESCE(pending.reserved, 0))::int AS available_to_transfer,
+         COALESCE(flow.pending_inbound, 0)::int AS pending_inbound,
+         flow.next_delivery_date,
          bi.reorder_level,
          bi.stock_status,
          bi.created_at,
@@ -1428,6 +1636,7 @@ router.get('/branch-inventory', requireAuth, async (req, res) => {
              AND t.status IN ('Pending Approval', 'Submitted', 'Approved')
          ) reserved_rows
        ) pending ON TRUE
+       ${openTransferFlowJoinSql({ branchColumn: 'bi.branch_id', productColumn: 'bi.product_id' })}
        ${where}
        ORDER BY b.name, p.name`,
       params
@@ -1467,7 +1676,7 @@ const STOCK_MOVEMENT_SELECT = `
 `;
 
 function buildMovementFilter({ user, query }) {
-  const { type, branch_id, date_from, date_to } = query;
+  const { type, branch_id, date_from, date_to, product_id } = query;
   const conditions = [];
   const params = [];
   let pIdx = 1;
@@ -1484,6 +1693,12 @@ function buildMovementFilter({ user, query }) {
   if (type && type !== 'All') {
     conditions.push(`sm.type = $${pIdx++}`);
     params.push(type);
+  }
+
+  const productId = product_id != null && product_id !== '' ? Number(product_id) : null;
+  if (Number.isFinite(productId) && productId > 0) {
+    conditions.push(`sm.product_id = $${pIdx++}`);
+    params.push(productId);
   }
 
   if (date_from) {
@@ -2747,6 +2962,12 @@ router.post('/transfers', requireAuth, requireRole(INVENTORY_WRITER_ROLES), asyn
   const vehicleId = vehicleIdRaw == null || vehicleIdRaw === ''
     ? null
     : Number(vehicleIdRaw);
+  const transportAvailable = req.body.transport_available === false
+    || req.body.transport_available === 'false'
+    || req.body.transport_available === 0
+    || req.body.transport_available === '0'
+    ? false
+    : true;
 
   if (branchId == null) {
     return res.status(403).json({ success: false, message: 'No branch assigned.' });
@@ -2763,11 +2984,25 @@ router.post('/transfers', requireAuth, requireRole(INVENTORY_WRITER_ROLES), asyn
   if (requestedDeliveryDate < manilaToday()) {
     return res.status(400).json({ success: false, message: 'Expected delivery date cannot be in the past.' });
   }
-  if (vehicleId == null || !Number.isFinite(vehicleId)) {
+  if (transportAvailable && (vehicleId == null || !Number.isFinite(vehicleId))) {
     return res.status(400).json({
       success: false,
       message: 'Select an available delivery truck for the expected delivery date.',
     });
+  }
+  if (!transportAvailable) {
+    if (vehicleId != null && Number.isFinite(vehicleId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Clear the vehicle selection when marking transportation unavailable.',
+      });
+    }
+    if (!notes || notes.length < 8) {
+      return res.status(400).json({
+        success: false,
+        message: 'Add remarks describing alternative delivery arrangements (at least 8 characters).',
+      });
+    }
   }
 
   const client = await pool.connect();
@@ -2787,26 +3022,28 @@ router.post('/transfers', requireAuth, requireRole(INVENTORY_WRITER_ROLES), asyn
       }
     }
 
-    const vehicle = await loadVehicleForBranch(client, vehicleId, branchId);
-    if (!vehicle || !vehicle.is_active) {
-      await client.query('ROLLBACK');
-      return res.status(400).json({
-        success: false,
-        message: 'Select an active vehicle from your branch.',
+    if (transportAvailable) {
+      const vehicle = await loadVehicleForBranch(client, vehicleId, branchId);
+      if (!vehicle || !vehicle.is_active) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({
+          success: false,
+          message: 'Select an active vehicle from your branch.',
+        });
+      }
+      const conflicts = await findVehicleDeliveryConflicts(client, {
+        vehicleId,
+        deliveryDate: requestedDeliveryDate,
       });
-    }
-    const conflicts = await findVehicleDeliveryConflicts(client, {
-      vehicleId,
-      deliveryDate: requestedDeliveryDate,
-    });
-    if (conflicts.length) {
-      await client.query('ROLLBACK');
-      const hit = conflicts[0];
-      return res.status(409).json({
-        success: false,
-        message: `Vehicle already assigned to ${hit.transfer_ref} on ${requestedDeliveryDate}. Pick another vehicle or date.`,
-        conflicts,
-      });
+      if (conflicts.length) {
+        await client.query('ROLLBACK');
+        const hit = conflicts[0];
+        return res.status(409).json({
+          success: false,
+          message: `Vehicle already assigned to ${hit.transfer_ref} on ${requestedDeliveryDate}. Pick another vehicle or date.`,
+          conflicts,
+        });
+      }
     }
 
     const transferRef = await nextTransferRef(client);
@@ -2814,10 +3051,11 @@ router.post('/transfers', requireAuth, requireRole(INVENTORY_WRITER_ROLES), asyn
       `INSERT INTO inventory_transfers (
          transfer_ref, source_branch_id, destination_branch_id,
          status, submitted_by, notes, submitted_date,
-         requested_delivery_date, confirmed_delivery_date, vehicle_id, delivery_status
-       ) VALUES ($1, $2, $3, 'Pending Approval', $4, $5, $6::date, $7::date, $7::date, $8, 'Pending')
+         requested_delivery_date, confirmed_delivery_date, vehicle_id,
+         transport_available, delivery_status
+       ) VALUES ($1, $2, $3, 'Pending Approval', $4, $5, $6::date, $7::date, $7::date, $8, $9, 'Pending')
        RETURNING transfer_id, transfer_ref, status, requested_delivery_date,
-                 confirmed_delivery_date, vehicle_id, delivery_status`,
+                 confirmed_delivery_date, vehicle_id, transport_available, delivery_status`,
       [
         transferRef,
         branchId,
@@ -2826,7 +3064,8 @@ router.post('/transfers', requireAuth, requireRole(INVENTORY_WRITER_ROLES), asyn
         notes || null,
         manilaToday(),
         requestedDeliveryDate,
-        vehicleId,
+        transportAvailable ? vehicleId : null,
+        transportAvailable,
       ]
     );
     const transferId = header.rows[0].transfer_id;
@@ -2839,6 +3078,18 @@ router.post('/transfers', requireAuth, requireRole(INVENTORY_WRITER_ROLES), asyn
       );
     }
 
+    await recordDeliveryHistory(client, {
+      transferId,
+      eventType: transportAvailable ? 'requested' : 'transport_unavailable',
+      deliveryStatus: 'Pending',
+      requestedDeliveryDate: requestedDeliveryDate,
+      confirmedDeliveryDate: requestedDeliveryDate,
+      vehicleId: transportAvailable ? vehicleId : null,
+      transportAvailable,
+      remarks: notes || null,
+      changedBy: user.id,
+    });
+
     await client.query('COMMIT');
 
     const loadedLines = await loadTransferLines(pool, transferId);
@@ -2847,6 +3098,17 @@ router.post('/transfers', requireAuth, requireRole(INVENTORY_WRITER_ROLES), asyn
       `SELECT COALESCE(NULLIF(TRIM(full_name), ''), email) AS display_name FROM users WHERE id = $1`,
       [user.id]
     );
+    const branchNames = await pool.query(
+      `SELECT
+         (SELECT name FROM branches WHERE id = $1) AS source_branch,
+         (SELECT name FROM branches WHERE id = $2) AS destination_branch`,
+      [branchId, destinationBranchId]
+    );
+    let vehicleLabel = null;
+    if (transportAvailable && vehicleId != null) {
+      const vehicle = await loadVehicleForBranch(pool, vehicleId, branchId);
+      vehicleLabel = vehicle?.label || null;
+    }
 
     await notifyTransferSubmitted(pool, {
       sourceBranchId: branchId,
@@ -2856,7 +3118,29 @@ router.post('/transfers', requireAuth, requireRole(INVENTORY_WRITER_ROLES), asyn
       quantity: summary.total_quantity,
       lineCount: summary.line_count,
       submitterName: submitterMeta.rows[0]?.display_name || 'Warehouse staff',
+      sourceBranchName: branchNames.rows[0]?.source_branch || null,
+      destinationBranchName: branchNames.rows[0]?.destination_branch || null,
+      deliveryDate: requestedDeliveryDate,
+      transportAvailable,
+      vehicleLabel,
+      remarks: notes || null,
     });
+    if (!transportAvailable) {
+      await notifyTransferScheduleChange(pool, {
+        transferId,
+        transferRef,
+        sourceBranchId: branchId,
+        destinationBranchId,
+        kind: 'transport_unavailable',
+        deliveryDate: requestedDeliveryDate,
+        vehicleLabel: null,
+        sourceBranchName: branchNames.rows[0]?.source_branch || null,
+        destinationBranchName: branchNames.rows[0]?.destination_branch || null,
+        deliveryStatus: 'Pending',
+        remarks: notes || null,
+        transportAvailable: false,
+      });
+    }
 
     await logWarehouseAudit(
       pool,

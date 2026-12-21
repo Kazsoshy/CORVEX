@@ -41,6 +41,7 @@ export function TransferDocumentForm({
   const [destination, setDestination] = useState('');
   const [notes, setNotes] = useState('');
   const [deliveryDate, setDeliveryDate] = useState(manilaTodayInput());
+  const [transportAvailable, setTransportAvailable] = useState(true);
   const [vehicleId, setVehicleId] = useState('');
   const [vehicles, setVehicles] = useState([]);
   const [loadingVehicles, setLoadingVehicles] = useState(false);
@@ -153,10 +154,14 @@ export function TransferDocumentForm({
     else if (deliveryDate < manilaTodayInput()) {
       nextErrors.deliveryDate = 'Expected delivery date cannot be in the past.';
     }
-    if (!vehicleId) {
-      nextErrors.vehicle = 'Select an available delivery truck for the expected date.';
-    } else if (selectedVehicle?.available === false) {
-      nextErrors.vehicle = 'Selected vehicle is already booked on this date.';
+    if (transportAvailable) {
+      if (!vehicleId) {
+        nextErrors.vehicle = 'Select an available delivery truck for the expected date.';
+      } else if (selectedVehicle?.available === false) {
+        nextErrors.vehicle = 'Selected vehicle is already booked on this date.';
+      }
+    } else if (String(notes || '').trim().length < 8) {
+      nextErrors.notes = 'Describe alternative delivery arrangements (at least 8 characters).';
     }
     if (!lines.length) nextErrors.lines = 'Add at least one product.';
     const normalized = [];
@@ -245,7 +250,8 @@ export function TransferDocumentForm({
       destination_branch_id: Number(destination),
       notes: notes.trim(),
       requested_delivery_date: deliveryDate,
-      vehicle_id: vehicleId ? Number(vehicleId) : null,
+      transport_available: transportAvailable,
+      vehicle_id: transportAvailable && vehicleId ? Number(vehicleId) : null,
       lines: normalized,
     });
     setSubmitting(false);
@@ -359,74 +365,117 @@ export function TransferDocumentForm({
 
         <div className="form-group">
           <label>Transportation availability<span className="required">*</span></label>
-          <p className="muted" style={{ margin: '0 0 8px', fontSize: '0.85rem' }}>
-            Pick a delivery truck that is free on the expected date. Add a vehicle below if none are listed.
-          </p>
-          {loadingVehicles ? (
-            <LoadingState message="Checking vehicles…" />
-          ) : (
-            <select
-              className="filter-select"
-              value={vehicleId}
-              onChange={(e) => setVehicleId(e.target.value)}
-            >
-              <option value="">Select available vehicle</option>
-              {vehicles.map((v) => (
-                <option
-                  key={v.vehicle_id}
-                  value={v.vehicle_id}
-                  disabled={v.available === false}
-                >
-                  {v.label}
-                  {v.plate_number ? ` · ${v.plate_number}` : ''}
-                  {v.available === false
-                    ? ` (booked: ${v.conflict?.transfer_ref || 'another transfer'})`
-                    : ' (available)'}
-                </option>
-              ))}
-            </select>
-          )}
-          {errors.vehicle ? <p className="form-error">{errors.vehicle}</p> : null}
-          {!vehicles.length && !loadingVehicles ? (
-            <p className="muted" style={{ marginTop: 8, fontSize: '0.85rem' }}>
-              No vehicles registered for your branch yet. Add one below before submitting.
-            </p>
-          ) : null}
-          <div className="flex flex-wrap gap-2" style={{ marginTop: 10, alignItems: 'center' }}>
-            <input
-              className="filter-select"
-              style={{ minWidth: 160, flex: 1 }}
-              placeholder="New vehicle label"
-              value={newVehicleLabel}
-              onChange={(e) => setNewVehicleLabel(e.target.value)}
-              disabled={addingVehicle || submitting}
-            />
-            <input
-              className="filter-select"
-              style={{ minWidth: 120, flex: 1 }}
-              placeholder="Plate (optional)"
-              value={newVehiclePlate}
-              onChange={(e) => setNewVehiclePlate(e.target.value)}
-              disabled={addingVehicle || submitting}
-            />
-            <button
-              className="button secondary"
-              type="button"
-              disabled={addingVehicle || submitting}
-              onClick={addVehicle}
-            >
-              {addingVehicle ? 'Adding…' : 'Add vehicle'}
-            </button>
+          <div className="flex flex-wrap gap-3" style={{ marginBottom: 8 }}>
+            <label className="flex items-center gap-2" style={{ minHeight: 44 }}>
+              <input
+                type="radio"
+                name="transport-available"
+                checked={transportAvailable}
+                onChange={() => {
+                  setTransportAvailable(true);
+                  setErrors((prev) => ({ ...prev, vehicle: undefined, notes: undefined }));
+                }}
+              />
+              Truck available
+            </label>
+            <label className="flex items-center gap-2" style={{ minHeight: 44 }}>
+              <input
+                type="radio"
+                name="transport-available"
+                checked={!transportAvailable}
+                onChange={() => {
+                  setTransportAvailable(false);
+                  setVehicleId('');
+                  setErrors((prev) => ({ ...prev, vehicle: undefined }));
+                }}
+              />
+              No truck available
+            </label>
           </div>
+          {transportAvailable ? (
+            <>
+              <p className="muted" style={{ margin: '0 0 8px', fontSize: '0.85rem' }}>
+                Pick a delivery truck that is free on the expected date. Add a vehicle below if none are listed.
+              </p>
+              {loadingVehicles ? (
+                <LoadingState message="Checking vehicles…" />
+              ) : (
+                <select
+                  className="filter-select"
+                  value={vehicleId}
+                  onChange={(e) => setVehicleId(e.target.value)}
+                >
+                  <option value="">Select available vehicle</option>
+                  {vehicles.map((v) => (
+                    <option
+                      key={v.vehicle_id}
+                      value={v.vehicle_id}
+                      disabled={v.available === false}
+                    >
+                      {v.label}
+                      {v.plate_number ? ` · ${v.plate_number}` : ''}
+                      {v.available === false
+                        ? ` (booked: ${v.conflict?.transfer_ref || 'another transfer'})`
+                        : ' (available)'}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {errors.vehicle ? <p className="form-error">{errors.vehicle}</p> : null}
+              {!vehicles.length && !loadingVehicles ? (
+                <p className="muted" style={{ marginTop: 8, fontSize: '0.85rem' }}>
+                  No vehicles registered for your branch yet. Add one below before submitting.
+                </p>
+              ) : null}
+              <div className="flex flex-wrap gap-2" style={{ marginTop: 10, alignItems: 'center' }}>
+                <input
+                  className="filter-select"
+                  style={{ minWidth: 160, flex: 1 }}
+                  placeholder="New vehicle label"
+                  value={newVehicleLabel}
+                  onChange={(e) => setNewVehicleLabel(e.target.value)}
+                  disabled={addingVehicle || submitting}
+                />
+                <input
+                  className="filter-select"
+                  style={{ minWidth: 120, flex: 1 }}
+                  placeholder="Plate (optional)"
+                  value={newVehiclePlate}
+                  onChange={(e) => setNewVehiclePlate(e.target.value)}
+                  disabled={addingVehicle || submitting}
+                />
+                <button
+                  className="button secondary"
+                  type="button"
+                  disabled={addingVehicle || submitting}
+                  onClick={addVehicle}
+                >
+                  {addingVehicle ? 'Adding…' : 'Add vehicle'}
+                </button>
+              </div>
+            </>
+          ) : (
+            <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }} role="status">
+              Managers will see that transportation is unavailable and must arrange an alternative
+              before this transfer can be scheduled for shipping. Stock will not move until approved
+              and shipped.
+            </p>
+          )}
         </div>
 
         <div className="form-group">
-          <label>Notes</label>
+          <label>
+            Notes
+            {!transportAvailable ? <span className="required">*</span> : null}
+          </label>
           <textarea
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
-            placeholder="Reason for transfer (recommended for Branch Head / OM review)"
+            placeholder={transportAvailable
+              ? 'Reason for transfer (recommended for Branch Head / OM review)'
+              : 'Describe alternative arrangements (courier, pickup, later truck date, etc.)'}
           />
+          {errors.notes ? <p className="form-error">{errors.notes}</p> : null}
         </div>
       </section>
 

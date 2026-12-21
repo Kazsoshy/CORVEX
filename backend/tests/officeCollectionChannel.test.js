@@ -24,8 +24,17 @@ describe('office collection channel', () => {
     assert.match(src, /reason_editable:\s*false/);
   });
 
-  it('requires vehicle on new inventory transfer create', () => {
+  it('requires vehicle when transport is available on transfer create', () => {
     const src = readFileSync(path.join(root, 'routes/inventory.js'), 'utf8');
     assert.match(src, /Select an available delivery truck for the expected delivery date/);
+    assert.match(src, /transport_available/);
+    assert.match(src, /alternative delivery arrangements/);
+  });
+
+  it('wires long-overdue not-present visit and location verify routes', () => {
+    const collectorSrc = readFileSync(path.join(root, 'routes/collector.js'), 'utf8');
+    assert.match(collectorSrc, /\/long-overdue\/:customerId\/not-present-visit/);
+    const customersSrc = readFileSync(path.join(root, 'routes/customers.js'), 'utf8');
+    assert.match(customersSrc, /\/:id\/location-verify/);
   });
 });

@@ -12,6 +12,7 @@ import { fetchTerritories } from '../../api/territoriesService.js';
 import {
   getBranchStaff,
   getBranchSalesAgentDetail,
+  getSalesAreaAssignmentCustomers,
   getSalesAreaAssignmentHistory,
   assignSalesAgentArea,
   updateSalesAgentAreaAssignment,
@@ -333,6 +334,10 @@ export function SalesAgentDispatchDetailPage({
   const [detailTab, setDetailTab] = useState('areas');
   const [extendDate, setExtendDate] = useState('');
   const [reassignAgentId, setReassignAgentId] = useState('');
+  const [areaCustomers, setAreaCustomers] = useState([]);
+  const [areaCustomersLoading, setAreaCustomersLoading] = useState(false);
+  const [areaCustomersError, setAreaCustomersError] = useState(null);
+  const [areaCustomerSource, setAreaCustomerSource] = useState('All');
   const [form, setForm] = useState({
     territory_id: '',
     area_name: '',
@@ -404,6 +409,41 @@ export function SalesAgentDispatchDetailPage({
   const fieldActivity = detail?.fieldActivity || [];
   const paginationAreas = usePagination(todayAreas);
   const paginationActivity = usePagination(fieldActivity);
+
+  const visibleAreaCustomers = useMemo(
+    () => (areaCustomerSource === 'All'
+      ? areaCustomers
+      : areaCustomers.filter((c) => c.referral_source === areaCustomerSource)),
+    [areaCustomers, areaCustomerSource]
+  );
+  const paginationAreaCustomers = usePagination(visibleAreaCustomers);
+  const areaCustomerCounts = useMemo(() => ({
+    referred: areaCustomers.filter((c) => c.referral_source === 'Customer referral').length,
+    prospects: areaCustomers.filter((c) => c.referral_source === 'Coverage prospect').length,
+  }), [areaCustomers]);
+
+  const selectedAssignmentId = selectedAssignment?.assignment_id ?? null;
+  useEffect(() => {
+    if (!selectedAssignmentId || !agentId) {
+      setAreaCustomers([]);
+      setAreaCustomersError(null);
+      return undefined;
+    }
+    let cancelled = false;
+    setAreaCustomersLoading(true);
+    getSalesAreaAssignmentCustomers(agentId, selectedAssignmentId).then((result) => {
+      if (cancelled) return;
+      setAreaCustomersLoading(false);
+      if (result.success) {
+        setAreaCustomers(result.data || []);
+        setAreaCustomersError(null);
+      } else {
+        setAreaCustomers([]);
+        setAreaCustomersError(result.message || 'Could not load referred customers and prospects.');
+      }
+    });
+    return () => { cancelled = true; };
+  }, [agentId, selectedAssignmentId]);
 
   const branchTerritories = useMemo(() => {
     if (!profile?.branchId) return territories;
@@ -977,6 +1017,73 @@ export function SalesAgentDispatchDetailPage({
                 <tr><th>Completed</th><td>{selectedAssignment.completed_at ? formatDisplayDateTime(selectedAssignment.completed_at) : '—'}</td></tr>
               </tbody>
             </table>
+          </div>
+
+          <div style={{ marginTop: 16 }}>
+            <div className="list-section-header">
+              <div>
+                <h4 style={{ margin: 0 }}>Referred customers &amp; prospects</h4>
+                <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
+                  Read-only. Customers to visit in this area: {areaCustomerCounts.referred} referred, {areaCustomerCounts.prospects} prospects.
+                </p>
+              </div>
+              <select
+                className="filter-select"
+                aria-label="Referral source filter"
+                value={areaCustomerSource}
+                onChange={(e) => setAreaCustomerSource(e.target.value)}
+              >
+                <option value="All">All sources</option>
+                <option value="Customer referral">Customer referral</option>
+                <option value="Assigned book">Assigned book</option>
+                <option value="Area canvass">Area canvass</option>
+                <option value="Coverage prospect">Coverage prospect</option>
+              </select>
+            </div>
+            {areaCustomersLoading ? (
+              <LoadingState message="Loading referred customers and prospects…" />
+            ) : areaCustomersError ? (
+              <EmptyState title="Could not load customers" description={areaCustomersError} />
+            ) : !visibleAreaCustomers.length ? (
+              <EmptyState
+                title="No customers in this filter"
+                description="Referred customers and prospects inside the territory or radius appear here."
+              />
+            ) : (
+              <>
+                <div className="corvex-table-wrapper">
+                  <table className="corvex-table">
+                    <thead>
+                      <tr>
+                        <th>Customer</th>
+                        <th>Source</th>
+                        <th>Address</th>
+                        <th>Distance</th>
+                        <th>Visit</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {paginationAreaCustomers.paginatedData.map((customer) => (
+                        <tr key={customer.customer_id}>
+                          <td>
+                            <strong>{customer.customer_name}</strong>
+                            <div className="text-ink/70" style={{ fontSize: '0.85rem' }}>
+                              {customer.customer_code || '—'}
+                              {customer.contact_phone ? ` · ${formatPhone(customer.contact_phone)}` : ''}
+                            </div>
+                          </td>
+                          <td>{customer.referral_source}</td>
+                          <td>{customer.address || '—'}</td>
+                          <td>{customer.distance_meters != null ? `${customer.distance_meters} m` : '—'}</td>
+                          <td>{customer.visit_status ? <StatusBadge status={customer.visit_status} /> : '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <Pagination {...paginationAreaCustomers} />
+              </>
+            )}
           </div>
 
           {selectedAssignment.status === 'Expired'

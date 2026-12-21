@@ -21,7 +21,7 @@ import { getPresetDateRange } from '../../utils/analyticsDateRange.js';
 import { formatMiddleNameDisplay } from '../../utils/customerDisplay.js';
 import { getExecutiveDashboard, getOperatingManagerAnalytics, getPerformanceHistory, savePerformanceTargets } from '../../api/reportsService';
 import apiClient from '../../api/apiClient';
-import { fetchCustomers, fetchCustomerById } from '../../api/salesService';
+import { fetchCustomers, fetchCustomerById, setCustomerBlacklist } from '../../api/salesService';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { CustomerListShell } from '../shared/CustomerListShell';
@@ -1234,6 +1234,7 @@ function CustomerDetailPage({
 }) {
   const [customer, setCustomer] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [blacklistBusy, setBlacklistBusy] = useState(false);
   const [portalPasswordOpen, setPortalPasswordOpen] = useState(false);
   useEffect(() => {
     async function load() {
@@ -1245,6 +1246,20 @@ function CustomerDetailPage({
     }
     load();
   }, [customerId]);
+
+  const handleBlacklistChange = async ({ blacklisted, reason }) => {
+    if (!customer) return;
+    setBlacklistBusy(true);
+    const res = await setCustomerBlacklist(customer.customer_id, { blacklisted, reason });
+    setBlacklistBusy(false);
+    if (res.success) {
+      showToast?.(res.message || (blacklisted ? 'Account blacklisted.' : 'Blacklist cleared.'), 'success');
+      const refreshed = await fetchCustomerById(customerId);
+      if (refreshed.success) setCustomer(refreshed.data);
+    } else {
+      showToast?.(res.message || 'Could not update blacklist.', 'error');
+    }
+  };
 
   if (loading || !customer) {
     return (
@@ -1292,9 +1307,25 @@ function CustomerDetailPage({
             portalContent={portalRecoveryContent}
           />
         )}
-        money={<MoneyPanel role={CUSTOMER_DETAIL_ROLES.operating_manager} customer={customer} />}
+        money={(
+          <MoneyPanel
+            role={CUSTOMER_DETAIL_ROLES.operating_manager}
+            customer={customer}
+            onBlacklistChange={handleBlacklistChange}
+            blacklistBusy={blacklistBusy}
+          />
+        )}
         activity={<ActivityPanel role={CUSTOMER_DETAIL_ROLES.operating_manager} customer={customer} />}
-        location={<LocationPanel role={CUSTOMER_DETAIL_ROLES.operating_manager} customer={customer} />}
+        location={(
+          <LocationPanel
+            role={CUSTOMER_DETAIL_ROLES.operating_manager}
+            customer={customer}
+            showToast={showToast}
+            onCustomerUpdated={(patch) => {
+              setCustomer((prev) => (prev ? { ...prev, ...patch } : prev));
+            }}
+          />
+        )}
       />
       {portalPasswordOpen ? (
         <TemporaryPortalPasswordModal
@@ -1851,7 +1882,7 @@ export function OperatingManagerPageBody({
                 navigate={navigate}
                 ledgerPath={OM_LEDGER_PATH}
                 customerBasePath="/operating-manager/operations/customers"
-                approvalCenterPath="/operating-manager/operations/approval-center?tab=collections"
+                approvalCenterPath="/operating-manager/operations/approval-center?tab=ci"
               />
             ),
             sales: () => (

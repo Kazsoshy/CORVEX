@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import express from 'express';
 import { requireBranchScope } from '../middleware/auth.js';
+import { OPEN_TRANSFER_STATUSES, openTransferFlowJoinSql } from '../lib/inventoryDocuments.js';
 
 const { default: inventoryRouter } = await import('../routes/inventory.js');
 
@@ -35,6 +36,8 @@ const AVAIL_ROWS = [
     sku: 'W-A',
     available_stock: 3,
     stock_status: 'Low Stock',
+    pending_inbound: 12,
+    next_delivery_date: '2026-12-28',
   },
   {
     branch_id: 2,
@@ -230,10 +233,39 @@ test('branch availability response excludes payment, credit, and price fields', 
       }
       assert.deepEqual(
         Object.keys(row).sort(),
-        ['available_stock', 'branch_id', 'branch_name', 'is_own_branch', 'product_id', 'product_name', 'sku', 'stock_status'].sort()
+        [
+          'available_stock', 'branch_id', 'branch_name', 'is_own_branch', 'next_delivery_date',
+          'pending_inbound', 'product_id', 'product_name', 'sku', 'stock_status',
+        ].sort()
       );
     }
   });
+});
+
+test('branch availability exposes incoming quantity and next delivery date', async () => {
+  const pool = makePool();
+  await withServer(pool, async (call) => {
+    const res = await call('/api/inventory/branch-availability', { user: 'warehouse' });
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    const incoming = res.json.data.find((r) => Number(r.branch_id) === 2 && Number(r.product_id) === 10);
+    assert.equal(incoming.pending_inbound, 12);
+    assert.equal(incoming.next_delivery_date, '2026-12-28');
+    const none = res.json.data.find((r) => Number(r.branch_id) === 1);
+    assert.equal(none.pending_inbound, 0, 'rows without open transfers default to zero');
+    assert.equal(none.next_delivery_date, null);
+  });
+});
+
+test('openTransferFlowJoinSql counts open inbound transfers and skips cancelled dates', () => {
+  const sql = openTransferFlowJoinSql({ branchColumn: 'x.branch_id', productColumn: 'x.product_id', alias: 'f' });
+  for (const status of OPEN_TRANSFER_STATUSES) {
+    assert.ok(sql.includes(`'${status}'`), `includes ${status}`);
+  }
+  assert.equal(sql.includes("'Received'"), false, 'received transfers are no longer incoming');
+  assert.equal(sql.includes("'Rejected'"), false);
+  assert.match(sql, /t\.destination_branch_id = x\.branch_id/);
+  assert.match(sql, /COALESCE\(t\.delivery_status, ''\) <> 'Cancelled'/);
+  assert.match(sql, /\) f ON TRUE/);
 });
 
 test('warehouse cannot restock another branch (rejected server-side)', async () => {

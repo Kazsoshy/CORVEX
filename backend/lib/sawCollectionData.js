@@ -203,6 +203,7 @@ export async function fetchSawSourceRows(pool, { collectorId, branchId, asOfDate
       oi.total_amount AS invoice_total,
       c.latitude::FLOAT AS cust_lat,
       c.longitude::FLOAT AS cust_lon,
+      COALESCE(c.location_verified, FALSE) AS location_verified,
       b.latitude::FLOAT AS branch_lat,
       b.longitude::FLOAT AS branch_lon,
       c.first_name,
@@ -291,6 +292,7 @@ export async function fetchSawFollowUpReturnRows(pool, { collectorId, branchId, 
       oi.total_amount AS invoice_total,
       c.latitude::FLOAT AS cust_lat,
       c.longitude::FLOAT AS cust_lon,
+      COALESCE(c.location_verified, FALSE) AS location_verified,
       b.latitude::FLOAT AS branch_lat,
       b.longitude::FLOAT AS branch_lon,
       c.first_name,
@@ -402,6 +404,7 @@ export async function fetchCoveredSawSourceRows(pool, {
       oi.total_amount AS invoice_total,
       c.latitude::FLOAT AS cust_lat,
       c.longitude::FLOAT AS cust_lon,
+      COALESCE(c.location_verified, FALSE) AS location_verified,
       b.latitude::FLOAT AS branch_lat,
       b.longitude::FLOAT AS branch_lon,
       c.first_name,
@@ -976,6 +979,7 @@ export async function fetchOrgSawSourceRows(pool, { asOfDate } = {}) {
       oi.total_amount AS invoice_total,
       c.latitude::FLOAT AS cust_lat,
       c.longitude::FLOAT AS cust_lon,
+      COALESCE(c.location_verified, FALSE) AS location_verified,
       b.latitude::FLOAT AS branch_lat,
       b.longitude::FLOAT AS branch_lon,
       c.first_name,
@@ -1039,6 +1043,7 @@ export async function fetchOrgSawFollowUpReturnRows(pool, { asOfDate } = {}) {
       oi.total_amount AS invoice_total,
       c.latitude::FLOAT AS cust_lat,
       c.longitude::FLOAT AS cust_lon,
+      COALESCE(c.location_verified, FALSE) AS location_verified,
       b.latitude::FLOAT AS branch_lat,
       b.longitude::FLOAT AS branch_lon,
       c.first_name,
@@ -1373,6 +1378,12 @@ export function mapSawPriorityRow(row) {
   const visit_reasons = Array.isArray(row.visit_reasons) && row.visit_reasons.length
     ? row.visit_reasons
     : buildVisitReasons(row);
+  const locationVerified = Boolean(row.location_verified);
+  const hasCoords = [row.cust_lat ?? row.latitude, row.cust_lon ?? row.longitude]
+    .every((n) => Number.isFinite(Number(n)));
+  const locationStatus = !hasCoords
+    ? 'missing'
+    : (locationVerified ? 'verified' : 'unverified');
   return {
     customer_id: row.customer_id,
     collector_id: row.collector_id,
@@ -1433,6 +1444,8 @@ export function mapSawPriorityRow(row) {
     generated_at: row.generated_at,
     latitude: row.cust_lat,
     longitude: row.cust_lon,
+    location_verified: locationVerified,
+    location_status: locationStatus,
     branch_lat: row.branch_lat ?? null,
     branch_lon: row.branch_lon ?? null,
     visit_id: row.visit_id ?? null,
@@ -1635,7 +1648,8 @@ async function fetchAssignedCustomersOutsideSaw(pool, customerIds, collectorId, 
        c.address,
        c.contact_phone,
        c.latitude::FLOAT AS cust_lat,
-       c.longitude::FLOAT AS cust_lon,
+      c.longitude::FLOAT AS cust_lon,
+      COALESCE(c.location_verified, FALSE) AS location_verified,
        COALESCE(ca.outstanding_balance, 0)::FLOAT AS outstanding_balance,
        b.latitude::FLOAT AS branch_lat,
        b.longitude::FLOAT AS branch_lon,
@@ -2652,6 +2666,7 @@ export async function suggestCollectorsForSpotCashPickups(pool, {
             fv.customer_id,
             COALESCE(NULLIF(TRIM(CONCAT_WS(' ', c.first_name, c.last_name)), ''), 'Customer') AS stop_customer_name,
             c.latitude::float AS stop_lat,
+            COALESCE(c.location_verified, FALSE) AS location_verified,
             c.longitude::float AS stop_lon
      FROM field_visits fv
      JOIN customers c ON c.customer_id = fv.customer_id

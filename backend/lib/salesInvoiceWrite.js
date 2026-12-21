@@ -6,6 +6,10 @@ import { nextPaymentDueDate, normalizePaymentDueDay } from './paymentDueDay.js';
 import { OVERDUE_CUSTOMER_SQL } from './customerStanding.js';
 import { isValidDate, positiveInteger } from './salesAreaAssignments.js';
 import { recordSpotCashGcashPayment } from './spotCashPayment.js';
+import {
+  BLACKLIST_BLOCKS_ARRANGEMENT_MESSAGE,
+  isCreditBlacklisted,
+} from './customerBlacklist.js';
 
 function money(value) {
   return Math.round(Number(value) * 100) / 100;
@@ -253,6 +257,7 @@ export async function applySalesInvoice(client, user, body) {
     const creditResult = await client.query(
       `SELECT COALESCE(cci.credit_limit, 0) AS credit_limit,
               cci.payment_due_day,
+              cci.is_blacklisted,
               COALESCE(ca.outstanding_balance, 0) AS outstanding_balance,
               (${OVERDUE_CUSTOMER_SQL}) AS has_overdue
        FROM customers c
@@ -262,6 +267,9 @@ export async function applySalesInvoice(client, user, body) {
       [customerId]
     );
     creditRow = creditResult.rows[0] || {};
+    if (isCreditBlacklisted(creditRow)) {
+      throw new ApplyError(BLACKLIST_BLOCKS_ARRANGEMENT_MESSAGE, 403);
+    }
     const paymentDueDay = normalizePaymentDueDay(creditRow.payment_due_day);
     if (paymentDueDay == null) {
       throw new ApplyError(

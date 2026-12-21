@@ -255,8 +255,18 @@ export function BranchReportsPage({
   // OM / Super Admin: the overdue accounts list is sorted on the server (all pages, and the export, share one order)
   const [delinqSort, setDelinqSort] = useState({ key: 'days', dir: 'desc' });
   const [delinqAging, setDelinqAging] = useState('all');
+  const [delinqStaffFilters, setDelinqStaffFilters] = useState({
+    collectorId: '',
+    salesAgentId: '',
+    reasonCode: '',
+  });
   const delinqSortRef = useRef({ key: 'days', dir: 'desc' });
   const delinqAgingRef = useRef('all');
+  const delinqStaffFiltersRef = useRef({
+    collectorId: '',
+    salesAgentId: '',
+    reasonCode: '',
+  });
   const delinqLoadedPage = useRef(1);
   // Each report loads on its own: 'loading' | 'ready' | 'error'. A slow or failed report never blocks the others.
   const [status, setStatus] = useState({
@@ -404,6 +414,9 @@ export function BranchReportsPage({
         sort: delinqSortRef.current.key,
         dir: delinqSortRef.current.dir,
         aging: delinqAgingRef.current,
+        collector_id: delinqStaffFiltersRef.current.collectorId || undefined,
+        sales_agent_id: delinqStaffFiltersRef.current.salesAgentId || undefined,
+        reason_code: delinqStaffFiltersRef.current.reasonCode || undefined,
       }),
       apply: (data) => {
         delinqLoadedPage.current = 1;
@@ -531,6 +544,9 @@ export function BranchReportsPage({
       sort: delinqSortRef.current.key,
       dir: delinqSortRef.current.dir,
       aging: delinqAgingRef.current,
+      collector_id: delinqStaffFiltersRef.current.collectorId || undefined,
+      sales_agent_id: delinqStaffFiltersRef.current.salesAgentId || undefined,
+      reason_code: delinqStaffFiltersRef.current.reasonCode || undefined,
     });
     if (res.success) {
       delinqLoadedPage.current = res.data?.accountsPagination?.page || nextPage;
@@ -553,6 +569,9 @@ export function BranchReportsPage({
       sort: delinqSortRef.current.key,
       dir: delinqSortRef.current.dir,
       aging,
+      collector_id: delinqStaffFiltersRef.current.collectorId || undefined,
+      sales_agent_id: delinqStaffFiltersRef.current.salesAgentId || undefined,
+      reason_code: delinqStaffFiltersRef.current.reasonCode || undefined,
     });
     if (res.success) {
       delinqLoadedPage.current = 1;
@@ -560,6 +579,37 @@ export function BranchReportsPage({
       setDelinquencyData(res.data);
     } else {
       showToast(res.message || 'Failed to apply aging filter.', 'error');
+    }
+    setDelinqPageLoading(false);
+  };
+
+  const filterDelinqStaff = async (patch) => {
+    const next = {
+      ...delinqStaffFiltersRef.current,
+      ...patch,
+    };
+    const previous = delinqStaffFiltersRef.current;
+    delinqStaffFiltersRef.current = next;
+    setDelinqStaffFilters(next);
+    setDelinqPageLoading(true);
+    const res = await getReportDelinquency({
+      ...rangeParams,
+      page: 1,
+      sort: delinqSortRef.current.key,
+      dir: delinqSortRef.current.dir,
+      aging: delinqAgingRef.current,
+      collector_id: next.collectorId || undefined,
+      sales_agent_id: next.salesAgentId || undefined,
+      reason_code: next.reasonCode || undefined,
+    });
+    if (res.success) {
+      delinqLoadedPage.current = 1;
+      setDelinqPage(1);
+      setDelinquencyData(res.data);
+    } else {
+      delinqStaffFiltersRef.current = previous;
+      setDelinqStaffFilters(previous);
+      showToast(res.message || 'Failed to apply staff filter.', 'error');
     }
     setDelinqPageLoading(false);
   };
@@ -580,6 +630,9 @@ export function BranchReportsPage({
       sort: key,
       dir,
       aging: delinqAgingRef.current,
+      collector_id: delinqStaffFiltersRef.current.collectorId || undefined,
+      sales_agent_id: delinqStaffFiltersRef.current.salesAgentId || undefined,
+      reason_code: delinqStaffFiltersRef.current.reasonCode || undefined,
     });
     if (res.success) {
       delinqLoadedPage.current = 1;
@@ -648,6 +701,11 @@ export function BranchReportsPage({
   // KPI strip: current overdue exposure (as of today); falls back to the range-end summary if not provided
   const exposure = delinquencyData?.pointInTime || { ...(delinquencyData?.summary || {}), asOf: delinquencyData?.asOf };
   // Long-overdue monitoring desk (BM assigned branch + OM one/all branches)
+  const customerDetailPath = (customerId) => (
+    reportsBase
+      ? `/operating-manager/customers/${customerId}`
+      : `${opsBase}/customers/${customerId}`
+  );
   const orgAccountsCard = (
     <OrgDelinquencyAccounts
       accounts={overdueAccounts}
@@ -657,10 +715,13 @@ export function BranchReportsPage({
       sort={delinqSort}
       agingFilter={delinqAging}
       onAgingFilter={filterDelinqAging}
+      staffFilters={delinqStaffFilters}
+      filterOptions={delinquencyData?.accountFilterOptions}
+      onStaffFilter={filterDelinqStaff}
       onSort={sortDelinqAccounts}
       onPage={goToDelinqPage}
       showBranchColumn={canPickBranch}
-      onViewCustomer={(customerId) => navigate(`${opsBase}/customers/${customerId}`)}
+      onViewCustomer={(customerId) => navigate(customerDetailPath(customerId))}
       onOpenDispatch={(collectorId) => navigate(`${opsBase}/field-operations/collectors/${collectorId}`)}
     />
   );
@@ -842,6 +903,9 @@ export function BranchReportsPage({
           sort: delinqSortRef.current.key,
           dir: delinqSortRef.current.dir,
           aging: delinqAgingRef.current,
+          collector_id: delinqStaffFiltersRef.current.collectorId || undefined,
+          sales_agent_id: delinqStaffFiltersRef.current.salesAgentId || undefined,
+          reason_code: delinqStaffFiltersRef.current.reasonCode || undefined,
         });
         if (!full.success) {
           showToast('Could not load the full overdue list for export.', 'error');
@@ -853,9 +917,11 @@ export function BranchReportsPage({
         rows = exportAccounts.map((r) => ({
           ...(canPickBranch ? { branch: r.branchName || '' } : {}),
           customer: r.customerName,
+          customer_id: r.customerCode || '',
           sales_agent: r.salesAgentName || '',
           collector: r.collectorName,
           territory: r.territory,
+          due_date: r.earliestDue || '',
           outstanding: r.outstanding,
           days_overdue: r.daysOverdue,
           bucket: r.bucket,
@@ -1131,7 +1197,7 @@ export function BranchReportsPage({
             data={delinquencyData}
             canPickBranch={canPickBranch}
             orgAccountsCard={orgAccountsCard}
-            onViewCustomer={(customerId) => navigate(`${opsBase}/customers/${customerId}`)}
+            onViewCustomer={(customerId) => navigate(customerDetailPath(customerId))}
           />
         )
       )}

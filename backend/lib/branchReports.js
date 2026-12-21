@@ -124,6 +124,47 @@ export function filterDelinquencyAccounts(accounts, agingFilter) {
   return accounts;
 }
 
+/** Optional staff / reason filters for the long-overdue monitoring desk. */
+export function filterDelinquencyAccountsByStaff(accounts, {
+  collectorId = null,
+  salesAgentId = null,
+  reasonCode = null,
+} = {}) {
+  let list = accounts || [];
+  if (collectorId != null && String(collectorId).trim() !== '') {
+    const id = String(collectorId);
+    list = list.filter((a) => String(a.collectorId || '') === id);
+  }
+  if (salesAgentId != null && String(salesAgentId).trim() !== '') {
+    const id = String(salesAgentId);
+    list = list.filter((a) => String(a.salesAgentId || '') === id);
+  }
+  if (reasonCode != null && String(reasonCode).trim() !== '') {
+    const code = String(reasonCode);
+    list = list.filter((a) => String(a.overdueReasonCode || '') === code);
+  }
+  return list;
+}
+
+/** Distinct filter options for the overdue desk (built before staff filters). */
+export function buildDelinquencyFilterOptions(accounts) {
+  const collectors = new Map();
+  const agents = new Map();
+  const reasons = new Map();
+  for (const a of accounts || []) {
+    if (a.collectorId) collectors.set(String(a.collectorId), a.collectorName || 'Collector');
+    if (a.salesAgentId) agents.set(String(a.salesAgentId), a.salesAgentName || 'Sales Agent');
+    if (a.overdueReasonCode) reasons.set(String(a.overdueReasonCode), a.overdueReason || a.overdueReasonCode);
+  }
+  const byName = (a, b) => String(a.name).localeCompare(String(b.name), undefined, { sensitivity: 'base' });
+  return {
+    collectors: [...collectors].map(([id, name]) => ({ id, name })).sort(byName),
+    agents: [...agents].map(([id, name]) => ({ id, name })).sort(byName),
+    reasons: [...reasons].map(([code, label]) => ({ code, label }))
+      .sort((a, b) => String(a.label).localeCompare(String(b.label), undefined, { sensitivity: 'base' })),
+  };
+}
+
 async function sumCompletedCollections(pool, start, end, branchScoped, bid) {
   const params = [start, end];
   let sql = `SELECT COALESCE(SUM(amount), 0)::float AS total
@@ -603,6 +644,7 @@ export async function loadDelinquencyReport(pool, { resolved, branchScoped, bid 
          oi.due_date,
          oi.remainder,
          TRIM(c.first_name || ' ' || c.last_name) AS customer_name,
+         c.customer_code,
          t.territory_name,
          TRIM(am.first_name || ' ' || am.last_name) AS collector_name,
          am.id AS collector_id,
@@ -677,6 +719,7 @@ export async function loadDelinquencyReport(pool, { resolved, branchScoped, bid 
       entry = {
         customerId: String(cid),
         customerName: row.customer_name,
+        customerCode: row.customer_code ? String(row.customer_code).trim() : null,
         collectorName: row.collector_name || '—',
         collectorId: row.collector_id != null ? String(row.collector_id) : null,
         salesAgentName: row.sales_agent_name || '—',

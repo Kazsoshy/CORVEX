@@ -36,8 +36,10 @@ export function RouteMapLegend({
         {items.map((item) => (
           <li key={item.key} className="route-map-legend__item">
             <span
-              className="route-map-legend__swatch"
-              style={{ background: item.color }}
+              className={`route-map-legend__swatch${item.variant === 'dashed' ? ' route-map-legend__swatch--dashed' : ''}`}
+              style={item.variant === 'dashed'
+                ? { borderColor: item.color, background: 'transparent' }
+                : { background: item.color }}
               aria-hidden="true"
             />
             <span>{item.label}</span>

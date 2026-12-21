@@ -1,5 +1,60 @@
 import { insertUserNotification } from './creditInvestigationNotifications.js';
 
+async function insertNotificationOnce(pool, payload) {
+  const {
+    userId,
+    title,
+    message,
+    category = 'Transfer',
+    relatedEntity = null,
+    relatedId = null,
+  } = payload;
+  if (!userId) return;
+  const entity = relatedEntity ? String(relatedEntity).trim().toLowerCase() : null;
+  const related = relatedId == null || relatedId === '' ? null : String(relatedId).trim();
+  const dup = await pool.query(
+    `SELECT id
+     FROM notifications
+     WHERE user_id = $1
+       AND title = $2
+       AND COALESCE(related_entity, '') = COALESCE($3, '')
+       AND COALESCE(related_id, '') = COALESCE($4, '')
+       AND created_at > CURRENT_TIMESTAMP - INTERVAL '10 minutes'
+     LIMIT 1`,
+    [userId, title, entity, related]
+  );
+  if (dup.rows.length) return;
+  await insertUserNotification(pool, {
+    userId,
+    title,
+    message,
+    category,
+    relatedEntity: entity,
+    relatedId: related,
+  });
+}
+
+function deliveryContextBits({
+  sourceBranchName,
+  destinationBranchName,
+  deliveryDate,
+  deliveryStatus,
+  vehicleLabel,
+  remarks,
+  transportAvailable,
+}) {
+  const bits = [];
+  if (sourceBranchName || destinationBranchName) {
+    bits.push(`Route: ${sourceBranchName || '—'} → ${destinationBranchName || '—'}`);
+  }
+  if (deliveryDate) bits.push(`Delivery date: ${deliveryDate}`);
+  if (deliveryStatus) bits.push(`Delivery status: ${deliveryStatus}`);
+  if (transportAvailable === false) bits.push('Transportation: unavailable');
+  else if (vehicleLabel) bits.push(`Vehicle: ${vehicleLabel}`);
+  if (remarks) bits.push(`Remarks: ${remarks}`);
+  return bits.length ? ` ${bits.join('. ')}.` : '';
+}
+
 async function notifyApprovers(pool, {
   sourceBranchId,
   title,
@@ -19,7 +74,7 @@ async function notifyApprovers(pool, {
   );
   await Promise.all(
     approvers.rows.map((row) =>
-      insertUserNotification(pool, {
+      insertNotificationOnce(pool, {
         userId: row.id,
         title,
         message,
@@ -40,10 +95,30 @@ export async function notifyTransferSubmitted(pool, {
   quantity,
   lineCount = 1,
   submitterName,
+  sourceBranchName = null,
+  destinationBranchName = null,
+  deliveryDate = null,
+  transportAvailable = true,
+  vehicleLabel = null,
+  remarks = null,
 }) {
   const title = 'Transfer approval required';
   const linesLabel = Number(lineCount) > 1 ? `${lineCount} products` : productName;
-  const message = `${submitterName} requested transfer ${transferRef} (${linesLabel}, ${quantity} units). Review in Approval Center.`;
+  const transportBit = transportAvailable === false
+    ? ' Transportation unavailable — alternative arrangements noted.'
+    : '';
+  const message = `${submitterName} requested transfer ${transferRef} (${linesLabel}, ${quantity} units).`
+    + deliveryContextBits({
+      sourceBranchName,
+      destinationBranchName,
+      deliveryDate,
+      deliveryStatus: 'Pending',
+      vehicleLabel,
+      remarks,
+      transportAvailable,
+    })
+    + transportBit
+    + ' Open Approval Center to review.';
   await notifyApprovers(pool, {
     sourceBranchId,
     title,
@@ -59,15 +134,25 @@ export async function notifyTransferDecision(pool, {
   transferRef,
   status,
   rejectionReason,
+  sourceBranchName = null,
+  destinationBranchName = null,
+  deliveryDate = null,
+  deliveryStatus = null,
 }) {
   if (!submitterId) return;
   const title = status === 'Approved' ? 'Transfer approved' : 'Transfer rejected';
-  let message = `Transfer ${transferRef} was ${status.toLowerCase()}.`;
-  if (status === 'Rejected' && rejectionReason) message += ` Reason: ${rejectionReason}`;
+  let message = `Transfer ${transferRef} was ${status.toLowerCase()}.`
+    + deliveryContextBits({
+      sourceBranchName,
+      destinationBranchName,
+      deliveryDate,
+      deliveryStatus: status === 'Rejected' ? 'Rejected' : deliveryStatus,
+      remarks: status === 'Rejected' ? rejectionReason : null,
+    });
   if (status === 'Approved') {
     message += ' Confirm delivery date and vehicle with the destination branch, then ship (stock leaves source). Destination receives separately.';
   }
-  await insertUserNotification(pool, {
+  await insertNotificationOnce(pool, {
     userId: submitterId,
     title,
     message,
@@ -88,7 +173,7 @@ export async function notifyRestockRecorded(pool, {
 }) {
   if (!userId) return;
   const linesLabel = Number(lineCount) > 1 ? `${lineCount} products` : '1 product';
-  await insertUserNotification(pool, {
+  await insertNotificationOnce(pool, {
     userId,
     title: 'Restock posted',
     message: `${restockRef} (${deliveryRef}): ${linesLabel}, +${totalQuantity} units posted to your branch stock.`,
@@ -134,7 +219,7 @@ export async function notifyRestockDecision(pool, {
     ? `Restock ${restockRef} was approved and stock was posted.`
     : `Restock ${restockRef} was rejected.`;
   if (!approved && rejectionReason) message += ` Reason: ${rejectionReason}`;
-  await insertUserNotification(pool, {
+  await insertNotificationOnce(pool, {
     userId: submitterId,
     title,
     message,
@@ -177,7 +262,7 @@ export async function notifyStockCountDecision(pool, {
     ? `Stock count ${countRef} was approved and inventory adjustments were posted.`
     : `Stock count ${countRef} was rejected.`;
   if (!approved && rejectionReason) message += ` Reason: ${rejectionReason}`;
-  await insertUserNotification(pool, {
+  await insertNotificationOnce(pool, {
     userId: submitterId,
     title,
     message,
@@ -195,6 +280,9 @@ export async function notifyTransferShipped(pool, {
   totalQuantity,
   destinationBranchId,
   sourceBranchName,
+  destinationBranchName = null,
+  deliveryDate = null,
+  vehicleLabel = null,
 }) {
   const recipients = await pool.query(
     `SELECT DISTINCT u.id FROM users u
@@ -207,10 +295,17 @@ export async function notifyTransferShipped(pool, {
   const linesLabel = Number(lineCount) > 1 ? `${lineCount} products` : productName;
   const qtyLabel = totalQuantity != null ? `, ${totalQuantity} units` : '';
   const fromLabel = sourceBranchName ? ` from ${sourceBranchName}` : '';
-  const message = `Transfer ${transferRef} (${linesLabel}${qtyLabel}) shipped${fromLabel}. Confirm receipt to add stock.`;
+  const message = `Transfer ${transferRef} (${linesLabel}${qtyLabel}) shipped${fromLabel}. Confirm receipt to add stock.`
+    + deliveryContextBits({
+      sourceBranchName,
+      destinationBranchName,
+      deliveryDate,
+      deliveryStatus: 'In Transit',
+      vehicleLabel,
+    });
   await Promise.all(
     recipients.rows.map((row) =>
-      insertUserNotification(pool, {
+      insertNotificationOnce(pool, {
         userId: row.id,
         title: 'Transfer ready to receive',
         message,
@@ -228,6 +323,7 @@ async function notifyTransferBranchStaff(pool, {
   message,
   transferId,
   includeManagers = true,
+  includeOperatingManagers = true,
 }) {
   const roles = includeManagers
     ? ['inventory_staff', 'branch_manager']
@@ -236,13 +332,15 @@ async function notifyTransferBranchStaff(pool, {
     `SELECT DISTINCT u.id FROM users u
      JOIN roles r ON r.role_id = u.role_id
      WHERE u.status = 'Active'
-       AND r.slug = ANY($1::text[])
-       AND u.branch_id = ANY($2::int[])`,
-    [roles, branchIds.filter((id) => id != null)]
+       AND (
+         (r.slug = ANY($1::text[]) AND u.branch_id = ANY($2::int[]))
+         OR ($3::boolean AND r.slug = 'operating_manager')
+       )`,
+    [roles, branchIds.filter((id) => id != null), includeOperatingManagers]
   );
   await Promise.all(
     recipients.rows.map((row) =>
-      insertUserNotification(pool, {
+      insertNotificationOnce(pool, {
         userId: row.id,
         title,
         message,
@@ -254,7 +352,7 @@ async function notifyTransferBranchStaff(pool, {
   );
 }
 
-/** Notify both branches when a delivery schedule is approved, changed, or delayed. */
+/** Notify both branches (+ OM) when a delivery schedule is approved, changed, or delayed. */
 export async function notifyTransferScheduleChange(pool, {
   transferId,
   transferRef,
@@ -263,26 +361,58 @@ export async function notifyTransferScheduleChange(pool, {
   kind,
   deliveryDate,
   vehicleLabel,
+  sourceBranchName = null,
+  destinationBranchName = null,
+  deliveryStatus = null,
+  remarks = null,
+  transportAvailable = null,
 }) {
   const dateLabel = deliveryDate || 'unset';
   const vehicleBit = vehicleLabel ? ` Vehicle: ${vehicleLabel}.` : '';
   let title = 'Transfer delivery schedule updated';
   let message = `Transfer ${transferRef} delivery date is ${dateLabel}.${vehicleBit}`;
+  let statusLabel = deliveryStatus || 'Pending';
+
   if (kind === 'approved') {
     title = 'Transfer delivery schedule approved';
     message = `Transfer ${transferRef} delivery is confirmed for ${dateLabel}.${vehicleBit}`;
+    statusLabel = deliveryStatus || 'Approved';
   } else if (kind === 'scheduled') {
     title = 'Transfer delivery scheduled';
     message = `Transfer ${transferRef} is scheduled for ${dateLabel}.${vehicleBit} Both branches confirmed.`;
+    statusLabel = 'Scheduled';
   } else if (kind === 'delayed' || kind === 'rescheduled') {
-    title = 'Transfer delivery rescheduled';
-    message = `Transfer ${transferRef} delivery was moved to ${dateLabel}.${vehicleBit} Re-confirm if needed.`;
+    title = kind === 'delayed' ? 'Transfer delivery delayed' : 'Transfer delivery rescheduled';
+    message = kind === 'delayed'
+      ? `Transfer ${transferRef} delivery was marked Delayed.`
+      : `Transfer ${transferRef} delivery was moved to ${dateLabel}.${vehicleBit} Re-confirm if needed.`;
+    statusLabel = kind === 'delayed' ? 'Delayed' : (deliveryStatus || 'Pending');
+  } else if (kind === 'transport_unavailable') {
+    title = 'Transfer transportation unavailable';
+    message = `Transfer ${transferRef} has no available truck for ${dateLabel}. Coordinate an alternative or reschedule.`;
+    statusLabel = deliveryStatus || 'Pending';
+  } else if (kind === 'cancelled') {
+    title = 'Transfer delivery cancelled';
+    message = `Transfer ${transferRef} delivery schedule was cancelled.`;
+    statusLabel = 'Cancelled';
   }
+
+  message += deliveryContextBits({
+    sourceBranchName,
+    destinationBranchName,
+    deliveryDate: dateLabel === 'unset' ? null : dateLabel,
+    deliveryStatus: statusLabel,
+    vehicleLabel: null,
+    remarks,
+    transportAvailable,
+  });
+
   await notifyTransferBranchStaff(pool, {
     branchIds: [sourceBranchId, destinationBranchId],
     title,
     message,
     transferId,
+    includeOperatingManagers: true,
   });
 }
 
@@ -293,21 +423,32 @@ export async function notifyTransferCompleted(pool, {
   lineCount = 1,
   totalQuantity,
   destinationBranchId,
+  sourceBranchName = null,
+  destinationBranchName = null,
+  deliveryDate = null,
 }) {
   const recipients = await pool.query(
     `SELECT DISTINCT u.id FROM users u
      JOIN roles r ON r.role_id = u.role_id
      WHERE u.status = 'Active'
-       AND r.slug IN ('inventory_staff', 'branch_manager')
-       AND u.branch_id = $1`,
+       AND (
+         (r.slug IN ('inventory_staff', 'branch_manager') AND u.branch_id = $1)
+         OR r.slug = 'operating_manager'
+       )`,
     [destinationBranchId]
   );
   const linesLabel = Number(lineCount) > 1 ? `${lineCount} products` : productName;
   const qtyLabel = totalQuantity != null ? `, ${totalQuantity} units` : '';
-  const message = `Transfer ${transferRef} (${linesLabel}${qtyLabel}) was received and destination stock was updated.`;
+  const message = `Transfer ${transferRef} (${linesLabel}${qtyLabel}) was received and destination stock was updated.`
+    + deliveryContextBits({
+      sourceBranchName,
+      destinationBranchName,
+      deliveryDate,
+      deliveryStatus: 'Delivered',
+    });
   await Promise.all(
     recipients.rows.map((row) =>
-      insertUserNotification(pool, {
+      insertNotificationOnce(pool, {
         userId: row.id,
         title: 'Transfer completed',
         message,

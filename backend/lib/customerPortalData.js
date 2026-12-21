@@ -285,14 +285,9 @@ function daysPastDue(invoice, asOfIso) {
 
 function invoiceStatusReason(invoice, daysOverdue) {
   const status = String(invoice.payment_status || '');
+  // Overdue reasons must come from recorded field activity — never invent them here.
   if (status === 'Overdue') {
-    if (daysOverdue >= 61) {
-      return `Long overdue (${daysOverdue} days past the payment deadline). Remaining balance is still unpaid.`;
-    }
-    if (daysOverdue > 0) {
-      return `Past due by ${daysOverdue} day${daysOverdue === 1 ? '' : 's'}. Remaining balance is still unpaid.`;
-    }
-    return 'Past the payment deadline with an unpaid balance.';
+    return 'No recorded explanation';
   }
   if (status === 'Partial') {
     return 'Part of the invoice balance has been paid; the remainder is still open.';
@@ -314,6 +309,9 @@ function enrichBalanceInvoice(invoice, asOfIso) {
     overdue_amount: money(invoice.remaining_balance),
     payment_deadline: invoice.next_due_date || invoice.due_date || invoice.first_due_date || null,
     status_reason: invoiceStatusReason(invoice, days),
+    overdue_reason_code: null,
+    overdue_reason: null,
+    overdue_remarks: null,
   };
 }
 
@@ -335,5 +333,48 @@ export function summarizeBalances(invoices, outstandingBalance, asOfIso = null) 
     overdue_count: overdue.length,
     overdue_total: money(overdueTotal),
     settled_hint: 'Settled invoices are omitted from open-balance groups.',
+  };
+}
+
+/**
+ * Attach FAR-recorded overdue explanations. Only uses recorded activity/follow-up/remarks;
+ * does not invent reasons from payment heuristics.
+ */
+export function attachRecordedOverdueReasons(summary, recorded, explainFn) {
+  const hasRecord = Boolean(
+    recorded?.activityType || recorded?.followUpReason || recorded?.remarks
+  );
+  let code = null;
+  let label = null;
+  const remarks = recorded?.remarks ? String(recorded.remarks).trim() : null;
+  if (hasRecord && typeof explainFn === 'function') {
+    const mapped = explainFn({
+      activityType: recorded.activityType,
+      followUpReason: recorded.followUpReason,
+      daysOverdue: 0,
+      lastPaymentDate: 'recorded',
+    });
+    code = mapped?.code || null;
+    label = mapped?.label && mapped.label !== 'No recorded explanation' ? mapped.label : null;
+  }
+  const statusReason = [label, remarks].filter(Boolean).join('. ') || 'No recorded explanation';
+
+  const decorate = (row) => {
+    if (String(row.payment_status) !== 'Overdue') return row;
+    return {
+      ...row,
+      overdue_reason_code: code,
+      overdue_reason: label,
+      overdue_remarks: remarks,
+      status_reason: statusReason,
+    };
+  };
+
+  return {
+    ...summary,
+    overdue: (summary.overdue || []).map(decorate),
+    recorded_overdue_reason: hasRecord
+      ? { code, label, remarks, recorded_at: recorded?.recordedAt || null }
+      : null,
   };
 }

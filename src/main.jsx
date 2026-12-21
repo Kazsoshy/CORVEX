@@ -14,6 +14,7 @@ import './customer-portal.css';
 import './styles/accessibility.css';
 import './styles/mobile-typography.css';
 import './styles/kpi-alignment.css';
+import './styles/filter-alignment.css';
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>

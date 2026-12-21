@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  createFieldVisit,
   fetchSalesPurchaseRequestById,
   fetchSalesPurchaseRequests,
   updateSalesPurchaseRequestStatus,
 } from '../../api/salesService';
+import { manilaToday } from '../../utils/calculateSale.js';
 import { formatCurrency, formatDisplayDateTime, formatPhone } from '../../utils/formatters.js';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
@@ -26,6 +28,8 @@ export function SalesPurchaseRequestsPage({ navigate, showToast }) {
   const [selected, setSelected] = useState(null);
   const [reply, setReply] = useState('');
   const [updating, setUpdating] = useState(false);
+  const [visitDate, setVisitDate] = useState(manilaToday());
+  const [scheduling, setScheduling] = useState(false);
 
   const reload = async () => {
     setLoading(true);
@@ -67,6 +71,7 @@ export function SalesPurchaseRequestsPage({ navigate, showToast }) {
     if (result.success && result.data) {
       setSelected(result.data);
       setReply(result.data.agent_reply || '');
+      setVisitDate(manilaToday());
     } else {
       showToast?.(result.message || 'Could not open request.', 'error');
     }
@@ -85,6 +90,24 @@ export function SalesPurchaseRequestsPage({ navigate, showToast }) {
       await reload();
     } else {
       showToast?.(result.message || 'Could not update status.', 'error');
+    }
+  };
+
+  const scheduleVisit = async () => {
+    if (!selected?.customer_id || !visitDate) return;
+    setScheduling(true);
+    const result = await createFieldVisit({
+      customer_id: selected.customer_id,
+      visit_type: 'Sales',
+      scheduled_date: visitDate,
+    });
+    setScheduling(false);
+    if (result.success) {
+      showToast?.(`Visit scheduled for ${selected.customer_name || 'customer'} on ${visitDate}.`, 'success');
+      setSelected(null);
+      navigate(`/sales/route-tracking`);
+    } else {
+      showToast?.(result.message || 'Could not schedule visit.', 'error');
     }
   };
 
@@ -221,6 +244,26 @@ export function SalesPurchaseRequestsPage({ navigate, showToast }) {
                 placeholder="Optional note the customer can see."
               />
             </label>
+            <div className="flex flex-wrap items-end gap-2" style={{ marginTop: 12 }}>
+              <label>
+                Visit date
+                <input
+                  className="filter-input"
+                  type="date"
+                  value={visitDate}
+                  min={manilaToday()}
+                  onChange={(e) => setVisitDate(e.target.value)}
+                />
+              </label>
+              <button
+                className="button secondary"
+                type="button"
+                disabled={scheduling || !visitDate}
+                onClick={scheduleVisit}
+              >
+                {scheduling ? 'Scheduling…' : 'Schedule visit'}
+              </button>
+            </div>
             <div className="modal-actions flex flex-wrap gap-2">
               {(NEXT_ACTIONS[selected.status] || []).map((status) => (
                 <button

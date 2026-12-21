@@ -126,6 +126,10 @@ const MIGRATIONS = [
   { file: '112_normalization_contract.sql', label: '112_normalization_contract.sql' },
   { file: '113_credit_consent.sql', label: '113_credit_consent.sql' },
   { file: '114_transfer_delivery_scheduling.sql', label: '114_transfer_delivery_scheduling.sql' },
+  { file: '115_location_verify_transport_flag.sql', label: '115_location_verify_transport_flag.sql' },
+  { file: '116_transfer_delivery_status_history.sql', label: '116_transfer_delivery_status_history.sql' },
+  { file: '117_field_visit_statuses.sql', label: '117_field_visit_statuses.sql' },
+  { file: '118_customer_blacklist.sql', label: '118_customer_blacklist.sql' },
 ];
 
 async function ensureMigrationsTable() {

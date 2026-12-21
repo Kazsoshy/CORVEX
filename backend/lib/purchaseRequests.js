@@ -191,3 +191,27 @@ export async function notifyPurchaseRequestCustomer(pool, { customerId, requestI
     relatedId: requestId,
   });
 }
+
+/** Notify the assigned sales agent when a customer submits a referral / purchase request. */
+export async function notifyPurchaseRequestSalesAgent(pool, {
+  salesAgentId,
+  requestId,
+  customerName,
+  requestType = 'purchase',
+}) {
+  const agentId = Number(salesAgentId);
+  if (!Number.isInteger(agentId) || agentId <= 0) return;
+  const isAssistance = requestType === 'assistance' || requestType === 'referral';
+  const title = isAssistance ? 'New customer referral' : 'New purchase request';
+  const message = isAssistance
+    ? `${customerName || 'A customer'} submitted referral/assistance request #${requestId}. Open Customer Referrals to review.`
+    : `${customerName || 'A customer'} submitted purchase request #${requestId}. Open Customer Referrals to review.`;
+  await insertUserNotification(pool, {
+    userId: agentId,
+    title,
+    message,
+    category: 'Purchase',
+    relatedEntity: 'purchase_request',
+    relatedId: requestId,
+  });
+}

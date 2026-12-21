@@ -320,14 +320,14 @@ export function resolveNotificationNavigation(row, {
       else if (isCollector && id) path = withQuery(`/collector/accounts/${id}`, { highlight: id });
       else if (isCustomer) path = '/customer/account-details';
       else if (cat.includes('overdue')) {
-        if (isOm) path = '/operating-manager/saw-results';
-        else if (isBm) path = `${opsBase}/saw-results`;
+        if (isOm) path = '/operating-manager/reports?tab=delinquency';
+        else if (isBm) path = `${opsBase}/reports/delinquency`;
       }
       break;
 
     case 'overdue':
-      if (isOm) path = '/operating-manager/saw-results';
-      else if (isBm) path = `${opsBase}/saw-results`;
+      if (isOm) path = '/operating-manager/reports?tab=delinquency';
+      else if (isBm) path = `${opsBase}/reports/delinquency`;
       else if (isCustomer) path = '/customer/account-details';
       else if (isCollector) path = '/collector/accounts';
       break;
@@ -388,7 +388,7 @@ export function resolveNotificationNavigation(row, {
 
   if (!path) {
     if (cat.includes('overdue')) {
-      if (isOm) path = '/operating-manager/saw-results';
+      if (isOm) path = '/operating-manager/reports?tab=delinquency';
       else if (isBm) path = `${opsBase}/reports/delinquency`;
       else if (isCustomer) path = '/customer/account-details';
     } else if (cat.includes('approval') && approvalBase) {

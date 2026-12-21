@@ -227,7 +227,7 @@ export function CreditInvestigationQueuePage({ navigate, opsBase, showToast, isO
             <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>
               {isOmQueue
                 ? 'Read-only investigation history for this customer. High-limit escalations are decided in Approval Center.'
-                : 'Review credit applications and prior Branch Manager decisions for this branch. Risk High / Medium / Low comes from the existing credit assessment (payment standing, utilization, overdue invoices, and KYC evidence).'}
+                : 'Review credit applications and prior Branch Manager decisions for this branch. Risk High / Medium / Low is a system heuristic from payment standing, utilization, overdue invoices, and KYC — not an official company risk policy.'}
             </p>
           </div>
         </div>
@@ -1274,7 +1274,9 @@ export function CreditInvestigationDetailPage({
             <section className="panel content-panel">
               <div className="panel-section-header">
                 <h3>Risk & Eligibility</h3>
-                <p className="muted">Rule-based assessment from account evidence — formulas unchanged.</p>
+                <p className="muted">
+                  System heuristic from account evidence. Not an official company risk grade until credit policy confirms the thresholds.
+                </p>
               </div>
               <DetailRowsTable
                 dense
@@ -1283,16 +1285,21 @@ export function CreditInvestigationDetailPage({
                     key: 'risk-classification',
                     label: (
                       <LabelWithHint
-                        label="Risk Classification"
+                        label="Risk classification (heuristic)"
                         hint={(
                           <InfoHint label="About risk classification">
                             {riskReasons.length
                               ? (
-                                <ul className="info-hint__list">
-                                  {riskReasons.map((reason) => (
-                                    <li key={reason}>{reason}</li>
-                                  ))}
-                                </ul>
+                                <>
+                                  <p style={{ margin: '0 0 8px' }}>
+                                    Heuristic only — High / Medium / Low cutoffs are system defaults, not approved BH policy.
+                                  </p>
+                                  <ul className="info-hint__list">
+                                    {riskReasons.map((reason) => (
+                                      <li key={reason}>{reason}</li>
+                                    ))}
+                                  </ul>
+                                </>
                               )
                               : 'No risk findings were recorded for this assessment.'}
                           </InfoHint>
@@ -1305,11 +1312,11 @@ export function CreditInvestigationDetailPage({
                     key: 'risk-score',
                     label: (
                       <LabelWithHint
-                        label="Risk Score"
+                        label="Risk score (heuristic)"
                         hint={(
                           <InfoHint label="About risk score">
                             {review.riskScore != null
-                              ? `Recorded risk score: ${review.riskScore}. Derived from the same assessment findings shown under Risk Classification.`
+                              ? `Recorded heuristic score: ${review.riskScore}. Same assessment findings as Risk classification. Not an official company credit score.`
                               : 'No risk score is on file for this investigation.'}
                           </InfoHint>
                         )}

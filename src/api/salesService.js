@@ -278,6 +278,39 @@ export async function updateCustomer(customerId, payload) {
   }
 }
 
+/** BM/OM: REQ-PAY-08 blacklist flag — blocks new installment arrangements until cleared. */
+export async function setCustomerBlacklist(customerId, { blacklisted, reason } = {}) {
+  try {
+    const response = await apiClient.post(`/customers/${customerId}/blacklist`, {
+      blacklisted: Boolean(blacklisted),
+      reason: reason != null ? String(reason) : undefined,
+    });
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error?.response?.data?.message || error?.message || 'Failed to update blacklist.',
+      status: error?.response?.status,
+    };
+  }
+}
+
+/** BM/OM: confirm or clear customer map-pin verification. */
+export async function verifyCustomerLocation(customerId, verified = true) {
+  try {
+    const response = await apiClient.post(`/customers/${customerId}/location-verify`, {
+      verified: Boolean(verified),
+    });
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error?.response?.data?.message || error?.message || 'Failed to update location verification.',
+      status: error?.response?.status,
+    };
+  }
+}
+
 /** OM/BM: issue a one-time temporary password for an active customer portal login. */
 export async function issueTemporaryPortalPassword(customerId, reason) {
   try {

@@ -29,9 +29,12 @@ import { fetchCreditSuggestionPolicies } from '../../api/creditPoliciesService.j
 import apiClient from '../../api/apiClient.js';
 import {
   OM_APPROVAL_TABS,
+  normalizeOmApprovalTab,
   bmCiApprovalCeiling,
   filterEscalatedCreditInvestigations,
+  filterBmQueueCreditInvestigations,
   omApprovalEmptyCopy,
+  omApprovalRuleCopy,
   omDecisionRecordedMessage,
 } from '../../utils/omApprovalCenter.js';
 import { mapCreditReviewRow } from '../../utils/creditReview.js';
@@ -911,6 +914,40 @@ function TransferDetailModal({
               <StatusBadge status={detail.status} />
             </div>
             {detail.notes ? <p className="muted">Notes: {detail.notes}</p> : null}
+            <div className="muted" style={{ marginBottom: 12, fontSize: '0.9rem' }}>
+              <div>
+                Request date:{' '}
+                {formatDisplayDate(detail.submitted_date || detail.created_at) || '—'}
+              </div>
+              <div>
+                Proposed delivery:{' '}
+                {formatDisplayDate(detail.requested_delivery_date) || '—'}
+              </div>
+              <div>
+                Confirmed arrival:{' '}
+                {formatDisplayDate(detail.confirmed_delivery_date || detail.requested_delivery_date) || '—'}
+              </div>
+              <div>
+                Transportation:{' '}
+                {detail.transport_available === false
+                  ? 'No truck available — arrange alternative before scheduling'
+                  : (detail.vehicle_label
+                    || (detail.vehicle_id ? `Vehicle #${detail.vehicle_id}` : 'Truck assigned / pending'))}
+              </div>
+              {detail.delivery_status ? (
+                <div style={{ marginTop: 4 }}>
+                  Delivery status: <StatusBadge status={detail.delivery_status} />
+                </div>
+              ) : null}
+              {detail.delivery_schedule_notes ? (
+                <div style={{ marginTop: 4 }}>Coordination notes: {detail.delivery_schedule_notes}</div>
+              ) : null}
+              {detail.status === 'Rejected' && detail.approval_info ? (
+                <div style={{ marginTop: 4, color: '#b91c1c' }}>
+                  Rejection reason: {detail.approval_info}
+                </div>
+              ) : null}
+            </div>
             <div className="corvex-table-wrapper">
               <table className="corvex-table">
                 <thead>
@@ -1035,11 +1072,13 @@ export function ApprovalCenterPage({
   );
   const [tab, setTab] = useState(() => {
     const fromSearch = tabFromSearch();
-    if (fromSearch === 'ci') return isOm ? 'ci' : 'collections';
+    if (isOm) return normalizeOmApprovalTab(fromSearch, 'ci');
+    if (fromSearch === 'ci') return 'collections';
     if (fromSearch) return fromSearch;
-    return isOm ? 'ci' : 'collections';
+    return 'collections';
   });
   const [transferList, setTransferList] = useState([]);
+  const [deliveryMonitorList, setDeliveryMonitorList] = useState([]);
   const [restockList, setRestockList] = useState([]);
   const [stockCountList, setStockCountList] = useState([]);
   const [invoiceList, setInvoiceList] = useState([]);
@@ -1048,6 +1087,7 @@ export function ApprovalCenterPage({
   const [identityReviewList, setIdentityReviewList] = useState([]);
   const [branchTransferList, setBranchTransferList] = useState([]);
   const [escalatedCiList, setEscalatedCiList] = useState([]);
+  const [bmQueueCiList, setBmQueueCiList] = useState([]);
   const [ciCeiling, setCiCeiling] = useState(bmCiApprovalCeiling());
   const [branchOptions, setBranchOptions] = useState([]);
   const [branchFilter, setBranchFilter] = useState('');
@@ -1087,8 +1127,9 @@ export function ApprovalCenterPage({
   const reload = async () => {
     setLoading(true);
     if (isOm) {
-      const [trRes, restockRes, summaryRes, xferRes, ciRes, policyRes, branchesRes] = await Promise.all([
+      const [trRes, monitorRes, restockRes, summaryRes, xferRes, ciRes, policyRes, branchesRes] = await Promise.all([
         fetchInventoryTransfers({ status: 'pending', limit: 100 }),
+        fetchInventoryTransfers({ limit: 100 }),
         fetchPendingRestocks(),
         fetchApprovalCenterSummary(),
         fetchBranchTransfers({ limit: 100 }),
@@ -1108,6 +1149,21 @@ export function ApprovalCenterPage({
             .map(mapInventoryTransferRow),
           'date'
         );
+      }
+      if (monitorRes.success) {
+        setDeliveryMonitorList(
+          sortOldestFirst(
+            (monitorRes.data || [])
+              .filter((t) => !['Pending Approval', 'Submitted'].includes(t.status)
+                || t.transport_available === false
+                || ['Delayed', 'Cancelled', 'Rejected'].includes(t.delivery_status))
+              .map(mapInventoryTransferRow)
+              .slice(0, 40),
+            'date'
+          )
+        );
+      } else {
+        setDeliveryMonitorList([]);
       }
       const nextRestocks = restockRes.success
         ? sortOldestFirst(restockRes.data || [], 'submitted_at')
@@ -1129,6 +1185,10 @@ export function ApprovalCenterPage({
       setRestockList(nextRestocks);
       setBranchTransferList(nextXfers);
       setEscalatedCiList(nextCi);
+      setBmQueueCiList(sortOldestFirst(
+        filterBmQueueCreditInvestigations(mappedCi, ceiling),
+        'submissionDate'
+      ));
       setCollectionList([]);
       setInvoiceList([]);
       setStockCountList([]);
@@ -1159,7 +1219,7 @@ export function ApprovalCenterPage({
         }
       } catch { /* ignore */ }
 
-      const preferred = tabFromSearch();
+      const preferred = normalizeOmApprovalTab(tabFromSearch(), null);
       const counts = {
         ci: nextCi.length,
         transfers: nextTransfers.length,
@@ -1167,8 +1227,9 @@ export function ApprovalCenterPage({
         'branch-transfers': nextXfers.length,
       };
       setTab((current) => {
+        const currentOm = normalizeOmApprovalTab(current, null);
         if (preferred && counts[preferred] != null) return preferred;
-        if (counts[current] > 0) return current;
+        if (currentOm && counts[currentOm] > 0) return currentOm;
         if (counts.ci > 0) return 'ci';
         if (counts.transfers > 0) return 'transfers';
         if (counts.restocks > 0) return 'restocks';
@@ -1214,6 +1275,7 @@ export function ApprovalCenterPage({
       : [];
 
     setTransferList(nextTransfers);
+    setDeliveryMonitorList([]);
     setRestockList(nextRestocks);
     setStockCountList(nextCounts);
     setInvoiceList(nextInvoices);
@@ -1224,6 +1286,7 @@ export function ApprovalCenterPage({
       : [];
     setIdentityReviewList(nextIdentity);
     setEscalatedCiList([]);
+    setBmQueueCiList([]);
     try {
       const params = new URLSearchParams(window.location.search);
       const focusId = String(params.get('highlight') || params.get('id') || params.get('verificationId') || '').trim();
@@ -1287,6 +1350,10 @@ export function ApprovalCenterPage({
     if (!branchFilter) return [];
     return escalatedCiList.filter((row) => Number(row.branchId) === Number(branchFilter));
   }, [escalatedCiList, branchFilter]);
+  const omBmQueueCiRows = useMemo(() => {
+    if (!branchFilter) return [];
+    return bmQueueCiList.filter((row) => Number(row.branchId) === Number(branchFilter));
+  }, [bmQueueCiList, branchFilter]);
   const omTransferRows = useMemo(() => {
     if (!branchFilter) return [];
     const selected = branchOptions.find((b) => Number(b.id) === Number(branchFilter));
@@ -1377,6 +1444,7 @@ export function ApprovalCenterPage({
   const paginationRestocks = usePagination(isOm ? omRestockRows : restockList);
   const paginationStockCounts = usePagination(stockCountList);
   const paginationCi = usePagination(omCiRows);
+  const paginationBmQueueCi = usePagination(omBmQueueCiRows);
 
   const highlightEntityByTab = {
     ci: 'credit_investigation',
@@ -1641,7 +1709,7 @@ export function ApprovalCenterPage({
         { label: 'Requested by', value: row.submitted_by_name || row.recorded_by_name || '—' },
         { label: 'Submitted', value: formatDisplayDateTime(row.submitted_at || row.received_date) },
         { label: 'Supplier', value: row.supplier_name || '—' },
-        { label: 'Reason', value: 'Central restock requires Operating Manager approval', fullWidth: true },
+        { label: 'Reason', value: 'Restock awaiting Branch Manager or Operating Manager approval', fullWidth: true },
         { label: 'Status', value: row.status || 'Pending Approval' },
       ],
       onConfirm: () => approveRestock(row.restock_id),
@@ -2433,6 +2501,12 @@ export function ApprovalCenterPage({
         ))}
       </div>
 
+      {isOm ? (
+        <p className="list-section-subtitle om-approval-rule" style={{ margin: '8px 2px 0' }}>
+          {omApprovalRuleCopy(tab, ciCeiling)}
+        </p>
+      ) : null}
+
       {isOm && tab === 'ci' ? (
         <section className="panel content-panel relative overflow-hidden">
           <div className="list-section-header">
@@ -2552,6 +2626,67 @@ export function ApprovalCenterPage({
               icon="approvals"
               title={omApprovalEmptyCopy('ci').title}
               description={omApprovalEmptyCopy('ci').description}
+            />
+          )}
+        </section>
+      ) : null}
+
+      {isOm && tab === 'ci' ? (
+        <section className="panel content-panel relative overflow-hidden">
+          <div className="list-section-header">
+            <h3>Waiting on Branch Managers</h3>
+            <p className="list-section-subtitle">
+              Open applications at or below ₱{Number(ciCeiling).toLocaleString('en-PH')} stay with the Branch Manager of the branch. This list is read-only.
+            </p>
+          </div>
+          {omBmQueueCiRows.length ? (
+            <>
+              <div className="corvex-table-wrapper">
+                <table className="corvex-table">
+                  <thead>
+                    <tr>
+                      <th>Reference</th>
+                      <th>Branch</th>
+                      <th>Requested By</th>
+                      <th>Summary / Amount</th>
+                      <th>Submitted</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {paginationBmQueueCi.paginatedData.map((row) => (
+                      <tr key={row.id || row.ci_id}>
+                        <td><strong>CI-{row.id || row.ci_id}</strong></td>
+                        <td>{row.branchName || '—'}</td>
+                        <td>{row.submittedBy || '—'}</td>
+                        <td>
+                          <div>{row.customerName || 'Customer'}</div>
+                          <div className="muted" style={{ fontSize: '0.8rem' }}>
+                            {formatCurrency(row.requestedLimit || 0)} requested
+                          </div>
+                        </td>
+                        <td>
+                          {formatDisplayDateTime(row.submissionDate)}
+                          {waitingLabel(row.submissionDate) ? (
+                            <div className="muted" style={{ fontSize: '0.75rem' }}>
+                              Waiting {waitingLabel(row.submissionDate)}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td><StatusBadge status={row.status || row.displayStatus || 'Pending'} /></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <Pagination {...paginationBmQueueCi} />
+            </>
+          ) : (
+            <EmptyState
+              compact
+              icon="approvals"
+              title="No applications waiting on Branch Managers"
+              description="Open credit applications for this branch that are at or below the ceiling appear here."
             />
           )}
         </section>
@@ -2797,7 +2932,8 @@ export function ApprovalCenterPage({
                           <th>Branch</th>
                           <th>Requested By</th>
                           <th>Summary / Amount</th>
-                          <th>Reason</th>
+                          <th>Delivery</th>
+                          <th>Transport</th>
                           <th>Submitted</th>
                           <th>Status</th>
                           <th>Actions</th>
@@ -2809,7 +2945,8 @@ export function ApprovalCenterPage({
                           <th>To</th>
                           <th>Requested By</th>
                           <th>Lines</th>
-                          <th>Total Qty</th>
+                          <th>Delivery</th>
+                          <th>Transport</th>
                           <th>Submitted</th>
                           <th>Status</th>
                           <th>Actions</th>
@@ -2837,7 +2974,17 @@ export function ApprovalCenterPage({
                               <div>{transferRow.lineCount || 1} line{(transferRow.lineCount || 1) === 1 ? '' : 's'}</div>
                               <div className="muted" style={{ fontSize: '0.8rem' }}>{transferRow.qty} units</div>
                             </td>
-                            <td>Inter-branch / warehouse transfer requires organization approval</td>
+                            <td>
+                              <div>{formatDisplayDate(transferRow.confirmedDeliveryDate || transferRow.requestedDeliveryDate) || '—'}</div>
+                              <div style={{ marginTop: 2 }}>
+                                <StatusBadge status={transferRow.deliveryStatus || 'Pending'} />
+                              </div>
+                            </td>
+                            <td style={{ fontSize: '0.85rem' }}>
+                              {transferRow.transportAvailable === false
+                                ? 'Unavailable'
+                                : (transferRow.vehicleLabel || 'Pending')}
+                            </td>
                             <td>
                               {formatDisplayDateTime(transferRow.date)}
                               {waitingLabel(transferRow.date) ? (
@@ -2880,7 +3027,17 @@ export function ApprovalCenterPage({
                             <td>{String(transferRow.to || '').replace(' Branch', '')}</td>
                             <td>{transferRow.requestedBy}</td>
                             <td>{transferRow.lineCount || 1}</td>
-                            <td>{transferRow.qty} units</td>
+                            <td>
+                              <div>{formatDisplayDate(transferRow.confirmedDeliveryDate || transferRow.requestedDeliveryDate) || '—'}</div>
+                              <div style={{ marginTop: 2 }}>
+                                <StatusBadge status={transferRow.deliveryStatus || 'Pending'} />
+                              </div>
+                            </td>
+                            <td style={{ fontSize: '0.85rem' }}>
+                              {transferRow.transportAvailable === false
+                                ? 'Unavailable'
+                                : (transferRow.vehicleLabel || 'Pending')}
+                            </td>
                             <td>
                               {formatDisplayDate(transferRow.date)}
                               {waitingLabel(transferRow.date) ? (
@@ -2914,6 +3071,82 @@ export function ApprovalCenterPage({
               description={isOm ? omApprovalEmptyCopy('transfers').description : t('approval.empty.transfers')}
             />
           )}
+
+          {isOm ? (
+            <div style={{ marginTop: 28 }}>
+              <div className="list-section-header">
+                <h3>Delivery monitor</h3>
+                <p className="list-section-subtitle">
+                  Approved, rejected, scheduled, in-transit, delayed, and transportation issues across branches (monitoring only).
+                </p>
+              </div>
+              {deliveryMonitorList.length ? (
+                <div className="corvex-table-wrapper">
+                  <table className="corvex-table">
+                    <thead>
+                      <tr>
+                        <th>Reference</th>
+                        <th>Route</th>
+                        <th>Workflow</th>
+                        <th>Delivery</th>
+                        <th>Transport</th>
+                        <th>Notes / reason</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {deliveryMonitorList.map((row) => (
+                        <tr
+                          key={`monitor-${row.id}`}
+                          data-record-key={recordKey('transfer', row.id)}
+                          data-highlight-alt={row.ref || undefined}
+                        >
+                          <td><strong>{row.ref || row.id}</strong></td>
+                          <td style={{ fontSize: '0.85rem' }}>
+                            {String(row.from || '').replace(' Branch', '')}
+                            {' → '}
+                            {String(row.to || '').replace(' Branch', '')}
+                          </td>
+                          <td><StatusBadge status={row.status} /></td>
+                          <td>
+                            <div>{formatDisplayDate(row.confirmedDeliveryDate || row.requestedDeliveryDate) || '—'}</div>
+                            <div style={{ marginTop: 2 }}>
+                              <StatusBadge status={row.deliveryStatus || 'Pending'} />
+                            </div>
+                          </td>
+                          <td style={{ fontSize: '0.85rem' }}>
+                            {row.transportAvailable === false
+                              ? 'Unavailable'
+                              : (row.vehicleLabel || '—')}
+                          </td>
+                          <td style={{ fontSize: '0.82rem' }}>
+                            {row.status === 'Rejected'
+                              ? (row.approval_info || 'Rejected')
+                              : (row.deliveryNotes || (row.transportAvailable === false ? 'Transport unavailable' : '—'))}
+                          </td>
+                          <td className="table-actions">
+                            <button
+                              className="button ghost"
+                              type="button"
+                              onClick={() => openTransferDetail(row.id)}
+                            >
+                              View
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <EmptyState
+                  icon="inventory"
+                  title="No active delivery records"
+                  description="Approved, in-transit, delayed, or rejected transfers will appear here for monitoring."
+                />
+              )}
+            </div>
+          ) : null}
         </section>
       ) : null}
 
@@ -2923,7 +3156,7 @@ export function ApprovalCenterPage({
             <h3>{isOm ? 'Central Restocks' : t('approval.section.restocks.title')}</h3>
             <p className="list-section-subtitle">
               {isOm
-                ? 'Central warehouse restock submissions awaiting Operating Manager approval.'
+                ? 'Central warehouse restock submissions awaiting Branch Manager or Operating Manager approval.'
                 : t('approval.section.restocks.subtitle')}
             </p>
           </div>
@@ -2976,7 +3209,7 @@ export function ApprovalCenterPage({
                                 {row.line_count || 1} line{(row.line_count || 1) === 1 ? '' : 's'} · +{row.total_quantity || row.quantity || 0}
                               </div>
                             </td>
-                            <td>Central warehouse restock awaiting Operating Manager approval</td>
+                            <td>Awaiting Branch Manager or Operating Manager approval</td>
                             <td>
                               {formatDisplayDateTime(row.submitted_at || row.created_at || row.received_date)}
                               {waitingLabel(row.submitted_at || row.created_at) ? (

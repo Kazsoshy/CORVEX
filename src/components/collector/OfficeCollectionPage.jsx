@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   fetchAccounts,
+  fetchCollectorBranchPaymentSettings,
   submitOfficeCollectionBatch,
 } from '../../api/collectorService.js';
 import {
@@ -11,6 +12,7 @@ import { formatCurrency } from '../../utils/formatters.js';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { confirmAction } from '../shared/confirmAction.jsx';
+import { GCashSpotCashPanel } from '../sales/logSale/GCashSpotCashPanel.jsx';
 
 function money(value) {
   return Math.round(Number(value || 0) * 100) / 100;
@@ -27,6 +29,11 @@ export function OfficeCollectionPage({ navigate, showToast }) {
   const [lines, setLines] = useState([]);
   const [paymentMethod, setPaymentMethod] = useState('Cash');
   const [gcashRef, setGcashRef] = useState('');
+  const [gcashProof, setGcashProof] = useState('');
+  const [gcashProofError, setGcashProofError] = useState('');
+  const [gcashSettings, setGcashSettings] = useState(null);
+  const [gcashSettingsLoading, setGcashSettingsLoading] = useState(false);
+  const [gcashSettingsError, setGcashSettingsError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -34,18 +41,30 @@ export function OfficeCollectionPage({ navigate, showToast }) {
     let active = true;
     async function load() {
       setLoading(true);
-      const res = await fetchAccounts({
-        standing: 'with_balance',
-        status: 'Active',
-        limit: 100,
-        page: 1,
-      });
+      setGcashSettingsLoading(true);
+      const [res, gcashRes] = await Promise.all([
+        fetchAccounts({
+          standing: 'with_balance',
+          status: 'Active',
+          limit: 100,
+          page: 1,
+        }),
+        fetchCollectorBranchPaymentSettings(),
+      ]);
       if (!active) return;
       if (res.success) setCandidates(res.data || []);
       else {
         setCandidates([]);
         showToast?.(res.message || 'Failed to load book customers.', 'error');
       }
+      if (gcashRes.success && gcashRes.data) {
+        setGcashSettings(gcashRes.data);
+        setGcashSettingsError('');
+      } else {
+        setGcashSettings(null);
+        setGcashSettingsError(gcashRes.message || 'Branch GCash settings unavailable.');
+      }
+      setGcashSettingsLoading(false);
       setLoading(false);
     }
     load();
@@ -123,6 +142,7 @@ export function OfficeCollectionPage({ navigate, showToast }) {
         amount,
         payment_method: paymentMethod,
         reference_number: paymentMethod === 'GCash' ? gcashRef.trim() : undefined,
+        payment_proof_image: paymentMethod === 'GCash' ? gcashProof : undefined,
       });
     }
     if (paymentMethod === 'GCash' && lines.length > 1) {
@@ -131,6 +151,18 @@ export function OfficeCollectionPage({ navigate, showToast }) {
     }
     if (paymentMethod === 'GCash' && gcashRef.trim().length < 6) {
       setError('GCash reference must be at least 6 characters.');
+      return null;
+    }
+    if (paymentMethod === 'GCash' && !gcashProof) {
+      setError('Attach a GCash payment proof image.');
+      return null;
+    }
+    if (paymentMethod === 'GCash' && gcashProofError) {
+      setError(gcashProofError);
+      return null;
+    }
+    if (paymentMethod === 'GCash' && (!gcashSettings?.configured || !gcashSettings?.gcash_qr_image)) {
+      setError('Branch GCash QR is not configured. Use Cash or ask your Branch Manager.');
       return null;
     }
     setError('');
@@ -163,6 +195,8 @@ export function OfficeCollectionPage({ navigate, showToast }) {
     showToast?.(result.message || 'Office collections recorded.', 'success');
     setLines([]);
     setGcashRef('');
+    setGcashProof('');
+    setGcashProofError('');
     navigate('/collector/history');
   };
 
@@ -182,7 +216,12 @@ export function OfficeCollectionPage({ navigate, showToast }) {
             id="office-pay-method"
             className="filter-select"
             value={paymentMethod}
-            onChange={(e) => setPaymentMethod(e.target.value)}
+            onChange={(e) => {
+              setPaymentMethod(e.target.value);
+              setGcashProof('');
+              setGcashProofError('');
+              setError('');
+            }}
           >
             <option value="Cash">Cash</option>
             <option value="GCash">GCash</option>
@@ -190,17 +229,33 @@ export function OfficeCollectionPage({ navigate, showToast }) {
         </div>
 
         {paymentMethod === 'GCash' ? (
-          <div className="form-group">
-            <label htmlFor="office-gcash-ref">GCash reference<span className="required">*</span></label>
-            <input
-              id="office-gcash-ref"
-              className="filter-input"
-              value={gcashRef}
-              onChange={(e) => setGcashRef(e.target.value)}
-              placeholder="Shared reference for this batch"
-              autoComplete="off"
+          gcashSettingsLoading ? (
+            <p className="muted">Loading branch GCash details…</p>
+          ) : (
+            <GCashSpotCashPanel
+              settings={gcashSettings}
+              loading={false}
+              amountDue={totalEntered > 0 ? totalEntered : 0}
+              reference={gcashRef}
+              paymentProof={gcashProof}
+              disabled={submitting}
+              error={error && !gcashProof ? undefined : undefined}
+              proofError={gcashProofError}
+              onReferenceChange={(value) => {
+                setGcashRef(value);
+                setError('');
+              }}
+              onPaymentProofChange={(value, proofErr) => {
+                setGcashProof(value || '');
+                setGcashProofError(proofErr || '');
+                setError('');
+              }}
             />
-          </div>
+          )
+        ) : null}
+
+        {paymentMethod === 'GCash' && gcashSettingsError && !gcashSettings?.configured ? (
+          <p className="form-error" role="alert">{gcashSettingsError}</p>
         ) : null}
 
         <div className="form-group">

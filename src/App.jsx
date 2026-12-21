@@ -132,6 +132,9 @@ function pickMobileTabItems(role, flatLinks = []) {
   return picked;
 }
 
+/** Customer sidebar links that are hidden but not removed; routes and pages stay intact. Delete a label to restore its link. */
+const HIDDEN_CUSTOMER_SIDEBAR_LABELS = new Set(['Notifications', 'My Profile', 'Account Settings']);
+
 /** Profile, Settings, and Notifications stay in the global top navbar, not the main sidebar navigation. */
 function isSidebarUtilityNavLink(link, { keepNotifications = false } = {}) {
   if (!link) return false;
@@ -628,7 +631,7 @@ function PrototypeShell() {
 
                     return (
                       <>
-                        {isCustomer ? sidebarSections.flatMap((section) => section.items).map((link) => (
+                        {isCustomer ? sidebarSections.flatMap((section) => section.items).filter((link) => !HIDDEN_CUSTOMER_SIDEBAR_LABELS.has(link.label)).map((link) => (
                           <Link
                             key={link.to}
                             to={link.to}

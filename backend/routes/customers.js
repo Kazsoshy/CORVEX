@@ -47,6 +47,12 @@ import {
 } from '../lib/customerDuplicateLookup.js';
 import { assertPrimaryCollectorTerritory } from '../lib/collectorTerritoryStaffing.js';
 import {
+  BRANCH_SAW_RANK_SUBQUERY,
+  canViewCustomerSawRank,
+  loadCustomerSawRank,
+  mapSawRankRow,
+} from '../lib/customerSawRank.js';
+import {
   createBranchTransferRequest,
   findOpenBranchTransferForCustomer,
   listBranchTransfers,
@@ -239,6 +245,9 @@ const CUSTOMER_SELECT_CORE = `
          c.address_zip,
          c.latitude,
          c.longitude,
+         COALESCE(c.location_verified, FALSE) AS location_verified,
+         c.location_verified_at,
+         c.location_verified_by,
          c.contact_phone,
          c.contact_person_fname,
          c.contact_person_mname,
@@ -449,7 +458,18 @@ router.get('/', async (req, res) => {
       status: `c.status ${sortDir}, c.customer_id DESC`,
       created_at: `c.created_at ${sortDir} NULLS LAST, c.customer_id DESC`,
     };
+    // SAW rank columns are Branch Manager only.
+    const includeSawRank = canViewCustomerSawRank(req.currentUser?.roleSlug);
+    if (includeSawRank) {
+      SORT_MAP.saw_rank = `saw_rank.branch_rank ${sortDir} NULLS LAST, c.customer_id DESC`;
+    }
     const orderSql = SORT_MAP[sortKey] || SORT_MAP.created_at;
+    const sawRankSelect = includeSawRank
+      ? 'saw_rank.branch_rank AS "sawBranchRank", saw_rank.branch_total AS "sawBranchTotal", saw_rank.score AS "sawScore", saw_rank.generated_at AS "sawGeneratedAt",'
+      : '';
+    const sawRankJoin = includeSawRank
+      ? `LEFT JOIN (${BRANCH_SAW_RANK_SUBQUERY}) saw_rank ON saw_rank.customer_id = c.customer_id`
+      : '';
 
     const countResult = await pool.query(
       `SELECT COUNT(*) FROM customers c
@@ -543,12 +563,14 @@ router.get('/', async (req, res) => {
          ${CUSTOMER_SELECT_CORE},
          ${activityColumns}
          ${creditColumns}
+         ${sawRankSelect}
          COALESCE(c.contact_phone, '') AS phone
        FROM customers c
        LEFT JOIN branches b ON b.id = c.branch_id
        LEFT JOIN users mgr ON mgr.id = c.account_manager_id
        LEFT JOIN users agent ON agent.id = c.assigned_sales_agent_id
        LEFT JOIN territories t ON t.territory_id = c.territory_id
+       ${sawRankJoin}
        ${where}
        ORDER BY ${orderSql}
        LIMIT $${pIdx++} OFFSET $${pIdx++}`,
@@ -563,8 +585,19 @@ router.get('/', async (req, res) => {
         hasOverdueInvoice,
       });
       const creditLimit = Number(row.creditLimit) || 0;
+      const { sawBranchRank, sawBranchTotal, sawScore, sawGeneratedAt, ...rest } = row;
       return {
-        ...row,
+        ...rest,
+        ...(includeSawRank
+          ? {
+            sawRank: mapSawRankRow({
+              branch_rank: sawBranchRank,
+              branch_total: sawBranchTotal,
+              score: sawScore,
+              generated_at: sawGeneratedAt,
+            }),
+          }
+          : {}),
         outstanding_balance: outstandingBalance,
         approved_credit_limit: creditLimit,
         available_credit: creditLimit - outstandingBalance,
@@ -1508,10 +1541,18 @@ router.get('/:id', async (req, res) => {
       }
     }
 
+    let sawRank = null;
+    try {
+      sawRank = await loadCustomerSawRank(pool, req.params.id, { roleSlug: req.currentUser?.roleSlug });
+    } catch (rankErr) {
+      console.warn('[Customers] SAW rank lookup skipped:', rankErr.message);
+    }
+
     return res.status(200).json({
       success: true,
       data: {
         ...customerResult.rows[0],
+        sawRank,
         activity: canViewFinancialDetails ? activity : (activity ? {
           outstanding_balance: activity.outstanding_balance,
           purchase_volume: activity.purchase_volume,
@@ -2208,6 +2249,142 @@ router.post('/', async (req, res) => {
     });
   } finally {
     client.release();
+  }
+});
+
+/**
+ * BM/OM confirms the stored map pin matches the registered address.
+ * Body: { verified: true|false }
+ */
+/**
+ * REQ-PAY-08: BM/OM blacklist flag. Blocks new installment arrangements until cleared.
+ * Body: { blacklisted: true|false, reason?: string }
+ */
+router.post('/:id/blacklist', allow(ROLE_SETS.branchOps), async (req, res) => {
+  const customerId = Number(req.params.id);
+  if (!Number.isInteger(customerId) || customerId <= 0) {
+    return res.status(400).json({ success: false, message: 'Invalid customer id.' });
+  }
+  const blacklisted = req.body?.blacklisted === true
+    || req.body?.blacklisted === 'true'
+    || req.body?.blacklisted === 1;
+  const reason = req.body?.reason != null ? String(req.body.reason) : null;
+
+  const client = await req.app.locals.pool.connect();
+  try {
+    const existing = await client.query(
+      `SELECT customer_id, branch_id, first_name, last_name FROM customers WHERE customer_id = $1`,
+      [customerId]
+    );
+    if (!existing.rows.length) {
+      return res.status(404).json({ success: false, message: 'Customer not found.' });
+    }
+    const row = existing.rows[0];
+    if (!assertSameBranch(res, req.currentUser, row.branch_id)) return;
+
+    if (blacklisted && !(reason && String(reason).trim())) {
+      return res.status(400).json({
+        success: false,
+        message: 'A reason is required when blacklisting an account.',
+      });
+    }
+
+    await client.query('BEGIN');
+    const { setCustomerBlacklist } = await import('../lib/customerBlacklist.js');
+    const updated = await setCustomerBlacklist(client, {
+      customerId,
+      blacklisted,
+      actorUserId: req.currentUser.id,
+      reason,
+    });
+    await client.query('COMMIT');
+
+    await writeCustomerAudit(req.app.locals.pool, {
+      userId: req.currentUser?.id,
+      userName: salesAgentDisplayName(req.currentUser),
+      action: blacklisted ? 'Customer blacklisted' : 'Customer blacklist cleared',
+      statusDetails: blacklisted
+        ? `Customer ${customerId} blacklisted: ${String(reason).trim().slice(0, 200)}`
+        : `Customer ${customerId} blacklist cleared (new arrangements allowed).`,
+      ipAddress: req.ip,
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      message: blacklisted
+        ? 'Account blacklisted. New installment arrangements are blocked until cleared.'
+        : 'Blacklist cleared. New installment arrangements are allowed again.',
+      data: updated,
+    });
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch { /* ignore */ }
+    console.error('[Customers] POST /:id/blacklist error:', error);
+    return res.status(error.status || 500).json({
+      success: false,
+      message: error.message || 'Failed to update blacklist.',
+    });
+  } finally {
+    client.release();
+  }
+});
+
+router.post('/:id/location-verify', allow(ROLE_SETS.branchOps), async (req, res) => {
+  const customerId = Number(req.params.id);
+  if (!Number.isInteger(customerId) || customerId <= 0) {
+    return res.status(400).json({ success: false, message: 'Invalid customer id.' });
+  }
+  const verified = req.body?.verified !== false && req.body?.verified !== 'false';
+
+  try {
+    const existing = await req.app.locals.pool.query(
+      `SELECT customer_id, branch_id, latitude, longitude, location_verified
+       FROM customers WHERE customer_id = $1`,
+      [customerId]
+    );
+    if (!existing.rows.length) {
+      return res.status(404).json({ success: false, message: 'Customer not found.' });
+    }
+    const row = existing.rows[0];
+    if (!assertSameBranch(res, req.currentUser, row.branch_id)) return;
+
+    if (verified) {
+      const lat = Number(row.latitude);
+      const lng = Number(row.longitude);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Add a map pin before verifying the location.',
+        });
+      }
+    }
+
+    const result = await req.app.locals.pool.query(
+      `UPDATE customers
+       SET location_verified = $2,
+           location_verified_at = CASE WHEN $2 THEN NOW() ELSE NULL END,
+           location_verified_by = CASE WHEN $2 THEN $3 ELSE NULL END,
+           updated_at = NOW()
+       WHERE customer_id = $1
+       RETURNING customer_id, latitude, longitude, location_verified, location_verified_at, location_verified_by`,
+      [customerId, verified, req.currentUser.id]
+    );
+
+    await writeCustomerAudit(req.app.locals.pool, {
+      userId: req.currentUser?.id,
+      userName: salesAgentDisplayName(req.currentUser),
+      action: verified ? 'Customer location verified' : 'Customer location unmarked',
+      statusDetails: `Customer ${customerId}: location ${verified ? 'verified' : 'set to unverified'}`,
+      ipAddress: req.ip,
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      message: verified ? 'Location marked as verified.' : 'Location marked as unverified.',
+      data: result.rows[0],
+    });
+  } catch (error) {
+    console.error('[Customers] POST /:id/location-verify error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to update location verification.' });
   }
 });
 
@@ -3057,6 +3234,17 @@ router.put('/:id', async (req, res) => {
 
     if (latitude !== undefined)              addField('latitude', parseOptionalCoord(latitude), 'latitude');
     if (longitude !== undefined)             addField('longitude', parseOptionalCoord(longitude), 'longitude');
+    if (latitude !== undefined || longitude !== undefined) {
+      const nextLat = latitude !== undefined ? parseOptionalCoord(latitude) : before.latitude;
+      const nextLng = longitude !== undefined ? parseOptionalCoord(longitude) : before.longitude;
+      const latChanged = Number(nextLat) !== Number(before.latitude);
+      const lngChanged = Number(nextLng) !== Number(before.longitude);
+      if (latChanged || lngChanged) {
+        addField('location_verified', false, 'location verification');
+        addField('location_verified_at', null, 'location verification');
+        addField('location_verified_by', null, 'location verification');
+      }
+    }
     if (contact_phone !== undefined)         addField('contact_phone', contact_phone, 'phone');
     if (contact_person_fname !== undefined)  addField('contact_person_fname', contact_person_fname, 'primary contact');
     if (contact_person_mname !== undefined)  addField('contact_person_mname', contact_person_mname ? String(contact_person_mname).trim() : null, 'primary contact');
