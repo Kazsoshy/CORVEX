@@ -3299,7 +3299,6 @@ function ProfilePage({
     settingsRole="warehouse"
     extraActions={<>
       <button className="button ghost" type="button" onClick={() => navigate('/warehouse/audit-log')}>Audit log</button>
-      <button className="button ghost" type="button" onClick={() => navigate('/warehouse/reports')}>Reports</button>
     </>}
   />;
 }

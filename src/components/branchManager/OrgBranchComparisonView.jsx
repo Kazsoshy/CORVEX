@@ -312,10 +312,10 @@ export function OrgBranchComparisonView({ data, loading, error, onRetry }) {
                   </Bar>
                 </BarChart>
               </ResponsiveContainer>
-            </div>
-          )}
+          </div>
+        )}
           <DescriptiveCallout text={salesNarrative} empty={!salesChart.length || salesChart.every((r) => r.sales <= 0)} />
-        </ReportCard>
+    </ReportCard>
       </div>
     </div>
   );

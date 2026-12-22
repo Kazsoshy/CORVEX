@@ -240,7 +240,7 @@ export function BranchInventoryViewPage({
 
   const reportPath = opsBase
     ? `${opsBase}/reports/inventory`
-    : (isWarehouse ? '/warehouse/reports' : '/branch-manager/reports/inventory');
+    : '/branch-manager/reports/inventory';
 
   const openProductDetail = useCallback(async (row) => {
     setDetailProduct(row);
@@ -343,7 +343,7 @@ export function BranchInventoryViewPage({
               . Stock is limited to your assigned branch.
             </p>
           </div>
-          {navigate ? (
+          {navigate && !isWarehouse ? (
             <button
               type="button"
               className="button secondary"
@@ -535,7 +535,7 @@ export function BranchInventoryViewPage({
                                 setDesk('availability');
                               },
                             },
-                            navigate
+                            navigate && !isWarehouse
                               ? {
                                 key: 'report',
                                 label: 'Open inventory report',
