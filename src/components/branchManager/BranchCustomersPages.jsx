@@ -4,6 +4,7 @@ import {
   fetchCustomerById,
   updateCustomer,
   decideCustomerIdentityReview,
+  setCustomerBlacklist,
 } from '../../api/salesService.js';
 import { fetchTerritories } from '../../api/territoriesService.js';
 import { getBranchStaff } from '../../api/branchManagerService.js';
@@ -77,8 +78,9 @@ function standingToApiFilter(value) {
   return undefined;
 }
 
-function buildReturnQuery({ search, statusFilter, paymentFilter, territoryFilter, agentFilter, page }) {
+function buildReturnQuery({ search, statusFilter, paymentFilter, territoryFilter, agentFilter, sortBy, page }) {
   const params = new URLSearchParams();
+  if (sortBy === 'rank') params.set('sort', 'rank');
   if (search) params.set('q', search);
   if (statusFilter && statusFilter !== 'All') params.set('status', statusFilter);
   if (paymentFilter && paymentFilter !== 'All') params.set('standing', paymentFilter);
@@ -100,12 +102,13 @@ export function BranchCustomersPage({ navigate, opsBase, showToast }) {
   const [territoryFilter, setTerritoryFilter] = useState(initial.get('territory') || 'All');
   const [agentFilter, setAgentFilter] = useState(initial.get('agent') || '');
   const [agentLabel, setAgentLabel] = useState('');
+  const [sortBy, setSortBy] = useState(initial.get('sort') === 'rank' ? 'rank' : 'newest');
   const [territories, setTerritories] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [totalRecords, setTotalRecords] = useState(0);
   const [loading, setLoading] = useState(true);
 
-  const filterResetKey = `${search}|${statusFilter}|${paymentFilter}|${territoryFilter}|${agentFilter}`;
+  const filterResetKey = `${search}|${statusFilter}|${paymentFilter}|${territoryFilter}|${agentFilter}|${sortBy}`;
   const pagination = useServerPagination({
     totalRecords,
     pageSize: DEFAULT_PAGE_SIZE,
@@ -144,6 +147,10 @@ export function BranchCustomersPage({ navigate, opsBase, showToast }) {
       if (territoryFilter === 'none') params.territory_id = 'none';
       else if (territoryFilter !== 'All') params.territory_id = territoryFilter;
       if (agentFilter) params.agent = agentFilter;
+      if (sortBy === 'rank') {
+        params.sort_by = 'saw_rank';
+        params.sort_dir = 'asc';
+      }
 
       const res = await fetchCustomers(params);
       if (!active) return;
@@ -165,7 +172,7 @@ export function BranchCustomersPage({ navigate, opsBase, showToast }) {
     }
     load();
     return () => { active = false; };
-  }, [pagination.currentPage, search, statusFilter, paymentFilter, territoryFilter, agentFilter, showToast]);
+  }, [pagination.currentPage, search, statusFilter, paymentFilter, territoryFilter, agentFilter, sortBy, showToast]);
 
   const returnQuery = buildReturnQuery({
     search,
@@ -173,6 +180,7 @@ export function BranchCustomersPage({ navigate, opsBase, showToast }) {
     paymentFilter,
     territoryFilter,
     agentFilter,
+    sortBy,
     page: pagination.currentPage,
   });
 
@@ -261,6 +269,15 @@ export function BranchCustomersPage({ navigate, opsBase, showToast }) {
               <option key={t.territory_id} value={t.territory_id}>{t.territory_name}</option>
             ))}
           </select>
+          <select
+            className="filter-select"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value)}
+            aria-label="Sort customers"
+          >
+            <option value="newest">Newest first</option>
+            <option value="rank">SAW rank (top first)</option>
+          </select>
         </>
       )}
       tableHead={(
@@ -269,6 +286,7 @@ export function BranchCustomersPage({ navigate, opsBase, showToast }) {
           <th>Phone</th>
           <th>Eligibility</th>
           <th>Outstanding</th>
+          <th title="Branch rank from SAW Results (same data as the SAW Results page)">SAW Rank</th>
           <th>Standing</th>
           <th>Status</th>
           <th>Sales Agent</th>
@@ -299,6 +317,21 @@ export function BranchCustomersPage({ navigate, opsBase, showToast }) {
             <td>{customer.contact_phone || '—'}</td>
             <td>{accountEligibilityLabel(customer)}</td>
             <td>{formatCurrency(customer.outstandingBalance ?? customer.outstanding_balance ?? 0)}</td>
+            <td>
+              {customer.sawRank ? (
+                <>
+                  <strong>#{customer.sawRank.rank}</strong>
+                  <span className="muted"> of {customer.sawRank.total}</span>
+                  {customer.sawRank.score != null ? (
+                    <div className="muted" style={{ fontSize: '0.75rem' }}>
+                      score {Number(customer.sawRank.score).toFixed(3)}
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <span className="muted" title="No SAW result (no outstanding balance)">—</span>
+              )}
+            </td>
             <td><StatusBadge status={standing} /></td>
             <td><StatusBadge status={customer.status || 'Active'} /></td>
             <td>{customer.assigned_sales_agent_name || '—'}</td>
@@ -357,6 +390,7 @@ export function BranchCustomerDetailPage({
   const [staffBusy, setStaffBusy] = useState(false);
   const [reviewNote, setReviewNote] = useState('');
   const [reviewBusy, setReviewBusy] = useState(false);
+  const [blacklistBusy, setBlacklistBusy] = useState(false);
   const [portalPasswordOpen, setPortalPasswordOpen] = useState(false);
   const backQuery = typeof window !== 'undefined'
     ? window.location.search
@@ -544,6 +578,19 @@ export function BranchCustomerDetailPage({
       await reloadCustomer();
     } else {
       showToast?.(res.message || 'Could not record decision.', 'error');
+    }
+  };
+
+  const handleBlacklistChange = async ({ blacklisted, reason }) => {
+    if (!customer) return;
+    setBlacklistBusy(true);
+    const res = await setCustomerBlacklist(customer.customer_id, { blacklisted, reason });
+    setBlacklistBusy(false);
+    if (res.success) {
+      showToast?.(res.message || (blacklisted ? 'Account blacklisted.' : 'Blacklist cleared.'), 'success');
+      await reloadCustomer();
+    } else {
+      showToast?.(res.message || 'Could not update blacklist.', 'error');
     }
   };
 
@@ -933,7 +980,14 @@ export function BranchCustomerDetailPage({
             eligibilityLabel={accountEligibilityLabel(customer)}
           />
         )}
-        money={<MoneyPanel role={CUSTOMER_DETAIL_ROLES.branch_manager} customer={customer} />}
+        money={(
+          <MoneyPanel
+            role={CUSTOMER_DETAIL_ROLES.branch_manager}
+            customer={customer}
+            onBlacklistChange={handleBlacklistChange}
+            blacklistBusy={blacklistBusy}
+          />
+        )}
         activity={(
           <ActivityPanel
             role={CUSTOMER_DETAIL_ROLES.branch_manager}
@@ -945,6 +999,10 @@ export function BranchCustomerDetailPage({
           <LocationPanel
             role={CUSTOMER_DETAIL_ROLES.branch_manager}
             customer={customer}
+            showToast={showToast}
+            onCustomerUpdated={(patch) => {
+              setCustomer((prev) => (prev ? { ...prev, ...patch } : prev));
+            }}
             onNavigate={() => handleCustomerNavigate(customer, showToast)}
             fieldMapAction={(
               <button

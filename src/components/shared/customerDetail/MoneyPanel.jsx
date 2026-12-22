@@ -61,21 +61,28 @@ export function MoneyPanel({
   customer,
   creditExtra = null,
   hideInvoices = false,
+  onBlacklistChange = null,
+  blacklistBusy = false,
 }) {
   const navigate = useNavigate();
   const [termsSale, setTermsSale] = useState(null);
+  const [blacklistReason, setBlacklistReason] = useState('');
   const outstanding = customerOutstanding(customer);
   const limit = customerCreditLimit(customer);
   const available = customerAvailableCredit(customer);
   const standing = customerPaymentStanding(customer);
   const days = customerDaysOverdue(customer);
   const tone = overdueTone(days);
+  const isBlacklisted = Boolean(
+    customer?.creditInfo?.is_blacklisted
+    ?? customer?.is_blacklisted
+  );
   // Recent invoices (open + paid) so Progress can show Paid as well as In progress.
   const invoices = Array.isArray(customer?.recentSales) ? customer.recentSales : [];
   const openCount = invoices.filter((sale) => Number(sale.balance) > 0).length;
   const showFullCredit = role === CUSTOMER_DETAIL_ROLES.branch_manager
     || role === CUSTOMER_DETAIL_ROLES.operating_manager;
-  const isSales = role === CUSTOMER_DETAIL_ROLES.sales;
+  const canManageBlacklist = showFullCredit && typeof onBlacklistChange === 'function';  const isSales = role === CUSTOMER_DETAIL_ROLES.sales;
   const showInvoices = !hideInvoices
     && role !== CUSTOMER_DETAIL_ROLES.operating_manager;
 
@@ -128,7 +135,19 @@ export function MoneyPanel({
     balanceRows.push(
       { label: 'Credit limit', value: limit > 0 ? formatCurrency(limit) : 'No credit line' },
       { label: 'Available credit', value: available == null ? '—' : formatCurrency(available) },
+      {
+        label: 'Blacklist',
+        value: isBlacklisted
+          ? <StatusBadge status="Blacklisted" />
+          : <span className="muted">Not blacklisted</span>,
+      },
     );
+    if (isBlacklisted && customer?.creditInfo?.blacklist_reason) {
+      balanceRows.push({
+        label: 'Blacklist reason',
+        value: customer.creditInfo.blacklist_reason,
+      });
+    }
     if (customer.creditInfo) {
       balanceRows.push(
         {
@@ -157,6 +176,55 @@ export function MoneyPanel({
           {isCollector ? 'Account information' : 'Balance & credit'}
         </h3>
         <ProfileGrid rows={balanceRows} />
+        {isSales && isBlacklisted ? (
+          <p className="muted" style={{ margin: '12px 0 0', fontSize: '0.85rem' }}>
+            This account is blacklisted. New installment arrangements stay blocked until a Branch Manager clears the flag. Spot Cash may still be allowed.
+          </p>
+        ) : null}
+        {canManageBlacklist ? (
+          <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }}>
+              Blacklisted accounts cannot start new installment arrangements until a manager clears the flag.
+            </p>
+            {isBlacklisted ? (
+              <button
+                type="button"
+                className="button secondary"
+                style={{ minHeight: 44, alignSelf: 'flex-start' }}
+                disabled={blacklistBusy}
+                onClick={() => onBlacklistChange({ blacklisted: false })}
+              >
+                Clear blacklist
+              </button>
+            ) : (
+              <>
+                <label className="muted" style={{ fontSize: '0.8rem' }} htmlFor="bm-blacklist-reason">
+                  Reason for blacklist
+                </label>
+                <input
+                  id="bm-blacklist-reason"
+                  className="input"
+                  value={blacklistReason}
+                  onChange={(e) => setBlacklistReason(e.target.value)}
+                  placeholder="e.g. repeated delinquency / dispute"
+                  disabled={blacklistBusy}
+                />
+                <button
+                  type="button"
+                  className="button danger"
+                  style={{ minHeight: 44, alignSelf: 'flex-start' }}
+                  disabled={blacklistBusy || !blacklistReason.trim()}
+                  onClick={() => {
+                    onBlacklistChange({ blacklisted: true, reason: blacklistReason.trim() });
+                    setBlacklistReason('');
+                  }}
+                >
+                  Blacklist account
+                </button>
+              </>
+            )}
+          </div>
+        ) : null}
       </section>
 
       <section className="panel content-panel customer-detail-section">

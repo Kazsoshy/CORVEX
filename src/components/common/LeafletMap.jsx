@@ -208,6 +208,7 @@ function resolveMarkerIcon(marker) {
       size: marker.iconSize,
       overdue: Boolean(marker.overdue),
       plainDot: Boolean(marker.plainDot),
+      unverified: Boolean(marker.unverified),
     });
   }
   return new L.Icon.Default();
@@ -344,18 +345,25 @@ export const createCustomIcon = (color = brand, label = '', options = {}) => {
   const selected = Boolean(options.selected);
   const plainDot = Boolean(options.plainDot);
   const overdue = Boolean(options.overdue);
+  const unverified = Boolean(options.unverified);
   const size = Number(options.size) || (plainDot ? 14 : (selected ? 32 : (label ? 28 : 22)));
   const hit = Math.max(44, size + 16);
   const border = plainDot
     ? '2px solid #fff'
-    : (selected ? '3px solid #fbbf24' : '3px solid white');
+    : (selected
+      ? '3px solid #fbbf24'
+      : (unverified ? '3px dashed #f8fafc' : '3px solid white'));
   const fontSize = size >= 30 ? '12px' : '11px';
   const ring = overdue
     ? 'box-shadow: 0 0 0 3px rgba(220,38,38,0.55), 0 2px 6px rgba(0,0,0,0.35);'
-    : 'box-shadow: 0 2px 6px rgba(0,0,0,0.35);';
+    : (unverified
+      ? 'box-shadow: 0 0 0 2px rgba(148,163,184,0.65), 0 2px 6px rgba(0,0,0,0.35);'
+      : 'box-shadow: 0 2px 6px rgba(0,0,0,0.35);');
   const glyph = overdue && plainDot
     ? '<span style="display:block;width:4px;height:4px;border-radius:50%;background:#fff;"></span>'
     : (label || '');
+  const fill = unverified ? 'transparent' : color;
+  const textColor = unverified ? color : 'white';
   return L.divIcon({
     className: 'custom-leaflet-marker',
     html: `<div style="
@@ -365,16 +373,17 @@ export const createCustomIcon = (color = brand, label = '', options = {}) => {
       align-items: center;
       justify-content: center;
     "><div style="
-      background-color: ${color};
+      background-color: ${fill};
       width: ${size}px;
       height: ${size}px;
       border-radius: 50%;
       border: ${border};
+      ${unverified ? `outline: 2px solid ${color}; outline-offset: -5px;` : ''}
       ${ring}
       display: flex;
       align-items: center;
       justify-content: center;
-      color: white;
+      color: ${textColor};
       font-size: ${fontSize};
       font-weight: 700;
       line-height: 1;

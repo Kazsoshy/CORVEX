@@ -97,6 +97,12 @@ test('OM alert notifications deep-link to the full desk', () => {
   assert.doesNotMatch(text, /orgBase\}\/alerts/);
 });
 
+test('OM overdue notifications deep-link to delinquency monitoring', () => {
+  const text = readFileSync(new URL('../../src/api/notificationService.js', import.meta.url), 'utf8');
+  assert.match(text, /if \(isOm\) path = '\/operating-manager\/reports\?tab=delinquency';/);
+  assert.doesNotMatch(text, /if \(isOm\) path = '\/operating-manager\/saw-results';/);
+});
+
 test('/operating-manager/performance-summary route is gone', () => {
   assert.equal(resolveOperatingManagerPage('/operating-manager/performance-summary'), null);
 });

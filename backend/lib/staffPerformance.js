@@ -410,6 +410,15 @@ export async function loadStaffPerformance(pool, opts) {
   const leaveDaysExcluded = collectors.reduce((sum, c) => sum + (Number(c.leaveDaysExcluded) || 0), 0);
   const newCustomers = salesAgents.reduce((sum, a) => sum + (Number(a.newCustomers) || 0), 0);
   const invoices = salesAgents.reduce((sum, a) => sum + (Number(a.invoiceCount) || 0), 0);
+  const prospectVisits = salesAgents.reduce((sum, a) => sum + (Number(a.prospectVisits) || 0), 0);
+  const salesFieldActivities = salesAgents.reduce(
+    (sum, a) => sum + (Number(a.fieldActivitiesCompleted) || 0),
+    0,
+  );
+  const collectorFieldActivities = collectors.reduce(
+    (sum, c) => sum + (Number(c.fieldActivitiesCompleted) || 0),
+    0,
+  );
   const avgInvoice = invoices > 0 ? Math.round((totalConfirmedRevenue / invoices) * 100) / 100 : null;
 
   const daysWithCollections = (cashSeries || []).filter((p) => (Number(p.amount) || 0) > 0).length;
@@ -556,6 +565,9 @@ export async function loadStaffPerformance(pool, opts) {
       agentsWithConfirmedSales: revenueByAgent.length,
       totalConfirmedRevenue,
       newCustomers,
+      prospectVisits,
+      salesFieldActivities,
+      collectorFieldActivities,
       invoices,
       avgInvoice,
       daysWithRevenue,
@@ -911,6 +923,29 @@ async function buildCollectorMetrics(pool, u, range, today, branchScoped, bid) {
   const promisesWaiting = Number(ptp.rows[0]?.waiting) || 0;
   // Rate denominator stays kept+broken (unchanged formula). Display may include waiting.
   const promisesDue = kept + broken;
+
+  const farParams = [u.id, range.start, range.end];
+  let farBranchSql = '';
+  if (branchScoped) {
+    farParams.push(bid);
+    farBranchSql = `AND EXISTS (
+      SELECT 1 FROM customers c
+      WHERE c.customer_id = far.customer_id AND c.branch_id = $4
+    )`;
+  }
+  const farCompletedRes = await pool.query(
+    `SELECT COUNT(*)::int AS count
+     FROM field_activity_reports far
+     WHERE far.user_id = $1
+       AND COALESCE(far.is_superseded, FALSE) = FALSE
+       AND far.review_status IN ('Submitted', 'Reviewed', 'Needs Follow-up')
+       AND (COALESCE(far.created_at, far.updated_at) AT TIME ZONE 'Asia/Manila')::date >= $2::date
+       AND (COALESCE(far.created_at, far.updated_at) AT TIME ZONE 'Asia/Manila')::date <= $3::date
+       ${farBranchSql}`,
+    farParams
+  );
+  const fieldActivitiesCompleted = Number(farCompletedRes.rows[0]?.count) || 0;
+
   const hasAssignments = validAssigned > 0;
   const lastActivityAt = laterTimestamp(
     lastPayAll.rows[0]?.last_payment_at,
@@ -945,6 +980,7 @@ async function buildCollectorMetrics(pool, u, range, today, branchScoped, bid) {
     promisesWaiting,
     promisesDue,
     promisesKeptRate: pctOrNull(kept, promisesDue),
+    fieldActivitiesCompleted,
     lastActivityAt,
     // Legacy aliases for older UI until Step 3
     visitCompletion: pctOrNull(productive, validAssigned),
@@ -975,7 +1011,16 @@ async function buildSalesAgentMetrics(pool, u, range, today, branchScoped, bid) 
        COUNT(*) FILTER (
          WHERE fv.status IN ('Pending', 'Completed')
        )::int AS valid_assigned,
-       COUNT(*) FILTER (WHERE fv.status = 'Completed')::int AS completed
+       COUNT(*) FILTER (WHERE fv.status = 'Completed')::int AS completed,
+       COUNT(*) FILTER (
+         WHERE fv.status = 'Completed'
+           AND NOT EXISTS (
+             SELECT 1 FROM sales_invoices si
+             WHERE si.customer_id = fv.customer_id
+               AND si.status = 'Confirmed'
+               AND si.invoices_date < fv.scheduled_date
+           )
+       )::int AS prospect_visits
      FROM field_visits fv
      JOIN customers c ON c.customer_id = fv.customer_id
      WHERE fv.user_id = $1
@@ -984,6 +1029,27 @@ async function buildSalesAgentMetrics(pool, u, range, today, branchScoped, bid) 
        AND fv.scheduled_date <= $3::date
        ${visitBranchSql}`,
     visitParams
+  );
+
+  const farParams = [u.id, range.start, range.end];
+  let farBranchSql = '';
+  if (branchScoped) {
+    farParams.push(bid);
+    farBranchSql = `AND EXISTS (
+      SELECT 1 FROM customers c
+      WHERE c.customer_id = far.customer_id AND c.branch_id = $4
+    )`;
+  }
+  const farCompletedRes = await pool.query(
+    `SELECT COUNT(*)::int AS count
+     FROM field_activity_reports far
+     WHERE far.user_id = $1
+       AND COALESCE(far.is_superseded, FALSE) = FALSE
+       AND far.review_status IN ('Submitted', 'Reviewed', 'Needs Follow-up')
+       AND (COALESCE(far.created_at, far.updated_at) AT TIME ZONE 'Asia/Manila')::date >= $2::date
+       AND (COALESCE(far.created_at, far.updated_at) AT TIME ZONE 'Asia/Manila')::date <= $3::date
+       ${farBranchSql}`,
+    farParams
   );
 
   const invParams = [u.id, range.start, range.end];
@@ -1055,11 +1121,14 @@ async function buildSalesAgentMetrics(pool, u, range, today, branchScoped, bid) 
 
   const validAssigned = Number(visits.rows[0]?.valid_assigned) || 0;
   const completed = Number(visits.rows[0]?.completed) || 0;
+  const prospectVisits = Number(visits.rows[0]?.prospect_visits) || 0;
+  const fieldActivitiesCompleted = Number(farCompletedRes.rows[0]?.count) || 0;
   const confirmedRevenue = Number(invoices.rows[0]?.revenue) || 0;
   const invoiceCount = Number(invoices.rows[0]?.invoice_count) || 0;
   const newCust = Number(newCustomers.rows[0]?.count) || 0;
   const hasSalesVisits = validAssigned > 0;
-  const hasAssignments = hasSalesVisits || confirmedRevenue > 0 || newCust > 0 || invoiceCount > 0;
+  const hasAssignments = hasSalesVisits || confirmedRevenue > 0 || newCust > 0 || invoiceCount > 0
+    || fieldActivitiesCompleted > 0;
   const lastActivityAt = laterTimestamp(
     lastInvAll.rows[0]?.last_invoice_at,
     lastVisitAll.rows[0]?.last_visit_at,
@@ -1079,6 +1148,8 @@ async function buildSalesAgentMetrics(pool, u, range, today, branchScoped, bid) 
     newCustomers: newCust,
     visitsAssigned: validAssigned,
     visitsCompleted: completed,
+    prospectVisits,
+    fieldActivitiesCompleted,
     lastActivityAt,
     // null when no Sales field_visits — UI hides the column for that agent
     visitCompletion: hasSalesVisits ? pctOrNull(completed, validAssigned) : null,
@@ -1099,7 +1170,10 @@ export function sortCollectors(rows, sortKey = 'collected') {
     if (Boolean(a.hasAssignments) !== Boolean(b.hasAssignments)) {
       return a.hasAssignments ? -1 : 1;
     }
-    if (key === 'productive') {
+    if (key === 'productive' || key === 'visits') {
+      if (key === 'visits' && b.productiveVisits !== a.productiveVisits) {
+        return b.productiveVisits - a.productiveVisits;
+      }
       const byRate = compareNullablePctDesc(a.productiveVisitRate, b.productiveVisitRate);
       if (byRate !== 0) return byRate;
     } else if (key === 'missed') {
@@ -1107,6 +1181,10 @@ export function sortCollectors(rows, sortKey = 'collected') {
     } else if (key === 'promises') {
       const byPtp = compareNullablePctDesc(a.promisesKeptRate, b.promisesKeptRate);
       if (byPtp !== 0) return byPtp;
+    } else if (key === 'activities') {
+      if (b.fieldActivitiesCompleted !== a.fieldActivitiesCompleted) {
+        return b.fieldActivitiesCompleted - a.fieldActivitiesCompleted;
+      }
     }
     if (b.collectedAmount !== a.collectedAmount) return b.collectedAmount - a.collectedAmount;
     return String(a.name || '').localeCompare(String(b.name || ''));
@@ -1124,9 +1202,18 @@ export function sortSalesAgents(rows, sortKey = 'revenue') {
       if (b.newCustomers !== a.newCustomers) return b.newCustomers - a.newCustomers;
     } else if (key === 'invoices') {
       if (b.invoiceCount !== a.invoiceCount) return b.invoiceCount - a.invoiceCount;
-    } else if (key === 'completion') {
+    } else if (key === 'visits' || key === 'completion') {
+      if (key === 'visits' && b.visitsCompleted !== a.visitsCompleted) {
+        return b.visitsCompleted - a.visitsCompleted;
+      }
       const byCompletion = compareNullablePctDesc(a.visitCompletion, b.visitCompletion);
       if (byCompletion !== 0) return byCompletion;
+    } else if (key === 'prospects') {
+      if (b.prospectVisits !== a.prospectVisits) return b.prospectVisits - a.prospectVisits;
+    } else if (key === 'activities') {
+      if (b.fieldActivitiesCompleted !== a.fieldActivitiesCompleted) {
+        return b.fieldActivitiesCompleted - a.fieldActivitiesCompleted;
+      }
     }
     if (b.confirmedRevenue !== a.confirmedRevenue) return b.confirmedRevenue - a.confirmedRevenue;
     return String(a.name || '').localeCompare(String(b.name || ''));

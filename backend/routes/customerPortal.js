@@ -1,14 +1,18 @@
 import express from 'express';
 import { requireRole } from '../middleware/auth.js';
-import { resolveSalesAgentIdForCustomer } from '../lib/purchaseRequests.js';
+import {
+  resolveSalesAgentIdForCustomer,
+  notifyPurchaseRequestSalesAgent,
+} from '../lib/purchaseRequests.js';
 import {
   formatCompleteAddress,
-  getCustomerInvoice,
   listCustomerInvoices,
   loadCustomerDashboard,
   summarizeBalances,
+  attachRecordedOverdueReasons,
 } from '../lib/customerPortalData.js';
 import { calculateCustomerMonthlyPayment } from '../lib/collectionInstallmentTerms.js';
+import { loadOverdueExplanations, explainOverdueAccount } from '../lib/branchReports.js';
 
 const router = express.Router();
 
@@ -303,43 +307,6 @@ router.get('/dashboard', async (req, res) => {
   }
 });
 
-router.get('/invoices', async (req, res) => {
-  try {
-    const pool = req.app.locals.pool;
-    const customer = await getLinkedCustomer(pool, req.currentUser.id);
-    if (!customer) {
-      return res.status(404).json({ success: false, message: 'Customer record not found.' });
-    }
-    const data = await listCustomerInvoices(pool, customer.customer_id);
-    return res.status(200).json({ success: true, data, count: data.length });
-  } catch (err) {
-    console.error('[CustomerPortal] GET /invoices error:', err.message);
-    return res.status(500).json({ success: false, message: 'Failed to load purchases.' });
-  }
-});
-
-router.get('/invoices/:id', async (req, res) => {
-  try {
-    const pool = req.app.locals.pool;
-    const customer = await getLinkedCustomer(pool, req.currentUser.id);
-    if (!customer) {
-      return res.status(404).json({ success: false, message: 'Customer record not found.' });
-    }
-    const invoiceId = Number(req.params.id);
-    if (!Number.isInteger(invoiceId) || invoiceId <= 0) {
-      return res.status(400).json({ success: false, message: 'Invalid invoice.' });
-    }
-    const data = await getCustomerInvoice(pool, customer.customer_id, invoiceId);
-    if (!data) {
-      return res.status(404).json({ success: false, message: 'Invoice not found.' });
-    }
-    return res.status(200).json({ success: true, data });
-  } catch (err) {
-    console.error('[CustomerPortal] GET /invoices/:id error:', err.message);
-    return res.status(500).json({ success: false, message: 'Failed to load invoice.' });
-  }
-});
-
 router.get('/balances', async (req, res) => {
   try {
     const pool = req.app.locals.pool;
@@ -348,9 +315,12 @@ router.get('/balances', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Customer record not found.' });
     }
     const invoices = await listCustomerInvoices(pool, customer.customer_id);
+    const summary = summarizeBalances(invoices, customer.outstanding_balance, manilaTodayIso());
+    const explanations = await loadOverdueExplanations(pool, [customer.customer_id]);
+    const recorded = explanations.get(Number(customer.customer_id)) || null;
     return res.status(200).json({
       success: true,
-      data: summarizeBalances(invoices, customer.outstanding_balance, manilaTodayIso()),
+      data: attachRecordedOverdueReasons(summary, recorded, explainOverdueAccount),
     });
   } catch (err) {
     console.error('[CustomerPortal] GET /balances error:', err.message);
@@ -579,6 +549,21 @@ router.post('/purchase-requests', async (req, res) => {
         );
       }
       await client.query('COMMIT');
+
+      const customerName = [customer.first_name, customer.last_name]
+        .map((part) => String(part || '').trim())
+        .filter(Boolean)
+        .join(' ') || 'A customer';
+      try {
+        await notifyPurchaseRequestSalesAgent(pool, {
+          salesAgentId,
+          requestId,
+          customerName,
+          requestType: isAssistance ? 'assistance' : 'purchase',
+        });
+      } catch (notifyErr) {
+        console.error('[CustomerPortal] referral notify failed:', notifyErr.message);
+      }
 
       return res.status(201).json({
         success: true,

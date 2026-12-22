@@ -89,6 +89,9 @@ export function mapInventoryTransferRow(row) {
     deliveryStatus: row.delivery_status || null,
     vehicleId: row.vehicle_id || null,
     vehicleLabel: row.vehicle_label || null,
+    transportAvailable: row.transport_available !== false,
+    deliveryNotes: row.delivery_schedule_notes || null,
+    approval_info: row.approval_info || null,
     status: row.status,
     value: 0,
   };
@@ -209,6 +212,10 @@ function normalizeMovementTransactions(payload) {
 export async function fetchStockMovements(params = {}) {
   try {
     const response = await apiClient.get('/inventory/movements', { params });
+    // Product-detail timelines need flat ledger rows; do not regroup them.
+    if (String(params.flat || '') === '1' || response.data?.grouped === false) {
+      return response.data;
+    }
     return normalizeMovementTransactions(response.data);
   } catch (err) {
     console.error('Failed to fetch stock movements:', err);

@@ -132,7 +132,7 @@ function BalanceTable({ title, rows, onOpen, showOverdueDetails = false }) {
                       <td>
                         <div>{invoice.days_overdue > 0 ? `${invoice.days_overdue} day${invoice.days_overdue === 1 ? '' : 's'}` : '—'}</div>
                         <div className="muted" title={invoice.status_reason || ''}>
-                          {invoice.status_reason || 'Past due with unpaid balance'}
+                          {invoice.overdue_reason || invoice.status_reason || 'No recorded explanation'}
                         </div>
                       </td>
                     ) : null}
@@ -293,7 +293,7 @@ export function CustomerDashboardPage() {
                     : 'No outstanding balance'}
               </p>
             </div>
-            <p className="customer-dash-kicker">Account Ranking</p>
+            <p className="customer-dash-kicker">Payment Standing</p>
           </article>
 
           <article className="customer-dash-card customer-dash-priority-card">
@@ -730,7 +730,10 @@ export function CustomerBalancesPage() {
                     <td>{invoice.days_overdue > 0 ? `${invoice.days_overdue} day${invoice.days_overdue === 1 ? '' : 's'}` : '—'}</td>
                     <td>
                       <span className={paymentPill(invoice.payment_status)}>{invoice.payment_status}</span>
-                      <div className="muted" style={{ marginTop: 4 }}>{invoice.status_reason || 'Past due with unpaid balance'}</div>
+                      <div className="muted" style={{ marginTop: 4 }}>
+                        {invoice.overdue_reason || invoice.status_reason || 'No recorded explanation'}
+                        {invoice.overdue_remarks ? ` · ${invoice.overdue_remarks}` : ''}
+                      </div>
                     </td>
                     <td className="table-actions">
                       <button className="button secondary" type="button" onClick={() => open(invoice.sales_invoices_id)}>

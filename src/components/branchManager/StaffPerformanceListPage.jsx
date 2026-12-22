@@ -251,7 +251,9 @@ function sortRows(rows, { tab, sortKey, sortDir }) {
       if (sortKey === 'name') cmp = String(a.name).localeCompare(String(b.name));
       else if (sortKey === 'visits') cmp = (Number(a.productiveVisits) || 0) - (Number(b.productiveVisits) || 0);
       else if (sortKey === 'promises') cmp = (Number(a.promisesKeptRate) || -1) - (Number(b.promisesKeptRate) || -1);
-      else cmp = (Number(a.collectedAmount) || 0) - (Number(b.collectedAmount) || 0);
+      else if (sortKey === 'activities') {
+        cmp = (Number(a.fieldActivitiesCompleted) || 0) - (Number(b.fieldActivitiesCompleted) || 0);
+      } else cmp = (Number(a.collectedAmount) || 0) - (Number(b.collectedAmount) || 0);
     } else if (sortKey === 'name') {
       cmp = String(a.name).localeCompare(String(b.name));
     } else if (sortKey === 'customers') {
@@ -260,6 +262,10 @@ function sortRows(rows, { tab, sortKey, sortDir }) {
       cmp = (Number(a.invoiceCount) || 0) - (Number(b.invoiceCount) || 0);
     } else if (sortKey === 'visits') {
       cmp = (Number(a.visitsCompleted) || 0) - (Number(b.visitsCompleted) || 0);
+    } else if (sortKey === 'prospects') {
+      cmp = (Number(a.prospectVisits) || 0) - (Number(b.prospectVisits) || 0);
+    } else if (sortKey === 'activities') {
+      cmp = (Number(a.fieldActivitiesCompleted) || 0) - (Number(b.fieldActivitiesCompleted) || 0);
     } else {
       cmp = (Number(a.confirmedRevenue) || 0) - (Number(b.confirmedRevenue) || 0);
     }
@@ -767,6 +773,21 @@ export function StaffPerformanceListPage({
       ),
     },
     {
+      label: 'Prospect visits',
+      info: (
+        <InfoTip
+          label="Prospect visits meaning"
+          text="Completed Sales visits to customers with no prior Confirmed invoice before the visit date."
+        />
+      ),
+      value: String(summary.prospectVisits ?? 0),
+    },
+    {
+      label: 'Field activities',
+      info: <InfoTip label="Field activities meaning" text="Sales field activity reports submitted in the range." />,
+      value: String(summary.salesFieldActivities ?? 0),
+    },
+    {
       label: 'New customers',
       info: <InfoTip label="New customers meaning" text="Customers created and assigned to the agent in the range." />,
       value: String(summary.newCustomers ?? 0),
@@ -803,6 +824,7 @@ export function StaffPerformanceListPage({
     const assigned = collectors.filter((c) => c.hasAssignments);
     const topCash = pickLeader(assigned, (c) => c.collectedAmount);
     const topStops = pickLeader(assigned, (c) => c.productiveVisits);
+    const topFar = pickLeader(collectors, (c) => c.fieldActivitiesCompleted);
     return [
       topCash ? {
         key: 'collections',
@@ -818,12 +840,21 @@ export function StaffPerformanceListPage({
         valueLabel: `${topStops.value} closed`,
         tip: 'Most Collected / Partial / Early Settlement stops among collectors with assignments.',
       } : null,
+      topFar ? {
+        key: 'fars',
+        label: 'Most field activities',
+        name: topFar.row.name,
+        valueLabel: `${topFar.value} FARs`,
+        tip: 'Most field activity reports submitted in this period (not a weighted overall score).',
+      } : null,
     ];
   }, [collectors]);
 
   const salesLeaders = useMemo(() => {
     const topRevenue = pickLeader(salesAgents, (a) => a.confirmedRevenue);
     const topVisits = pickLeader(salesAgents, (a) => a.visitsCompleted);
+    const topProspects = pickLeader(salesAgents, (a) => a.prospectVisits);
+    const topFar = pickLeader(salesAgents, (a) => a.fieldActivitiesCompleted);
     return [
       topRevenue ? {
         key: 'sales',
@@ -838,6 +869,20 @@ export function StaffPerformanceListPage({
         name: topVisits.row.name,
         valueLabel: `${topVisits.value} visits`,
         tip: 'Most completed Sales field visits in this period.',
+      } : null,
+      topProspects ? {
+        key: 'prospects',
+        label: 'Most prospect visits',
+        name: topProspects.row.name,
+        valueLabel: `${topProspects.value} visits`,
+        tip: 'Most completed visits to customers with no prior Confirmed invoice.',
+      } : null,
+      topFar ? {
+        key: 'fars',
+        label: 'Most field activities',
+        name: topFar.row.name,
+        valueLabel: `${topFar.value} FARs`,
+        tip: 'Most field activity reports submitted in this period (not a weighted overall score).',
       } : null,
     ];
   }, [salesAgents]);
@@ -1153,6 +1198,14 @@ export function StaffPerformanceListPage({
                             sortDir={sortKey === 'promises' ? sortDir : null}
                             onSort={() => toggleSort('promises')}
                           />
+                          <TipHeader
+                            label="FARs"
+                            tip="Field activity reports submitted in the range (not superseded)."
+                            align="right"
+                            sortable
+                            sortDir={sortKey === 'activities' ? sortDir : null}
+                            onSort={() => toggleSort('activities')}
+                          />
                           <th>Actions</th>
                         </tr>
                       </thead>
@@ -1190,6 +1243,7 @@ export function StaffPerformanceListPage({
                               <td style={{ textAlign: 'right' }}>
                                 {c.hasAssignments ? formatPromisesLabel(c) : <span className="muted">—</span>}
                               </td>
+                              <td style={{ textAlign: 'right' }}>{c.fieldActivitiesCompleted ?? 0}</td>
                               <td className="table-actions">
                                 <RowActionMenu
                                   label={`Actions for ${c.name}`}
@@ -1287,6 +1341,22 @@ export function StaffPerformanceListPage({
                             onSort={() => toggleSort('visits')}
                           />
                           <TipHeader
+                            label="Prospect visits"
+                            tip="Completed Sales visits to customers with no prior Confirmed invoice before the visit date."
+                            align="right"
+                            sortable
+                            sortDir={sortKey === 'prospects' ? sortDir : null}
+                            onSort={() => toggleSort('prospects')}
+                          />
+                          <TipHeader
+                            label="FARs"
+                            tip="Field activity reports submitted in the range (not superseded)."
+                            align="right"
+                            sortable
+                            sortDir={sortKey === 'activities' ? sortDir : null}
+                            onSort={() => toggleSort('activities')}
+                          />
+                          <TipHeader
                             label="New customers"
                             tip="Customers created and assigned in the range."
                             align="right"
@@ -1321,9 +1391,7 @@ export function StaffPerformanceListPage({
                             <td>
                               <ThinMoneyBar
                                 amount={a.confirmedRevenue}
-                                baseline={showGoalBar && branchSalesGoal && salesAgents.length
-                                  ? branchSalesGoal / salesAgents.length
-                                  : 0}
+                                baseline={0}
                               />
                             </td>
                             <td style={{ textAlign: 'right' }}>
@@ -1331,6 +1399,8 @@ export function StaffPerformanceListPage({
                                 ? `${a.visitsCompleted ?? 0} of ${a.visitsAssigned}`
                                 : (a.visitsCompleted > 0 ? String(a.visitsCompleted) : <span className="muted">—</span>)}
                             </td>
+                            <td style={{ textAlign: 'right' }}>{a.prospectVisits ?? 0}</td>
+                            <td style={{ textAlign: 'right' }}>{a.fieldActivitiesCompleted ?? 0}</td>
                             <td style={{ textAlign: 'right' }}>{a.newCustomers ?? 0}</td>
                             <td style={{ textAlign: 'right' }}>{a.invoiceCount ?? 0}</td>
                             <td className="table-actions" style={{ textAlign: 'right' }}>

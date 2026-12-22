@@ -236,6 +236,154 @@ function AgingBarShape(props) {
   );
 }
 
+function flagPill(flag) {
+  return flag === 'severe'
+    ? { className: 'bcr-pill bcr-pill--priority', label: 'Severe' }
+    : { className: 'bcr-pill bcr-pill--review', label: 'Delinquent' };
+}
+
+/** Credit exposure for the branch plus customers flagged delinquent (61+ days past due). */
+function CreditAnalysisCard({ analysis, onViewCustomer }) {
+  const exposure = analysis?.exposure || {};
+  const flagged = analysis?.delinquent || {};
+  const customers = flagged.customers || [];
+  const delinquentCount = Number(flagged.delinquentAccounts) || 0;
+  const severeCount = Number(flagged.severeAccounts) || 0;
+  const utilization = exposure.utilizationPct;
+  const hasLimit = Number(exposure.totalCreditLimit) > 0;
+
+  return (
+    <section className="bcr-card" aria-label="Credit analysis">
+      <div className="bcr-card-head">
+        <h3 className="bcr-card-title">
+          Credit analysis
+          <InfoTip
+            label="About credit analysis"
+            text={`Credit used is the outstanding balance against the credit limits on file. A customer is flagged Delinquent from ${flagged.thresholdDays ?? 61} days past due and Severe from ${flagged.severeDays ?? 90} days. These are the same bands as the overdue accounts list.`}
+          />
+        </h3>
+        <span className="bcr-card-sub">Overdue as of today, installment accounts</span>
+      </div>
+
+      <div className="bcr-kpi-grid">
+        <div className="bcr-kpi-cell">
+          <span className="bcr-kpi-label">Credit limit on file</span>
+          <span className="bcr-kpi-value">{formatCurrency(exposure.totalCreditLimit)}</span>
+          <span className="bcr-kpi-meta">all customers in this scope</span>
+        </div>
+        <div className="bcr-kpi-cell">
+          <span className="bcr-kpi-label">Credit used</span>
+          <span className="bcr-kpi-value">{formatCurrency(exposure.creditUsed)}</span>
+          {hasLimit && utilization != null ? (
+            <div className="bcr-kpi-bar" title={`${utilization}% of the credit limit is in use`}>
+              <div
+                className="bcr-kpi-bar-fill"
+                style={{
+                  width: `${Math.min(100, Math.max(0, Number(utilization) || 0))}%`,
+                  background: Number(utilization) > 100 ? '#b91c1c' : '#153450',
+                }}
+              />
+            </div>
+          ) : null}
+          <span className="bcr-kpi-meta">
+            {hasLimit && utilization != null ? `${utilization}% of limit` : 'no credit limit on file'}
+          </span>
+        </div>
+        <div className="bcr-kpi-cell">
+          <span className="bcr-kpi-label">Credit remaining</span>
+          <span className="bcr-kpi-value">{formatCurrency(exposure.creditRemaining)}</span>
+          <span className="bcr-kpi-meta">limit minus credit used</span>
+        </div>
+        <div className="bcr-kpi-cell">
+          <span className="bcr-kpi-label">Flagged delinquent</span>
+          <span
+            className="bcr-kpi-value"
+            style={{ color: severeCount > 0 ? '#b91c1c' : delinquentCount > 0 ? '#b45309' : '#047857' }}
+          >
+            {delinquentCount}
+          </span>
+          <span className="bcr-kpi-meta">
+            {delinquentCount > 0
+              ? `${severeCount} severe · ${formatCurrency(flagged.flaggedAmount)}${flagged.shareOfOverduePct != null ? ` (${flagged.shareOfOverduePct}% of overdue)` : ''}`
+              : 'no account is 61+ days overdue'}
+          </span>
+        </div>
+      </div>
+
+      {!customers.length ? (
+        <EmptyState
+          title="No delinquent customers"
+          description={`No installment account is ${flagged.thresholdDays ?? 61}+ days past due as of today.`}
+        />
+      ) : (
+        <>
+          <div className="bcr-table-scroll" role="region" aria-label="Flagged delinquent customers" tabIndex={0} style={{ marginTop: 12 }}>
+            <table className="bcr-agents-table">
+              <thead>
+                <tr>
+                  <th>Customer</th>
+                  <th>Flag</th>
+                  <th>Days overdue</th>
+                  <th>Overdue balance</th>
+                  <th>Credit used / limit</th>
+                  <th>Overdue reason</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {customers.map((c) => {
+                  const pill = flagPill(c.flag);
+                  return (
+                    <tr key={c.customerId}>
+                      <td>
+                        <strong>{c.customerName}</strong>
+                        {c.collectorName && c.collectorName !== '—' ? (
+                          <div className="bcr-agent-rev-share">Collector: {c.collectorName}</div>
+                        ) : null}
+                      </td>
+                      <td><span className={pill.className}>{pill.label}</span></td>
+                      <td style={{ fontVariantNumeric: 'tabular-nums' }}>{c.daysOverdue}</td>
+                      <td>{formatCurrency(c.outstanding)}</td>
+                      <td>
+                        {Number(c.creditLimit) > 0 ? (
+                          <>
+                            {formatCurrency(c.creditUsed)} / {formatCurrency(c.creditLimit)}
+                            <div className="bcr-agent-rev-share" style={c.overLimit ? { color: '#b91c1c', fontWeight: 600 } : undefined}>
+                              {c.overLimit ? `Over limit, ${c.utilizationPct}%` : `${c.utilizationPct}% used`}
+                            </div>
+                          </>
+                        ) : (
+                          <span className="muted">No credit limit on file</span>
+                        )}
+                      </td>
+                      <td>{c.overdueReason || 'No recorded explanation'}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="bcr-link-btn"
+                          aria-label={`View customer ${c.customerName}`}
+                          onClick={() => onViewCustomer && onViewCustomer(c.customerId)}
+                        >
+                          View customer
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {delinquentCount > customers.length ? (
+            <p className="bcr-chart-footnote">
+              Showing the {customers.length} longest overdue of {delinquentCount} flagged customers. The full list is in the overdue accounts table below.
+            </p>
+          ) : null}
+        </>
+      )}
+    </section>
+  );
+}
+
 export default function BranchDelinquencyReportView({
   data,
   canPickBranch: _canPickBranch = false,
@@ -533,6 +681,10 @@ export default function BranchDelinquencyReportView({
           )}
         </section>
       </div>
+
+      {data?.creditAnalysis ? (
+        <CreditAnalysisCard analysis={data.creditAnalysis} onViewCustomer={onViewCustomer} />
+      ) : null}
 
       {/* Long-overdue account monitoring (shared BM / OM desk) */}
       {orgAccountsCard || (

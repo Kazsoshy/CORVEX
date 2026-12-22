@@ -80,7 +80,7 @@ test('menu items open working routes for the operating manager', () => {
     navigate: (to) => calls.push(to),
     ledgerPath: OM_LEDGER_PATH,
     customerBasePath: '/operating-manager/operations/customers',
-    approvalCenterPath: '/operating-manager/operations/approval-center?tab=collections',
+    approvalCenterPath: '/operating-manager/operations/approval-center?tab=ci',
   });
   const items = receiptMenuItems(ROWS.Completed, nav);
   items.find((i) => i.key === 'payment').onSelect();
@@ -90,7 +90,7 @@ test('menu items open working routes for the operating manager', () => {
   assert.deepEqual(calls, [
     '/operating-manager/ledger?tab=payments&q=R-1',
     '/operating-manager/operations/customers/9',
-    '/operating-manager/operations/approval-center?tab=collections',
+    '/operating-manager/operations/approval-center?tab=ci',
   ]);
   assert.equal(resolveOperatingManagerPage('/operating-manager/ledger').pageType, 'ledger');
   assert.equal(resolveOperatingManagerPage('/operating-manager/operations/customers/9').pageType, 'customerDetail');

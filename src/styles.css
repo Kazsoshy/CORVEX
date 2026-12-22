@@ -77,7 +77,7 @@
   --red: var(--danger);
   --red-soft: rgba(185, 28, 28, 0.1);
 
-  --sidebar-bg: #040434;
+  --sidebar-bg: #153450;
 
   --surface-glass: #FFFFFF;
   --primary-glass: rgba(21, 52, 80, 0.04);
@@ -238,7 +238,7 @@ select {
   border-radius: 0;
   border-right: 1px solid var(--border);
   width: var(--sidebar-width);
-  background: #040434;
+  background: #153450;
   position: relative;
   z-index: 30;
   box-shadow: none;
@@ -7159,9 +7159,15 @@ select {
 
 .customer-dash-priority {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 16px;
   align-items: stretch;
+}
+
+@media (max-width: 1200px) {
+  .customer-dash-priority {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .customer-dash-priority-card {
@@ -11106,6 +11112,12 @@ table td.table-actions > .button:not(:first-child) {
   border-radius: 999px;
   flex: 0 0 auto;
   box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.12);
+}
+
+.route-map-legend__swatch--dashed {
+  background: transparent;
+  border-style: dashed;
+  border-width: 2px;
 }
 
 .route-map-legend__swatch--ring {

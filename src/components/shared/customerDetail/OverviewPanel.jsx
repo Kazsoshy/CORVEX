@@ -70,7 +70,7 @@ export function OverviewPanel({
     isCollector
       ? { label: 'Payment standing', value: <StatusBadge status={standing} /> }
       : null,
-    isCollector && customer.overdueReason
+    (isCollector || isOm || isBm) && customer.overdueReason
       ? {
         label: 'Overdue reason',
         value: (
@@ -84,6 +84,22 @@ export function OverviewPanel({
                 {customer.overdueReasonDetail}
               </span>
             ) : null}
+          </span>
+        ),
+      }
+      : null,
+    isBm && customer.sawRank
+      ? {
+        label: 'SAW priority rank',
+        value: (
+          <span>
+            <strong>#{customer.sawRank.rank}</strong>
+            {' '}of {customer.sawRank.total}
+            <span className="muted" style={{ display: 'block', fontSize: '0.78rem', marginTop: 2 }}>
+              Within your branch
+              {customer.sawRank.score != null ? ` · score ${Number(customer.sawRank.score).toFixed(3)}` : ''}
+              {customer.sawRank.generatedAt ? ` · as of ${formatDisplayDate(customer.sawRank.generatedAt)}` : ''}
+            </span>
           </span>
         ),
       }

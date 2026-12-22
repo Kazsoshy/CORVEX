@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { login as apiLogin, getEntryPathForRole } from '../../api/authService.js';
 import {
   fetchCustomerPortalMe,
+  fetchCustomerPortalBalances,
   fetchCustomerPortalPayments,
   fetchCustomerPortalReceiptById,
   fetchCustomerPortalReceipts,
@@ -129,11 +130,16 @@ function monthStartKey(monthStart) {
 function AccountDetailsPage() {
   const navigate = useNavigate();
   const [account, setAccount] = useState(null);
+  const [balances, setBalances] = useState(null);
   const [loading, setLoading] = useState(true);
   useEffect(() => {
     async function load() {
-      const res = await fetchCustomerPortalMe();
-      if (res.success && res.data) setAccount(res.data);
+      const [meRes, balRes] = await Promise.all([
+        fetchCustomerPortalMe(),
+        fetchCustomerPortalBalances(),
+      ]);
+      if (meRes.success && meRes.data) setAccount(meRes.data);
+      if (balRes.success) setBalances(balRes.data || null);
       setLoading(false);
     }
     load();
@@ -146,58 +152,48 @@ function AccountDetailsPage() {
     daysOverdue: account.days_overdue,
     has_overdue_invoice: account.has_overdue_invoice,
   });
+  const recorded = balances?.recorded_overdue_reason;
   return <div className="page customer-page">
     <section className="panel content-panel relative overflow-hidden">
       <div className="list-section-header"><h3>Personal Information</h3></div>
       <DetailRowsTable rows={[
-        { label: 'Customer Name', value: <strong>{`${account.first_name || ''} ${account.last_name || ''}`.trim() || '—'}</strong> },
-        { label: 'Account Number', value: <span className="mono-cell">{account.customer_code || account.customer_id || '—'}</span> },
-        { label: 'Address', value: account.complete_address || account.address || '—' },
-        { label: 'Branch', value: account.branch_name || '—' },
-        { label: 'Territory', value: account.territory_name || '—' },
-      ]} />
-    </section>
-
-    <section className="panel content-panel relative overflow-hidden">
-      <div className="list-section-header"><h3>Contact Information</h3></div>
-      <DetailRowsTable rows={[
+        { label: 'Full Name', value: <strong>{`${account.first_name || ''} ${account.middle_name || ''} ${account.last_name || ''}`.replace(/\s+/g, ' ').trim() || '—'}</strong> },
+        { label: 'Customer ID', value: <span className="mono-cell">{account.customer_id || '—'}</span> },
+        { label: 'Account Number', value: <span className="mono-cell">{account.customer_code || '—'}</span> },
         { label: 'Contact Number', value: formatPhone(account.contact_phone) },
         { label: 'Portal Email', value: account.portal_email || '—' },
         { label: 'Sign-in Email', value: account.sign_in_email || '—' },
+        { label: 'Registered Address', value: account.complete_address || account.address || '—' },
       ]} />
     </section>
 
     <section className="panel content-panel relative overflow-hidden">
-      <div className="list-section-header"><h3>Account Status & Credit</h3></div>
+      <div className="list-section-header"><h3>Account Information</h3></div>
       <DetailRowsTable rows={[
         { label: 'Account Status', value: <StatusBadge status={account.status || '—'} /> },
         { label: 'Portal Status', value: <StatusBadge status={portalStatusLabel(account.portal_status)} /> },
-        { label: 'Account Standing', value: <StatusBadge status={standing} /> },
-        { label: 'Payment Status', value: <StatusBadge status={account.payment_status || '—'} /> },
+        { label: 'Account Created', value: account.created_at ? formatDisplayDate(account.created_at) : '—' },
+        { label: 'Assigned Branch', value: account.branch_name || '—' },
+        { label: 'Territory', value: account.territory_name || '—' },
+        { label: 'Assigned Sales Agent', value: account.assigned_sales_agent_name || 'Not assigned yet' },
+        { label: 'Agent Employee ID', value: account.assigned_sales_agent_employee_id || '—' },
         { label: 'Credit Limit', value: formatCurrency(Number(account.credit_limit || 0)) },
+      ]} />
+    </section>
+
+    <section className="panel content-panel relative overflow-hidden">
+      <div className="list-section-header"><h3>Financial Information</h3></div>
+      <DetailRowsTable rows={[
         { label: 'Outstanding Balance', value: <strong>{formatCurrency(Number(account.outstanding_balance || 0))}</strong> },
+        { label: 'Total Overdue Balance', value: formatCurrency(Number(balances?.overdue_total || 0)) },
+        { label: 'Overdue Payments', value: String(balances?.overdue_count ?? 0) },
         {
-          label: 'Overdue Duration',
-          value: overdueDays > 0 ? `${overdueDays} day${overdueDays === 1 ? '' : 's'}` : 'None',
+          label: 'Next Payment Deadline',
+          value: account.earliest_due_date ? formatDisplayDate(account.earliest_due_date) : '—',
         },
         {
           label: 'Payment Due Day',
           value: account.payment_due_day ? `Day ${account.payment_due_day}` : '—',
-        },
-      ]} />
-    </section>
-
-    <section className="panel content-panel relative overflow-hidden">
-      <div className="list-section-header"><h3>Assigned Sales Agent & Schedule</h3></div>
-      <DetailRowsTable rows={[
-        { label: 'Assigned Sales Agent', value: account.assigned_sales_agent_name || 'Not assigned yet' },
-        {
-          label: 'Agent Employee ID',
-          value: account.assigned_sales_agent_employee_id || '—',
-        },
-        {
-          label: 'Next Payment Deadline',
-          value: account.earliest_due_date ? formatDisplayDate(account.earliest_due_date) : '—',
         },
         {
           label: 'Monthly Payment',
@@ -207,14 +203,39 @@ function AccountDetailsPage() {
         },
       ]} />
       <div className="flex flex-wrap gap-2 mt-3">
+        <button className="button secondary" type="button" onClick={() => navigate('/customer/payment-history')}>
+          Payment history
+        </button>
         <button className="button secondary" type="button" onClick={() => navigate('/customer/payment-schedule')}>
-          Open payment schedule
+          Payment schedule
+        </button>
+      </div>
+    </section>
+
+    <section className="panel content-panel relative overflow-hidden">
+      <div className="list-section-header"><h3>Account Monitoring</h3></div>
+      <DetailRowsTable rows={[
+        { label: 'Payment Standing', value: <StatusBadge status={standing} /> },
+        { label: 'Payment Status', value: <StatusBadge status={account.payment_status || '—'} /> },
+        {
+          label: 'Overdue Duration',
+          value: overdueDays > 0 ? `${overdueDays} day${overdueDays === 1 ? '' : 's'}` : 'None',
+        },
+        {
+          label: 'Recorded Overdue Reason',
+          value: recorded?.label || recorded?.remarks || 'No recorded explanation',
+        },
+        {
+          label: 'Collection Remarks',
+          value: recorded?.remarks || '—',
+        },
+      ]} />
+      <div className="flex flex-wrap gap-2 mt-3">
+        <button className="button secondary" type="button" onClick={() => navigate('/customer/balances')}>
+          View overdue accounts
         </button>
         <button className="button secondary" type="button" onClick={() => navigate('/customer/purchase-requests')}>
           Contact sales agent
-        </button>
-        <button className="button secondary" type="button" onClick={() => navigate('/customer/balances')}>
-          View overdue accounts
         </button>
       </div>
     </section>
@@ -733,6 +754,18 @@ function AccountSettingsPage({
   return <CustomerProfilePanel mode="settings" showToast={showToast} />;
 }
 
+/** Pages whose in-page title and subtitle block is not shown (the top bar already names the page). */
+const PAGES_WITHOUT_HEADER = new Set([
+  'purchases',
+  'balances',
+  'accountDetails',
+  'purchaseRequests',
+  'paymentSchedule',
+  'paymentHistory',
+  'salesHistory',
+  'receipts',
+]);
+
 export function CustomerPageBody({
   page,
   navigate,
@@ -805,7 +838,7 @@ export function CustomerPageBody({
   }
   return (
     <div className="cp-canvas">
-      {page.pageType !== 'dashboard' && page.pageType !== 'home' ? (
+      {page.pageType !== 'dashboard' && page.pageType !== 'home' && !PAGES_WITHOUT_HEADER.has(page.pageType) ? (
         <header className="cp-page-head">
           <h2>{page.title}</h2>
           {page.description ? <p>{page.description}</p> : null}

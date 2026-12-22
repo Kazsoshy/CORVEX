@@ -560,7 +560,7 @@ export default function BranchInventoryReportView({
               Inventory analysis
               <InfoTip
                 label="About inventory analysis"
-                text="Uses existing stock status bands (Sufficient / Low / Critical / Out), sell-through, and units sold in this period. No separate fast-mover or excess-stock thresholds."
+                text="Uses existing stock status bands (Sufficient / Low / Critical / Out), sell-through, and Confirmed invoice units sold in this period. No separate fast-mover or excess-stock company thresholds."
               />
             </h3>
             <span className="bcr-card-sub">
@@ -568,23 +568,35 @@ export default function BranchInventoryReportView({
             </span>
           </div>
           <div className="map-standing-chips" role="group" aria-label="Analysis summary" style={{ marginBottom: 12 }}>
-            <div className="map-standing-chip" style={{ cursor: 'default' }}>
-              Needs attention
+            <button
+              type="button"
+              className="map-standing-chip"
+              onClick={() => setMovementFilter('attention')}
+            >
+              Needs replenishment
               <em>{analysisCounts.attention}</em>
-            </div>
-            <div className="map-standing-chip" style={{ cursor: 'default' }}>
+            </button>
+            <button
+              type="button"
+              className="map-standing-chip"
+              onClick={() => setMovementFilter('sold')}
+            >
               Sold in period
               <em>{analysisCounts.sold}</em>
-            </div>
-            <div className="map-standing-chip" style={{ cursor: 'default' }}>
+            </button>
+            <button
+              type="button"
+              className="map-standing-chip"
+              onClick={() => setMovementFilter('zero-sale')}
+            >
               On hand, no sales
               <em>{analysisCounts.zeroSale}</em>
-            </div>
+            </button>
           </div>
           {topByUnitsSold.length ? (
             <>
               <h4 className="bcr-card-title" style={{ fontSize: '0.9rem', margin: '0 0 8px' }}>
-                Highest units sold
+                Highest units sold (period)
               </h4>
               <ul className="bcr-method-list" style={{ marginBottom: 4 }}>
                 {topByUnitsSold.map((item) => (
@@ -612,7 +624,13 @@ export default function BranchInventoryReportView({
       {canPickBranch ? null : (
         <section className="bcr-card" aria-label="Product movement">
           <div className="bcr-card-head">
-            <h3 className="bcr-card-title">Product movement</h3>
+            <h3 className="bcr-card-title">
+              Units sold (period)
+              <InfoTip
+                label="About units sold"
+                text="Confirmed invoice line quantities in the selected period — not the warehouse stock_movements ledger (restock / transfer / adjustment)."
+              />
+            </h3>
           </div>
           <div
             className="segmented-control"

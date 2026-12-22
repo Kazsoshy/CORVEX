@@ -223,6 +223,10 @@ export async function ensureSchema(client) {
     ALTER TABLE credit_investigations ADD COLUMN IF NOT EXISTS decision_remarks TEXT;
     ALTER TABLE credit_investigations ADD COLUMN IF NOT EXISTS decided_at TIMESTAMP;
     ALTER TABLE customer_credit_info ADD COLUMN IF NOT EXISTS payment_due_day SMALLINT;
+    ALTER TABLE customer_credit_info ADD COLUMN IF NOT EXISTS is_blacklisted BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE customer_credit_info ADD COLUMN IF NOT EXISTS blacklisted_at TIMESTAMPTZ;
+    ALTER TABLE customer_credit_info ADD COLUMN IF NOT EXISTS blacklisted_by INTEGER;
+    ALTER TABLE customer_credit_info ADD COLUMN IF NOT EXISTS blacklist_reason TEXT;
     ALTER TABLE customers ALTER COLUMN longitude DROP NOT NULL;
 
     ALTER TABLE purchase_requests ADD COLUMN IF NOT EXISTS sales_invoices_id INTEGER;
@@ -467,6 +471,32 @@ export async function ensureSchema(client) {
     ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS destination_schedule_confirmed_by INTEGER REFERENCES users(id);
     ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS delivery_schedule_notes TEXT;
     ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS schedule_updated_at TIMESTAMP;
+    ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS transport_available BOOLEAN NOT NULL DEFAULT TRUE;
+  `);
+
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS inventory_transfer_delivery_history (
+      history_id SERIAL PRIMARY KEY,
+      transfer_id INTEGER NOT NULL REFERENCES inventory_transfers(transfer_id) ON DELETE CASCADE,
+      event_type VARCHAR(40) NOT NULL,
+      delivery_status VARCHAR(30),
+      requested_delivery_date DATE,
+      confirmed_delivery_date DATE,
+      vehicle_id INTEGER REFERENCES branch_vehicles(vehicle_id),
+      transport_available BOOLEAN,
+      remarks TEXT,
+      changed_by INTEGER REFERENCES users(id),
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_transfer_delivery_history_transfer
+      ON inventory_transfer_delivery_history (transfer_id, created_at DESC);
+  `);
+
+  // Customer map-pin verification (collector route accuracy).
+  await client.query(`
+    ALTER TABLE customers ADD COLUMN IF NOT EXISTS location_verified BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE customers ADD COLUMN IF NOT EXISTS location_verified_at TIMESTAMP;
+    ALTER TABLE customers ADD COLUMN IF NOT EXISTS location_verified_by INTEGER REFERENCES users(id);
   `);
 
   // Restock / stock-count approval columns for existing databases.
@@ -837,6 +867,21 @@ export async function ensureSchema(client) {
     ALTER TABLE field_visits ADD COLUMN IF NOT EXISTS visit_remarks TEXT;
     ALTER TABLE field_visits ADD COLUMN IF NOT EXISTS visited_at TIMESTAMP;
     ALTER TABLE field_visits ADD COLUMN IF NOT EXISTS dispatch_snapshot_json JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+    ALTER TABLE field_visits DROP CONSTRAINT IF EXISTS field_visits_status_check;
+    ALTER TABLE field_visits
+      ADD CONSTRAINT field_visits_status_check
+      CHECK (status IN (
+        'Pending',
+        'Pending Visit',
+        'Scheduled',
+        'In Progress',
+        'Visited',
+        'Follow-up Required',
+        'Unsuccessful Visit',
+        'Completed',
+        'Cancelled'
+      ));
 
     ALTER TABLE collection_payment ADD COLUMN IF NOT EXISTS reference_number VARCHAR(100);
     ALTER TABLE collection_payment ADD COLUMN IF NOT EXISTS payment_proof_image TEXT;

@@ -1,9 +1,10 @@
-import { osrmDrivingRoute, osrmDrivingTable } from './osrm.js';
+import { osrmDrivingRouteReliable, osrmDrivingTable } from './osrm.js';
 import { nearestNeighborOrder, optimizePriorityAwareRoute } from './routeOrder.js';
 
 /**
  * Optimize a field visit sequence without SAW scores.
  * Uses OSRM road table when available; falls back to haversine nearest-neighbor.
+ * Road polyline uses reliable OSRM (full route + leg stitch); never invents roads.
  * @param {{ lat: number, lng: number }} start
  * @param {Array<{ id: string|number, lat: number, lng: number, label?: string }>} stops
  */
@@ -84,20 +85,21 @@ export async function optimizeFieldStops(start, stops = []) {
       [depot.lon, depot.lat],
       ...ordered.map((s) => [Number(s.lon ?? s.lng), Number(s.lat)]),
     ];
-    const route = await Promise.race([
-      osrmDrivingRoute(routeWaypoints),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('OSRM route timeout')), 6000)),
-    ]);
+    const route = await osrmDrivingRouteReliable(routeWaypoints, { timeoutMs: 10000 });
     polyline = route?.positions || [];
     distanceKm = route?.distanceKm || 0;
     durationMin = route?.durationMin || 0;
-    if (polyline.length) provider = provider === 'haversine-fallback' ? 'osrm-route-only' : 'osrm';
+    if (polyline.length >= 2) {
+      if (provider === 'haversine-fallback') provider = 'osrm-route-only';
+      else if (route.provider === 'osrm-legs') provider = 'osrm-legs';
+      else provider = 'osrm';
+    } else {
+      polyline = [];
+      if (provider === 'osrm') provider = 'osrm-order-no-geometry';
+    }
   } catch {
-    polyline = [
-      [depot.lat, depot.lon],
-      ...ordered.map((s) => [Number(s.lat), Number(s.lon ?? s.lng)]),
-    ];
-    if (provider === 'osrm') provider = 'osrm-order-haversine-path';
+    polyline = [];
+    if (provider === 'osrm') provider = 'osrm-order-no-geometry';
   }
 
   return {

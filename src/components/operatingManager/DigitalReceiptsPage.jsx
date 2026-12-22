@@ -225,7 +225,7 @@ export function DigitalReceiptsPage({
   navigate,
   ledgerPath = OM_LEDGER_PATH,
   customerBasePath = '/operating-manager/operations/customers',
-  approvalCenterPath = '/operating-manager/operations/approval-center?tab=collections',
+  approvalCenterPath = '/operating-manager/operations/approval-center?tab=ci',
 }) {
   const locked = lockedBranchId != null && String(lockedBranchId) !== '';
   const [receipts, setReceipts] = useState([]);

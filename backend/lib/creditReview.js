@@ -338,7 +338,8 @@ export async function buildCustomerCreditEvidence(client, customerId) {
 }
 
 /**
- * Transparent rule-based risk. Returns { level, score, reasons[] }.
+ * Transparent rule-based risk heuristic. Returns { level, score, reasons[] }.
+ * Cutoffs are system defaults — not official company credit policy until confirmed.
  */
 export function assessCreditRisk(evidence) {
   const financial = evidence?.financial || {};
@@ -737,10 +738,18 @@ export async function createCreditReview(client, {
   }
 
   const creditLimitRes = await client.query(
-    `SELECT COALESCE(credit_limit, 0) AS credit_limit
+    `SELECT COALESCE(credit_limit, 0) AS credit_limit,
+            is_blacklisted
      FROM customer_credit_info WHERE customer_id = $1`,
     [customerId]
   );
+  if (creditLimitRes.rows[0]?.is_blacklisted) {
+    const err = new Error(
+      'This account is blacklisted. Credit applications stay blocked until a Branch Manager clears the blacklist.'
+    );
+    err.status = 403;
+    throw err;
+  }
   const hasApprovedCredit = money(creditLimitRes.rows[0]?.credit_limit) > 0;
   if (!hasApprovedCredit && !(creditProfile && typeof creditProfile === 'object')) {
     const err = new Error(

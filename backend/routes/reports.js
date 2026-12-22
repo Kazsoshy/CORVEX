@@ -16,6 +16,8 @@ import {
   loadInventoryReport,
   DELINQUENCY_PAGE_SIZE,
   filterDelinquencyAccounts,
+  filterDelinquencyAccountsByStaff,
+  buildDelinquencyFilterOptions,
 } from '../lib/branchReports.js';
 import { resolveReportBranchScope, describeReportScope } from '../lib/reportBranchScope.js';
 import {
@@ -31,7 +33,7 @@ import {
   stopsClosedFields,
   sumStopsClosed,
 } from '../lib/reportByBranch.js';
-import { readCreditExposure } from '../lib/creditExposure.js';
+import { buildCreditAnalysis, readCreditExposure } from '../lib/creditExposure.js';
 import {
   OVERDUE_CUSTOMER_SQL,
   overdueCustomerAsOfSql,
@@ -832,6 +834,15 @@ router.get('/delinquency', requireAuth, async (req, res) => {
     if (!agingAllowed.has(agingRaw)) {
       return res.status(400).json({ success: false, message: 'Unknown aging filter.' });
     }
+    const collectorId = req.query.collector_id != null && String(req.query.collector_id).trim() !== ''
+      ? String(req.query.collector_id).trim()
+      : null;
+    const salesAgentId = req.query.sales_agent_id != null && String(req.query.sales_agent_id).trim() !== ''
+      ? String(req.query.sales_agent_id).trim()
+      : null;
+    const reasonCode = req.query.reason_code != null && String(req.query.reason_code).trim() !== ''
+      ? String(req.query.reason_code).trim()
+      : null;
     const data = await loadDelinquencyReport(pool, {
       resolved,
       branchScoped: scope.branchScoped,
@@ -839,8 +850,14 @@ router.get('/delinquency', requireAuth, async (req, res) => {
     });
     // Aging filter applies only to the overdue accounts list (KPIs / by-branch stay full-scope).
     let listAccounts = filterDelinquencyAccounts(data.accounts, agingRaw);
+    const accountFilterOptions = buildDelinquencyFilterOptions(listAccounts);
+    listAccounts = filterDelinquencyAccountsByStaff(listAccounts, {
+      collectorId,
+      salesAgentId,
+      reasonCode,
+    });
     if (sort != null) listAccounts = sortDelinquencyAccounts(listAccounts, sort, dir);
-    else if (agingRaw !== 'all') {
+    else if (agingRaw !== 'all' || collectorId || salesAgentId || reasonCode) {
       // Keep default days-desc order after filtering.
       listAccounts = sortDelinquencyAccounts(listAccounts, 'days', 'desc');
     }
@@ -861,6 +878,11 @@ router.get('/delinquency', requireAuth, async (req, res) => {
     const byBranch = scope.mode === 'all'
       ? await loadDelinquencyByBranch(pool, { resolved, org: data.summary })
       : undefined;
+    // Credit analysis uses the full overdue list (before aging / staff filters and paging).
+    const creditAnalysis = await buildCreditAnalysis(pool, {
+      accounts: data.accounts,
+      branchId: scope.branchScoped ? scope.bid : null,
+    });
     let pagedAccounts = listAccounts;
     let accountsPagination;
     if (page != null) {
@@ -882,7 +904,14 @@ router.get('/delinquency', requireAuth, async (req, res) => {
         ...data,
         accounts: pagedAccounts,
         ...(accountsPagination ? { accountsPagination } : {}),
+        accountFilterOptions,
+        staffFilters: {
+          collectorId,
+          salesAgentId,
+          reasonCode,
+        },
         pointInTime,
+        creditAnalysis,
         scope: describeReportScope(scope),
         ...(byBranch ? { byBranch } : {}),
       },

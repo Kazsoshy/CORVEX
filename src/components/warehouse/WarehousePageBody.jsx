@@ -2702,18 +2702,26 @@ function TransferDetailPage({
 
         <DetailRowsTable rows={[
           { label: 'Submitted by', value: transfer.submitted_by_name || '—' },
-          { label: 'Submitted', value: formatDisplayDate(transfer.submitted_date) },
+          { label: 'Request date', value: formatDisplayDate(transfer.submitted_date || transfer.created_at) },
           {
-            label: 'Requested delivery',
+            label: 'Proposed delivery',
             value: formatDisplayDate(transfer.requested_delivery_date) || '—',
           },
           {
-            label: 'Expected arrival',
+            label: 'Confirmed arrival',
             value: formatDisplayDate(transfer.confirmed_delivery_date || transfer.requested_delivery_date) || '—',
           },
           {
             label: 'Delivery status',
             value: <StatusBadge status={transfer.delivery_status || 'Pending'} />,
+          },
+          {
+            label: 'Transportation',
+            value: transfer.transport_available === false
+              ? 'Unavailable'
+              : (transfer.vehicle_label
+                ? `${transfer.vehicle_label}${transfer.vehicle_plate ? ` (${transfer.vehicle_plate})` : ''}`
+                : 'Not assigned'),
           },
           ...(transfer.notes ? [{ label: 'Notes', value: transfer.notes }] : []),
           ...(transfer.approved_by_name ? [{ label: 'Approved by', value: transfer.approved_by_name }] : []),

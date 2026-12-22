@@ -332,6 +332,8 @@ export async function applyCollectionPayment(client, user, body, ipAddress = '12
   const rawProof = String(
     body.payment_proof_image ?? body.gcash_payment_proof ?? body.paymentProof ?? ''
   ).trim();
+  const officeChannel = isOfficeCollectionChannel(body);
+
   if (canonicalMethod === 'GCash') {
     if (!rawRef || rawRef.length < 6) {
       throw new ApplyError('A valid GCash reference number (at least 6 characters) is required.', 400);
@@ -346,10 +348,17 @@ export async function applyCollectionPayment(client, user, body, ipAddress = '12
     if (dupRef.rows.length) {
       throw new ApplyError('This GCash reference number has already been recorded.', 409);
     }
+    if (officeChannel && !rawProof) {
+      throw new ApplyError('GCash office collections require a payment proof image.', 400);
+    }
+    if (rawProof && !rawProof.startsWith('data:image/')) {
+      throw new ApplyError('payment_proof_image must be a valid image upload.', 400);
+    }
+    if (rawProof && rawProof.length > 900_000) {
+      throw new ApplyError('Payment proof is too large. Use a smaller image.', 400);
+    }
   }
   const paymentProofImage = canonicalMethod === 'GCash' && rawProof ? rawProof : null;
-
-  const officeChannel = isOfficeCollectionChannel(body);
 
   let access;
   let visitGate;

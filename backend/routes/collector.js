@@ -2339,6 +2339,143 @@ router.get('/long-overdue', async (req, res) => {
   }
 });
 
+/**
+ * Ensure a same-day Collection visit exists so the collector can attach
+ * not-present photo evidence for a long-overdue permanent-book customer.
+ * Does not bypass another collector's existing visit for the day.
+ */
+router.post('/long-overdue/:customerId/not-present-visit', async (req, res) => {
+  const pool = req.app.locals.pool;
+  const user = req.currentUser;
+  const customerId = Number(req.params.customerId);
+  const workDate = manilaDateString();
+
+  if (!Number.isFinite(customerId) || customerId <= 0) {
+    return res.status(400).json({ success: false, message: 'Invalid customer id.' });
+  }
+  if (user.branchId == null) {
+    return res.status(403).json({ success: false, message: 'No branch assigned.' });
+  }
+
+  const leaveGate = await rejectIfConfirmedUnavailable(pool, {
+    collectorId: user.id,
+    branchId: user.branchId,
+    workDate,
+  });
+  if (leaveGate.blocked) {
+    return res.status(409).json({ success: false, message: leaveGate.message });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const bookGate = await assertCollectorPermanentBook(client, user, customerId);
+    if (!bookGate.ok) {
+      await client.query('ROLLBACK');
+      return res.status(bookGate.status).json({ success: false, message: bookGate.message });
+    }
+
+    const overdue = await client.query(
+      `SELECT c.customer_id, COALESCE(ca.outstanding_balance, 0)::float AS outstanding_balance
+       FROM customers c
+       LEFT JOIN customer_activity ca ON ca.customer_id = c.customer_id
+       WHERE c.customer_id = $1
+         AND c.branch_id = $2
+         AND c.status = 'Active'
+         AND c.account_manager_id = $3
+         AND COALESCE(ca.outstanding_balance, 0) > 0`,
+      [customerId, user.branchId, user.id]
+    );
+    if (!overdue.rows.length) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        success: false,
+        message: 'Customer must be an active permanent-book account with an outstanding balance.',
+      });
+    }
+
+    const existing = await client.query(
+      `SELECT visit_id, user_id, status, visit_outcome
+       FROM field_visits
+       WHERE customer_id = $1
+         AND visit_type = 'Collection'
+         AND scheduled_date = $2::date
+       ORDER BY visit_id DESC
+       LIMIT 1
+       FOR UPDATE`,
+      [customerId, workDate]
+    );
+
+    if (existing.rows.length) {
+      const visit = existing.rows[0];
+      if (Number(visit.user_id) !== Number(user.id)) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          success: false,
+          message: 'This customer already has a collection visit assigned to another collector today. Ask your Branch Manager to reassign or add a stop.',
+        });
+      }
+      if (String(visit.status || '') === 'Completed') {
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          success: false,
+          message: visit.visit_outcome
+            ? `Today's visit is already completed (${visit.visit_outcome}).`
+            : "Today's visit is already completed.",
+        });
+      }
+      await client.query('COMMIT');
+      return res.json({
+        success: true,
+        message: 'Using today\'s existing visit for not-present evidence.',
+        data: {
+          visit_id: visit.visit_id,
+          customer_id: customerId,
+          scheduled_date: workDate,
+          created: false,
+        },
+      });
+    }
+
+    const inserted = await client.query(
+      `INSERT INTO field_visits (
+         customer_id, user_id, visit_type, status, scheduled_date, visit_remarks
+       ) VALUES ($1, $2, 'Collection', 'Pending', $3::date, $4)
+       RETURNING visit_id, customer_id, status, scheduled_date::text AS scheduled_date`,
+      [
+        customerId,
+        user.id,
+        workDate,
+        'Collector-initiated not-present evidence (long overdue)',
+      ]
+    );
+    await client.query('COMMIT');
+    const row = inserted.rows[0];
+    return res.status(201).json({
+      success: true,
+      message: 'Visit opened for not-present evidence.',
+      data: {
+        visit_id: row.visit_id,
+        customer_id: row.customer_id,
+        scheduled_date: row.scheduled_date,
+        created: true,
+      },
+    });
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch { /* already finished */ }
+    if (error?.code === '23505') {
+      return res.status(409).json({
+        success: false,
+        message: 'A collection visit already exists for this customer today.',
+      });
+    }
+    console.error('[Collector] POST /long-overdue/:customerId/not-present-visit error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to open not-present visit.' });
+  } finally {
+    client.release();
+  }
+});
+
 // POST /api/collector/credit-investigations — full CI submission is Sales-only.
 router.post('/credit-investigations', async (_req, res) => {
   return res.status(403).json({

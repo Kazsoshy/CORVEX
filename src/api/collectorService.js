@@ -335,6 +335,11 @@ export function mapSawRowToRouteStop(row, visitByCustomer = new Map()) {
     // API maps cust_lat→latitude; accept either so pins match customer geo.
     latitude: row.latitude ?? row.cust_lat ?? null,
     longitude: row.longitude ?? row.cust_lon ?? null,
+    locationVerified: Boolean(row.location_verified ?? row.locationVerified),
+    locationStatus: row.location_status
+      || row.locationStatus
+      || ((row.latitude ?? row.cust_lat) == null ? 'missing'
+        : (row.location_verified || row.locationVerified ? 'verified' : 'unverified')),
     invoiceStatus: row.invoice_status,
     dueDate: row.due_date,
     visitReasons,
@@ -553,6 +558,22 @@ export async function fetchCollectorLongOverdue({ aging = 'long' } = {}) {
       success: false,
       data: [],
       message: error.response?.data?.message || 'Failed to load long-overdue accounts.',
+    };
+  }
+}
+
+/** Open or reuse today's visit so not-present photo evidence can be attached. */
+export async function ensureLongOverdueNotPresentVisit(customerId) {
+  try {
+    const response = await apiClient.post(
+      `/collector/long-overdue/${customerId}/not-present-visit`
+    );
+    return response.data;
+  } catch (error) {
+    console.error('Failed to open not-present visit:', error);
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to open not-present visit.',
     };
   }
 }

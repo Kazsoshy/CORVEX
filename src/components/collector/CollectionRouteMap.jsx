@@ -21,12 +21,15 @@ import {
   routeMapPinColor,
   routeMapCompletionSummary,
   ROUTE_MAP_PIN,
+  ROUTE_MAP_LEGEND_ITEMS,
+  ROUTE_MAP_LOCATION_LEGEND_ITEMS,
 } from '../../utils/routeMapPins.js';
 import {
   buildCollectionAreaCircles,
   collectionAreaFitPoints,
   normalizeCollectionAreas,
 } from '../../utils/collectionAreaLayers.js';
+import { resolveCustomerLocationStatus } from '../../utils/customerLocation.js';
 
 function stopCoords(stop) {
   const lat = Number(stop.latitude);
@@ -127,6 +130,7 @@ export default function CollectionRouteMap({
           territory_name: s.territoryName ?? s.territory_name ?? null,
         }));
       // Keep Confirm & Publish order (same # as BM / Today's Route list).
+      // Unverified pins still route (coords present) but are drawn hollow so staff can spot them.
       const res = await fetchDrivingRoute('published', payload);
       if (cancelled) return;
       if (res.success) {
@@ -303,6 +307,8 @@ export default function CollectionRouteMap({
       const pinKind = resolveRouteMapPinKind(pinFields);
       const completionSummary = routeMapCompletionSummary(pinFields);
       const markerColor = routeMapPinColor(pinKind, { selected });
+      const locationStatus = resolveCustomerLocationStatus(stop);
+      const unverified = locationStatus === 'unverified';
       const callable = hasCallablePhone(stop.phone);
 
       list.push({
@@ -311,7 +317,7 @@ export default function CollectionRouteMap({
         label: String(stop.routeIndex),
         color: markerColor,
         onClick: () => setSelectedId(id),
-        icon: createCustomIcon(markerColor, String(stop.routeIndex)),
+        icon: createCustomIcon(markerColor, String(stop.routeIndex), { unverified }),
         popupContent: (
           <div style={{ minWidth: 220, lineHeight: 1.45 }}>
             <div style={{ fontWeight: 700, fontSize: '0.95rem', color: brandDark }}>
@@ -323,6 +329,9 @@ export default function CollectionRouteMap({
             <div style={{ marginTop: 4, fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: 6 }}>
               <strong>Status:</strong>{' '}
               <StatusBadge status={completionSummary || stop.status} />
+            </div>
+            <div style={{ marginTop: 4, fontSize: '0.82rem', color: textMuted }}>
+              Pin: {unverified ? 'Unverified — confirm with Branch Manager' : 'Verified'}
             </div>
             {stop.phone && stop.phone !== '—' ? (
               <div style={{ marginTop: 4, fontSize: '0.82rem', color: textMuted }}>
@@ -478,9 +487,10 @@ export default function CollectionRouteMap({
 
       <RouteMapLegend
         areaItems={collectionAreas.length ? [COLLECTION_AREA_LEGEND_ITEM] : null}
+        items={[...ROUTE_MAP_LOCATION_LEGEND_ITEMS, ...ROUTE_MAP_LEGEND_ITEMS]}
         note={collectionAreas.length
-          ? 'Dashed navy rings are your authorized barangay zones. Numbered pins are today\'s customer stops.'
-          : 'Selected stop uses a darker navy pin. Green means the stop is finished for today.'}
+          ? 'Dashed navy rings are your authorized barangay zones. Hollow pins need Branch Manager location verification.'
+          : 'Hollow pins are unverified. Prefer the registered address for navigation until Branch Manager confirms the pin.'}
       />
 
       {selectedStop ? (() => {

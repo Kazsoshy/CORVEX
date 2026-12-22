@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
-import { fetchCollectorLongOverdue } from '../../api/collectorService.js';
+import {
+  ensureLongOverdueNotPresentVisit,
+  fetchCollectorLongOverdue,
+} from '../../api/collectorService.js';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
 import { formatCustomerDisplayId } from '../../utils/customerDisplay';
 import { CustomerListShell } from '../shared/CustomerListShell';
@@ -10,12 +13,13 @@ import { useServerPagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePaginatio
 
 /**
  * Long-overdue desk for collectors: reasons are read-only.
- * Proof of "not present" is recorded via Visit Outcomes when the stop is on today's route.
+ * Not-present proof opens (or reuses) today's visit, then Visit Outcomes.
  */
 export function LongOverduePage({ navigate, showToast }) {
   const [aging, setAging] = useState('long');
   const [loading, setLoading] = useState(true);
   const [rows, setRows] = useState([]);
+  const [proofBusyId, setProofBusyId] = useState(null);
   const pagination = useServerPagination({
     totalRecords: rows.length,
     pageSize: DEFAULT_PAGE_SIZE,
@@ -43,6 +47,23 @@ export function LongOverduePage({ navigate, showToast }) {
     (pagination.currentPage - 1) * DEFAULT_PAGE_SIZE,
     pagination.currentPage * DEFAULT_PAGE_SIZE
   );
+
+  const openNotPresentProof = async (row) => {
+    if (proofBusyId) return;
+    setProofBusyId(row.customer_id);
+    const result = await ensureLongOverdueNotPresentVisit(row.customer_id);
+    setProofBusyId(null);
+    if (!result.success) {
+      showToast?.(result.message || 'Could not open not-present proof.', 'error');
+      return;
+    }
+    const visitId = result.data?.visit_id || row.today_visit_id;
+    navigate(
+      `/collector/field-reports?customer=${row.customer_id}${
+        visitId ? `&visitId=${visitId}` : ''
+      }&from=route`
+    );
+  };
 
   return (
     <CustomerListShell
@@ -127,17 +148,14 @@ export function LongOverduePage({ navigate, showToast }) {
                     label: 'View details',
                     onSelect: () => navigate(detailPath),
                   },
-                  row.on_route_today
-                    ? {
-                      key: 'proof',
-                      label: 'Add not-present proof',
-                      onSelect: () => navigate(
-                        `/collector/field-reports?customer=${row.customer_id}${
-                          row.today_visit_id ? `&visitId=${row.today_visit_id}` : ''
-                        }&from=route`
-                      ),
-                    }
-                    : null,
+                  {
+                    key: 'proof',
+                    label: proofBusyId === row.customer_id
+                      ? 'Opening…'
+                      : 'Add not-present proof',
+                    disabled: proofBusyId === row.customer_id,
+                    onSelect: () => openNotPresentProof(row),
+                  },
                 ]}
               />
             </td>

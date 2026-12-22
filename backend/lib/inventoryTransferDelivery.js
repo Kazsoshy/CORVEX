@@ -6,9 +6,12 @@ export const DELIVERY_STATUSES = new Set([
   'Scheduled',
   'In Transit',
   'Delivered',
+  'Delayed',
+  'Rejected',
+  'Cancelled',
 ]);
 
-const OPEN_DELIVERY = new Set(['Pending', 'Approved', 'Scheduled', 'In Transit']);
+const OPEN_DELIVERY = new Set(['Pending', 'Approved', 'Scheduled', 'In Transit', 'Delayed']);
 
 export function parseIsoDateOnly(value) {
   if (value == null || value === '') return null;
@@ -24,17 +27,22 @@ export function parseIsoDateOnly(value) {
 
 export function computeDeliveryStatus(row) {
   const transferStatus = String(row.status || '');
+  if (transferStatus === 'Rejected') return 'Rejected';
   if (transferStatus === 'Received' || transferStatus === 'Completed') return 'Delivered';
   if (transferStatus === 'Shipped') return 'In Transit';
-  if (transferStatus === 'Rejected') return row.delivery_status || 'Pending';
+
+  const forced = String(row.delivery_status || '');
+  if (forced === 'Cancelled') return 'Cancelled';
+  if (forced === 'Delayed') return 'Delayed';
 
   const hasDate = Boolean(row.confirmed_delivery_date || row.requested_delivery_date);
   const hasVehicle = row.vehicle_id != null;
+  const transportOk = row.transport_available !== false;
   const sourceOk = Boolean(row.source_schedule_confirmed_at);
   const destOk = Boolean(row.destination_schedule_confirmed_at);
 
-  if (hasDate && hasVehicle && sourceOk && destOk) return 'Scheduled';
-  if (hasDate && hasVehicle && sourceOk) return 'Approved';
+  if (hasDate && hasVehicle && transportOk && sourceOk && destOk) return 'Scheduled';
+  if (hasDate && hasVehicle && transportOk && sourceOk) return 'Approved';
   return 'Pending';
 }
 
@@ -44,6 +52,7 @@ export function deliverySelectColumns(alias = 'it') {
     ${alias}.confirmed_delivery_date,
     ${alias}.delivery_status,
     ${alias}.vehicle_id,
+    COALESCE(${alias}.transport_available, TRUE) AS transport_available,
     ${alias}.source_schedule_confirmed_at,
     ${alias}.source_schedule_confirmed_by,
     ${alias}.destination_schedule_confirmed_at,
@@ -150,4 +159,53 @@ export async function listBranchVehiclesWithAvailability(client, {
         : null,
     };
   });
+}
+
+export async function recordDeliveryHistory(client, {
+  transferId,
+  eventType,
+  deliveryStatus = null,
+  requestedDeliveryDate = null,
+  confirmedDeliveryDate = null,
+  vehicleId = null,
+  transportAvailable = null,
+  remarks = null,
+  changedBy = null,
+}) {
+  await client.query(
+    `INSERT INTO inventory_transfer_delivery_history (
+       transfer_id, event_type, delivery_status,
+       requested_delivery_date, confirmed_delivery_date,
+       vehicle_id, transport_available, remarks, changed_by
+     ) VALUES ($1, $2, $3, $4::date, $5::date, $6, $7, $8, $9)`,
+    [
+      transferId,
+      eventType,
+      deliveryStatus,
+      requestedDeliveryDate,
+      confirmedDeliveryDate,
+      vehicleId,
+      transportAvailable,
+      remarks,
+      changedBy,
+    ]
+  );
+}
+
+export async function loadDeliveryHistory(client, transferId, limit = 40) {
+  const result = await client.query(
+    `SELECT h.history_id, h.transfer_id, h.event_type, h.delivery_status,
+            h.requested_delivery_date, h.confirmed_delivery_date,
+            h.vehicle_id, h.transport_available, h.remarks, h.changed_by, h.created_at,
+            u.full_name AS changed_by_name,
+            bv.label AS vehicle_label, bv.plate_number AS vehicle_plate
+     FROM inventory_transfer_delivery_history h
+     LEFT JOIN users u ON u.id = h.changed_by
+     LEFT JOIN branch_vehicles bv ON bv.vehicle_id = h.vehicle_id
+     WHERE h.transfer_id = $1
+     ORDER BY h.created_at DESC, h.history_id DESC
+     LIMIT $2`,
+    [transferId, limit]
+  );
+  return result.rows;
 }

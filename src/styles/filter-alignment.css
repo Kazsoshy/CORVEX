@@ -1,0 +1,531 @@
+/* Filter row alignment: single source of truth for every filter strip.
+   Loaded last (main.jsx) so it wins over the per-module filter rules.
+
+   One row, one control height, one gap:
+     - search grows first, selects / dates / labeled fields share equal widths
+     - action buttons keep their natural width
+     - when a row cannot fit, it wraps into clean equal-width tracks
+       (never clipped, so popovers and focus rings stay visible)
+   Only layout changes here. Filter state, labels, options and handlers are untouched.
+
+   Specificity note: older per-module filter rules in styles.css / modern-overrides.css
+   use !important with up to four classes. `[class][class]` on the row selector raises
+   this layer above them without adding new class names to any component. */
+
+:root {
+  --filter-h: 40px;
+  --filter-gap: 12px;
+  --filter-field-min: 128px;
+  --filter-field-max: 220px;
+  --filter-date-min: 140px;
+  --filter-search-min: 200px;
+  --filter-search-max: 440px;
+}
+
+@media (max-width: 1024px) {
+  :root {
+    --filter-field-min: 120px;
+    --filter-search-min: 180px;
+  }
+}
+
+@media (max-width: 700px) {
+  :root {
+    --filter-h: 44px;
+    --filter-gap: 10px;
+  }
+}
+
+/* 1. Filter rows ------------------------------------------------------- */
+:is(
+    .list-section-controls,
+    .audit-logs-filters,
+    .payment-history-filters,
+    .alerts-filter-row,
+    .saw-results-filter-row,
+    .collector-dispatch-toolbar,
+    .map-toolbar-row,
+    .om-dashboard-filters,
+    .om-staff-perf-toolbar-filters,
+    .rp-matrix-toolbar,
+    .filter-panel-search,
+    .filter-panel-controls
+  )[class][class] {
+  --control-height: var(--filter-h);
+  display: flex !important;
+  flex-direction: row;
+  flex-wrap: wrap !important;
+  align-items: flex-end !important;
+  align-content: flex-start;
+  gap: var(--filter-gap) !important;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+/* The shared filter panel: the search group takes the free width, actions stay right */
+.filter-panel-search[class][class] {
+  flex: 1 1 0 !important;
+  max-width: none !important;
+  min-width: 0 !important;
+}
+
+/* Action groups that sit beside filters share the same control height */
+:is(
+  .page-toolbar-actions,
+  .inventory-products-actions,
+  .staff-perf-toolbar-right,
+  .om-staff-perf-toolbar-right,
+  .bm-reports-toolbar__actions,
+  .om-ledger-tab-actions,
+  .suppliers-toolbar-actions,
+  .filter-panel-actions
+)[class] {
+  --control-height: var(--filter-h);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* Toolbar wrapper: controls take the free width, actions sit at the right */
+.list-section-toolbar[class][class] {
+  align-items: center;
+  gap: var(--filter-gap) !important;
+}
+
+.list-section-toolbar:is(.suppliers-toolbar, .audit-logs-toolbar, .sec-event-log-toolbar)[class] {
+  flex-wrap: wrap !important;
+}
+
+.list-section-toolbar[class] > :is(.list-section-controls, .alerts-filter-row)[class] {
+  flex: 1 1 520px !important;
+  width: auto !important;
+  margin-bottom: 0 !important;
+}
+
+.list-section-toolbar[class] > :is(.suppliers-toolbar-actions, .list-section-actions)[class] {
+  flex: 0 0 auto !important;
+  width: auto !important;
+  margin-left: auto !important;
+  flex-wrap: nowrap !important;
+}
+
+/* 2. Fields: selects, dates, labeled fields, range / branch pickers ---- */
+:is(
+    .list-section-controls,
+    .audit-logs-filters,
+    .payment-history-filters,
+    .alerts-filter-row,
+    .saw-results-filter-row,
+    .collector-dispatch-toolbar,
+    .map-toolbar-row,
+    .om-dashboard-filters,
+    .om-staff-perf-toolbar-filters,
+    .rp-matrix-toolbar,
+    .filter-panel-search,
+    .filter-panel-controls
+  )[class][class]
+  > :is(
+    .filter-select,
+    .filter-input,
+    .table-filter-field,
+    .dispatch-filter-field,
+    .filter-field,
+    .map-toolbar-period,
+    .map-toolbar-staff,
+    .report-branch-select,
+    .date-range-popover,
+    select
+  ) {
+  flex: 1 1 0 !important;
+  width: auto !important;
+  min-width: min(var(--filter-field-min), 100%) !important;
+  max-width: var(--filter-field-max) !important;
+  margin: 0 !important;
+  box-sizing: border-box;
+}
+
+/* Date pickers need room for mm/dd/yyyy plus the native picker icon */
+:is(
+    .list-section-controls,
+    .audit-logs-filters,
+    .payment-history-filters,
+    .collector-dispatch-toolbar,
+    .rp-matrix-toolbar,
+    .filter-panel-controls
+  )[class][class]
+  > :is(
+    .filter-input[type='date'],
+    .table-filter-field:has(> input[type='date']),
+    .dispatch-filter-field:has(> input[type='date'])
+  ) {
+  min-width: min(var(--filter-date-min), 100%) !important;
+}
+
+/* Content-sized groups (they sit beside tabs or quick actions): natural widths */
+:is(.om-dashboard-filters, .om-staff-perf-toolbar-filters)[class][class] {
+  flex: 0 0 auto;
+  max-width: 100%;
+  align-items: center !important;
+}
+
+:is(.om-dashboard-filters, .om-staff-perf-toolbar-filters)[class][class] > * {
+  flex: 0 1 auto !important;
+  min-width: 170px !important;
+  max-width: 280px !important;
+}
+
+/* Payment history: inline From / To fields carry their label beside the date */
+.payment-history-filters[class][class] > .payment-filter-field--inline {
+  max-width: 240px !important;
+  min-width: min(190px, 100%) !important;
+  align-self: flex-end !important;
+}
+
+/* 3. Search: grows first, capped so it never swallows the row.
+   Placed after the field rule so it wins for elements matched by both. */
+:is(
+    .list-section-controls,
+    .audit-logs-filters,
+    .payment-history-filters,
+    .alerts-filter-row,
+    .saw-results-filter-row,
+    .collector-dispatch-toolbar,
+    .map-toolbar-row,
+    .om-staff-perf-toolbar-filters,
+    .rp-matrix-toolbar,
+    .filter-panel-search,
+    .filter-panel-controls
+  )[class][class]
+  > :is(.search-bar, .filter-input.search, .dispatch-filter-search, .payment-filter-search, .map-filter-search),
+.list-section-toolbar[class][class] > .search-bar {
+  flex: 2 1 0 !important;
+  width: auto !important;
+  min-width: min(var(--filter-search-min), 100%) !important;
+  max-width: var(--filter-search-max) !important;
+  margin: 0 !important;
+}
+
+/* 4. Buttons inside filter rows keep natural width ----------------------- */
+:is(
+    .list-section-controls,
+    .audit-logs-filters,
+    .payment-history-filters,
+    .alerts-filter-row,
+    .saw-results-filter-row,
+    .collector-dispatch-toolbar,
+    .map-toolbar-row,
+    .om-dashboard-filters,
+    .om-staff-perf-toolbar-filters,
+    .rp-matrix-toolbar,
+    .filter-panel-search,
+    .filter-panel-controls
+  )[class][class]
+  > :is(.button, button.button, .map-toolbar-clear, .info-tip) {
+  flex: 0 0 auto !important;
+  width: auto;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  white-space: nowrap;
+}
+
+.payment-history-filter-actions[class][class] {
+  flex: 0 0 auto !important;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto !important;
+  align-self: flex-end !important;
+}
+
+.payment-history-filter-actions[class] > .button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.map-toolbar-row[class][class] > .map-toolbar-clear {
+  margin-left: auto !important;
+}
+
+/* 5. One control height everywhere ------------------------------------- */
+:is(
+    .list-section-controls,
+    .audit-logs-filters,
+    .payment-history-filters,
+    .alerts-filter-row,
+    .saw-results-filter-row,
+    .collector-dispatch-toolbar,
+    .map-toolbar-row,
+    .om-dashboard-filters,
+    .om-staff-perf-toolbar-filters,
+    .rp-matrix-toolbar,
+    .filter-panel-search,
+    .filter-panel-controls,
+    .list-section-toolbar,
+    .list-section-header,
+    .page-toolbar-actions,
+    .inventory-products-actions,
+    .staff-perf-toolbar-right,
+    .om-staff-perf-toolbar-right,
+    .bm-reports-toolbar__actions,
+    .om-ledger-tab-actions,
+    .suppliers-toolbar-actions,
+    .filter-panel-actions
+  )[class]
+  :is(
+    .filter-input,
+    .filter-select,
+    .search-input,
+    .button,
+    .report-branch-select__trigger,
+    .map-toolbar-staff,
+    .map-toolbar-period__select
+  ),
+:is(.list-section-controls, .list-section-toolbar, .saw-results-filter-row, .filter-panel-search)[class] .search-bar,
+:is(.list-section-header, .list-section-toolbar)[class] > .filter-select {
+  height: var(--filter-h) !important;
+  min-height: var(--filter-h) !important;
+  max-height: var(--filter-h) !important;
+  box-sizing: border-box !important;
+}
+
+:is(.list-section-controls, .list-section-toolbar, .saw-results-filter-row, .filter-panel-search)[class] .search-bar {
+  --control-height: var(--filter-h);
+}
+
+/* Chips and icon-only controls on the same line match the row height */
+:is(.map-toolbar-row, .saw-results-filter-row)[class] :is(.map-standing-chip, .info-tip__button, .map-toolbar-clear) {
+  min-height: var(--filter-h) !important;
+}
+
+.saw-results-filter-row[class] > .info-tip > .info-tip__button {
+  width: var(--filter-h);
+  min-width: var(--filter-h);
+  height: var(--filter-h) !important;
+}
+
+.map-standing-chips[class] {
+  align-items: center;
+  gap: 8px;
+}
+
+/* 6. Labeled fields: label above, control on the shared baseline ------- */
+:is(.table-filter-field, .dispatch-filter-field)[class] {
+  display: grid !important;
+  grid-template-rows: none !important;
+  grid-auto-rows: auto;
+  align-content: end;
+  gap: 4px !important;
+}
+
+:is(.table-filter-field, .dispatch-filter-field)[class] > span {
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+:is(.table-filter-field, .dispatch-filter-field)[class] > :is(.filter-input, .filter-select) {
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: none !important;
+}
+
+.payment-history-filters[class] > .filter-field > :is(.filter-input, .filter-select) {
+  min-width: 0 !important;
+}
+
+/* Selects wrapped in a label fill it instead of pushing past it */
+:is(.map-toolbar-period, .om-dashboard-branch-filter)[class] > .filter-select {
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: none !important;
+}
+
+/* DateRangePopover / branch picker fill their slot like a select */
+:is(.list-section-controls, .om-dashboard-filters, .om-staff-perf-toolbar-filters)[class]
+  > .date-range-popover
+  > .button {
+  width: 100%;
+  max-width: none;
+}
+
+.report-branch-select__control[class] {
+  min-width: 0 !important;
+  max-width: none !important;
+  width: 100%;
+}
+
+/* Right-hand action groups keep their order and align to the control line */
+:is(
+  .page-toolbar-actions,
+  .staff-perf-toolbar-right,
+  .om-staff-perf-toolbar-right,
+  .bm-reports-toolbar__actions
+)[class] {
+  justify-content: flex-end;
+}
+
+/* 7. Segmented tabs that sit in the same toolbar match the control height */
+:is(
+    .list-section-toolbar,
+    .list-section-controls,
+    .alerts-filter-row,
+    .transfers-toolbar,
+    .notifications-toolbar,
+    .om-staff-perf-toolbar-right,
+    .bm-reports-header-tabs
+  )[class]
+  .segmented-control
+  .segment {
+  min-height: calc(var(--filter-h) - 8px);
+}
+
+/* 8. Security event log: title left, filters right on one line ---------- */
+.sec-event-log-toolbar[class] > .sec-event-log-filters {
+  justify-content: flex-end;
+}
+
+/* 9. Phone: search takes a full line, fields pair up, buttons fill ------- */
+@media (max-width: 700px) {
+  .list-section-toolbar[class] > :is(.list-section-controls, .alerts-filter-row)[class] {
+    flex: 1 1 100% !important;
+  }
+
+  .list-section-toolbar[class] > :is(.suppliers-toolbar-actions, .list-section-actions)[class] {
+    flex: 1 1 100% !important;
+    width: 100% !important;
+    margin-left: 0 !important;
+  }
+
+  .list-section-toolbar[class] > :is(.suppliers-toolbar-actions, .list-section-actions)[class] > .button {
+    flex: 1 1 auto !important;
+    width: auto !important;
+  }
+
+  :is(
+      .list-section-controls,
+      .audit-logs-filters,
+      .payment-history-filters,
+      .alerts-filter-row,
+      .saw-results-filter-row,
+      .collector-dispatch-toolbar,
+      .map-toolbar-row,
+      .om-dashboard-filters,
+      .om-staff-perf-toolbar-filters,
+      .rp-matrix-toolbar,
+      .filter-panel-search,
+      .filter-panel-controls
+    )[class][class]
+    > :is(
+      .filter-select,
+      .filter-input,
+      .table-filter-field,
+      .dispatch-filter-field,
+      .filter-field,
+      .map-toolbar-period,
+      .map-toolbar-staff,
+      .report-branch-select,
+      .date-range-popover,
+      select
+    ) {
+    flex: 1 1 calc(50% - (var(--filter-gap) / 2)) !important;
+    min-width: 0 !important;
+    max-width: none !important;
+  }
+
+  /* From / To carry an inline label, so each gets its own line to keep the date readable */
+  .payment-history-filters[class][class] > .payment-filter-field--inline {
+    flex: 1 1 100% !important;
+    min-width: 0 !important;
+    max-width: none !important;
+  }
+
+  :is(
+      .list-section-controls,
+      .audit-logs-filters,
+      .payment-history-filters,
+      .alerts-filter-row,
+      .saw-results-filter-row,
+      .collector-dispatch-toolbar,
+      .map-toolbar-row,
+      .om-dashboard-filters,
+      .om-staff-perf-toolbar-filters,
+      .rp-matrix-toolbar,
+      .filter-panel-search,
+      .filter-panel-controls
+    )[class][class]
+    > :is(.search-bar, .filter-input.search, .dispatch-filter-search, .payment-filter-search, .map-filter-search),
+  .list-section-toolbar[class][class] > .search-bar {
+    flex: 1 1 100% !important;
+    min-width: 0 !important;
+    max-width: none !important;
+  }
+
+  .payment-history-filter-actions[class][class] {
+    flex: 1 1 100% !important;
+    width: 100%;
+    margin-left: 0 !important;
+  }
+
+  .payment-history-filter-actions[class] > .button {
+    flex: 1 1 auto;
+  }
+
+  .map-toolbar-row[class][class] > .map-toolbar-clear {
+    margin-left: 0 !important;
+  }
+
+  .sec-event-log-toolbar[class] > .sec-event-log-filters {
+    justify-content: flex-start;
+  }
+
+  :is(
+    .page-toolbar-actions,
+    .inventory-products-actions,
+    .staff-perf-toolbar-right,
+    .om-staff-perf-toolbar-right,
+    .bm-reports-toolbar__actions,
+    .filter-panel-actions
+  )[class] {
+    width: 100%;
+    justify-content: flex-start;
+    margin-left: 0;
+  }
+}
+
+/* 10. Narrow phones: one field per line ---------------------------------- */
+@media (max-width: 360px) {
+  :is(
+      .list-section-controls,
+      .audit-logs-filters,
+      .payment-history-filters,
+      .alerts-filter-row,
+      .saw-results-filter-row,
+      .collector-dispatch-toolbar,
+      .map-toolbar-row,
+      .om-dashboard-filters,
+      .om-staff-perf-toolbar-filters,
+      .rp-matrix-toolbar,
+      .filter-panel-search,
+      .filter-panel-controls
+    )[class][class]
+    > :is(
+      .filter-select,
+      .filter-input,
+      .table-filter-field,
+      .dispatch-filter-field,
+      .filter-field,
+      .map-toolbar-period,
+      .map-toolbar-staff,
+      .report-branch-select,
+      .date-range-popover,
+      select
+    ),
+  .payment-history-filters[class][class] > .payment-filter-field--inline {
+    flex: 1 1 100% !important;
+  }
+}

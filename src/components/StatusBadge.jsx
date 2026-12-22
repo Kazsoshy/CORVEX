@@ -16,11 +16,12 @@ const ERROR_TERMS = [
   'failure', 'critical', 'high', 'out of stock', 'out of balance', 'overdue', 'late',
   'offline', 'declined', 'denied', 'void', 'error', 'unpaid', 'unavailable', 'unreachable',
   'returned', 'reversed', 'degraded', 'deleted', 'locked', 'unauthorized',
+  'blacklist', 'blacklisted',
 ];
 
 const WARNING_TERMS = [
   'pending', 'processing', 'in progress', 'low stock', 'low', 'medium', 'warning',
-  'submitted', 'awaiting', 'scheduled', 'rescheduled', 'partial', 'unread',
+  'submitted', 'awaiting', 'scheduled', 'rescheduled', 'delayed', 'partial', 'unread',
   'due', 'open', 'needs alignment', 'misaligned', 'investigating', 'archived', 'assigned',
   'incomplete', 'not started', 'needs attention', 'needs bm', 'needs decision', 'needs more info',
   'needs follow-up', 'follow-up', 'revision requested', 'promise to pay',

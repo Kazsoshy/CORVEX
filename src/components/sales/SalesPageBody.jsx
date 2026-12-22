@@ -31,6 +31,11 @@ import { UserSettingsPanel } from '../shared/UserSettingsPanel';
 import { AccountProfilePanel } from '../shared/AccountProfilePanel';
 import apiClient from '../../api/apiClient.js';
 import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters.js';
+import {
+  FIELD_VISIT_STATUSES,
+  isActiveFieldVisitStatus,
+  isClosedFieldVisitStatus,
+} from '../../utils/fieldVisitStatuses.js';
 import { InvoiceDetailsPage } from './InvoiceDetailsPage';
 import { InvoiceModal } from './InvoiceModal';
 import { LogSalePage } from './LogSalePage';
@@ -395,6 +400,10 @@ function VisitLogPage({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [updating, setUpdating] = useState(false);
+  const [draftStatus, setDraftStatus] = useState('Pending Visit');
+  const [draftRemarks, setDraftRemarks] = useState('');
+  const [draftOutcome, setDraftOutcome] = useState('');
+
   useEffect(() => {
     async function load() {
       if (!visitId) {
@@ -407,6 +416,9 @@ function VisitLogPage({
       const res = await fetchFieldVisitById(visitId);
       if (res.success && res.data) {
         setVisit(res.data);
+        setDraftStatus(res.data.status || 'Pending Visit');
+        setDraftRemarks(res.data.visit_remarks || '');
+        setDraftOutcome(res.data.visit_outcome || '');
       } else {
         setError(res.message || 'Field visit not found.');
         if (showToast) showToast(res.message || 'Field visit not found.', 'error');
@@ -415,25 +427,37 @@ function VisitLogPage({
     }
     load();
   }, [visitId, showToast]);
-  const handleMarkCompleted = async () => {
+
+  const handleSaveProgress = async () => {
     if (!visit) return;
+    if (isClosedFieldVisitStatus(draftStatus) && !String(draftRemarks || '').trim() && !String(draftOutcome || '').trim()) {
+      showToast('Add remarks or an outcome before closing this visit.', 'error');
+      return;
+    }
     setUpdating(true);
     const res = await updateFieldVisit(visitId, {
-      status: 'Completed'
+      status: draftStatus,
+      visit_remarks: draftRemarks,
+      visit_outcome: draftOutcome || null,
     });
     if (res.success && res.data) {
       setVisit(res.data);
-      showToast('Visit marked as completed.', 'success');
+      setDraftStatus(res.data.status || draftStatus);
+      setDraftRemarks(res.data.visit_remarks || '');
+      setDraftOutcome(res.data.visit_outcome || '');
+      showToast('Visit progress saved.', 'success');
     } else {
       showToast(res.message || 'Failed to update visit.', 'error');
     }
     setUpdating(false);
   };
+
   if (loading) return <LoadingState message="Loading field visit..." />;
   if (error) {
-    return <EmptyState title="Visit not found" description={error} actionLabel="Back to Schedule" onAction={() => navigate('/sales/schedule')} />;
+    return <EmptyState title="Visit not found" description={error} actionLabel="Back to Field Visits" onAction={() => navigate('/sales/route-tracking')} />;
   }
   const customerName = visit.customer_name || `${visit.first_name || ''} ${visit.last_name || ''}`.trim() || '—';
+  const closed = isClosedFieldVisitStatus(visit.status);
   return <div className="page">
       <section className="panel content-panel">
         <div className="panel-section-header">
@@ -443,9 +467,6 @@ function VisitLogPage({
         <StatsGrid stats={[{
         label: 'Visit ID',
         value: String(visit.visit_id)
-      }, {
-        label: 'User ID',
-        value: String(visit.user_id ?? '—')
       }, {
         label: 'Visit Type',
         value: visit.visit_type || '—'
@@ -458,7 +479,55 @@ function VisitLogPage({
       }, {
         label: 'Customer',
         value: customerName
+      }, {
+        label: 'Visited At',
+        value: visit.visited_at ? formatDisplayDateTime(visit.visited_at) : '—'
       }]} />
+      </section>
+
+      <section className="panel content-panel">
+        <div className="panel-section-header">
+          <h3>Update visit progress</h3>
+          <p className="muted">Closed statuses need remarks or an outcome. Visits are not marked done without a recorded result.</p>
+        </div>
+        <div className="account-detail-grid two-up">
+          <label className="field-block">
+            <span className="field-label">Visit status</span>
+            <select
+              className="filter-select"
+              value={draftStatus}
+              onChange={(e) => setDraftStatus(e.target.value)}
+              aria-label="Visit status"
+            >
+              {FIELD_VISIT_STATUSES.map((status) => (
+                <option key={status} value={status}>{status}</option>
+              ))}
+            </select>
+          </label>
+          <label className="field-block">
+            <span className="field-label">Outcome (optional)</span>
+            <input
+              className="filter-input"
+              type="text"
+              value={draftOutcome}
+              onChange={(e) => setDraftOutcome(e.target.value)}
+              placeholder="e.g. Interested, Not home, Follow-up needed"
+              aria-label="Visit outcome"
+            />
+          </label>
+        </div>
+        <label className="field-block" style={{ display: 'block', marginTop: 12 }}>
+          <span className="field-label">Remarks</span>
+          <textarea
+            className="filter-input"
+            rows={4}
+            value={draftRemarks}
+            onChange={(e) => setDraftRemarks(e.target.value)}
+            placeholder="Record what happened on this visit"
+            aria-label="Visit remarks"
+            style={{ width: '100%', minHeight: 96 }}
+          />
+        </label>
       </section>
 
       <section className="panel content-panel">
@@ -468,17 +537,17 @@ function VisitLogPage({
         <div className="account-detail-grid two-up">
           <DetailRowsTable rows={[
             { label: 'Visit ID', value: visit.visit_id },
-            { label: 'User ID', value: visit.user_id ?? '—' },
             { label: 'Visit Type', value: visit.visit_type || '—' },
             { label: 'Scheduled Date', value: formatDisplayDate(visit.scheduled_date) },
             { label: 'Status', value: <StatusBadge status={visit.status} /> },
+            { label: 'Outcome', value: visit.visit_outcome || '—' },
+            { label: 'Remarks', value: visit.visit_remarks || '—' },
             { label: 'Created At', value: formatDisplayDateTime(visit.created_at) },
             { label: 'Updated At', value: formatDisplayDateTime(visit.updated_at) },
           ]} />
           <div>
             <h4 className="subsection-title">Agent</h4>
             <DetailRowsTable rows={[
-              { label: 'User ID', value: visit.user_id ?? '—' },
               { label: 'Agent Name', value: visit.agent_name || '—' },
               { label: 'Agent', value: visit.agent_first_name || visit.agent_last_name ? `${visit.agent_first_name || ''} ${visit.agent_last_name || ''}`.trim() : '—' },
             ]} />
@@ -513,16 +582,18 @@ function VisitLogPage({
               position: [Number(visit.latitude), Number(visit.longitude)],
               popup: `<strong>${customerName}</strong><br/>${visit.address || ''}`,
               label: String(visit.visit_id),
-              color: visit.status === 'Completed' ? '#153450' : '#0B2133'
+              color: closed ? '#153450' : '#b45309'
             }]} />
               </div> : null}
           </div>
         </div>
       </section>
 
-      <div className="flex justify-end gap-2 mt-4">
-        <button className="button secondary" type="button" onClick={() => navigate('/sales/schedule')}>Back to Schedule</button>
-        <button className={visit.status === 'Completed' ? 'button secondary' : 'button'} type="button" onClick={() => handleMarkCompleted()} disabled={updating || visit.status === 'Completed'}>Mark Completed</button>
+      <div className="flex justify-end gap-2 mt-4 flex-wrap">
+        <button className="button secondary" type="button" onClick={() => navigate('/sales/route-tracking')}>Back to Field Visits</button>
+        <button className="button" type="button" onClick={handleSaveProgress} disabled={updating}>
+          {updating ? 'Saving…' : 'Save visit progress'}
+        </button>
       </div>
     </div>;
 }
@@ -1107,7 +1178,7 @@ function RouteTrackingPage({
   const [routePreview, setRoutePreview] = useState(null);
   const [routeLoading, setRouteLoading] = useState(false);
   const [filters, setFilters] = useState({
-    status: 'All',
+    status: 'Active',
     schedule: today,
     location: 'All',
     source: 'All',
@@ -1116,8 +1187,9 @@ function RouteTrackingPage({
   useEffect(() => {
     async function load() {
       setLoading(true);
-      const params = { status: filters.status };
+      const params = {};
       if (filters.schedule) params.scheduled_date = filters.schedule;
+      if (filters.status !== 'All' && filters.status !== 'Active') params.status = filters.status;
       const res = await fetchFieldVisits(params);
       if (res.success) setVisits(res.data || []);
       else setVisits([]);
@@ -1127,24 +1199,34 @@ function RouteTrackingPage({
   }, [filters.schedule, filters.status]);
 
   const filteredVisits = useMemo(() => visits.filter((visit) => {
+    if (filters.status === 'Active' && !isActiveFieldVisitStatus(visit.status)) return false;
     if (filters.source !== 'All' && String(visit.referral_source || '') !== filters.source) return false;
     const hasCoords = Number.isFinite(Number(visit.latitude)) && Number.isFinite(Number(visit.longitude))
       && !(Number(visit.latitude) === 0 && Number(visit.longitude) === 0);
     if (filters.location === 'Mapped' && !hasCoords) return false;
     if (filters.location === 'Unmapped' && hasCoords) return false;
     return true;
-  }), [visits, filters.source, filters.location]);
+  }), [visits, filters.status, filters.source, filters.location]);
 
   const withCoords = filteredVisits.filter((v) => Number.isFinite(Number(v.latitude)) && Number.isFinite(Number(v.longitude))
     && !(Number(v.latitude) === 0 && Number(v.longitude) === 0));
-  const completed = filteredVisits.filter((v) => v.status === 'Completed');
-  const pending = filteredVisits.filter((v) => v.status === 'Pending');
+  const completed = filteredVisits.filter((v) => isClosedFieldVisitStatus(v.status));
+  const pending = filteredVisits.filter((v) => isActiveFieldVisitStatus(v.status));
+  const filteredVisitIds = useMemo(
+    () => new Set(filteredVisits.map((v) => Number(v.visit_id))),
+    [filteredVisits]
+  );
+
+  const routeStatusParam = filters.status === 'Active' || filters.status === 'All'
+    ? 'All'
+    : filters.status;
 
   const refreshRoute = async () => {
     setRouteLoading(true);
     const result = await previewSalesVisitsRoute({
       scheduled_date: filters.schedule || today,
-      status: filters.status,
+      status: routeStatusParam,
+      visit_type: 'Sales',
       ...(await readDeviceStartCoords()),
     });
     setRouteLoading(false);
@@ -1162,7 +1244,8 @@ function RouteTrackingPage({
       setRouteLoading(true);
       const result = await previewSalesVisitsRoute({
         scheduled_date: filters.schedule || today,
-        status: filters.status,
+        status: routeStatusParam,
+        visit_type: 'Sales',
         ...(await readDeviceStartCoords()),
       });
       if (cancelled) return;
@@ -1170,7 +1253,7 @@ function RouteTrackingPage({
       setRouteLoading(false);
     })();
     return () => { cancelled = true; };
-  }, [filters.schedule, filters.status, today]);
+  }, [filters.schedule, routeStatusParam, today]);
 
   const orderedIds = useMemo(() => {
     const map = new Map();
@@ -1180,9 +1263,13 @@ function RouteTrackingPage({
     return map;
   }, [routePreview]);
 
-  const markers = (routePreview?.stops?.length
-    ? routePreview.stops
-    : withCoords.map((v) => ({
+  const mapStops = useMemo(() => {
+    if (routePreview?.stops?.length) {
+      return routePreview.stops.filter((stop) => (
+        stop.kind === 'origin' || filteredVisitIds.has(Number(stop.visit_id))
+      ));
+    }
+    return withCoords.map((v) => ({
       id: `visit-${v.visit_id}`,
       kind: 'customer',
       visit_id: v.visit_id,
@@ -1190,23 +1277,31 @@ function RouteTrackingPage({
       lng: v.longitude,
       label: v.customer_name,
       status: v.status,
-    }))).map((stop) => {
+      visit_type: v.visit_type,
+      address: v.address,
+      sequence: orderedIds.get(Number(v.visit_id)),
+    }));
+  }, [routePreview, filteredVisitIds, withCoords, orderedIds]);
+
+  const markers = mapStops.map((stop) => {
     const isOrigin = stop.kind === 'origin';
+    const closed = isClosedFieldVisitStatus(stop.status);
     return {
       id: String(stop.id),
       position: [Number(stop.lat), Number(stop.lng)],
       label: isOrigin ? 'S' : String(stop.sequence || orderedIds.get(Number(stop.visit_id)) || ''),
-      color: isOrigin ? '#0F766E' : (stop.status === 'Completed' ? '#153450' : '#b45309'),
+      color: isOrigin ? '#0F766E' : (closed ? '#153450' : '#b45309'),
       popup: (
         <div>
           <strong>{stop.label || 'Stop'}</strong>
           <div>{isOrigin ? `Origin · ${stop.source || 'start'}` : `${stop.status || 'Visit'} · ${stop.visit_type || 'Sales'}`}</div>
+          {!isOrigin && stop.address ? <div className="muted">{stop.address}</div> : null}
         </div>
       ),
     };
   });
 
-  const polyline = routePreview?.polyline?.length
+  const polyline = routePreview?.polyline?.length && filters.source === 'All' && filters.location === 'All'
     ? [{ id: 'optimized-route', positions: routePreview.polyline, color: 'var(--text)' }]
     : [];
   const mapCenter = markers[0]?.position || [7.0731, 125.6128];
@@ -1218,8 +1313,8 @@ function RouteTrackingPage({
     <div className="page">
       <StatsGrid stats={[
         { label: 'Assigned visits', value: String(filteredVisits.length) },
-        { label: 'Pending', value: String(pending.length) },
-        { label: 'Completed', value: `${completed.length}/${filteredVisits.length || 0}` },
+        { label: 'Open', value: String(pending.length) },
+        { label: 'Closed', value: `${completed.length}/${filteredVisits.length || 0}` },
         { label: 'Coverage', value: `${coverage}%` },
       ]} />
 
@@ -1245,9 +1340,11 @@ function RouteTrackingPage({
               onChange={(e) => setFilters((prev) => ({ ...prev, status: e.target.value }))}
               aria-label="Visit status"
             >
+              <option value="Active">Open visits</option>
               <option value="All">All statuses</option>
-              <option value="Pending">Pending</option>
-              <option value="Completed">Completed</option>
+              {FIELD_VISIT_STATUSES.map((status) => (
+                <option key={status} value={status}>{status}</option>
+              ))}
             </select>
             <select
               className="filter-select"

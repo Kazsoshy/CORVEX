@@ -1,6 +1,119 @@
 # Migration review checklist
 
-## Current change: `114_transfer_delivery_scheduling.sql`
+## Current change: `118_customer_blacklist.sql`
+
+### 1. Search first
+
+- [x] Extends existing `customer_credit_info` — no parallel customer/credit tables
+- [x] No existing `is_blacklisted` / blacklist columns found before this change
+- [x] Reuses BM/OM branchOps for toggle; installment/CI gates reuse sales + credit review paths
+
+### 2. Justify
+
+- [x] REQ-PAY-08: Branch Manager blacklist flag blocks new arrangements without manager approval
+- [x] Unique `118_` prefix; registered in `run_migrations.js`
+- [x] Non-destructive (`ADD COLUMN IF NOT EXISTS` + partial index only)
+
+### 3. Safety
+
+- [x] No DROP TABLE / TRUNCATE / mass DELETE
+- [x] Existing rows default `is_blacklisted = FALSE`
+- [x] Idempotent column/index adds; mirrored in `ensureSchema.js`
+
+### 4. Verify
+
+- [x] `npm run check:migrations`
+- [ ] Local migrate smoke when DB is available
+- [ ] No production execution without separate approval
+
+---
+
+## Previous change: `117_field_visit_statuses.sql`
+
+### 1. Search first
+
+- [x] Extends existing `field_visits.status` CHECK — no parallel visit tables
+- [x] Keeps legacy `Pending` / `Completed` for collectors
+- [x] Shared vocabulary in `backend/lib/fieldVisitStatuses.js`
+
+### 2. Justify
+
+- [x] Sales Agent visit progress needs Scheduled / In Progress / Follow-up / Unsuccessful / Cancelled (FR-16…20 / REQ-UR-04)
+- [x] Unique `117_` prefix; registered in `run_migrations.js`
+- [x] Non-destructive (`DROP CONSTRAINT` then widen CHECK only)
+
+### 3. Safety
+
+- [x] No DROP TABLE / TRUNCATE / mass DELETE
+- [x] Existing Pending/Completed rows remain valid
+- [x] Mirrored in `ensureSchema.js`
+
+### 4. Verify
+
+- [ ] `npm run check:migrations`
+- [ ] Local migrate smoke when DB is available
+- [ ] No production execution without separate approval
+
+---
+
+## Previous change: `116_transfer_delivery_status_history.sql`
+
+### 1. Search first
+
+- [x] Extends existing `inventory_transfers.delivery_status` CHECK — no parallel transfer tables
+- [x] Adds `inventory_transfer_delivery_history` for schedule/transport audit trail (no competing audit system)
+- [x] Reuses `branch_vehicles` + delivery scheduling from `114` / transport flag from `115`
+
+### 2. Justify
+
+- [x] Warehouse inter-branch delivery needs Delayed / Rejected / Cancelled statuses + change history (FR-22…25 / REQ-INV-03)
+- [x] Unique `116_` prefix; registered in `run_migrations.js`
+- [x] Non-destructive (`DROP CONSTRAINT` then widen CHECK; `CREATE TABLE IF NOT EXISTS`; status backfill for rejected only)
+
+### 3. Safety
+
+- [x] No DROP TABLE / TRUNCATE / mass DELETE of business rows
+- [x] Rejected transfers only update `delivery_status` when not already Rejected
+- [x] Idempotent table/index adds; mirrored in `ensureSchema.js`
+
+### 4. Verify
+
+- [x] `npm run check:migrations`
+- [x] Local migrate smoke (`116_transfer_delivery_status_history.sql`)
+- [ ] No production execution without separate approval
+
+---
+
+## Previous change: `115_location_verify_transport_flag.sql`
+
+### 1. Search first
+
+- [x] Extends existing `customers` (map pin trust) — no parallel geo tables
+- [x] Extends existing `inventory_transfers` with `transport_available` — reuses delivery scheduling from `114`
+- [x] No existing `location_verified` / transport-unavailable flag found before this change
+
+### 2. Justify
+
+- [x] Collector route accuracy: distinguish verified vs unverified pins (FR-28…30)
+- [x] Inter-branch transfers: allow submit when no truck is free, surface condition to BM/OM (FR-22…25)
+- [x] Unique `115_` prefix; registered in `run_migrations.js`
+- [x] Non-destructive (`ADD COLUMN IF NOT EXISTS` only)
+
+### 3. Safety
+
+- [x] No DROP TABLE / TRUNCATE / mass DELETE
+- [x] Existing customers default `location_verified = FALSE`; existing transfers default `transport_available = TRUE`
+- [x] Idempotent column adds; mirrored in `ensureSchema.js`
+
+### 4. Verify
+
+- [x] `npm run check:migrations`
+- [ ] Local migrate smoke (`115_location_verify_transport_flag.sql`) — apply via `node backend/run_migrations.js` when DB is available
+- [ ] No production execution without separate approval
+
+---
+
+## Previous change: `114_transfer_delivery_scheduling.sql`
 
 ### 1. Search first
 
@@ -53,45 +166,3 @@
 - [x] `npm run check:migrations`
 - [x] Local migrate smoke (`113_credit_consent.sql` applied)
 - [x] No production execution without separate approval
-
----
-
-## Previous change: `111_normalization_expand.sql` and `112_normalization_contract.sql`
-
-### 1. Search first
-
-- [x] Branch stock already lives on `branch_inventory.available_stock` (`branchInventoryStock.js`)
-- [x] Restock documents already use `restock_headers` / `restock_lines`; `restocks` is a legacy post log
-- [x] `central_inventory` is a stored sum of branch stock, rebuilt in `ensureSchema.js`
-- [x] User email and employee id uniques already exist (`069_user_management_controls.sql`)
-- [x] `credit_history` already allocates a payment across invoices; no new allocations table
-- [x] Territory roster already uses `territory_assignments`
-
-### 2. Justify
-
-- [x] One quantity, one generated stock status, one enterprise stock view, one restock document model
-- [x] Unique `111_` and `112_` prefixes; registered in `run_migrations.js`
-- [x] `111` is non-destructive repair and constraints
-- [x] `112` drops only structures the cutover no longer reads or writes
-
-### 3. Safety
-
-- [x] `112` header contains `CORVEX-DESTRUCTIVE-AUTHORIZED:` because it drops `restocks` and the `central_inventory` table
-- [x] Unmigrated `restocks` rows abort the contract instead of being deleted unseen
-- [x] Duplicate `transfer_ref` values abort the unique index instead of being deleted
-- [x] No TRUNCATE and no mass DELETE of business rows
-- [x] Local database `corvex` was dumped to `backups/corvex-pre-normalization.sql` before migrate. This is not a production host.
-
-### 4. Verify
-
-- [x] `npm run check:migrations` (known 051/052/053/060 warnings only)
-- [x] Local migrate after backup (`111` then `112`)
-- [x] `npm test` — 485 passed, 15 failed. Failures are existing report and page-copy assertions, not the normalization suite. `normalization cutover` passed.
-
-## Rollback
-
-`112` drops tables and columns. Replaying it backwards is not supported.
-
-1. Stop the API.
-2. Restore `backups/corvex-pre-normalization.sql` (taken before `111` and `112`).
-3. Check out the application revision from before this cutover. The new code expects the contracted schema, and the restored database expects the previous code.

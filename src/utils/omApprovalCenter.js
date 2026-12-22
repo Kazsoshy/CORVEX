@@ -8,6 +8,28 @@ export const OM_APPROVAL_TABS = [
   { key: 'branch-transfers', label: 'Branch Transfers' },
 ];
 
+const OM_APPROVAL_TAB_KEYS = new Set(OM_APPROVAL_TABS.map((tab) => tab.key));
+
+/** BM-only Approval Center tabs that must not stick on the OM desk. */
+const BM_ONLY_APPROVAL_TABS = new Set([
+  'collections',
+  'invoices',
+  'stock-counts',
+  'customer-changes',
+  'identity',
+]);
+
+/**
+ * Map a URL tab onto a valid OM Approval Center tab.
+ * Unknown or BM-only tabs fall back to escalated credit.
+ */
+export function normalizeOmApprovalTab(tab, fallback = 'ci') {
+  const key = String(tab || '').trim();
+  if (OM_APPROVAL_TAB_KEYS.has(key)) return key;
+  if (BM_ONLY_APPROVAL_TABS.has(key)) return fallback;
+  return fallback;
+}
+
 export function bmCiApprovalCeiling(policies) {
   const n = Number(policies?.max_first_limit ?? policies?.maxFirstLimit);
   return Number.isFinite(n) && n > 0 ? n : DEFAULT_BM_CI_CEILING;
@@ -53,13 +75,47 @@ export function omApprovalEmptyCopy(tab) {
   if (tab === 'restocks') {
     return {
       title: 'No central restocks waiting',
-      description: 'Central warehouse restock submissions awaiting approval appear here.',
+      description: 'Central warehouse restock submissions awaiting Branch Manager or Operating Manager approval appear here.',
     };
   }
   return {
     title: 'No branch transfers waiting',
     description: 'Customer or staff branch transfers that need an Operating Manager decision (Pending OM) appear here.',
   };
+}
+
+/** Open CI applications at or below the BM ceiling. Branch Managers decide these; the OM only monitors. */
+export function filterBmQueueCreditInvestigations(rows, ceiling = DEFAULT_BM_CI_CEILING) {
+  return (rows || []).filter((row) => {
+    const status = String(row?.status || row?.displayStatus || '');
+    const open = status === 'Pending'
+      || status === 'Revision Requested'
+      || status === 'Needs Decision'
+      || status === 'Needs BM';
+    if (!open) return false;
+    const requested = Number(
+      row?.requested_limit
+      ?? row?.requestedLimit
+      ?? row?.requested_credit_limit
+      ?? 0
+    );
+    return Number.isFinite(requested) && requested <= Number(ceiling);
+  });
+}
+
+/** One-line rule for when the OM can decide a request on each Approval Center tab. */
+export function omApprovalRuleCopy(tab, ceiling = DEFAULT_BM_CI_CEILING) {
+  if (tab === 'ci') {
+    const limit = Number(ceiling).toLocaleString('en-PH');
+    return `You can approve credit applications that request a limit above ₱${limit}. Branch Managers approve limits at or below it.`;
+  }
+  if (tab === 'transfers') {
+    return 'You can decide inventory transfers in Pending Approval or Submitted status. Branch Managers can decide them too. After approval, warehouse staff ship and receive.';
+  }
+  if (tab === 'restocks') {
+    return 'You can decide central restocks in Pending Approval status, except ones you submitted yourself. Branch Managers can decide them too.';
+  }
+  return 'You can decide a branch transfer once it reaches Pending OM, which happens after the source Branch Manager releases ownership.';
 }
 
 export function formatWaitingAge(fromIso) {

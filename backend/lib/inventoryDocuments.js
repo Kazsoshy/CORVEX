@@ -131,6 +131,40 @@ export const PENDING_OUTBOUND_SQL = `
   ) reserved_rows
 `;
 
+/**
+ * Transfers that have not been received or rejected yet. Stock is still on its way
+ * to the destination until the status becomes Received.
+ */
+export const OPEN_TRANSFER_STATUSES = ['Pending Approval', 'Submitted', 'Approved', 'Shipped'];
+
+/**
+ * LEFT JOIN LATERAL fragment for per-branch, per-product transfer flow.
+ * Exposes `<alias>.pending_inbound` (qty headed to the branch) and
+ * `<alias>.next_delivery_date` (earliest scheduled delivery in or out, as YYYY-MM-DD).
+ * Cancelled delivery schedules still count toward quantity but not toward the date.
+ */
+export function openTransferFlowJoinSql({ branchColumn, productColumn, alias = 'flow' }) {
+  const statuses = OPEN_TRANSFER_STATUSES.map((s) => `'${s}'`).join(', ');
+  return `
+       LEFT JOIN LATERAL (
+         SELECT
+           COALESCE(SUM(l.quantity) FILTER (
+             WHERE t.destination_branch_id = ${branchColumn}
+           ), 0)::int AS pending_inbound,
+           to_char(
+             MIN(COALESCE(t.confirmed_delivery_date, t.requested_delivery_date)) FILTER (
+               WHERE COALESCE(t.delivery_status, '') <> 'Cancelled'
+             ),
+             'YYYY-MM-DD'
+           ) AS next_delivery_date
+         FROM inventory_transfer_lines l
+         JOIN inventory_transfers t ON t.transfer_id = l.transfer_id
+         WHERE l.product_id = ${productColumn}
+           AND (t.source_branch_id = ${branchColumn} OR t.destination_branch_id = ${branchColumn})
+           AND t.status IN (${statuses})
+       ) ${alias} ON TRUE`;
+}
+
 /** On hand minus qty already committed on pending/approved outbound transfers. */
 export async function getAvailableToTransfer(client, branchId, productId) {
   const stock = await client.query(

@@ -56,26 +56,28 @@ export function ContactSection() {
 
       <div className="cvx-contact-panel">
         <h3>{contact.formTitle}</h3>
-        <p className="cvx-form-note">{contact.formNote}</p>
-        <form className="cvx-form" onSubmit={onSubmit} noValidate>
-          <div className={`cvx-field ${errors.name ? 'has-error' : ''}`}>
-            <label htmlFor={nameId}>Name</label>
-            <input id={nameId} name="name" type="text" autoComplete="name" aria-invalid={errors.name ? 'true' : undefined} aria-describedby={errors.name ? `${nameId}-error` : undefined} />
-            {errors.name ? <p id={`${nameId}-error`} className="cvx-field-error" role="alert">{errors.name}</p> : null}
-          </div>
-          <div className={`cvx-field ${errors.email ? 'has-error' : ''}`}>
-            <label htmlFor={emailId}>Email</label>
-            <input id={emailId} name="email" type="email" autoComplete="email" aria-invalid={errors.email ? 'true' : undefined} aria-describedby={errors.email ? `${emailId}-error` : undefined} />
-            {errors.email ? <p id={`${emailId}-error`} className="cvx-field-error" role="alert">{errors.email}</p> : null}
-          </div>
-          <div className={`cvx-field ${errors.message ? 'has-error' : ''}`}>
-            <label htmlFor={messageId}>Message</label>
-            <textarea id={messageId} name="message" rows={5} autoComplete="off" aria-invalid={errors.message ? 'true' : undefined} aria-describedby={errors.message ? `${messageId}-error` : undefined} />
-            {errors.message ? <p id={`${messageId}-error`} className="cvx-field-error" role="alert">{errors.message}</p> : null}
-          </div>
-          <button className="cvx-btn cvx-btn-light" type="submit">{contact.submitLabel}</button>
-          {status ? <p className="cvx-form-status" role="status">{status}</p> : null}
-        </form>
+        <div className="cvx-contact-card">
+          <p className="cvx-form-note">{contact.formNote}</p>
+          <form className="cvx-form" onSubmit={onSubmit} noValidate>
+            <div className={`cvx-field ${errors.name ? 'has-error' : ''}`}>
+              <label htmlFor={nameId}>Name</label>
+              <input id={nameId} name="name" type="text" autoComplete="name" aria-invalid={errors.name ? 'true' : undefined} aria-describedby={errors.name ? `${nameId}-error` : undefined} />
+              {errors.name ? <p id={`${nameId}-error`} className="cvx-field-error" role="alert">{errors.name}</p> : null}
+            </div>
+            <div className={`cvx-field ${errors.email ? 'has-error' : ''}`}>
+              <label htmlFor={emailId}>Email</label>
+              <input id={emailId} name="email" type="email" autoComplete="email" aria-invalid={errors.email ? 'true' : undefined} aria-describedby={errors.email ? `${emailId}-error` : undefined} />
+              {errors.email ? <p id={`${emailId}-error`} className="cvx-field-error" role="alert">{errors.email}</p> : null}
+            </div>
+            <div className={`cvx-field ${errors.message ? 'has-error' : ''}`}>
+              <label htmlFor={messageId}>Message</label>
+              <textarea id={messageId} name="message" rows={5} autoComplete="off" aria-invalid={errors.message ? 'true' : undefined} aria-describedby={errors.message ? `${messageId}-error` : undefined} />
+              {errors.message ? <p id={`${messageId}-error`} className="cvx-field-error" role="alert">{errors.message}</p> : null}
+            </div>
+            <button className="cvx-btn cvx-btn-light" type="submit">{contact.submitLabel}</button>
+            {status ? <p className="cvx-form-status" role="status">{status}</p> : null}
+          </form>
+        </div>
       </div>
     </section>
   );

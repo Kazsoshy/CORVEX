@@ -134,3 +134,9 @@ export const ROUTE_MAP_LEGEND_ITEMS = [
   { key: 'promiseToPay', color: ROUTE_MAP_PIN.promiseToPay, label: 'Promise to pay' },
   { key: 'noCash', color: ROUTE_MAP_PIN.noCash, label: 'No payment / unavailable / refused' },
 ];
+
+/** Extra legend rows for pin trust (verified vs unverified coordinates). */
+export const ROUTE_MAP_LOCATION_LEGEND_ITEMS = [
+  { key: 'verified-pin', color: ROUTE_MAP_PIN.pending, label: 'Verified pin (solid)' },
+  { key: 'unverified-pin', color: ROUTE_MAP_PIN.pending, label: 'Unverified pin (hollow)', variant: 'dashed' },
+];
