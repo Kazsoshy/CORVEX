@@ -73,6 +73,7 @@ import {
   SalesAssignmentHistoryPage,
 } from './SalesAgentsDispatchPages.jsx';
 import { BranchCustomersPage, BranchCustomerDetailPage } from './BranchCustomersPages.jsx';
+import { OfficeCollectionPage } from './OfficeCollectionPage.jsx';
 import { CreditInvestigationQueuePage, CreditInvestigationDetailPage } from './CreditInvestigationPages.jsx';
 import { exportRows } from '../../utils/dataExport.js';
 import { getPresetDateRange } from '../../utils/analyticsDateRange.js';
@@ -1541,6 +1542,8 @@ export function BranchManagerPageBody({
       return <DashboardPage {...p} />;
     case 'customers':
       return <BranchCustomersPage {...p} />;
+    case 'officeCollection':
+      return <OfficeCollectionPage {...p} />;
     case 'customerDetail':
       return <BranchCustomerDetailPage {...p} />;
     case 'territories':

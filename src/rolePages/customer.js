@@ -3,7 +3,7 @@ const menu = [
   { label: 'My Purchases', to: '/customer/purchases' },
   { label: 'Outstanding Balances', to: '/customer/balances' },
   { label: 'Account Details', to: '/customer/account-details' },
-  { label: 'Sales Agent Referral', to: '/customer/purchase-requests' },
+  { label: 'Referral', to: '/customer/purchase-requests' },
   { label: 'Payment Schedule', to: '/customer/payment-schedule' },
   { label: 'Payment History', to: '/customer/payment-history' },
   { label: 'Sales History', to: '/customer/sales-history' },

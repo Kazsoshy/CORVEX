@@ -67,6 +67,17 @@ export function CustomerDetailsModal({
             <dt>Payment Standing</dt>
             <dd>{paymentStanding(outstanding)}</dd>
           </div>
+          {(customerDetail.hasOverdueInvoice || Number(customerDetail.daysOverdue) > 0) ? (
+            <div className="confirm-modal-details__row">
+              <dt>Overdue reason</dt>
+              <dd>
+                {customerDetail.overdueReason || 'No recorded explanation'}
+                {customerDetail.overdueReasonDetail ? (
+                  <div className="muted" style={{ marginTop: 4 }}>{customerDetail.overdueReasonDetail}</div>
+                ) : null}
+              </dd>
+            </div>
+          ) : null}
           <div className="confirm-modal-details__row">
             <dt>Credit Review</dt>
             <dd>

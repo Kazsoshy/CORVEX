@@ -115,6 +115,7 @@ function TipHeader({ label, tip, align = 'left', sortable = false, sortDir = nul
         gap: 4,
         justifyContent: align === 'right' ? 'flex-end' : 'flex-start',
         width: '100%',
+        whiteSpace: 'nowrap',
       }}
       >
         {sortable ? (
@@ -328,19 +329,29 @@ function RankMark({ rank }) {
   if (rank == null || Number(rank) <= 0) return null;
   return (
     <span
-      className="muted"
       style={{
-        display: 'inline-block',
-        marginRight: 6,
-        fontSize: '0.75rem',
         fontWeight: 700,
         fontVariantNumeric: 'tabular-nums',
       }}
-      title={`Rank ${rank} among staff with assignments in this period`}
+      title={`Rank ${rank} in this period`}
     >
       #{rank}
     </span>
   );
+}
+
+/** Rank every listed staff member. Collectors use collected amount; sales agents use confirmed revenue. Ties break by name. */
+function rankByMetric(rows, getValue) {
+  const ordered = [...rows].sort((a, b) => {
+    const diff = (Number(getValue(b)) || 0) - (Number(getValue(a)) || 0);
+    if (diff !== 0) return diff;
+    return String(a.name || '').localeCompare(String(b.name || ''));
+  });
+  const ranks = new Map();
+  ordered.forEach((row, index) => {
+    ranks.set(String(row.id), index + 1);
+  });
+  return ranks;
 }
 
 function DayBarChart({ series, groupBy, valueLabel }) {
@@ -535,11 +546,6 @@ export function StaffPerformanceListPage({
     });
   };
 
-  const applyThisMonth = () => {
-    const r = getPresetDateRange('this_month');
-    applyRange({ preset: 'this_month', from: r.startDate, to: r.endDate });
-  };
-
   const changeTab = (next) => {
     setTab(next);
     syncUrl({ tab: next, preset, from, to, status: statusFilter });
@@ -581,6 +587,14 @@ export function StaffPerformanceListPage({
   const paginationSales = usePagination(sortedSales, {
     resetKey: `${from}-${to}-sales-${sortKey}-${sortDir}-${statusFilter}`,
   });
+  const collectorRanks = useMemo(
+    () => rankByMetric(collectors, (row) => row.collectedAmount),
+    [collectors],
+  );
+  const salesRanks = useMemo(
+    () => rankByMetric(salesAgents, (row) => row.confirmedRevenue),
+    [salesAgents],
+  );
 
   const rangeLabel = payload?.displayRange
     || `${formatDisplayDate(from)} – ${formatDisplayDate(to)}`;
@@ -680,8 +694,6 @@ export function StaffPerformanceListPage({
   const noCollectorStops = tab === 'collectors'
     && collectors.length > 0
     && collectors.every((c) => !c.hasAssignments);
-  const dayCount = Number(payload?.dayCount) || 0;
-  const showMonthShortcut = noCollectorStops && dayCount > 0 && dayCount < 28;
 
   const excludedLabel = accountUnavailableLabel(expectedMeta?.excludedNoScheduleAccounts);
   const excludedTip = (expectedMeta?.excludedNoScheduleAccountList || [])
@@ -1144,11 +1156,6 @@ export function StaffPerformanceListPage({
                       ? ` Last collection recorded ${formatDisplayDate(summary.lastCollectionAt)}.`
                       : ''}
                   </p>
-                  {showMonthShortcut ? (
-                    <button type="button" className="button secondary" onClick={applyThisMonth}>
-                      Show this month
-                    </button>
-                  ) : null}
                 </div>
               ) : null}
               {!collectors.length ? (
@@ -1158,15 +1165,21 @@ export function StaffPerformanceListPage({
                   <div className="corvex-table-wrapper" role="region" aria-label="Collectors table" tabIndex={0}>
                     <table className="corvex-table" style={{ tableLayout: 'fixed', width: '100%' }}>
                       <colgroup>
-                        <col style={{ width: showBranchCol ? '22%' : '28%' }} />
+                        <col style={{ width: '88px' }} />
+                        <col />
                         {showBranchCol ? <col style={{ width: '14%' }} /> : null}
-                        <col style={{ width: '22%' }} />
                         <col style={{ width: '18%' }} />
                         <col style={{ width: '16%' }} />
-                        <col style={{ width: '80px' }} />
+                        <col style={{ width: '14%' }} />
+                        <col style={{ width: '88px' }} />
+                        <col style={{ width: '88px' }} />
                       </colgroup>
                       <thead>
                         <tr>
+                          <TipHeader
+                            label="Rank"
+                            tip="Position by collected amount in the selected period. Highest collection is #1."
+                          />
                           <TipHeader
                             label="Collector"
                             tip="Staff on this branch. Last activity is the latest payment or completed collection stop (all time)."
@@ -1206,7 +1219,7 @@ export function StaffPerformanceListPage({
                             sortDir={sortKey === 'activities' ? sortDir : null}
                             onSort={() => toggleSort('activities')}
                           />
-                          <th>Actions</th>
+                          <th className="table-actions" style={{ textAlign: 'right' }}>Actions</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1220,9 +1233,11 @@ export function StaffPerformanceListPage({
                             : undefined;
                           return (
                             <tr key={c.id}>
+                              <td style={{ whiteSpace: 'nowrap' }}>
+                                <RankMark rank={collectorRanks.get(String(c.id))} />
+                              </td>
                               <td>
                                 <strong>
-                                  <RankMark rank={c.rank} />
                                   {c.name}
                                 </strong>
                                 <div className="muted" style={{ fontSize: '0.75rem', marginTop: 2 }}>
@@ -1306,16 +1321,23 @@ export function StaffPerformanceListPage({
                   <div className="corvex-table-wrapper" role="region" aria-label="Sales agents table" tabIndex={0}>
                     <table className="corvex-table" style={{ tableLayout: 'fixed', width: '100%' }}>
                       <colgroup>
-                        <col style={{ width: showBranchCol ? '24%' : '28%' }} />
+                        <col style={{ width: '88px' }} />
+                        <col />
                         {showBranchCol ? <col style={{ width: '12%' }} /> : null}
-                        <col style={{ width: '18%' }} />
-                        <col style={{ width: '12%' }} />
-                        <col style={{ width: '12%' }} />
-                        <col style={{ width: '14%' }} />
-                        <col style={{ width: '80px' }} />
+                        <col style={{ width: '16%' }} />
+                        <col style={{ width: '10%' }} />
+                        <col style={{ width: '13%' }} />
+                        <col style={{ width: '9%' }} />
+                        <col style={{ width: '13%' }} />
+                        <col style={{ width: '10%' }} />
+                        <col style={{ width: '88px' }} />
                       </colgroup>
                       <thead>
                         <tr>
+                          <TipHeader
+                            label="Rank"
+                            tip="Position by confirmed revenue in the selected period. Highest sales is #1."
+                          />
                           <TipHeader
                             label="Sales agent"
                             tip="Sales staff on this branch. Last activity is the latest confirmed invoice or completed sales stop (all time)."
@@ -1372,15 +1394,17 @@ export function StaffPerformanceListPage({
                             sortDir={sortKey === 'invoices' ? sortDir : null}
                             onSort={() => toggleSort('invoices')}
                           />
-                          <th style={{ textAlign: 'right' }}>Actions</th>
+                          <th className="table-actions" style={{ textAlign: 'right' }}>Actions</th>
                         </tr>
                       </thead>
                       <tbody>
                         {paginationSales.paginatedData.map((a) => (
                           <tr key={a.id}>
+                            <td style={{ whiteSpace: 'nowrap' }}>
+                              <RankMark rank={salesRanks.get(String(a.id))} />
+                            </td>
                             <td>
                               <strong>
-                                <RankMark rank={a.rank} />
                                 {a.name}
                               </strong>
                               <div className="muted" style={{ fontSize: '0.75rem', marginTop: 2 }}>

@@ -12,6 +12,7 @@ import {
   customerCreditLimit,
   customerDaysOverdue,
   customerDeadlineDate,
+  customerIsOverdue,
   customerOutstanding,
   customerPaymentStanding,
   invoicePaymentProgress,
@@ -19,6 +20,7 @@ import {
   overdueTone,
 } from '../../../utils/customerDetailModel.js';
 import { InvoiceTermsModal, isInstallmentSale } from './InvoiceTermsModal.jsx';
+import { OverdueReasonValue } from './OverdueReasonValue.jsx';
 
 function ProfileGrid({ rows }) {
   const visible = (rows || []).filter((row) => row && row.value != null && row.value !== '');
@@ -129,7 +131,13 @@ export function MoneyPanel({
       label: 'Overdue status',
       value: <strong style={{ color: tone.color }}>{tone.label}</strong>,
     },
-  ];
+    customerIsOverdue(customer)
+      ? {
+        label: 'Overdue reason',
+        value: <OverdueReasonValue source={customer} showStaffNote />,
+      }
+      : null,
+  ].filter(Boolean);
 
   if (showFullCredit) {
     balanceRows.push(

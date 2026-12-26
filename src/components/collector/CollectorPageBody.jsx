@@ -923,6 +923,10 @@ function RoutePage({
     () => customers.filter((s) => accountMapPosition(s).hasCoords),
     [customers]
   );
+  const unmappedStops = useMemo(
+    () => customers.filter((s) => !accountMapPosition(s).hasCoords),
+    [customers]
+  );
 
   const routeCounts = useMemo(() => ({
     All: customers.length,
@@ -1039,6 +1043,23 @@ function RoutePage({
                 <h3>{t('collector.route.routeMapView')}</h3>
               </div>
             </div>
+            {unmappedStops.length ? (
+              <div className="panel" role="alert" style={{ marginBottom: 12, padding: '12px 14px' }}>
+                <strong>Some stops are hidden from the map</strong>
+                <p className="muted" style={{ margin: '6px 0 0' }}>
+                  These customers do not have coordinates that match a locatable registered address.
+                  They are left off the route line until the address is corrected.
+                </p>
+                <ul style={{ margin: '8px 0 0', paddingLeft: 18 }}>
+                  {unmappedStops.map((stop) => (
+                    <li key={stop.id}>
+                      {stop.customerName || 'Customer'}
+                      {stop.address && stop.address !== '—' ? ` · ${stop.address}` : ''}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
             {mapStops.length ? (
               <CollectionRouteMap
                 stops={mapStops}
@@ -1048,7 +1069,7 @@ function RoutePage({
             ) : (
               <EmptyState
                 title="No map coordinates on file"
-                description="Your assigned stops do not have map coordinates yet. Open a customer from the Route List to view their address."
+                description="Assigned stops are not plotted until each registered address can be located. Open a customer from the Route List to review the address."
               />
             )}
           </>
@@ -1308,7 +1329,7 @@ function RoutePage({
 function accountMapPosition(account) {
   const lat = Number(account?.latitude);
   const lng = Number(account?.longitude);
-  if (Number.isFinite(lat) && Number.isFinite(lng)) {
+  if (Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0)) {
     return { center: [lat, lng], hasCoords: true };
   }
   return { center: [7.1907, 125.4553], hasCoords: false };

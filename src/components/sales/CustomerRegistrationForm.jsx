@@ -8,6 +8,7 @@ import {
   verifyCustomerEmailOtp,
   submitCustomerChangeRequest,
   resubmitCustomerIdentityReview,
+  previewCustomerAddressGeocode,
 } from '../../api/salesService';
 import { fetchTerritories, reverseGeocodeLocation, suggestTerritoryForLocation } from '../../api/territoriesService';
 import { composeCustomerAddress } from '../../utils/customerDisplay';
@@ -209,6 +210,7 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
   const [barangaysLoading, setBarangaysLoading] = useState(false);
   const [mapExpanded, setMapExpanded] = useState(false);
   const [geoNote, setGeoNote] = useState('');
+  const [locatingAddress, setLocatingAddress] = useState(false);
   const [territoryHint, setTerritoryHint] = useState(null);
   const [emailOtpCode, setEmailOtpCode] = useState('');
   const [emailVerified, setEmailVerified] = useState(false);
@@ -1108,10 +1110,10 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
                 ) : null}
                 <p className="crf-hint">
                   {isEdit
-                    ? 'Portal needs an email. Soft field — Sales Agents can update this directly, then invite from customer detail.'
+                    ? 'Login uses this email. Sales Agents can update it, then create the login from the customer profile.'
                     : emailVerified
-                      ? 'Email verified. After register (or BM territory approve), an activation invite is emailed for the customer portal.'
-                      : 'Optional — needed only for customer portal. Leave blank for cash-only; add email later to invite. If filled, confirm the verification code before register.'}
+                      ? 'Email verified. After register, or after Branch Manager territory approval, CORVEX emails an activation link.'
+                      : 'Optional. Leave blank for cash-only. If filled, confirm the verification code before register.'}
                 </p>
                 {lockedFromFind.portal_email ? <p className="crf-hint">Locked from Find Existing search.</p> : null}
                 {errors.portal_email ? <p className="form-error">{errors.portal_email}</p> : null}
@@ -1224,7 +1226,43 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
               <button
                 className="crf-send-btn"
                 type="button"
+                disabled={locatingAddress}
+                onClick={async () => {
+                  setLocatingAddress(true);
+                  const result = await previewCustomerAddressGeocode({
+                    address_street: form.address_street,
+                    address_barangay: form.address_barangay,
+                    address_city: form.address_city,
+                    address_province: form.address_province,
+                    address: [form.address_street, form.address_barangay, form.address_city]
+                      .filter(Boolean)
+                      .join(', '),
+                  });
+                  setLocatingAddress(false);
+                  if (!result.success || !result.data) {
+                    setGeoNote(result.message || 'The registered address could not be placed on the map. Correct the street or barangay, or drop a pin only after confirming the site.');
+                    showToast?.(result.message || 'Address could not be located.', 'error');
+                    return;
+                  }
+                  updateField('latitude', String(Number(result.data.latitude).toFixed(7)));
+                  updateField('longitude', String(Number(result.data.longitude).toFixed(7)));
+                  setMapExpanded(true);
+                  setGeoNote(`Located at ${result.data.displayName}. Review the pin before saving.`);
+                  await refreshTerritoryHint({
+                    lat: result.data.latitude,
+                    lng: result.data.longitude,
+                    barangay: form.address_barangay,
+                    autoApply: true,
+                  });
+                }}
+              >
+                {locatingAddress ? 'Locating address…' : 'Locate address on map'}
+              </button>
+              <button
+                className="crf-send-btn"
+                type="button"
                 onClick={() => setMapExpanded((v) => !v)}
+                style={{ marginLeft: 8 }}
               >
                 {mapExpanded ? 'Hide Map' : (hasMapPin ? 'Show Map Location' : 'Set Location on Map')}
               </button>
@@ -1382,9 +1420,9 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
                   <span className="crf-review-sub">
                     {form.portal_email.trim()
                       ? (emailVerified || isEdit
-                        ? `Invite will use ${form.portal_email.trim()} after the account is Active.`
-                        : 'Email entered — verify the code before register.')
-                      : 'No email — cash account only (portal invite later when email is available).'}
+                        ? `Login invitation will use ${form.portal_email.trim()} after the customer record is Active.`
+                        : 'Email entered. Verify the code before register.')
+                      : 'No email. Cash account only. Create a login later from the customer profile.'}
                   </span>
                 </div>
               </div>

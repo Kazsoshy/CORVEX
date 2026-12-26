@@ -47,3 +47,22 @@ export function normalizeFieldVisitStatus(status) {
   const value = String(status || '').trim();
   return FIELD_VISIT_STATUS_SET.has(value) ? value : null;
 }
+
+/**
+ * Sales Field Visits route preview:
+ * Active / missing → open stops only
+ * All → every status for that day
+ * exact vocabulary value → that status
+ */
+export function resolveSalesRouteStatusFilter(rawStatus) {
+  const value = String(rawStatus || '').trim();
+  if (!value || value === 'Active') {
+    return { kind: 'active', statuses: [...ACTIVE_FIELD_VISIT_STATUSES] };
+  }
+  if (value === 'All') {
+    return { kind: 'all' };
+  }
+  const normalized = normalizeFieldVisitStatus(value);
+  if (normalized) return { kind: 'exact', status: normalized };
+  return { kind: 'active', statuses: [...ACTIVE_FIELD_VISIT_STATUSES] };
+}

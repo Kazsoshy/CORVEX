@@ -17,9 +17,57 @@ export function hashPortalToken(token) {
   return crypto.createHash('sha256').update(String(token)).digest('hex');
 }
 
+export function frontendBaseUrl() {
+  return (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/$/, '');
+}
+
 export function buildActivationUrl(token) {
-  const base = (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/$/, '');
-  return `${base}/activate-account?token=${encodeURIComponent(token)}`;
+  return `${frontendBaseUrl()}/activate-account?token=${encodeURIComponent(token)}`;
+}
+
+export function buildCustomerLoginUrl() {
+  return `${frontendBaseUrl()}/customer/login`;
+}
+
+export function portalAccountStatusLabel({
+  portalStatus,
+  userId,
+  inviteExpiresAt,
+  inviteActivatedAt,
+} = {}) {
+  const status = String(portalStatus || 'none').toLowerCase();
+  if (status === 'active') return 'Active';
+  if (status === 'invite_failed') return 'Invitation Failed';
+  if (status === 'invited' || status === 'pending' || userId) {
+    const expired = inviteExpiresAt && new Date(inviteExpiresAt).getTime() < Date.now();
+    if (expired && !inviteActivatedAt) return 'Pending Activation';
+    return 'Invitation Sent';
+  }
+  return 'Not Yet Created';
+}
+
+export function attachPortalAccountStatus(row = {}) {
+  return {
+    ...row,
+    portal_account_status: portalAccountStatusLabel({
+      portalStatus: row.portal_status,
+      userId: row.user_id,
+      inviteExpiresAt: row.portal_invite_expires_at,
+      inviteActivatedAt: row.portal_invite_activated_at,
+    }),
+  };
+}
+
+export async function recordPortalInviteDispatch(pool, { customerId, emailResult }) {
+  const sent = Boolean(emailResult?.sent);
+  await pool.query(
+    `UPDATE customers
+        SET portal_status = $1, updated_at = CURRENT_TIMESTAMP
+      WHERE customer_id = $2
+        AND COALESCE(portal_status, 'none') <> 'active'`,
+    [sent ? 'invited' : 'invite_failed', customerId]
+  );
+  return sent;
 }
 
 export async function getCustomerRoleId(client) {
@@ -40,6 +88,17 @@ export async function createPortalInvitation(client, {
   const email = String(portalEmail || '').trim().toLowerCase();
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new Error('A valid portal email is required.');
+  }
+
+  const linked = await client.query(
+    `SELECT user_id, portal_status FROM customers WHERE customer_id = $1`,
+    [customerId]
+  );
+  if (!linked.rows.length) {
+    throw new Error('Customer not found.');
+  }
+  if (linked.rows[0].user_id) {
+    throw new Error('This customer already has a login account.');
   }
 
   const existingUser = await client.query(`SELECT id, status FROM users WHERE LOWER(email) = $1`, [email]);
@@ -102,7 +161,7 @@ export async function resendPortalInvitation(client, { customerId, portalEmail }
   }
   const customer = customerResult.rows[0];
 
-  if (customer.portal_status === 'active') {
+  if (String(customer.portal_status || '').toLowerCase() === 'active') {
     throw new Error('Portal account is already active for this customer.');
   }
 
@@ -250,6 +309,7 @@ export async function dispatchPortalActivationEmail(pool, {
     salesAgentName,
     salesAgentEmail,
     activationUrl: portalMeta.activationUrl,
+    loginUrl: buildCustomerLoginUrl(),
     expiresHours: portalInviteTtlHours(),
     companyName,
     supportEmail,

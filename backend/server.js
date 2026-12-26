@@ -100,6 +100,11 @@ const pool = new Pool({
   connectionTimeoutMillis: 5000,
 });
 
+// An idle client dropped by PostgreSQL emits 'error' on the pool; without a listener Node exits the API.
+pool.on('error', (err) => {
+  console.error('[DB] Idle client error:', err.message);
+});
+
 // Make pool and technical limits available to all routes via app.locals
 app.locals.pool = pool;
 app.locals.technicalLimits = {

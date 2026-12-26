@@ -71,6 +71,12 @@ import {
   replaceTerritoryCollectors,
 } from '../lib/collectorTerritoryStaffing.js';
 import { insertUserNotification } from '../lib/creditInvestigationNotifications.js';
+import {
+  applyCollectionPayment,
+  assertBranchOfficeCustomer,
+} from '../lib/collectionPayment.js';
+import { notifyCustomerPaymentEvent } from '../lib/customerNotifications.js';
+import { notifyRouteCompletedIfDone } from '../lib/operationalNotifications.js';
 
 const router = express.Router();
 router.use(requireRole(ROLE_SETS.branchOps), requireAssignedBranch);
@@ -1221,8 +1227,8 @@ router.get('/customers', requireAuth, async (req, res) => {
         last_sales_visit: c.last_sales_visit,
         hasOverdueInvoice,
         paymentStatus,
-        lat: Number(c.latitude) || 0,
-        lng: Number(c.longitude) || 0,
+        lat: Number.isFinite(Number(c.latitude)) ? Number(c.latitude) : null,
+        lng: Number.isFinite(Number(c.longitude)) ? Number(c.longitude) : null,
       };
     });
 
@@ -5060,6 +5066,200 @@ router.patch('/collector-book-coverage/:id', requireAuth, async (req, res) => {
     console.error('[Branch Manager] PATCH /collector-book-coverage error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to cancel coverage.' });
   }
+});
+
+const officeCollectionWriteRoles = requireRole(['branch_manager', 'super_admin']);
+
+router.get('/office-collections/candidates', requireAuth, officeCollectionWriteRoles, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    if (user.branchId == null) {
+      return res.status(403).json({ success: false, message: 'No branch assigned.' });
+    }
+    const today = manilaDateString();
+    const result = await pool.query(
+      `SELECT c.customer_id, c.customer_code, c.first_name, c.middle_name, c.last_name,
+              c.contact_phone, c.status, c.account_manager_id,
+              mgr.full_name AS account_manager_name,
+              COALESCE(ca.outstanding_balance, 0) AS outstanding_balance,
+              EXISTS (
+                SELECT 1 FROM field_visits fv
+                WHERE fv.customer_id = c.customer_id
+                  AND fv.visit_type = 'Collection'
+                  AND fv.status NOT IN ('Completed', 'Cancelled')
+                  AND fv.scheduled_date <= $2::date
+                  AND fv.sales_invoice_id IS NULL
+              ) AS pending_collection
+       FROM customers c
+       LEFT JOIN customer_activity ca ON ca.customer_id = c.customer_id
+       LEFT JOIN users mgr ON mgr.id = c.account_manager_id
+       WHERE c.branch_id = $1
+         AND c.status = 'Active'
+         AND COALESCE(ca.outstanding_balance, 0) > 0
+       ORDER BY pending_collection DESC, c.last_name, c.first_name`,
+      [user.branchId, today]
+    );
+    const members = result.rows.map((row) => ({
+      customer_id: row.customer_id,
+      customer_code: row.customer_code,
+      first_name: row.first_name,
+      middle_name: row.middle_name,
+      last_name: row.last_name,
+      contact_phone: row.contact_phone,
+      account_manager_id: row.account_manager_id,
+      account_manager_name: row.account_manager_name || null,
+      outstanding_balance: Number(row.outstanding_balance) || 0,
+      pending_collection: Boolean(row.pending_collection),
+    }));
+    return res.status(200).json({
+      success: true,
+      data: {
+        members,
+        pending: members.filter((row) => row.pending_collection),
+      },
+    });
+  } catch (err) {
+    console.error('[Branch Manager] GET /office-collections/candidates error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load office collection members.' });
+  }
+});
+
+router.post('/office-collections/batch', requireAuth, officeCollectionWriteRoles, async (req, res) => {
+  const pool = req.app.locals.pool;
+  const user = req.currentUser;
+  const lines = Array.isArray(req.body?.lines) ? req.body.lines : [];
+  const sharedMethod = req.body?.payment_method || 'Cash';
+
+  if (user.branchId == null) {
+    return res.status(403).json({ success: false, message: 'No branch assigned.' });
+  }
+  if (!lines.length) {
+    return res.status(400).json({ success: false, message: 'Add at least one member payment line.' });
+  }
+  if (lines.length > 40) {
+    return res.status(400).json({ success: false, message: 'At most 40 member lines per office batch.' });
+  }
+
+  const normalized = [];
+  for (const line of lines) {
+    const customerId = Number(line.customer_id);
+    const amount = Number(line.amount);
+    if (!Number.isFinite(customerId) || !Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Each line needs a valid customer_id and amount greater than zero.',
+      });
+    }
+    normalized.push({
+      customer_id: customerId,
+      amount,
+      notes: line.notes,
+      payment_method: line.payment_method || sharedMethod,
+      reference_number: line.reference_number ?? line.gcash_reference,
+      payment_proof_image: line.payment_proof_image ?? line.gcash_payment_proof,
+      generate_receipt: line.generate_receipt !== false,
+    });
+  }
+
+  const seen = new Set();
+  for (const line of normalized) {
+    if (seen.has(line.customer_id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Duplicate customer on the batch. Enter one amount per member.',
+      });
+    }
+    seen.add(line.customer_id);
+  }
+
+  const methodKey = String(sharedMethod || '').trim().toLowerCase();
+  if ((methodKey === 'gcash' || methodKey === 'mobile money') && normalized.length > 1) {
+    return res.status(400).json({
+      success: false,
+      message: 'GCash office batches are limited to one member. Use Cash for multiple members, or submit separate GCash payments.',
+    });
+  }
+
+  const client = await pool.connect();
+  const results = [];
+  const collectorIds = new Set();
+  try {
+    await client.query('BEGIN');
+    for (const line of normalized) {
+      const gate = await assertBranchOfficeCustomer(client, user, line.customer_id);
+      if (!gate.ok) {
+        await client.query('ROLLBACK');
+        return res.status(gate.status).json({
+          success: false,
+          message: gate.message,
+          customer_id: line.customer_id,
+        });
+      }
+      const applied = await applyCollectionPayment(
+        client,
+        user,
+        { ...line, collection_channel: 'office', visit_id: null },
+        req.ip
+      );
+      if (applied.collectorId) collectorIds.add(Number(applied.collectorId));
+      for (const id of applied.closedVisitCollectorIds || []) collectorIds.add(Number(id));
+      results.push({
+        customer_id: applied.customerId,
+        receipt_number: applied.payment?.receipt_number,
+        amount: applied.payment?.amount,
+        previous_balance: applied.previousBalance,
+        remaining_balance: applied.remainingBalance,
+        receipts_id: applied.receiptsId,
+      });
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch { /* already finished */ }
+    if (error.status || error.conflict) {
+      return res.status(error.status || 409).json({
+        success: false,
+        message: error.message,
+        conflict: Boolean(error.conflict),
+      });
+    }
+    console.error('[Branch Manager] POST /office-collections/batch error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to record office collections.' });
+  } finally {
+    client.release();
+  }
+
+  for (const row of results) {
+    try {
+      await notifyCustomerPaymentEvent(pool, {
+        customerId: row.customer_id,
+        receiptNumber: row.receipt_number,
+        amount: row.amount,
+        kind: 'submitted',
+      });
+    } catch (notifyErr) {
+      console.warn('[Branch Manager] office-batch notify skipped:', notifyErr.message);
+    }
+  }
+
+  const today = manilaDateString();
+  for (const collectorId of collectorIds) {
+    try {
+      await notifyRouteCompletedIfDone(pool, {
+        collectorId,
+        branchId: user.branchId,
+        scheduledDate: today,
+      });
+    } catch (notifyErr) {
+      console.warn('[Branch Manager] route-complete notify skipped:', notifyErr.message);
+    }
+  }
+
+  return res.status(201).json({
+    success: true,
+    message: `Recorded ${results.length} office collection${results.length === 1 ? '' : 's'} to individual member accounts.`,
+    data: { lines: results, count: results.length },
+  });
 });
 
 export default router;

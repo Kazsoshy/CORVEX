@@ -6,6 +6,7 @@ import { Pagination } from '../shared/Pagination';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
+import { OverdueReasonValue } from '../shared/customerDetail/OverdueReasonValue.jsx';
 import { StatusBadge } from '../StatusBadge';
 import { NavIcon } from '../../navIcons';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
@@ -237,6 +238,7 @@ export function CustomerDashboardPage() {
     daysOverdue: account?.days_overdue ?? data?.days_overdue,
     has_overdue_invoice: account?.has_overdue_invoice ?? data?.has_overdue_invoice,
   });
+  const recordedOverdue = account?.recorded_overdue_reason || data?.recorded_overdue_reason || null;
 
   return (
     <div className="page customer-page">
@@ -344,6 +346,29 @@ export function CustomerDashboardPage() {
             <p className="customer-dash-kicker">Monthly Payment</p>
           </article>
         </section>
+
+        {standing === 'Overdue' ? (
+          <section className="panel content-panel">
+            <div className="list-section-header">
+              <h3>Overdue reason</h3>
+            </div>
+            <DetailRowsTable rows={[
+              {
+                label: 'Recorded reason',
+                value: (
+                  <OverdueReasonValue
+                    source={{ recorded_overdue_reason: recordedOverdue }}
+                  />
+                ),
+              },
+            ]} />
+            <div className="flex flex-wrap gap-2 mt-3">
+              <button className="button secondary" type="button" onClick={() => navigate('/customer/balances')}>
+                View overdue accounts
+              </button>
+            </div>
+          </section>
+        ) : null}
 
         <section className="cp-card">
           <header>
@@ -629,6 +654,17 @@ export function CustomerPurchaseDetailPage({ invoiceId, showToast }) {
           { label: 'Amount Paid', value: formatCurrency(invoice.amount_paid) },
           { label: 'Remaining Balance', value: formatCurrency(invoice.remaining_balance) },
           { label: 'Payment Status', value: <StatusBadge status={invoice.payment_status} /> },
+          ...(invoice.payment_status === 'Overdue' ? [
+            {
+              label: 'Overdue reason',
+              value: (
+                <OverdueReasonValue
+                  reason={invoice.overdue_reason || invoice.status_reason}
+                  detail={invoice.overdue_remarks}
+                />
+              ),
+            },
+          ] : []),
         ]} />
       </section>
       <section className="panel content-panel">

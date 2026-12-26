@@ -35,6 +35,7 @@ import {
   reverseCollectionPayment,
 } from '../lib/collectionPayment.js';
 import { AUDIT_STATUS, writeAuditFromReq } from '../lib/auditLog.js';
+import { persistCustomerGeocode } from '../lib/customerGeocode.js';
 import {
   loadRestockLines,
   manilaToday,
@@ -1209,6 +1210,20 @@ router.patch('/customer-change-requests/:id', async (req, res) => {
       [decision, remarks || null, req.currentUser.id, requestId]
     );
     await client.query('COMMIT');
+
+    if (decision === 'Approved') {
+      const patch = request.proposed_json || {};
+      const addressChanged = ['address', 'address_region', 'address_province', 'address_city', 'address_barangay', 'address_street', 'address_zip']
+        .some((key) => patch[key] !== undefined);
+      const coordsProvided = patch.latitude !== undefined || patch.longitude !== undefined;
+      if (addressChanged && !coordsProvided) {
+        try {
+          await persistCustomerGeocode(req.app.locals.pool, request.customer_id, { clearOnFail: true });
+        } catch (geoError) {
+          console.error('[Approvals] customer address geocode failed:', geoError.message);
+        }
+      }
+    }
 
     await writeAuditFromReq(req.app.locals.pool, req, {
       module: 'Customer Management',

@@ -187,6 +187,35 @@
   padding: 8px 8px 28px;
 }
 
+.cp-account-details-tabs {
+  width: 100%;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.cp-account-details-tabs .segment {
+  flex: 1 1 10rem;
+  min-height: 44px;
+  white-space: normal;
+  line-height: 1.25;
+  text-align: center;
+}
+
+.cp-account-details-tabs .segment:focus-visible {
+  outline: 2px solid var(--brand, #1d4e89);
+  outline-offset: 2px;
+}
+
+.customer-page .content-panel[hidden] {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .cp-account-details-tabs .segment {
+    flex: 1 1 calc(50% - 6px);
+  }
+}
+
 .cp-page-head h2 {
   margin: 0;
   color: #0f2744;

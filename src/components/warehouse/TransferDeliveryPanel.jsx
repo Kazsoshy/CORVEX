@@ -4,7 +4,7 @@ import {
   fetchBranchVehicles,
   patchInventoryTransfer,
 } from '../../api/inventoryService.js';
-import { formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters.js';
+import { formatDisplayDate, formatDisplayDateTime, toDateInputValue } from '../../utils/formatters.js';
 import { StatusBadge } from '../StatusBadge';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
 import { LoadingState } from '../shared/LoadingState';
@@ -53,7 +53,7 @@ export function TransferDeliveryPanel({
   const [loadingVehicles, setLoadingVehicles] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deliveryDate, setDeliveryDate] = useState(
-    String(transfer.confirmed_delivery_date || transfer.requested_delivery_date || '').slice(0, 10)
+    toDateInputValue(transfer.confirmed_delivery_date || transfer.requested_delivery_date)
   );
   const [vehicleId, setVehicleId] = useState(
     transfer.vehicle_id != null ? String(transfer.vehicle_id) : ''
@@ -85,7 +85,7 @@ export function TransferDeliveryPanel({
 
   useEffect(() => {
     setDeliveryDate(
-      String(transfer.confirmed_delivery_date || transfer.requested_delivery_date || '').slice(0, 10)
+      toDateInputValue(transfer.confirmed_delivery_date || transfer.requested_delivery_date)
     );
     setVehicleId(transfer.vehicle_id != null ? String(transfer.vehicle_id) : '');
     setNotes(transfer.delivery_schedule_notes || '');

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  createFieldVisit,
   fetchSalesPurchaseRequestById,
   fetchSalesPurchaseRequests,
+  scheduleSalesReferralVisit,
   updateSalesPurchaseRequestStatus,
 } from '../../api/salesService';
 import { manilaToday } from '../../utils/calculateSale.js';
@@ -11,6 +11,7 @@ import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { StatusBadge } from '../StatusBadge';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
+import { Modal } from '../shared/Modal';
 import LeafletMap from '../common/LeafletMap';
 
 const NEXT_ACTIONS = {
@@ -21,9 +22,16 @@ const NEXT_ACTIONS = {
   Cancelled: [],
 };
 
+function requestTypeLabel(type) {
+  if (type === 'referral') return 'Referral';
+  if (type === 'assistance') return 'Assistance';
+  return 'Purchase';
+}
+
 export function SalesPurchaseRequestsPage({ navigate, showToast }) {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [statusFilter, setStatusFilter] = useState('Open');
   const [selected, setSelected] = useState(null);
   const [reply, setReply] = useState('');
@@ -33,8 +41,14 @@ export function SalesPurchaseRequestsPage({ navigate, showToast }) {
 
   const reload = async () => {
     setLoading(true);
+    setLoadError('');
     const result = await fetchSalesPurchaseRequests();
-    setRows(result.success ? (result.data || []) : []);
+    if (!result.success) {
+      setLoadError(result.message || 'Could not load customer referrals.');
+      setRows([]);
+    } else {
+      setRows(result.data || []);
+    }
     setLoading(false);
   };
 
@@ -56,12 +70,12 @@ export function SalesPurchaseRequestsPage({ navigate, showToast }) {
     .map((row) => ({
       id: `pr-${row.request_id}`,
       position: [Number(row.latitude), Number(row.longitude)],
-      label: String(row.customer_name || 'C').slice(0, 1).toUpperCase(),
+      label: String(row.visit_name || row.customer_name || 'C').slice(0, 1).toUpperCase(),
       color: row.status === 'Confirmed' ? '#153450' : '#b45309',
       popup: (
         <div>
-          <strong>{row.customer_name}</strong>
-          <div>{row.request_type === 'assistance' ? 'Assistance' : 'Purchase'} · {row.status}</div>
+          <strong>{row.visit_name || row.customer_name}</strong>
+          <div>{requestTypeLabel(row.request_type)} · {row.status}</div>
         </div>
       ),
     })), [filtered]);
@@ -86,7 +100,10 @@ export function SalesPurchaseRequestsPage({ navigate, showToast }) {
     setUpdating(false);
     if (result.success) {
       showToast?.(result.message || `Marked ${nextStatus}.`, 'success');
-      setSelected(result.data || { ...selected, status: nextStatus, agent_reply: reply });
+      const refreshed = await fetchSalesPurchaseRequestById(selected.request_id);
+      setSelected(refreshed.success && refreshed.data
+        ? refreshed.data
+        : { ...selected, status: nextStatus, agent_reply: reply });
       await reload();
     } else {
       showToast?.(result.message || 'Could not update status.', 'error');
@@ -94,24 +111,31 @@ export function SalesPurchaseRequestsPage({ navigate, showToast }) {
   };
 
   const scheduleVisit = async () => {
-    if (!selected?.customer_id || !visitDate) return;
+    if (!selected?.request_id || !visitDate) return;
     setScheduling(true);
-    const result = await createFieldVisit({
-      customer_id: selected.customer_id,
-      visit_type: 'Sales',
-      scheduled_date: visitDate,
-    });
+    const result = await scheduleSalesReferralVisit(selected.request_id, visitDate);
     setScheduling(false);
     if (result.success) {
-      showToast?.(`Visit scheduled for ${selected.customer_name || 'customer'} on ${visitDate}.`, 'success');
+      showToast?.(result.message || `Visit scheduled on ${visitDate}.`, 'success');
       setSelected(null);
-      navigate(`/sales/route-tracking`);
+      navigate('/sales/route-tracking');
     } else {
       showToast?.(result.message || 'Could not schedule visit.', 'error');
     }
   };
 
   if (loading) return <LoadingState message="Loading customer referrals…" />;
+
+  if (loadError) {
+    return (
+      <EmptyState
+        title="Customer referrals unavailable"
+        description={loadError}
+        actionLabel="Try again"
+        onAction={reload}
+      />
+    );
+  }
 
   return (
     <div className="page">
@@ -120,7 +144,7 @@ export function SalesPurchaseRequestsPage({ navigate, showToast }) {
           <div>
             <h3>Customer Referrals</h3>
             <p className="muted" style={{ marginTop: 4 }}>
-              Assistance and purchase requests from your assigned customers.
+              Referred customers and prospects to visit, plus purchase and help requests from assigned accounts.
             </p>
           </div>
           <select
@@ -154,14 +178,15 @@ export function SalesPurchaseRequestsPage({ navigate, showToast }) {
         {!filtered.length ? (
           <EmptyState
             title="No referrals in this filter"
-            description="When customers request assistance or products, they appear here for review."
+            description="When a customer refers a new person, or requests help or products, the visit target appears here."
           />
         ) : (
           <div className="corvex-table-wrapper">
             <table className="corvex-table">
               <thead>
                 <tr>
-                  <th>Customer</th>
+                  <th>Person to visit</th>
+                  <th>Referred by</th>
                   <th>Contact</th>
                   <th>Type</th>
                   <th>Submitted</th>
@@ -173,27 +198,34 @@ export function SalesPurchaseRequestsPage({ navigate, showToast }) {
                 {filtered.map((row) => (
                   <tr key={row.request_id}>
                     <td>
-                      <strong>{row.customer_name || '—'}</strong>
-                      <div className="muted">{row.customer_code || ''}</div>
+                      <strong>{row.visit_name || row.customer_name || '-'}</strong>
+                      <div className="muted">
+                        {row.request_type === 'referral'
+                          ? (row.referred_customer_code || 'New prospect')
+                          : (row.customer_code || '')}
+                      </div>
                     </td>
+                    <td>{row.request_type === 'referral' ? (row.referred_by_name || row.customer_name || '-') : '-'}</td>
                     <td>
-                      <div>{formatPhone(row.contact_phone)}</div>
-                      <div className="muted">{row.address || '—'}</div>
+                      <div>{formatPhone(row.visit_phone || row.contact_phone)}</div>
+                      <div className="muted">{row.visit_address || row.address || '-'}</div>
                     </td>
-                    <td>{row.request_type === 'assistance' ? 'Assistance' : 'Purchase'}</td>
+                    <td>{requestTypeLabel(row.request_type)}</td>
                     <td>{formatDisplayDateTime(row.created_at)}</td>
                     <td><StatusBadge status={row.status} /></td>
                     <td className="table-actions">
                       <button className="button secondary" type="button" onClick={() => openDetail(row.request_id)}>
                         Review
                       </button>
-                      <button
-                        className="button ghost"
-                        type="button"
-                        onClick={() => navigate(`/sales/customers/${row.customer_id}?from=customers`)}
-                      >
-                        Customer
-                      </button>
+                      {row.visit_customer_id ? (
+                        <button
+                          className="button ghost"
+                          type="button"
+                          onClick={() => navigate(`/sales/customers/${row.visit_customer_id}?from=customers`)}
+                        >
+                          Customer
+                        </button>
+                      ) : null}
                     </td>
                   </tr>
                 ))}
@@ -203,30 +235,36 @@ export function SalesPurchaseRequestsPage({ navigate, showToast }) {
         )}
       </section>
 
-      {selected ? (
-        <div
-          className="modal-overlay"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="sales-referral-detail-title"
-          onClick={() => setSelected(null)}
-        >
-          <div className="modal-content" style={{ maxWidth: 640 }} onClick={(e) => e.stopPropagation()}>
-            <div className="flex justify-between items-start gap-3 mb-4">
-              <div>
-                <h3 id="sales-referral-detail-title" style={{ margin: 0 }}>
-                  Referral #{selected.request_id}
-                </h3>
-                <p className="muted" style={{ margin: '4px 0 0' }}>{selected.customer_name}</p>
-              </div>
-              <StatusBadge status={selected.status} />
-            </div>
+      <Modal
+        open={Boolean(selected)}
+        onClose={() => setSelected(null)}
+        title={selected ? `Referral #${selected.request_id}` : 'Referral'}
+      >
+        {selected ? (
+          <>
+            <p className="muted" style={{ marginTop: 0 }}>
+              {selected.request_type === 'referral'
+                ? `Visit ${selected.visit_name || selected.referred_full_name || 'the referred customer'}. Referred by ${selected.customer_name || 'a customer'}.`
+                : selected.customer_name}
+            </p>
             <DetailRowsTable rows={[
-              { label: 'Customer code', value: selected.customer_code || '—' },
-              { label: 'Contact', value: formatPhone(selected.contact_phone) },
-              { label: 'Type', value: (!selected.items?.length || /^\[Assistance\]/i.test(String(selected.notes || ''))) ? 'Assistance' : 'Purchase' },
-              { label: 'Notes', value: String(selected.notes || '').replace(/^\[Assistance\]\s*/i, '') || '—' },
-              { label: 'Estimated total', value: formatCurrency(selected.estimated_total || 0) },
+              { label: 'Type', value: requestTypeLabel(selected.request_type) },
+              ...(selected.request_type === 'referral'
+                ? [
+                  { label: 'Person to visit', value: selected.referred_full_name || selected.visit_name || '-' },
+                  { label: 'Contact', value: formatPhone(selected.referred_phone || selected.visit_phone) },
+                  { label: 'Address', value: selected.referred_address || selected.visit_address || '-' },
+                  { label: 'Referred by', value: selected.customer_name || '-' },
+                  { label: 'Linked customer', value: selected.referred_customer_code || 'Created when you confirm or schedule the visit' },
+                ]
+                : [
+                  { label: 'Customer code', value: selected.customer_code || '-' },
+                  { label: 'Contact', value: formatPhone(selected.contact_phone) },
+                ]),
+              { label: 'Notes', value: String(selected.display_notes || selected.notes || '').replace(/^\[Assistance\]\s*/i, '') || '-' },
+              ...(selected.request_type === 'purchase'
+                ? [{ label: 'Estimated total', value: formatCurrency(selected.estimated_total || 0) }]
+                : []),
               ...(selected.items?.length
                 ? [{
                   label: 'Items',
@@ -241,7 +279,7 @@ export function SalesPurchaseRequestsPage({ navigate, showToast }) {
                 rows={3}
                 value={reply}
                 onChange={(e) => setReply(e.target.value)}
-                placeholder="Optional note the customer can see."
+                placeholder="Optional note the referring customer can see."
               />
             </label>
             <div className="flex flex-wrap items-end gap-2" style={{ marginTop: 12 }}>
@@ -258,7 +296,7 @@ export function SalesPurchaseRequestsPage({ navigate, showToast }) {
               <button
                 className="button secondary"
                 type="button"
-                disabled={scheduling || !visitDate}
+                disabled={scheduling || !visitDate || ['Rejected', 'Cancelled'].includes(selected.status)}
                 onClick={scheduleVisit}
               >
                 {scheduling ? 'Scheduling…' : 'Schedule visit'}
@@ -278,9 +316,9 @@ export function SalesPurchaseRequestsPage({ navigate, showToast }) {
               ))}
               <button className="button" type="button" onClick={() => setSelected(null)}>Close</button>
             </div>
-          </div>
-        </div>
-      ) : null}
+          </>
+        ) : null}
+      </Modal>
     </div>
   );
 }

@@ -13854,3 +13854,62 @@ html[data-theme="dark"] .report-branch-select__list {
     animation: none;
   }
 }
+
+.office-collection-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 280px;
+  overflow: auto;
+  border: 1px solid var(--border, #d7dde6);
+}
+
+.office-collection-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border, #d7dde6);
+}
+
+.office-collection-row:last-child {
+  border-bottom: 0;
+}
+
+.office-collection-row__who {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.office-collection-row__who .muted {
+  font-size: 0.78rem;
+}
+
+.office-collection-row__amount {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.office-collection-row .button {
+  min-height: 44px;
+  min-width: 72px;
+}
+
+.office-collection-row--pay {
+  align-items: flex-end;
+}
+
+.office-collection-row__pay {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 140px;
+  min-width: 120px;
+  font-size: 0.82rem;
+}
+
+.office-collection-row__pay .filter-input {
+  width: 100%;
+  min-height: 44px;
+}

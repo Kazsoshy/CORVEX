@@ -22,7 +22,7 @@ export async function fetchDrivingRoute(orderMode = 'published', stops = [], ori
       order_mode: orderMode || 'published',
       stops,
       ...(origin ? { origin } : {}),
-    });
+    }, { timeout: 45000 });
     return response.data;
   } catch (error) {
     console.error('Failed to fetch driving route:', error);

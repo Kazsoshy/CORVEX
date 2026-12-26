@@ -6,19 +6,35 @@ import {
   fetchCustomerSalesAgents,
   submitCustomerPurchaseRequest,
 } from '../../api/customerPortalService.js';
-import { formatCurrency, formatDisplayDateTime } from '../../utils/formatters.js';
+import { formatCurrency, formatDisplayDateTime, formatPhone } from '../../utils/formatters.js';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { StatusBadge } from '../StatusBadge';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
+import { Modal } from '../shared/Modal';
 
 const STATUS_HINT = {
-  Pending: 'Received — waiting for your sales agent to open it.',
-  'In Review': 'Your sales agent is reviewing this request.',
-  Confirmed: 'Assigned / accepted by your sales agent.',
-  Rejected: 'Declined by your sales agent.',
+  Pending: 'Received. Waiting for the sales agent to open it.',
+  'In Review': 'The sales agent is reviewing this request.',
+  Confirmed: 'Accepted by the sales agent.',
+  Rejected: 'Declined by the sales agent.',
   Cancelled: 'Cancelled.',
 };
+
+function requestTypeLabel(type) {
+  if (type === 'referral') return 'Referral';
+  if (type === 'assistance') return 'Assistance';
+  return 'Purchase';
+}
+
+function requestSummary(row) {
+  if (row.request_type === 'referral') {
+    return row.referred_full_name || 'Referred customer';
+  }
+  return row.display_notes || row.notes || (row.items?.length
+    ? `${row.items.length} item${row.items.length === 1 ? '' : 's'}`
+    : '-');
+}
 
 export function CustomerPurchaseRequestsPage({ showToast }) {
   const [requests, setRequests] = useState([]);
@@ -26,23 +42,33 @@ export function CustomerPurchaseRequestsPage({ showToast }) {
   const [products, setProducts] = useState([]);
   const [account, setAccount] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [mode, setMode] = useState('assistance');
+  const [mode, setMode] = useState('referral');
   const [selectedAgentId, setSelectedAgentId] = useState('');
   const [notes, setNotes] = useState('');
   const [productId, setProductId] = useState('');
   const [quantity, setQuantity] = useState('1');
+  const [referredName, setReferredName] = useState('');
+  const [referredPhone, setReferredPhone] = useState('');
+  const [referredAddress, setReferredAddress] = useState('');
   const [selected, setSelected] = useState(null);
 
   const reload = async () => {
     setLoading(true);
+    setLoadError('');
     const [reqRes, agentRes, productRes, meRes] = await Promise.all([
       fetchCustomerPurchaseRequests(),
       fetchCustomerSalesAgents(),
       fetchCustomerPortalProducts(),
       fetchCustomerPortalMe(),
     ]);
-    setRequests(reqRes.success ? (reqRes.data || []) : []);
+    if (!reqRes.success) {
+      setLoadError(reqRes.message || 'Could not load referrals.');
+      setRequests([]);
+    } else {
+      setRequests(reqRes.data || []);
+    }
     const agentRows = agentRes.success ? (agentRes.data || []) : [];
     setAgents(agentRows);
     setProducts(productRes.success ? (productRes.data || []) : []);
@@ -76,6 +102,13 @@ export function CustomerPurchaseRequestsPage({ showToast }) {
       items: mode === 'purchase' && productId
         ? [{ product_id: Number(productId), quantity: Number(quantity) || 1 }]
         : [],
+      ...(mode === 'referral'
+        ? {
+          referred_full_name: referredName.trim(),
+          referred_phone: referredPhone.trim(),
+          referred_address: referredAddress.trim(),
+        }
+        : {}),
     };
     const result = await submitCustomerPurchaseRequest(payload);
     setSubmitting(false);
@@ -84,6 +117,9 @@ export function CustomerPurchaseRequestsPage({ showToast }) {
       setNotes('');
       setProductId('');
       setQuantity('1');
+      setReferredName('');
+      setReferredPhone('');
+      setReferredAddress('');
       await reload();
     } else {
       showToast?.(result.message || 'Could not submit request.', 'error');
@@ -92,14 +128,25 @@ export function CustomerPurchaseRequestsPage({ showToast }) {
 
   if (loading) return <LoadingState message="Loading referrals…" />;
 
+  if (loadError) {
+    return (
+      <EmptyState
+        title="Referrals unavailable"
+        description={loadError}
+        actionLabel="Try again"
+        onAction={reload}
+      />
+    );
+  }
+
   return (
     <div className="page customer-page">
       <section className="panel content-panel">
         <div className="list-section-header">
           <div>
-            <h3>Request Sales Agent Help</h3>
+            <h3>Refer a customer</h3>
             <p className="list-section-subtitle">
-              Refer a need to your sales agent or ask for assistance. Status updates appear below after they receive it.
+              Send a new or other customer to a sales agent. You can also request a purchase or ask for help on your own account.
             </p>
           </div>
         </div>
@@ -108,8 +155,9 @@ export function CustomerPurchaseRequestsPage({ showToast }) {
           <label>
             Request type
             <select className="filter-select" value={mode} onChange={(e) => setMode(e.target.value)}>
-              <option value="assistance">Assistance / referral</option>
+              <option value="referral">Refer a customer</option>
               <option value="purchase">Purchase request</option>
+              <option value="assistance">Ask for help</option>
             </select>
           </label>
           <label>
@@ -129,6 +177,44 @@ export function CustomerPurchaseRequestsPage({ showToast }) {
               ))}
             </select>
           </label>
+          {mode === 'referral' ? (
+            <>
+              <label>
+                Customer name
+                <input
+                  className="filter-input"
+                  value={referredName}
+                  onChange={(e) => setReferredName(e.target.value)}
+                  placeholder="First and last name"
+                  autoComplete="name"
+                  required
+                />
+              </label>
+              <label>
+                Contact number
+                <input
+                  className="filter-input"
+                  value={referredPhone}
+                  onChange={(e) => setReferredPhone(e.target.value)}
+                  placeholder="09XXXXXXXXX"
+                  inputMode="tel"
+                  autoComplete="tel"
+                  required
+                />
+              </label>
+              <label style={{ gridColumn: '1 / -1' }}>
+                Address
+                <input
+                  className="filter-input"
+                  value={referredAddress}
+                  onChange={(e) => setReferredAddress(e.target.value)}
+                  placeholder="Street, barangay, city"
+                  autoComplete="street-address"
+                  required
+                />
+              </label>
+            </>
+          ) : null}
           {mode === 'purchase' ? (
             <>
               <label>
@@ -162,15 +248,21 @@ export function CustomerPurchaseRequestsPage({ showToast }) {
             </>
           ) : null}
           <label style={{ gridColumn: '1 / -1' }}>
-            {mode === 'assistance' ? 'What do you need help with?' : 'Notes for your sales agent'}
+            {mode === 'referral'
+              ? 'Note for the sales agent'
+              : mode === 'assistance'
+                ? 'What do you need help with?'
+                : 'Notes for your sales agent'}
             <textarea
               className="filter-input"
               rows={4}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder={mode === 'assistance'
-                ? 'Example: Please visit me about renewal terms this week.'
-                : 'Optional notes about timing or delivery.'}
+              placeholder={mode === 'referral'
+                ? 'Optional. Example: they asked about a dining set this week.'
+                : mode === 'assistance'
+                  ? 'Example: Please visit me about renewal terms this week.'
+                  : 'Optional notes about timing or delivery.'}
               required={mode === 'assistance'}
             />
           </label>
@@ -179,7 +271,11 @@ export function CustomerPurchaseRequestsPage({ showToast }) {
               Default agent: <strong>{assignedLabel}</strong>
             </p>
             <button className="button" type="submit" disabled={submitting || !agents.length}>
-              {submitting ? 'Submitting…' : 'Submit request'}
+              {submitting
+                ? 'Submitting…'
+                : mode === 'referral'
+                  ? 'Submit referral'
+                  : 'Submit request'}
             </button>
           </div>
         </form>
@@ -192,7 +288,7 @@ export function CustomerPurchaseRequestsPage({ showToast }) {
         {!requests.length ? (
           <EmptyState
             title="No referrals yet"
-            description="Submitted assistance and purchase requests will show here with their review status."
+            description="Referred customers, purchase requests, and help requests appear here with their review status."
           />
         ) : (
           <div className="corvex-table-wrapper">
@@ -211,14 +307,12 @@ export function CustomerPurchaseRequestsPage({ showToast }) {
                 {requests.map((row) => (
                   <tr key={row.request_id}>
                     <td>{formatDisplayDateTime(row.created_at)}</td>
-                    <td>{row.request_type === 'assistance' ? 'Assistance' : 'Purchase'}</td>
-                    <td>{row.sales_agent_name || '—'}</td>
+                    <td>{requestTypeLabel(row.request_type)}</td>
+                    <td>{row.sales_agent_name || '-'}</td>
                     <td><StatusBadge status={row.status} /></td>
                     <td>
-                      <span className="cp-clip" title={row.display_notes || row.notes || ''}>
-                        {row.display_notes || row.notes || (row.items?.length
-                          ? `${row.items.length} item${row.items.length === 1 ? '' : 's'}`
-                          : '—')}
+                      <span className="cp-clip" title={requestSummary(row)}>
+                        {requestSummary(row)}
                       </span>
                     </td>
                     <td className="table-actions">
@@ -234,33 +328,30 @@ export function CustomerPurchaseRequestsPage({ showToast }) {
         )}
       </section>
 
-      {selected ? (
-        <div
-          className="modal-overlay"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="customer-referral-detail-title"
-          onClick={() => setSelected(null)}
-        >
-          <div className="modal-content" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
-            <div className="flex justify-between items-start gap-3 mb-4">
-              <div>
-                <h3 id="customer-referral-detail-title" style={{ margin: 0 }}>
-                  Request #{selected.request_id}
-                </h3>
-                <p className="muted" style={{ margin: '4px 0 0' }}>
-                  {STATUS_HINT[selected.status] || 'Status on file with your sales agent.'}
-                </p>
-              </div>
-              <StatusBadge status={selected.status} />
-            </div>
+      <Modal
+        open={Boolean(selected)}
+        onClose={() => setSelected(null)}
+        title={selected ? `Request #${selected.request_id}` : 'Request'}
+      >
+        {selected ? (
+          <>
+            <p className="muted" style={{ marginTop: 0 }}>
+              {STATUS_HINT[selected.status] || 'Status on file with the sales agent.'}
+            </p>
             <DetailRowsTable rows={[
-              { label: 'Type', value: selected.request_type === 'assistance' ? 'Assistance / referral' : 'Purchase request' },
-              { label: 'Sales agent', value: selected.sales_agent_name || '—' },
+              { label: 'Type', value: requestTypeLabel(selected.request_type) },
+              { label: 'Sales agent', value: selected.sales_agent_name || '-' },
+              ...(selected.request_type === 'referral'
+                ? [
+                  { label: 'Referred customer', value: selected.referred_full_name || '-' },
+                  { label: 'Contact', value: formatPhone(selected.referred_phone) },
+                  { label: 'Address', value: selected.referred_address || '-' },
+                ]
+                : []),
               { label: 'Submitted', value: formatDisplayDateTime(selected.created_at) },
               { label: 'Reviewed', value: selected.reviewed_at ? formatDisplayDateTime(selected.reviewed_at) : 'Not yet' },
-              { label: 'Notes', value: selected.display_notes || selected.notes || '—' },
-              { label: 'Agent reply', value: selected.agent_reply || '—' },
+              { label: 'Notes', value: selected.display_notes || selected.notes || '-' },
+              { label: 'Agent reply', value: selected.agent_reply || '-' },
               ...(selected.items?.length
                 ? [{
                   label: 'Items',
@@ -271,9 +362,9 @@ export function CustomerPurchaseRequestsPage({ showToast }) {
             <div className="modal-actions">
               <button className="button" type="button" onClick={() => setSelected(null)}>Close</button>
             </div>
-          </div>
-        </div>
-      ) : null}
+          </>
+        ) : null}
+      </Modal>
     </div>
   );
 }

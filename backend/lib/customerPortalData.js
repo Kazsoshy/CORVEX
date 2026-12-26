@@ -378,3 +378,24 @@ export function attachRecordedOverdueReasons(summary, recorded, explainFn) {
       : null,
   };
 }
+
+export function recordedOverdueReasonFromFar(recorded, explainFn) {
+  return attachRecordedOverdueReasons({ overdue: [] }, recorded, explainFn).recorded_overdue_reason;
+}
+
+export function attachInvoiceRecordedOverdueReason(invoice, recorded, explainFn) {
+  if (!invoice || String(invoice.payment_status) !== 'Overdue') return invoice;
+  const decorated = attachRecordedOverdueReasons(
+    { overdue: [{ ...invoice, payment_status: 'Overdue' }] },
+    recorded,
+    explainFn,
+  );
+  const row = decorated.overdue[0] || invoice;
+  return {
+    ...invoice,
+    overdue_reason_code: row.overdue_reason_code ?? null,
+    overdue_reason: row.overdue_reason ?? null,
+    overdue_remarks: row.overdue_remarks ?? null,
+    status_reason: row.status_reason || 'No recorded explanation',
+  };
+}

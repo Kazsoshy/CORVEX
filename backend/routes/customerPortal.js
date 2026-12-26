@@ -3,16 +3,27 @@ import { requireRole } from '../middleware/auth.js';
 import {
   resolveSalesAgentIdForCustomer,
   notifyPurchaseRequestSalesAgent,
+  mapPurchaseRequestRow,
+  validateReferralPayload,
+  findSameBranchPhoneMatch,
 } from '../lib/purchaseRequests.js';
+import { digitsOnly } from '../lib/customerDuplicateLookup.js';
 import {
   formatCompleteAddress,
   listCustomerInvoices,
+  getCustomerInvoice,
   loadCustomerDashboard,
   summarizeBalances,
   attachRecordedOverdueReasons,
+  recordedOverdueReasonFromFar,
+  attachInvoiceRecordedOverdueReason,
 } from '../lib/customerPortalData.js';
 import { calculateCustomerMonthlyPayment } from '../lib/collectionInstallmentTerms.js';
 import { loadOverdueExplanations, explainOverdueAccount } from '../lib/branchReports.js';
+import {
+  loadCustomerPaymentLedger,
+  loadCustomerPaymentLedgerById,
+} from '../lib/customerPaymentLedger.js';
 
 const router = express.Router();
 
@@ -240,12 +251,21 @@ router.get('/me', async (req, res) => {
       return res.status(404).json({ success: false, message: 'No customer record is linked to this account.' });
     }
     const deadline = await loadPaymentDeadlineSummary(pool, customer);
+    let recordedOverdueReason = null;
+    if (deadline.has_overdue_invoice) {
+      const explanations = await loadOverdueExplanations(pool, [customer.customer_id]);
+      recordedOverdueReason = recordedOverdueReasonFromFar(
+        explanations.get(Number(customer.customer_id)) || null,
+        explainOverdueAccount,
+      );
+    }
     return res.status(200).json({
       success: true,
       data: {
         ...customer,
         ...deadline,
         complete_address: formatCompleteAddress(customer),
+        recorded_overdue_reason: recordedOverdueReason,
       },
     });
   } catch (err) {
@@ -400,7 +420,8 @@ router.get('/purchase-requests', async (req, res) => {
 
     const result = await pool.query(
       `SELECT pr.request_id, pr.status, pr.notes, pr.agent_reply, pr.reviewed_at, pr.created_at, pr.updated_at,
-              pr.sales_agent_id,
+              pr.sales_agent_id, pr.request_type, pr.referred_full_name, pr.referred_phone,
+              pr.referred_address, pr.referred_customer_id,
               COALESCE(u.first_name || ' ' || u.last_name, 'Unassigned') AS sales_agent_name
        FROM purchase_requests pr
        LEFT JOIN users u ON u.id = pr.sales_agent_id
@@ -427,17 +448,10 @@ router.get('/purchase-requests', async (req, res) => {
       }, {});
     }
 
-    const data = result.rows.map((row) => {
-      const items = itemsByRequest[row.request_id] || [];
-      const notes = String(row.notes || '');
-      const isAssistance = !items.length || /^\[Assistance\]/i.test(notes);
-      return {
-        ...row,
-        items,
-        request_type: isAssistance ? 'assistance' : 'purchase',
-        display_notes: notes.replace(/^\[Assistance\]\s*/i, ''),
-      };
-    });
+    const data = result.rows.map((row) => mapPurchaseRequestRow({
+      ...row,
+      items: itemsByRequest[row.request_id] || [],
+    }));
 
     return res.status(200).json({ success: true, data });
   } catch (err) {
@@ -454,13 +468,32 @@ router.post('/purchase-requests', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Customer record not found.' });
     }
 
-    const { items, notes, payment_terms, pay_type, request_type, sales_agent_id } = req.body;
+    const {
+      items, notes, payment_terms, pay_type, request_type, sales_agent_id,
+      referred_full_name, referred_phone, referred_address,
+    } = req.body;
     const requestType = String(request_type || 'purchase').trim().toLowerCase();
-    const isAssistance = requestType === 'assistance' || requestType === 'referral';
+    const isReferral = requestType === 'referral';
+    const isAssistance = requestType === 'assistance';
     const noteText = notes ? String(notes).trim() : '';
     const itemRows = Array.isArray(items) ? items : [];
 
-    if (isAssistance) {
+    if (isReferral) {
+      const referralError = validateReferralPayload({
+        referred_full_name,
+        referred_phone,
+        referred_address,
+      });
+      if (referralError) {
+        return res.status(400).json({ success: false, message: referralError });
+      }
+      if (digitsOnly(referred_phone) && digitsOnly(referred_phone) === digitsOnly(customer.contact_phone)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Use Ask for help if you need a visit for your own account.',
+        });
+      }
+    } else if (isAssistance) {
       if (!noteText) {
         return res.status(400).json({
           success: false,
@@ -483,7 +516,7 @@ router.post('/purchase-requests', async (req, res) => {
     }
 
     const requestedPayType = String(pay_type || payment_terms || 'cash').trim().toLowerCase();
-    const isCreditPurchase = !isAssistance && (
+    const isCreditPurchase = !isAssistance && !isReferral && (
       requestedPayType === 'installment'
       || requestedPayType === 'credit'
       || Number(req.body.term_months) > 0
@@ -514,8 +547,8 @@ router.post('/purchase-requests', async (req, res) => {
           message: 'The selected sales agent is not available for your branch.',
         });
       }
-      // Prefer the customer's assigned agent; allow explicit branch sales agent only for assistance.
-      if (isAssistance || !salesAgentId) {
+      // Prefer the assigned agent for purchases; referrals and assistance may name a branch agent.
+      if (isAssistance || isReferral || !salesAgentId) {
         salesAgentId = requestedAgentId;
       }
     }
@@ -529,15 +562,39 @@ router.post('/purchase-requests', async (req, res) => {
     const storedNotes = isAssistance
       ? `[Assistance] ${noteText}`
       : (noteText || null);
+    const storedType = isReferral ? 'referral' : (isAssistance ? 'assistance' : 'purchase');
+    let referredCustomerId = null;
+    if (isReferral) {
+      const match = await findSameBranchPhoneMatch(pool, {
+        phone: referred_phone,
+        name: referred_full_name,
+        branchId: customer.branch_id,
+        excludeCustomerId: customer.customer_id,
+      });
+      referredCustomerId = match?.customer_id || null;
+    }
 
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
       const requestResult = await client.query(
-        `INSERT INTO purchase_requests (customer_id, branch_id, sales_agent_id, status, notes)
-         VALUES ($1, $2, $3, 'Pending', $4)
+        `INSERT INTO purchase_requests (
+           customer_id, branch_id, sales_agent_id, status, notes, request_type,
+           referred_full_name, referred_phone, referred_address, referred_customer_id
+         )
+         VALUES ($1, $2, $3, 'Pending', $4, $5, $6, $7, $8, $9)
          RETURNING request_id, status, created_at`,
-        [customer.customer_id, customer.branch_id, salesAgentId, storedNotes]
+        [
+          customer.customer_id,
+          customer.branch_id,
+          salesAgentId,
+          storedNotes,
+          storedType,
+          isReferral ? String(referred_full_name).trim() : null,
+          isReferral ? String(referred_phone).trim() : null,
+          isReferral ? String(referred_address).trim() : null,
+          referredCustomerId,
+        ]
       );
       const requestId = requestResult.rows[0].request_id;
 
@@ -559,7 +616,7 @@ router.post('/purchase-requests', async (req, res) => {
           salesAgentId,
           requestId,
           customerName,
-          requestType: isAssistance ? 'assistance' : 'purchase',
+          requestType: storedType,
         });
       } catch (notifyErr) {
         console.error('[CustomerPortal] referral notify failed:', notifyErr.message);
@@ -567,13 +624,15 @@ router.post('/purchase-requests', async (req, res) => {
 
       return res.status(201).json({
         success: true,
-        message: isAssistance
-          ? 'Assistance request submitted. Your sales agent will review it.'
-          : 'Purchase request submitted. Your sales agent will review it.',
+        message: isReferral
+          ? 'Referral submitted. The selected sales agent will review it and can schedule a visit.'
+          : isAssistance
+            ? 'Assistance request submitted. Your sales agent will review it.'
+            : 'Purchase request submitted. Your sales agent will review it.',
         data: {
           request_id: requestId,
           ...requestResult.rows[0],
-          request_type: isAssistance ? 'assistance' : 'purchase',
+          request_type: storedType,
         },
       });
     } catch (err) {
@@ -702,11 +761,19 @@ router.get('/invoices/:id', async (req, res) => {
     if (!Number.isFinite(invoiceId)) {
       return res.status(400).json({ success: false, message: 'Invalid invoice ID.' });
     }
-    const invoices = await loadCustomerInvoices(pool, customer.customer_id, { invoiceId });
-    if (!invoices.length) {
+    let invoice = await getCustomerInvoice(pool, customer.customer_id, invoiceId);
+    if (!invoice) {
       return res.status(404).json({ success: false, message: 'Invoice not found.' });
     }
-    return res.status(200).json({ success: true, data: invoices[0] });
+    if (String(invoice.payment_status) === 'Overdue') {
+      const explanations = await loadOverdueExplanations(pool, [customer.customer_id]);
+      invoice = attachInvoiceRecordedOverdueReason(
+        invoice,
+        explanations.get(Number(customer.customer_id)) || null,
+        explainOverdueAccount,
+      );
+    }
+    return res.status(200).json({ success: true, data: invoice });
   } catch (err) {
     console.error('[CustomerPortal] GET /invoices/:id error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to load invoice.' });
@@ -721,45 +788,41 @@ router.get('/ledger', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Customer record not found.' });
     }
 
-    const result = await pool.query(
-      `SELECT ch.credit_id,
-              ch.transaction_date::text AS transaction_date,
-              ch.previous_balance,
-              ch.payment_amount,
-              ch.remaining_balance,
-              ch.payment_status,
-              ch.sales_id,
-              ch.collection_id,
-              si.invoice_number,
-              cp.payment_date::text AS payment_date,
-              cp.payment_time::text AS payment_time,
-              cp.receipt_number,
-              cp.status AS collection_status,
-              cp.early_settlement_discount,
-              pm.method_name AS payment_method,
-              COALESCE(dr.receipt_number, cp.receipt_number) AS display_receipt_number,
-              dr.receipts_id,
-              CASE
-                WHEN ch.remaining_balance <= 0 THEN 'Paid'
-                WHEN cp.status = 'Cancelled' THEN 'Void'
-                WHEN ch.payment_status IS NOT NULL THEN ch.payment_status
-                ELSE 'Partial'
-              END AS display_status
-       FROM credit_history ch
-       LEFT JOIN sales_invoices si ON si.sales_invoices_id = ch.sales_id
-       LEFT JOIN collection_payment cp ON cp.collectionpayment_id = ch.collection_id
-       LEFT JOIN payment_methods pm ON pm.payment_method_id = cp.payment_method_id
-       LEFT JOIN digital_receipts dr ON dr.collection_id = cp.collectionpayment_id
-       WHERE ch.customer_id = $1
-       ORDER BY COALESCE(cp.payment_date, ch.transaction_date) DESC,
-                ch.credit_id DESC`,
-      [customer.customer_id]
-    );
-
-    return res.status(200).json({ success: true, data: result.rows, count: result.rows.length });
+    const ledger = await loadCustomerPaymentLedger(pool, customer.customer_id, req.query);
+    return res.status(200).json({
+      success: true,
+      data: ledger.data,
+      count: ledger.data.length,
+      summary: ledger.summary,
+      pagination: ledger.pagination,
+    });
   } catch (err) {
     console.error('[CustomerPortal] GET /ledger error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to load payment ledger.' });
+  }
+});
+
+router.get('/ledger/:id', async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const customer = await getLinkedCustomer(pool, req.currentUser.id);
+    if (!customer) {
+      return res.status(404).json({ success: false, message: 'Customer record not found.' });
+    }
+
+    const creditId = Number(req.params.id);
+    if (!Number.isFinite(creditId) || creditId <= 0) {
+      return res.status(400).json({ success: false, message: 'Invalid payment record id.' });
+    }
+
+    const row = await loadCustomerPaymentLedgerById(pool, customer.customer_id, creditId);
+    if (!row) {
+      return res.status(404).json({ success: false, message: 'Payment record not found.' });
+    }
+    return res.status(200).json({ success: true, data: row });
+  } catch (err) {
+    console.error('[CustomerPortal] GET /ledger/:id error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load payment record.' });
   }
 });
 

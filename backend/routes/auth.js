@@ -511,6 +511,17 @@ router.post('/portal/activate', async (req, res) => {
     if (!outcome.ok) {
       return res.status(outcome.status || 400).json({ success: false, message: outcome.message });
     }
+    await writeAuditLog(pool, {
+      userId: null,
+      userName: outcome.email,
+      module: 'Authentication',
+      activity: 'Customer Account Activation',
+      action: 'Activate Customer Account',
+      description: `Customer #${outcome.customerId} activated the portal login for ${outcome.email}.`,
+      status: AUDIT_STATUS.SUCCESS,
+      ipAddress: auditClientIp(req),
+      affectedRecord: `customer:${outcome.customerId}`,
+    });
     return res.status(200).json({
       success: true,
       message: 'Account activated. You can now log in with your email and password.',

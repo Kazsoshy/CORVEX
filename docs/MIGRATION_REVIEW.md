@@ -1,6 +1,91 @@
 # Migration review checklist
 
-## Current change: `118_customer_blacklist.sql`
+## Current change: `121_customer_portal_invite_status.sql`
+
+### 1. Search first
+
+- [x] Reuses `customers.portal_status`, `customers.user_id`, and `customer_portal_invitations`
+- [x] No parallel customer login or invitation tables
+- [x] Live DB: no duplicate `customers.user_id` values before unique index
+
+### 2. Justify
+
+- [x] Sales Agents need Invitation Failed after Gmail/SMTP delivery fails (FR-01, FR-04, REQ-ROLE-06)
+- [x] Unique `121_` prefix; registered in `run_migrations.js`
+- [x] Non-destructive (widen CHECK, unique index)
+
+### 3. Safety
+
+- [x] No DROP TABLE / TRUNCATE / mass DELETE
+- [x] Existing statuses `none`, `pending`, `invited`, `active` remain valid
+- [x] Mirrored in `ensureSchema.js`
+
+### 4. Verify
+
+- [x] `npm run check:migrations`
+- [x] Local migrate smoke when DB is available
+- [ ] No production execution without separate approval
+
+---
+
+## Previous change: `120_inventory_transfer_requests.sql`
+
+### 1. Search first
+
+- [x] Extends existing `inventory_transfers` — no parallel request or transfer table
+- [x] Reuses delivery scheduling, `branch_vehicles`, and transfer lines from 114–116
+- [x] No existing `initiation_kind` column found before this change
+
+### 2. Justify
+
+- [x] Requesting branch must pull stock from a supplying branch (FR-22…25 / REQ-INV-03)
+- [x] Unique `120_` prefix; registered in `run_migrations.js`
+- [x] Non-destructive (`ADD COLUMN IF NOT EXISTS`, widen CHECK, index)
+
+### 3. Safety
+
+- [x] No DROP TABLE / TRUNCATE / mass DELETE
+- [x] Existing transfers default `initiation_kind = 'outbound'`
+- [x] Status CHECK keeps historical values and adds `Cancelled` only
+- [x] Mirrored in `ensureSchema.js`
+
+### 4. Verify
+
+- [x] `npm run check:migrations`
+- [x] Local migrate smoke when DB is available
+- [ ] No production execution without separate approval
+
+---
+
+## Previous change: `119_customer_field_referral.sql`
+
+### 1. Search first
+
+- [x] Extends existing `purchase_requests` — no parallel lead or referral table
+- [x] Reuses customer identity (`customers` + `customerDuplicateLookup`) when a referred person is already on file
+- [x] Field visits still require `customer_id`; referred prospects are linked or created as customers
+
+### 2. Justify
+
+- [x] Customer portal referral of a new/other person to a chosen sales agent; sales agent visit list (REQ-UR-04)
+- [x] Unique `119_` prefix; registered in `run_migrations.js`
+- [x] Non-destructive (`ADD COLUMN IF NOT EXISTS` + backfill of `request_type` only)
+
+### 3. Safety
+
+- [x] No DROP TABLE / TRUNCATE / mass DELETE
+- [x] Existing purchase and assistance rows keep their meaning via `request_type` backfill
+- [x] Idempotent column/index adds; mirrored in `ensureSchema.js`
+
+### 4. Verify
+
+- [x] `npm run check:migrations`
+- [x] Local migrate smoke when DB is available
+- [ ] No production execution without separate approval
+
+---
+
+## Previous change: `118_customer_blacklist.sql`
 
 ### 1. Search first
 

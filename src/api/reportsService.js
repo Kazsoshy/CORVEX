@@ -67,6 +67,20 @@ export async function logReportExport(payload) {
   }
 }
 
+export async function getReportInventoryAnalysis(params) {
+  try {
+    const response = await apiClient.get('/reports/inventory/analysis', { params: normalizeReportParams(params) });
+    return response.data;
+  } catch (error) {
+    console.error('Failed to fetch inventory analysis:', error);
+    return {
+      success: false,
+      data: null,
+      message: error.response?.data?.message || 'Failed to load inventory analysis.',
+    };
+  }
+}
+
 export async function getReportInventoryMovement(params) {
   try {
     const response = await apiClient.get('/reports/inventory/movement', { params: normalizeReportParams(params) });

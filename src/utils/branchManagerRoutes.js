@@ -6,6 +6,7 @@ const ROUTE_DEFINITIONS = [
   { pattern: /^\/branch-manager\/approval-center$/, pageType: 'approvalCenter' },
   { pattern: /^\/branch-manager\/audit-log$/, pageType: 'auditLog' },
   { pattern: /^\/branch-manager\/customers$/, pageType: 'customers' },
+  { pattern: /^\/branch-manager\/office-collection$/, pageType: 'officeCollection' },
   { pattern: /^\/branch-manager\/customers\/([^/]+)$/, pageType: 'customerDetail', params: ['customerId'] },
   { pattern: /^\/branch-manager\/territories$/, pageType: 'territories' },
   { pattern: /^\/branch-manager\/users$/, pageType: 'userList' },
@@ -91,6 +92,7 @@ export function buildBranchManagerBreadcrumbs(pageType, params = {}) {
     case 'approvalCenter': return [...crumbs, { label: 'Approval Center', to: '/branch-manager/approval-center' }];
     case 'auditLog': return [...crumbs, { label: 'Audit Log', to: '/branch-manager/audit-log' }];
     case 'customers': return [...crumbs, { label: 'Customers', to: '/branch-manager/customers' }];
+    case 'officeCollection': return [...crumbs, { label: 'Office Collection', to: '/branch-manager/office-collection' }];
     case 'customerDetail': return [...crumbs, { label: 'Customers', to: '/branch-manager/customers' }, { label: 'Customer Detail', to: `/branch-manager/customers/${params.customerId}` }];
     case 'territories': return [...crumbs, { label: 'Territories', to: '/branch-manager/territories' }];
     case 'userList': return [...crumbs, { label: 'User Management', to: '/branch-manager/users' }];
@@ -155,6 +157,7 @@ export function resolveBranchManagerPage(pathname) {
     approvalCenter: 'Approval Center',
     auditLog: 'Audit Log',
     customers: 'Customers',
+    officeCollection: 'Office Collection',
     customerDetail: 'Customer Detail',
     territories: 'Territories',
     userList: 'User Management',
@@ -213,6 +216,7 @@ export function isBranchManagerNavActive(fullPath, navTo) {
     return pathname === '/branch-manager/dashboard';
   }
   if (navTo === '/branch-manager/customers') return pathname.startsWith('/branch-manager/customers');
+  if (navTo === '/branch-manager/office-collection') return pathname === '/branch-manager/office-collection';
   if (navTo === '/branch-manager/field-operations/collectors') {
     return pathname === '/branch-manager/field-operations/collectors'
       || pathname.startsWith('/branch-manager/field-operations/collectors/');

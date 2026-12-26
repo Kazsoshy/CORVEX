@@ -66,7 +66,7 @@ export function ActivatePortalPage() {
           <div className="login-form-inner" style={{ maxWidth: '100%' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
               <img src={logo} alt="Corvex" style={{ height: 36 }} />
-              <h2 style={{ margin: 0, fontSize: 20 }}>Activate Customer Portal</h2>
+                <h2 style={{ margin: 0, fontSize: 20 }}>Set your customer password</h2>
             </div>
             {loading ? <p className="muted">Validating invitation…</p> : null}
             {!loading && error && !invite && !done ? (
@@ -85,8 +85,8 @@ export function ActivatePortalPage() {
             {!loading && invite && !done ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                 <p className="muted" style={{ margin: 0, lineHeight: 1.5 }}>
-                  Account <strong>{invite.customerCode}</strong> ({invite.customerName}) was registered by your sales representative.
-                  Create your password to access the customer portal.
+                  Account <strong>{invite.customerCode}</strong> ({invite.customerName}) is registered.
+                  Set your password, then sign in to the Customer Dashboard.
                 </p>
                 <p style={{ margin: 0, padding: '10px 12px', background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8, fontSize: 14 }}>
                   <strong>Email:</strong> {invite.email}

@@ -8,14 +8,14 @@ import {
   mapSawPriorityRow,
   persistSawResults,
 } from '../lib/sawCollectionData.js';
-import { osrmDrivingRoute, osrmDrivingTable, osrmDrivingTrip } from '../lib/osrm.js';
+import { osrmDrivingRouteReliable, osrmDrivingTable, osrmDrivingTrip } from '../lib/osrm.js';
 import {
   nearestNeighborOrder,
   optimizePriorityAwareRoute,
   optimizeZoneAwareRoute,
   sortStopsBySaw,
 } from '../lib/routeOrder.js';
-import { manilaDateString } from '../lib/sawCollection.js';
+import { daysOverdueFromDueDate, manilaDateString } from '../lib/sawCollection.js';
 import {
   applyCollectionPayment,
   assertCollectorCustomerAccess,
@@ -28,6 +28,7 @@ import {
   explainOverdueAccount,
   loadOverdueExplanations,
 } from '../lib/branchReports.js';
+import { DELINQUENT_FLAG_DAYS } from '../lib/creditExposure.js';
 import { notifyCustomerPaymentEvent } from '../lib/customerNotifications.js';
 import {
   buildCollectionTermsPayload,
@@ -43,6 +44,7 @@ import {
   loadCollectorRouteDaySummary,
   notifyRouteCompletedIfDone,
 } from '../lib/operationalNotifications.js';
+import { hasUsableCustomerCoords } from '../lib/customerLocation.js';
 import { listTerritoriesForCollector } from '../lib/collectorTerritoryStaffing.js';
 
 async function rejectIfConfirmedUnavailable(pool, { collectorId, branchId, workDate }) {
@@ -377,23 +379,72 @@ router.post('/route/driving', async (req, res) => {
     return res.status(400).json({ success: false, message: 'Provide at least one stop.' });
   }
 
-  const stops = rawStops
-    .map((s, index) => ({
-      ...s,
-      id: String(s.id ?? s.customer_id ?? ''),
-      lat: Number(s.latitude),
-      lon: Number(s.longitude),
-      rank: Number(s.rank ?? s.sawRank) || null,
-      score: s.saw_score ?? s.sawScore ?? s.score ?? null,
-      route_sequence: Number(s.route_sequence ?? s.routeSequence ?? s.routeIndex) || (index + 1),
-    }))
-    .filter((s) => Number.isFinite(s.lat) && Number.isFinite(s.lon));
+  const requestedStops = rawStops.map((s, index) => ({
+    ...s,
+    id: String(s.id ?? s.customer_id ?? ''),
+    rank: Number(s.rank ?? s.sawRank) || null,
+    score: s.saw_score ?? s.sawScore ?? s.score ?? null,
+    route_sequence: Number(s.route_sequence ?? s.routeSequence ?? s.routeIndex) || (index + 1),
+  }));
+  const requestedIds = [...new Set(
+    requestedStops
+      .map((s) => Number(s.id))
+      .filter((id) => Number.isInteger(id) && id > 0)
+  )];
 
-  if (!stops.length) {
-    return res.status(400).json({ success: false, message: 'Stops need valid coordinates.' });
+  if (!requestedIds.length) {
+    return res.status(400).json({ success: false, message: 'Stops need valid customer ids.' });
   }
 
   try {
+    const customerRes = await pool.query(
+      `SELECT customer_id, first_name, last_name, address,
+              latitude::float AS latitude, longitude::float AS longitude, branch_id
+       FROM customers
+       WHERE customer_id = ANY($1::int[])`,
+      [requestedIds]
+    );
+    const customerById = new Map(customerRes.rows.map((row) => [String(row.customer_id), row]));
+    const skippedStops = [];
+    const stops = [];
+    for (const stop of requestedStops) {
+      const customer = customerById.get(String(stop.id));
+      if (!customer) {
+        skippedStops.push({ id: stop.id, reason: 'unknown_customer' });
+        continue;
+      }
+      if (branchId != null && Number(customer.branch_id) !== Number(branchId)) {
+        skippedStops.push({ id: stop.id, reason: 'wrong_branch' });
+        continue;
+      }
+      if (!hasUsableCustomerCoords(customer)) {
+        skippedStops.push({
+          id: stop.id,
+          customer_name: `${customer.first_name || ''} ${customer.last_name || ''}`.trim(),
+          address: customer.address,
+          reason: 'missing_or_ungeocoded',
+        });
+        continue;
+      }
+      stops.push({
+        ...stop,
+        customer_name: `${customer.first_name || ''} ${customer.last_name || ''}`.trim() || stop.customer_name,
+        address: customer.address,
+        latitude: customer.latitude,
+        longitude: customer.longitude,
+        lat: customer.latitude,
+        lon: customer.longitude,
+      });
+    }
+
+    if (!stops.length) {
+      return res.status(400).json({
+        success: false,
+        message: 'Stops need stored coordinates that match the registered customer address.',
+        skippedStops,
+      });
+    }
+
     const branchRes = await pool.query(
       `SELECT name, address, latitude::float AS latitude, longitude::float AS longitude
        FROM branches WHERE id = $1`,
@@ -472,21 +523,22 @@ router.post('/route/driving', async (req, res) => {
           }
         }
         osrmResult = trip.positions?.length
-          ? trip
-          : await osrmDrivingRoute([startLonLat, ...orderedStops.map((s) => [s.lon, s.lat])]);
+          ? { ...trip, provider: 'osrm' }
+          : await osrmDrivingRouteReliable(
+            [startLonLat, ...orderedStops.map((s) => [s.lon, s.lat])],
+            { timeoutMs: 12000 }
+          );
         optimizer = 'travel';
       } else {
-        osrmResult = await Promise.race([
-          osrmDrivingRoute(waypointsLonLat),
-          new Promise((_, reject) => setTimeout(() => reject(new Error('OSRM route timeout')), 6000)),
-        ]);
+        osrmResult = await osrmDrivingRouteReliable(waypointsLonLat, { timeoutMs: 12000 });
       }
     } catch (err) {
       osrmError = err.message || 'Road network unavailable';
       osrmResult = {
-        positions: waypointsLonLat.map(([lon, lat]) => [lat, lon]),
+        positions: [],
         distanceKm: null,
         durationMin: null,
+        provider: 'osrm-unavailable',
       };
     }
 
@@ -519,9 +571,10 @@ router.post('/route/driving', async (req, res) => {
           positions: osrmResult.positions || [],
           distanceKm: osrmResult.distanceKm,
           durationMin: osrmResult.durationMin,
-          provider: osrmError ? 'straight-line-fallback' : 'osrm',
+          provider: osrmError ? 'osrm-unavailable' : (osrmResult.provider || 'osrm'),
           error: osrmError,
         },
+        skippedStops,
       },
     });
   } catch (error) {
@@ -2391,6 +2444,30 @@ router.post('/long-overdue/:customerId/not-present-visit', async (req, res) => {
       return res.status(400).json({
         success: false,
         message: 'Customer must be an active permanent-book account with an outstanding balance.',
+      });
+    }
+
+    const dueRes = await client.query(
+      `SELECT TO_CHAR(MIN(si.due_date), 'YYYY-MM-DD') AS earliest_due_date
+       FROM sales_invoices si
+       LEFT JOIN (
+         SELECT sales_id, COALESCE(SUM(payment_amount), 0) AS paid
+         FROM credit_history
+         WHERE sales_id IS NOT NULL
+         GROUP BY sales_id
+       ) ip ON ip.sales_id = si.sales_invoices_id
+       WHERE si.customer_id = $1
+         AND si.status IN ('Confirmed', 'Pending Review')
+         AND si.due_date IS NOT NULL
+         AND COALESCE(ip.paid, 0) < COALESCE(si.final_obligation, si.total_amount)`,
+      [customerId]
+    );
+    const daysOverdue = daysOverdueFromDueDate(workDate, dueRes.rows[0]?.earliest_due_date);
+    if (daysOverdue < DELINQUENT_FLAG_DAYS) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        success: false,
+        message: 'Not-present proof is only for accounts 61 or more days overdue.',
       });
     }
 

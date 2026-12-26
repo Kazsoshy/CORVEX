@@ -64,6 +64,20 @@ export async function updateSalesPurchaseRequestStatus(requestId, status, extra 
   }
 }
 
+export async function scheduleSalesReferralVisit(requestId, scheduledDate) {
+  try {
+    const response = await apiClient.post(`/sales/purchase-requests/${requestId}/visit`, {
+      scheduled_date: scheduledDate,
+    });
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to schedule visit.',
+    };
+  }
+}
+
 export async function updateSalesPurchaseRequestItems(requestId, items) {
   try {
     const response = await apiClient.put(`/sales/purchase-requests/${requestId}/items`, { items });
@@ -290,6 +304,35 @@ export async function setCustomerBlacklist(customerId, { blacklisted, reason } =
     return {
       success: false,
       message: error?.response?.data?.message || error?.message || 'Failed to update blacklist.',
+      status: error?.response?.status,
+    };
+  }
+}
+
+export async function geocodeCustomerLocation(customerId) {
+  try {
+    const response = await apiClient.post(`/customers/${customerId}/geocode`);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error?.response?.data?.message || error?.message || 'Could not locate the registered address.',
+      data: error?.response?.data?.data || null,
+      reason: error?.response?.data?.reason || null,
+      status: error?.response?.status,
+    };
+  }
+}
+
+export async function previewCustomerAddressGeocode(parts = {}) {
+  try {
+    const response = await apiClient.post('/customers/geocode-preview', parts);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error?.response?.data?.message || error?.message || 'Could not locate this address.',
+      reason: error?.response?.data?.reason || null,
       status: error?.response?.status,
     };
   }
@@ -681,7 +724,9 @@ export async function fetchSalesAreaAssignmentCustomers(id) {
 
 export async function previewSalesAreaAssignmentRoute(id, payload = {}) {
   try {
-    const response = await apiClient.post(`/sales/area-assignments/${id}/route-preview`, payload);
+    const response = await apiClient.post(`/sales/area-assignments/${id}/route-preview`, payload, {
+      timeout: 45000,
+    });
     return response.data;
   } catch (error) {
     return {
@@ -694,7 +739,9 @@ export async function previewSalesAreaAssignmentRoute(id, payload = {}) {
 
 export async function previewSalesVisitsRoute(payload = {}) {
   try {
-    const response = await apiClient.post('/sales/visits/route-preview', payload);
+    const response = await apiClient.post('/sales/visits/route-preview', payload, {
+      timeout: 45000,
+    });
     return response.data;
   } catch (error) {
     return {

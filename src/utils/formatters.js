@@ -72,6 +72,23 @@ export function formatPhone(value) {
   return raw;
 }
 
+/** Calendar day in Asia/Manila for date inputs. Avoids UTC DATE shifts from ISO timestamps. */
+export function toDateInputValue(value) {
+  if (value == null || value === '') return '';
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  }
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Manila',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
 /** @returns {string} e.g. Jan 19, 2026 */
 export function formatDisplayDate(value) {
   if (value === null || value === undefined || value === '') return '—';

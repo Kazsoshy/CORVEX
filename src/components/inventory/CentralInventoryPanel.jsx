@@ -8,6 +8,7 @@ import { InfoHint } from '../shared/InfoHint';
 import { LoadingState } from '../shared/LoadingState';
 import { Pagination } from '../shared/Pagination';
 import { StatusBadge } from '../StatusBadge';
+import { InventoryAnalysisPanel } from './InventoryAnalysisPanel.jsx';
 
 export function CentralInventoryPanel({
   title = 'Inventory Overview',
@@ -20,6 +21,7 @@ export function CentralInventoryPanel({
   const [error, setError] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [search, setSearch] = useState('');
+  const [desk, setDesk] = useState('overview');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -85,11 +87,35 @@ export function CentralInventoryPanel({
   });
   const paginatedMatrixRows = matrixPagination.paginatedData;
 
+  if (desk === 'analysis') {
+    return (
+      <div className="inv-central page">
+        <div className="segmented-control" role="tablist" aria-label="Inventory overview" style={{ marginBottom: 12 }}>
+          <button type="button" role="tab" aria-selected={false} className="segment" onClick={() => setDesk('overview')}>
+            Stock overview
+          </button>
+          <button type="button" role="tab" aria-selected className="segment active" onClick={() => setDesk('analysis')}>
+            Stock analysis
+          </button>
+        </div>
+        <InventoryAnalysisPanel showToast={_onToast} canPickBranch />
+      </div>
+    );
+  }
+
   if (loading) return <LoadingState variant="dashboard" message="Loading inventory overview…" />;
   if (error && !summary) return <EmptyState title="Inventory overview unavailable" description={error} />;
 
   return (
     <div className="inv-central page">
+      <div className="segmented-control" role="tablist" aria-label="Inventory overview" style={{ marginBottom: 12 }}>
+        <button type="button" role="tab" aria-selected className="segment active" onClick={() => setDesk('overview')}>
+          Stock overview
+        </button>
+        <button type="button" role="tab" aria-selected={false} className="segment" onClick={() => setDesk('analysis')}>
+          Stock analysis
+        </button>
+      </div>
       <section className="panel content-panel relative overflow-hidden inv-branch-panel">
         <div className="list-section-header">
           <div>

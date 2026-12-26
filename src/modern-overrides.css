@@ -932,6 +932,91 @@ button.outline-btn:hover {
   flex-wrap: nowrap;
 }
 
+.inventory-analysis,
+.inventory-analysis .content-panel,
+.inventory-analysis-toolbar,
+.inventory-analysis-filters,
+.inventory-analysis .corvex-table-wrapper {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.inventory-analysis-filters {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.inventory-analysis-filters .search-bar {
+  flex: 1 1 220px;
+  min-width: 0;
+  max-width: 420px;
+}
+
+.inventory-analysis-filters .date-range-popover,
+.inventory-analysis-filters .date-range-popover > .button {
+  max-width: 100%;
+}
+
+.inventory-analysis-metrics {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+  margin: 12px 0 0;
+}
+
+.inventory-analysis-metrics dt {
+  font-size: 0.75rem;
+  color: #5F7385;
+}
+
+.inventory-analysis-metrics dd {
+  margin: 2px 0 0;
+  font-weight: 700;
+}
+
+.inventory-analysis-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+.inventory-analysis-recs {
+  margin: 0;
+  padding-left: 1.1rem;
+}
+
+.inventory-analysis-question {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 42rem;
+}
+
+@media (max-width: 900px) {
+  .inventory-analysis-filters,
+  .inventory-analysis-split {
+    flex-wrap: wrap;
+    grid-template-columns: 1fr;
+  }
+
+  .inventory-analysis-filters .search-bar,
+  .inventory-analysis-filters .filter-select,
+  .inventory-analysis-filters .date-range-popover,
+  .inventory-analysis-filters .date-range-popover > .button,
+  .inventory-analysis-filters > .button {
+    flex: 1 1 100%;
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .inventory-analysis-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .branch-stock-toolbar {
   display: flex !important;
   flex-wrap: nowrap !important;
@@ -7355,4 +7440,11 @@ tr.corvex-record-highlight > td {
   .top-navbar__title {
     font-size: 1rem !important;
   }
+}
+
+.portal-login-account .button:not(.secondary):not(.outline):not(.ghost):not(.danger):not(.sidebar-logout),
+.portal-login-account .button.secondary,
+.portal-login-account .form-group input {
+  min-height: 44px !important;
+  height: 44px !important;
 }

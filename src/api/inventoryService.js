@@ -81,6 +81,7 @@ export function mapInventoryTransferRow(row) {
     to: row.destination_branch,
     sourceBranchId: row.source_branch_id,
     destinationBranchId: row.destination_branch_id,
+    initiationKind: row.initiation_kind || 'outbound',
     submittedByUserId: row.submitted_by,
     requestedBy: row.submitted_by_name || '—',
     date: row.submitted_date,

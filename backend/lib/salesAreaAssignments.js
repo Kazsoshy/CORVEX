@@ -1,5 +1,6 @@
 import { manilaDateString } from './sawCollection.js';
 import { insertUserNotification } from './creditInvestigationNotifications.js';
+import { OPEN_VISIT_REFERRAL_SQL } from './purchaseRequests.js';
 
 export const AREA_ASSIGNMENT_STATUSES = new Set([
   'Assigned',
@@ -242,20 +243,11 @@ export async function discoverAreaCustomers(pool, assignment, salesAgentId) {
        fv.status AS visit_status,
        fv.scheduled_date::text AS visit_scheduled_date,
        fv.visit_type,
-       EXISTS (
-         SELECT 1
-         FROM purchase_requests pr
-         WHERE pr.customer_id = c.customer_id
-           AND ($5::int IS NULL OR pr.sales_agent_id = $5::int OR c.assigned_sales_agent_id = $5::int)
-           AND pr.status IN ('Pending', 'In Review')
-       ) AS has_open_referral,
+       ${OPEN_VISIT_REFERRAL_SQL('c', '$5::int IS NULL OR pr.sales_agent_id = $5::int OR c.assigned_sales_agent_id = $5::int')}
+       AS has_open_referral,
        CASE
-         WHEN EXISTS (
-           SELECT 1 FROM purchase_requests pr
-           WHERE pr.customer_id = c.customer_id
-             AND ($5::int IS NULL OR pr.sales_agent_id = $5::int OR c.assigned_sales_agent_id = $5::int)
-             AND pr.status IN ('Pending', 'In Review')
-         ) THEN 'Customer referral'
+         WHEN ${OPEN_VISIT_REFERRAL_SQL('c', '$5::int IS NULL OR pr.sales_agent_id = $5::int OR c.assigned_sales_agent_id = $5::int')}
+         THEN 'Customer referral'
          WHEN c.source_assignment_id IS NOT NULL THEN 'Area canvass'
          WHEN $5::int IS NOT NULL AND c.assigned_sales_agent_id = $5::int THEN 'Assigned book'
          ELSE 'Coverage prospect'
@@ -289,12 +281,8 @@ export async function discoverAreaCustomers(pool, assignment, salesAgentId) {
          )
        )
      ORDER BY
-       CASE WHEN EXISTS (
-         SELECT 1 FROM purchase_requests pr
-         WHERE pr.customer_id = c.customer_id
-           AND ($5::int IS NULL OR pr.sales_agent_id = $5::int OR c.assigned_sales_agent_id = $5::int)
-           AND pr.status IN ('Pending', 'In Review')
-       ) THEN 0 ELSE 1 END,
+       CASE WHEN ${OPEN_VISIT_REFERRAL_SQL('c', '$5::int IS NULL OR pr.sales_agent_id = $5::int OR c.assigned_sales_agent_id = $5::int')}
+       THEN 0 ELSE 1 END,
        CASE WHEN $5::int IS NOT NULL AND c.assigned_sales_agent_id = $5::int THEN 0 ELSE 1 END,
        distance_meters NULLS LAST,
        customer_name ASC

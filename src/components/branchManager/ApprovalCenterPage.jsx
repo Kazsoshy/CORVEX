@@ -1257,6 +1257,7 @@ export function ApprovalCenterPage({
       nextTransfers = sortOldestFirst(
         (trRes.data || [])
           .filter((t) => ['Pending Approval', 'Submitted'].includes(t.status))
+          .filter((t) => Number(t.source_branch_id) === Number(getUserBranchId(currentUser)))
           .map(mapInventoryTransferRow),
         'date'
       );

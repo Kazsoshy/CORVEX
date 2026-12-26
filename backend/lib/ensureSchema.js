@@ -48,6 +48,12 @@ export async function ensureSchema(client) {
 
     ALTER TABLE customers ADD COLUMN IF NOT EXISTS portal_email VARCHAR(150);
     ALTER TABLE customers ADD COLUMN IF NOT EXISTS portal_status VARCHAR(30) NOT NULL DEFAULT 'none';
+    ALTER TABLE customers DROP CONSTRAINT IF EXISTS customers_portal_status_check;
+    ALTER TABLE customers ADD CONSTRAINT customers_portal_status_check
+      CHECK (portal_status IN ('none', 'pending', 'invited', 'active', 'invite_failed'));
+    CREATE UNIQUE INDEX IF NOT EXISTS customers_user_id_unique
+      ON customers (user_id)
+      WHERE user_id IS NOT NULL;
     ALTER TABLE customers ALTER COLUMN status TYPE VARCHAR(30);
     ALTER TABLE customers ALTER COLUMN first_name TYPE VARCHAR(100);
     ALTER TABLE customers ALTER COLUMN middle_name TYPE VARCHAR(50);
@@ -233,6 +239,25 @@ export async function ensureSchema(client) {
     ALTER TABLE purchase_requests ADD COLUMN IF NOT EXISTS agent_reply TEXT;
     ALTER TABLE purchase_requests ADD COLUMN IF NOT EXISTS reviewed_by INTEGER;
     ALTER TABLE purchase_requests ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMP;
+    ALTER TABLE purchase_requests ADD COLUMN IF NOT EXISTS request_type VARCHAR(20) DEFAULT 'purchase';
+    ALTER TABLE purchase_requests ADD COLUMN IF NOT EXISTS referred_full_name VARCHAR(160);
+    ALTER TABLE purchase_requests ADD COLUMN IF NOT EXISTS referred_phone VARCHAR(30);
+    ALTER TABLE purchase_requests ADD COLUMN IF NOT EXISTS referred_address TEXT;
+    ALTER TABLE purchase_requests ADD COLUMN IF NOT EXISTS referred_customer_id INTEGER;
+
+    DO $purchase_request_referral_fk$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'purchase_requests_referred_customer_id_fkey'
+      ) THEN
+        ALTER TABLE purchase_requests
+          ADD CONSTRAINT purchase_requests_referred_customer_id_fkey
+          FOREIGN KEY (referred_customer_id) REFERENCES customers(customer_id) ON DELETE SET NULL;
+      END IF;
+    EXCEPTION
+      WHEN duplicate_object THEN NULL;
+    END
+    $purchase_request_referral_fk$;
 
     ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS reviewed_by INTEGER;
     ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMP;
@@ -472,6 +497,7 @@ export async function ensureSchema(client) {
     ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS delivery_schedule_notes TEXT;
     ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS schedule_updated_at TIMESTAMP;
     ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS transport_available BOOLEAN NOT NULL DEFAULT TRUE;
+    ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS initiation_kind VARCHAR(20) NOT NULL DEFAULT 'outbound';
   `);
 
   await client.query(`

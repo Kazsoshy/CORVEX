@@ -184,12 +184,30 @@ export async function fetchCustomerPortalInvoiceById(invoiceId) {
   return fetchCustomerPortalInvoice(invoiceId);
 }
 
-export async function fetchCustomerPortalLedger() {
+export async function fetchCustomerPortalLedger(params = {}) {
   try {
-    const response = await apiClient.get('/customer-portal/ledger');
+    const response = await apiClient.get('/customer-portal/ledger', { params });
     return response.data;
   } catch (error) {
-    return { success: false, data: [] };
+    return {
+      success: false,
+      data: [],
+      count: 0,
+      message: error?.response?.data?.message || 'Failed to load payment history.',
+    };
+  }
+}
+
+export async function fetchCustomerPortalLedgerById(id) {
+  try {
+    const response = await apiClient.get(`/customer-portal/ledger/${id}`);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      data: null,
+      message: error?.response?.data?.message || 'Failed to load payment record.',
+    };
   }
 }
 export async function resendCustomerPortalInvitation(customerId, portalEmail) {

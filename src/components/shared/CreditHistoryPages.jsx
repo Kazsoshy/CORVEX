@@ -180,15 +180,17 @@ function downloadPaymentReceiptPdf(record, showToast) {
   }
 }
 
-function downloadPaymentHistoryListPdf(records, showToast, { title, subtitle } = {}) {
+function downloadPaymentHistoryListPdf(records, showToast, { title, subtitle, hideCustomer = false } = {}) {
   try {
     if (!records?.length) {
       showToast?.('Nothing to export.', 'error');
       return false;
     }
     const rows = records.map((record) => ({
-      Customer: dash(record.customer_name),
-      Code: dash(record.customer_code),
+      ...(hideCustomer ? {} : {
+        Customer: dash(record.customer_name),
+        Code: dash(record.customer_code),
+      }),
       Receipt: dash(record.receipt_number),
       Invoice: dash(record.invoice_number),
       Paid: formatCurrency(record.payment_amount),
@@ -219,8 +221,8 @@ function downloadPaymentHistoryListPdf(records, showToast, { title, subtitle } =
 }
 
 /**
- * Shared Payment History ledger for Sales and Branch Manager.
- * Route slug remains /credit-history; UI label is "Payment History".
+ * Shared Payment History ledger for Sales, Branch Manager, and the customer portal.
+ * Customer variant stays on the signed-in account and hides branch-wide actions.
  */
 export function CreditHistoryListPage({
   navigate,
@@ -228,6 +230,8 @@ export function CreditHistoryListPage({
   customerBasePath = null,
   showToast,
   variant = 'operations',
+  fetchList = getCreditHistory,
+  fetchDetail = getCreditHistoryById,
   // Embedded in a host page (OM Payments & Ledger tab): hide only this page's own title
   // block and keep the URL synced on `syncPath` (+ `syncParams`, e.g. tab=payments).
   embedded = false,
@@ -236,6 +240,13 @@ export function CreditHistoryListPage({
 }) {
   const location = useLocation();
   const isSales = variant === 'sales';
+  const isCustomer = variant === 'customer';
+  const pageTitle = isCustomer || isSales ? 'Payment History' : 'Branch Payment History';
+  const pageSubtitle = isCustomer
+    ? 'Payments recorded on your account, including receipts, remaining balances, and who received them.'
+    : isSales
+      ? 'Payments recorded for customers assigned to you.'
+      : 'Confirmed payments recorded for customers in this branch.';
 
   const resolvedCustomerBase = customerBasePath
     || (isSales ? '/sales/customers' : basePath.replace(/\/credit-history$/, '/customers'));
@@ -243,7 +254,7 @@ export function CreditHistoryListPage({
   const initial = useMemo(() => {
     const params = new URLSearchParams(location.search);
     return {
-      customerId: params.get('customerId') || params.get('customer_id') || '',
+      customerId: isCustomer ? '' : (params.get('customerId') || params.get('customer_id') || ''),
       status: params.get('status') || 'All',
       from: params.get('from') || '',
       to: params.get('to') || '',
@@ -255,7 +266,7 @@ export function CreditHistoryListPage({
       sortDir: params.get('sort_dir') || 'desc',
       limit: Number(params.get('limit')) || DEFAULT_PAGE_SIZE,
     };
-  }, [location.search]);
+  }, [location.search, isCustomer]);
 
   const [records, setRecords] = useState([]);
   const [summary, setSummary] = useState({
@@ -285,7 +296,7 @@ export function CreditHistoryListPage({
   const [activeModal, setActiveModal] = useState(null);
 
   useEffect(() => {
-    setCustomerFilterId(initial.customerId);
+    setCustomerFilterId(isCustomer ? '' : initial.customerId);
     setStatusFilter(initial.status || 'All');
     setDateFrom(initial.from || '');
     setDateTo(initial.to || '');
@@ -298,7 +309,7 @@ export function CreditHistoryListPage({
     setSort(initial.sort || 'date');
     setSortDir(initial.sortDir || 'desc');
     setPageSize(initial.limit || DEFAULT_PAGE_SIZE);
-  }, [initial]);
+  }, [initial, isCustomer]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -355,8 +366,8 @@ export function CreditHistoryListPage({
     async function load() {
       setLoading(true);
       setError(null);
-      const result = await getCreditHistory({
-        customer_id: customerFilterId || undefined,
+      const result = await fetchList({
+        customer_id: isCustomer ? undefined : (customerFilterId || undefined),
         payment_status: statusFilter !== 'All' ? statusFilter : undefined,
         date_from: dateFrom || undefined,
         date_to: dateTo || undefined,
@@ -395,7 +406,7 @@ export function CreditHistoryListPage({
     load();
   }, [
     customerFilterId, statusFilter, dateFrom, dateTo, search, methodFilter, sourceFilter, receivedBy,
-    sort, sortDir, pagination.currentPage, pageSize, reloadToken, showToast,
+    sort, sortDir, pagination.currentPage, pageSize, reloadToken, showToast, fetchList, isCustomer,
   ]);
 
   const clearCustomerFilter = () => {
@@ -453,7 +464,7 @@ export function CreditHistoryListPage({
 
   const exportPaymentHistoryPdf = async () => {
     const baseParams = {
-      customer_id: customerFilterId || undefined,
+      customer_id: isCustomer ? undefined : (customerFilterId || undefined),
       payment_status: statusFilter !== 'All' ? statusFilter : undefined,
       date_from: dateFrom || undefined,
       date_to: dateTo || undefined,
@@ -471,7 +482,7 @@ export function CreditHistoryListPage({
     let totalPages = 1;
     let usedFallback = false;
     while (page <= totalPages && page <= 200) {
-      const exportRes = await getCreditHistory({ ...baseParams, page });
+      const exportRes = await fetchList({ ...baseParams, page });
       if (!exportRes.success) {
         usedFallback = true;
         break;
@@ -485,8 +496,9 @@ export function CreditHistoryListPage({
     }
     const exportRowsData = usedFallback || !rows.length ? records : rows;
     downloadPaymentHistoryListPdf(exportRowsData, showToast, {
-      title: isSales ? 'Payment History' : 'Branch Payment History',
+      title: isCustomer || isSales ? 'Payment History' : 'Branch Payment History',
       subtitle: `Exports ${exportRowsData.length} filtered record${exportRowsData.length === 1 ? '' : 's'}`,
+      hideCustomer: isCustomer,
     });
   };
 
@@ -547,7 +559,7 @@ export function CreditHistoryListPage({
                   <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>{pageSubtitle}</p>
                 </>
               ) : null}
-              {customerFilterId ? (
+              {!isCustomer && customerFilterId ? (
                 <p className="muted" style={{ marginTop: embedded ? 0 : 8, marginBottom: embedded ? 0 : undefined }}>
                   Filtered to {customerFilterName || `customer #${customerFilterId}`}
                   {' · '}
@@ -574,7 +586,7 @@ export function CreditHistoryListPage({
                 <input
                   className="filter-input search"
                   type="search"
-                  placeholder="Customer, receipt, invoice, reference…"
+                  placeholder={isCustomer ? 'Receipt, invoice, reference…' : 'Customer, receipt, invoice, reference…'}
                   value={searchDraft}
                   onChange={(e) => setSearchDraft(e.target.value)}
                   onKeyDown={(e) => {
@@ -654,7 +666,7 @@ export function CreditHistoryListPage({
               <table className="corvex-table payment-history-table">
               <thead>
                 <tr>
-                  <th>Customer</th>
+                  {isCustomer ? null : <th>Customer</th>}
                     <th>Receipt / Invoice</th>
                     <th className="is-money">
                       <button type="button" className="th-sort" onClick={() => toggleSort('paid')}>
@@ -689,6 +701,7 @@ export function CreditHistoryListPage({
                       className="clickable-row"
                       onClick={() => openDetailsModal(record)}
                     >
+                      {isCustomer ? null : (
                       <td>
                         <strong>{record.customer_name}</strong>
                         {record.customer_code ? (
@@ -697,6 +710,7 @@ export function CreditHistoryListPage({
                           </span>
                         ) : null}
                       </td>
+                      )}
                       <td onClick={(e) => e.stopPropagation()}>
                         <CopyableStack
                           primary={record.receipt_number}
@@ -743,7 +757,7 @@ export function CreditHistoryListPage({
                               label: 'Download PDF',
                               onSelect: () => downloadPaymentHistoryPdf(record, showToast),
                             },
-                            record.customer_id ? {
+                            !isCustomer && record.customer_id ? {
                               key: 'customer',
                               label: 'Open customer',
                               onSelect: () => openCustomer(record.customer_id),
@@ -763,9 +777,11 @@ export function CreditHistoryListPage({
         {!loading && !records.length ? (
           <EmptyState
             title="No payments match your filters"
-            description={customerFilterId
-              ? 'No confirmed payments for this customer with the current filters.'
-              : 'Adjust or reset your filters to see payment records.'}
+            description={isCustomer
+              ? 'No payments on your account match the current filters.'
+              : customerFilterId
+                ? 'No confirmed payments for this customer with the current filters.'
+                : 'Adjust or reset your filters to see payment records.'}
             actionLabel="Reset filters"
             onAction={resetFilters}
           />
@@ -777,9 +793,11 @@ export function CreditHistoryListPage({
           creditId={activeModal.record.credit_id}
           initialRecord={activeModal.record}
           isSales={isSales}
+          isCustomer={isCustomer}
+          fetchDetail={fetchDetail}
           onClose={closeActiveModal}
           onOpenReceipt={(rec) => setActiveModal({ type: 'receipt', record: rec })}
-          onOpenCustomer={(customerId) => {
+          onOpenCustomer={isCustomer ? null : (customerId) => {
             closeActiveModal();
             openCustomer(customerId);
           }}
@@ -791,6 +809,7 @@ export function CreditHistoryListPage({
         <PaymentReceiptModal
           creditId={activeModal.record.credit_id}
           initialRecord={activeModal.record}
+          fetchDetail={fetchDetail}
           onClose={closeActiveModal}
           onOpenDetails={(rec) => setActiveModal({ type: 'details', record: rec })}
           showToast={showToast}
@@ -822,7 +841,7 @@ function DetailGrid({ rows }) {
   );
 }
 
-function usePaymentRecordDetail(creditId, initialRecord) {
+function usePaymentRecordDetail(creditId, initialRecord, fetchDetail = getCreditHistoryById) {
   const [record, setRecord] = useState(initialRecord || null);
   const [loading, setLoading] = useState(Boolean(creditId));
   const [error, setError] = useState(null);
@@ -836,7 +855,7 @@ function usePaymentRecordDetail(creditId, initialRecord) {
       return () => { active = false; };
     }
     setLoading(true);
-    getCreditHistoryById(creditId).then((result) => {
+    fetchDetail(creditId).then((result) => {
       if (!active) return;
       if (result.success && result.data) {
         setRecord(result.data);
@@ -847,7 +866,7 @@ function usePaymentRecordDetail(creditId, initialRecord) {
       setLoading(false);
     });
     return () => { active = false; };
-  }, [creditId, initialRecord]);
+  }, [creditId, initialRecord, fetchDetail]);
 
   return { record, loading, error };
 }
@@ -856,12 +875,14 @@ function PaymentDetailsModal({
   creditId,
   initialRecord,
   isSales,
+  isCustomer = false,
+  fetchDetail = getCreditHistoryById,
   onClose,
   onOpenReceipt,
   onOpenCustomer,
   showToast,
 }) {
-  const { record, loading, error } = usePaymentRecordDetail(creditId, initialRecord);
+  const { record, loading, error } = usePaymentRecordDetail(creditId, initialRecord, fetchDetail);
   const [proofOpen, setProofOpen] = useState(false);
   const [proofError, setProofError] = useState(null);
   const [voidOpen, setVoidOpen] = useState(false);
@@ -1142,7 +1163,7 @@ function PaymentDetailsModal({
 
           <div className="payment-modal-footer">
             <div className="payment-modal-footer__group">
-              {record && !isSales ? (
+              {record && !isSales && !isCustomer ? (
                 <button
                   className="button ghost"
                   type="button"
@@ -1190,7 +1211,7 @@ function PaymentDetailsModal({
           meta={`${receivedByLabel(record)}${receivedByRole(record) ? ` · ${receivedByRole(record)}` : ''} · ${paymentWhen(record)}`}
           error={proofError}
           onRetry={() => setProofError(null)}
-          onDownload={() => { logPaymentProofAccess(creditId, 'download'); }}
+          onDownload={isCustomer ? null : () => { logPaymentProofAccess(creditId, 'download'); }}
           onClose={() => setProofOpen(false)}
         />
       ) : null}
@@ -1264,11 +1285,12 @@ function PaymentDetailsModal({
 function PaymentReceiptModal({
   creditId,
   initialRecord,
+  fetchDetail = getCreditHistoryById,
   onClose,
   onOpenDetails,
   showToast,
 }) {
-  const { record, loading, error } = usePaymentRecordDetail(creditId, initialRecord);
+  const { record, loading, error } = usePaymentRecordDetail(creditId, initialRecord, fetchDetail);
 
   useEffect(() => {
     const onKeyDown = (e) => {

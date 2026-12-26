@@ -299,8 +299,8 @@ export function BranchAvailabilityPanel({ showToast, navigate, ownBranchId, init
                               },
                               {
                                 key: 'transfer',
-                                label: 'Request transfer',
-                                onSelect: () => navigate(`/warehouse/product/${product.product_id}/transfer`),
+                                label: 'Request Inventory',
+                                onSelect: () => navigate(`/warehouse/transfers/new?intent=request&product=${product.product_id}`),
                               },
                               {
                                 key: 'restock',

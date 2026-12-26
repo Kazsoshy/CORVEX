@@ -24,6 +24,7 @@ export function GCashSpotCashPanel({
   onReferenceChange,
   onPaymentProofChange,
   disabled = false,
+  unconfiguredHint = 'Ask your Branch Manager to upload the branch GCash QR under Settings before you can complete Spot Cash GCash sales.',
 }) {
   const [qrOpen, setQrOpen] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
@@ -65,8 +66,7 @@ export function GCashSpotCashPanel({
       <div className="log-sale-gcash-panel log-sale-gcash-panel--empty" role="alert">
         <strong>Branch GCash QR is not configured</strong>
         <p className="muted" style={{ margin: '6px 0 0' }}>
-          Ask your Branch Manager to upload the branch GCash QR under Settings before you can
-          complete Spot Cash GCash sales.
+          {unconfiguredHint}
         </p>
       </div>
     );

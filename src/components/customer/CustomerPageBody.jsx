@@ -1,15 +1,17 @@
 import { Pagination } from '../shared/Pagination';
 import { usePagination } from '../../hooks/usePagination';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { login as apiLogin, getEntryPathForRole } from '../../api/authService.js';
 import {
   fetchCustomerPortalMe,
   fetchCustomerPortalBalances,
-  fetchCustomerPortalPayments,
+  fetchCustomerPortalLedger,
+  fetchCustomerPortalLedgerById,
   fetchCustomerPortalReceiptById,
   fetchCustomerPortalReceipts,
   fetchCustomerStatementSummary,
 } from '../../api/customerPortalService.js';
+import { CreditHistoryListPage } from '../shared/CreditHistoryPages';
 import {
   CustomerBalancesPage,
   CustomerDashboardPage,
@@ -24,6 +26,7 @@ import { paymentStanding, daysOverdue } from '../../utils/customerStanding.js';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
+import { OverdueReasonValue } from '../shared/customerDetail/OverdueReasonValue.jsx';
 import { RowActionMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
 import { UserSettingsPanel } from '../shared/UserSettingsPanel';
@@ -36,12 +39,14 @@ function portalStatusLabel(status) {
   switch (String(status || '').toLowerCase()) {
     case 'invited':
     case 'pending':
-      return 'Pending portal activation';
+      return 'Invitation Sent';
+    case 'invite_failed':
+      return 'Invitation Failed';
     case 'active':
-      return 'Portal active';
+      return 'Active';
     case 'none':
     case '':
-      return 'No portal account';
+      return 'Not Yet Created';
     default:
       return String(status);
   }
@@ -127,11 +132,19 @@ function monthStartKey(monthStart) {
   return String(monthStart).slice(0, 10);
 }
 
+const ACCOUNT_DETAIL_TABS = Object.freeze([
+  { id: 'personal', label: 'Personal Information' },
+  { id: 'account', label: 'Account Information' },
+  { id: 'financial', label: 'Financial Information' },
+  { id: 'monitoring', label: 'Account Monitoring' },
+]);
+
 function AccountDetailsPage() {
   const navigate = useNavigate();
   const [account, setAccount] = useState(null);
   const [balances, setBalances] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [activeTab, setActiveTab] = useState('personal');
   useEffect(() => {
     async function load() {
       const [meRes, balRes] = await Promise.all([
@@ -153,8 +166,51 @@ function AccountDetailsPage() {
     has_overdue_invoice: account.has_overdue_invoice,
   });
   const recorded = balances?.recorded_overdue_reason;
+  const onTabKeyDown = (event) => {
+    const keys = ACCOUNT_DETAIL_TABS.map((tab) => tab.id);
+    const at = keys.indexOf(activeTab);
+    let next = -1;
+    if (event.key === 'ArrowRight') next = (at + 1) % keys.length;
+    else if (event.key === 'ArrowLeft') next = (at - 1 + keys.length) % keys.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = keys.length - 1;
+    if (next < 0) return;
+    event.preventDefault();
+    const nextId = keys[next];
+    setActiveTab(nextId);
+    document.getElementById(`account-details-tab-${nextId}`)?.focus();
+  };
   return <div className="page customer-page">
-    <section className="panel content-panel relative overflow-hidden">
+    <div
+      className="segmented-control cp-account-details-tabs"
+      role="tablist"
+      aria-label="Account details sections"
+      onKeyDown={onTabKeyDown}
+    >
+      {ACCOUNT_DETAIL_TABS.map((tab) => (
+        <button
+          key={tab.id}
+          id={`account-details-tab-${tab.id}`}
+          type="button"
+          role="tab"
+          aria-selected={activeTab === tab.id}
+          aria-controls={`account-details-panel-${tab.id}`}
+          tabIndex={activeTab === tab.id ? 0 : -1}
+          className={activeTab === tab.id ? 'segment active' : 'segment'}
+          onClick={() => setActiveTab(tab.id)}
+        >
+          {tab.label}
+        </button>
+      ))}
+    </div>
+
+    <section
+      className="panel content-panel relative overflow-hidden"
+      id="account-details-panel-personal"
+      role="tabpanel"
+      aria-labelledby="account-details-tab-personal"
+      hidden={activeTab !== 'personal'}
+    >
       <div className="list-section-header"><h3>Personal Information</h3></div>
       <DetailRowsTable rows={[
         { label: 'Full Name', value: <strong>{`${account.first_name || ''} ${account.middle_name || ''} ${account.last_name || ''}`.replace(/\s+/g, ' ').trim() || '—'}</strong> },
@@ -167,7 +223,13 @@ function AccountDetailsPage() {
       ]} />
     </section>
 
-    <section className="panel content-panel relative overflow-hidden">
+    <section
+      className="panel content-panel relative overflow-hidden"
+      id="account-details-panel-account"
+      role="tabpanel"
+      aria-labelledby="account-details-tab-account"
+      hidden={activeTab !== 'account'}
+    >
       <div className="list-section-header"><h3>Account Information</h3></div>
       <DetailRowsTable rows={[
         { label: 'Account Status', value: <StatusBadge status={account.status || '—'} /> },
@@ -181,12 +243,22 @@ function AccountDetailsPage() {
       ]} />
     </section>
 
-    <section className="panel content-panel relative overflow-hidden">
+    <section
+      className="panel content-panel relative overflow-hidden"
+      id="account-details-panel-financial"
+      role="tabpanel"
+      aria-labelledby="account-details-tab-financial"
+      hidden={activeTab !== 'financial'}
+    >
       <div className="list-section-header"><h3>Financial Information</h3></div>
       <DetailRowsTable rows={[
         { label: 'Outstanding Balance', value: <strong>{formatCurrency(Number(account.outstanding_balance || 0))}</strong> },
         { label: 'Total Overdue Balance', value: formatCurrency(Number(balances?.overdue_total || 0)) },
         { label: 'Overdue Payments', value: String(balances?.overdue_count ?? 0) },
+        ...(overdueDays > 0 || Number(balances?.overdue_count) > 0 ? [{
+          label: 'Recorded Overdue Reason',
+          value: <OverdueReasonValue source={{ recorded_overdue_reason: recorded }} />,
+        }] : []),
         {
           label: 'Next Payment Deadline',
           value: account.earliest_due_date ? formatDisplayDate(account.earliest_due_date) : '—',
@@ -212,7 +284,13 @@ function AccountDetailsPage() {
       </div>
     </section>
 
-    <section className="panel content-panel relative overflow-hidden">
+    <section
+      className="panel content-panel relative overflow-hidden"
+      id="account-details-panel-monitoring"
+      role="tabpanel"
+      aria-labelledby="account-details-tab-monitoring"
+      hidden={activeTab !== 'monitoring'}
+    >
       <div className="list-section-header"><h3>Account Monitoring</h3></div>
       <DetailRowsTable rows={[
         { label: 'Payment Standing', value: <StatusBadge status={standing} /> },
@@ -223,7 +301,7 @@ function AccountDetailsPage() {
         },
         {
           label: 'Recorded Overdue Reason',
-          value: recorded?.label || recorded?.remarks || 'No recorded explanation',
+          value: <OverdueReasonValue source={{ recorded_overdue_reason: recorded }} />,
         },
         {
           label: 'Collection Remarks',
@@ -239,249 +317,6 @@ function AccountDetailsPage() {
         </button>
       </div>
     </section>
-  </div>;
-}
-function PaymentHistoryPage({
-  navigate,
-  showToast
-}) {
-  const [filters, setFilters] = useState({
-    search: '',
-    dateFrom: '',
-    dateTo: '',
-    paymentType: 'All'
-  });
-  const [payments, setPayments] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [selectedPayment, setSelectedPayment] = useState(null);
-  useEffect(() => {
-    async function load() {
-      setLoading(true);
-      const params = {};
-      if (filters.dateFrom) params.start_date = filters.dateFrom;
-      if (filters.dateTo) params.end_date = filters.dateTo;
-      if (filters.paymentType !== 'All') params.payment_method = filters.paymentType;
-      const res = await fetchCustomerPortalPayments(params);
-      if (res.success) setPayments(res.data || []);
-      setLoading(false);
-    }
-    load();
-  }, [filters.dateFrom, filters.dateTo, filters.paymentType]);
-  const paymentTypes = useMemo(() => {
-    const set = new Set((payments || []).map((p) => p.payment_method).filter(Boolean));
-    return ['All', ...set];
-  }, [payments]);
-  const filtered = useMemo(() => {
-    const q = filters.search.trim().toLowerCase();
-    if (!q) return payments;
-    return payments.filter((p) => {
-      const hay = [
-        p.receipt_number,
-        p.collector_name,
-        p.payment_method,
-        p.invoice_number,
-        p.early_settlement_invoice_number,
-        p.ledger_status,
-        p.status,
-        p.amount,
-        formatDisplayDate(p.payment_date),
-      ].map((v) => String(v || '').toLowerCase()).join(' ');
-      return hay.includes(q);
-    });
-  }, [payments, filters.search]);
-  const pagination_filtered = usePagination(filtered);
-  const paginated_filtered = pagination_filtered.paginatedData;
-
-  const exportAllPdf = () => {
-    const rows = filtered.map((p) => ({
-      date: p.payment_date,
-      amount: p.amount,
-      method: p.payment_method,
-      collector: p.collector_name || '',
-      receipt: p.receipt_number || '',
-      invoices: linkedInvoices(p),
-      invoice: p.invoice_number || '',
-      remaining_balance: p.remaining_balance,
-      status: p.ledger_status || p.status || '',
-    }));
-    if (downloadPdf(rows, { filename: 'payment-ledger.pdf', title: 'Payment Ledger' })) {
-      showToast('Payment ledger exported as PDF.', 'success');
-    } else showToast('Nothing to export.', 'error');
-  };
-
-  const exportSelectedPdf = () => {
-    if (!selectedPayment) return;
-    const rows = [{
-      date: selectedPayment.payment_date,
-      amount: selectedPayment.amount,
-      method: selectedPayment.payment_method,
-      collector: selectedPayment.collector_name || '',
-      receipt: selectedPayment.receipt_number || '',
-      invoices: linkedInvoices(selectedPayment),
-      invoice: selectedPayment.invoice_number || '',
-      previous_balance: selectedPayment.previous_balance,
-      remaining_balance: selectedPayment.remaining_balance,
-      status: selectedPayment.ledger_status || selectedPayment.status || '',
-    }];
-    const ref = selectedPayment.receipt_number || selectedPayment.collectionpayment_id;
-    if (downloadPdf(rows, { filename: `payment-${ref}.pdf`, title: 'Payment Details' })) {
-      showToast('Payment exported as PDF.', 'success');
-    } else showToast('Nothing to export.', 'error');
-  };
-
-  if (loading) return <LoadingState message="Loading payment history…" />;
-  return <div className="page customer-page">
-    <section className="panel content-panel relative overflow-hidden">
-      <div className="list-section-header">
-        <h3>Payment ledger</h3>
-        <p className="list-section-subtitle">
-          Collections recorded on your account, including receipt numbers, methods, related invoices, and remaining balances.
-        </p>
-      </div>
-      <div className="list-section-toolbar suppliers-toolbar audit-logs-toolbar payment-history-toolbar">
-        <div className="list-section-controls audit-logs-filters payment-history-filters">
-          <input
-            className="filter-input search"
-            type="search"
-            placeholder="Search receipt, collector, amount…"
-            value={filters.search}
-            onChange={(e) => setFilters((f) => ({ ...f, search: e.target.value }))}
-            aria-label="Search payments"
-          />
-          <input
-            className="filter-input"
-            type="date"
-            value={filters.dateFrom}
-            onChange={(e) => setFilters((f) => ({ ...f, dateFrom: e.target.value }))}
-            aria-label="From date"
-            title="From date"
-          />
-          <input
-            className="filter-input"
-            type="date"
-            value={filters.dateTo}
-            onChange={(e) => setFilters((f) => ({ ...f, dateTo: e.target.value }))}
-            aria-label="To date"
-            title="To date"
-          />
-          <select
-            className="filter-select"
-            value={filters.paymentType}
-            onChange={(e) => setFilters((f) => ({ ...f, paymentType: e.target.value }))}
-            aria-label="Payment type"
-          >
-            {paymentTypes.map((type) => (
-              <option key={type} value={type}>
-                {type === 'All' ? 'All Payment Types' : type}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="list-section-actions suppliers-toolbar-actions">
-          <button className="button secondary whitespace-nowrap" type="button" onClick={exportAllPdf}>
-            Export PDF
-          </button>
-        </div>
-      </div>
-      {filtered.length === 0 ? <EmptyState title="No payments found" description="Try adjusting your search or filters." /> : <><div className="corvex-table-wrapper">
-        <table className="corvex-table">
-          <thead>
-            <tr>
-              <th>Receipt #</th>
-              <th>Payment Date</th>
-              <th>Amount</th>
-              <th>Method</th>
-              <th>Invoice</th>
-              <th>Remaining</th>
-              <th>Status</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {paginated_filtered.map(p => <tr key={p.collectionpayment_id}>
-              <td><span className="mono-cell">{p.receipt_number || '—'}</span></td>
-              <td>{formatDisplayDate(p.payment_date)}</td>
-              <td>{formatCurrency(Number(p.amount))}</td>
-              <td>{p.payment_method || '—'}</td>
-              <td>{p.invoice_number || p.early_settlement_invoice_number || '—'}</td>
-              <td>{p.remaining_balance != null ? formatCurrency(Number(p.remaining_balance)) : '—'}</td>
-              <td><StatusBadge status={p.ledger_status || p.status || '—'} /></td>
-              <td className="table-actions" onClick={(e) => e.stopPropagation()}>
-                <RowActionMenu
-                  label={`Actions for payment ${p.receipt_number || p.collectionpayment_id}`}
-                  items={[
-                    { key: 'view', label: 'View', onSelect: () => setSelectedPayment(p) },
-                    ...(p.receipts_id ? [{
-                      key: 'receipt',
-                      label: 'Open receipt',
-                      onSelect: () => navigate(`/customer/receipts/${p.receipts_id}`),
-                    }] : []),
-                  ]}
-                />
-              </td>
-            </tr>)}
-          </tbody>
-        </table>
-      </div><Pagination {...pagination_filtered} /></>
-      }
-    </section>
-
-    {selectedPayment ? (
-      <div
-        className="modal-overlay"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="customer-payment-detail-title"
-        onClick={() => setSelectedPayment(null)}
-      >
-        <div className="modal-content" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
-          <div className="flex flex-col md:flex-row justify-between gap-4 items-start md:items-center mb-4">
-            <div>
-              <h3 id="customer-payment-detail-title" style={{ margin: 0 }}>Payment Details</h3>
-              <p className="text-ink/70" style={{ margin: '4px 0 0', fontSize: '0.82rem' }}>
-                {selectedPayment.receipt_number || `Payment #${selectedPayment.collectionpayment_id}`}
-              </p>
-            </div>
-            <StatusBadge status={selectedPayment.ledger_status || selectedPayment.status || '—'} />
-          </div>
-          <DetailRowsTable rows={[
-            { label: 'Payment Date', value: formatDisplayDate(selectedPayment.payment_date) },
-            { label: 'Amount', value: <strong>{formatCurrency(Number(selectedPayment.amount))}</strong> },
-            { label: 'Payment Method', value: selectedPayment.payment_method || '—' },
-            { label: 'Collector', value: selectedPayment.collector_name || '—' },
-            { label: 'Receipt #', value: <span className="mono-cell">{selectedPayment.receipt_number || '—'}</span> },
-            { label: 'Related invoice', value: selectedPayment.invoice_number || selectedPayment.early_settlement_invoice_number || linkedInvoices(selectedPayment) },
-            {
-              label: 'Previous balance',
-              value: selectedPayment.previous_balance != null
-                ? formatCurrency(Number(selectedPayment.previous_balance))
-                : '—',
-            },
-            {
-              label: 'Remaining balance',
-              value: selectedPayment.remaining_balance != null
-                ? formatCurrency(Number(selectedPayment.remaining_balance))
-                : '—',
-            },
-            ...(Number(selectedPayment.early_settlement_discount) > 0
-              ? [{
-                label: 'Early settlement discount',
-                value: formatCurrency(Number(selectedPayment.early_settlement_discount)),
-              }]
-              : []),
-            ...(selectedPayment.notes ? [{ label: 'Notes', value: selectedPayment.notes }] : []),
-          ]} />
-          <div className="modal-actions">
-            <button className="button secondary" type="button" onClick={exportSelectedPdf}>
-              Export PDF
-            </button>
-            <button className="button" type="button" onClick={() => setSelectedPayment(null)}>
-              Close
-            </button>
-          </div>
-        </div>
-      </div>
-    ) : null}
   </div>;
 }
 function ReceiptsPage({
@@ -804,7 +639,18 @@ export function CustomerPageBody({
       body = <CustomerPaymentSchedulePage {...props} />;
       break;
     case 'paymentHistory':
-      body = <PaymentHistoryPage {...props} />;
+      body = (
+        <div className="customer-page">
+          <CreditHistoryListPage
+            navigate={navigate}
+            showToast={showToast}
+            basePath="/customer/payment-history"
+            variant="customer"
+            fetchList={fetchCustomerPortalLedger}
+            fetchDetail={fetchCustomerPortalLedgerById}
+          />
+        </div>
+      );
       break;
     case 'salesHistory':
       body = <CustomerSalesHistoryPage {...props} />;

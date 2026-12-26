@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  buildNotPresentProofStop,
   ensureLongOverdueNotPresentVisit,
   fetchCollectorLongOverdue,
 } from '../../api/collectorService.js';
@@ -10,21 +11,36 @@ import { RowActionMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
 import { overdueTone } from '../../utils/customerDetailModel.js';
 import { useServerPagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePagination';
+import { VisitOutcomeDrawer } from './VisitOutcomeDrawer';
+
+const LONG_OVERDUE_DAYS = 61;
 
 /**
  * Long-overdue desk for collectors: reasons are read-only.
- * Not-present proof opens (or reuses) today's visit, then Visit Outcomes.
+ * Not-present proof opens the Customer Not Available outcome with a required photo.
  */
 export function LongOverduePage({ navigate, showToast }) {
   const [aging, setAging] = useState('long');
   const [loading, setLoading] = useState(true);
   const [rows, setRows] = useState([]);
   const [proofBusyId, setProofBusyId] = useState(null);
+  const [proofStop, setProofStop] = useState(null);
   const pagination = useServerPagination({
     totalRecords: rows.length,
     pageSize: DEFAULT_PAGE_SIZE,
     resetKey: aging,
   });
+
+  async function loadRows() {
+    setLoading(true);
+    const res = await fetchCollectorLongOverdue({ aging });
+    if (res.success) setRows(res.data || []);
+    else {
+      setRows([]);
+      showToast?.(res.message || 'Failed to load long-overdue accounts.', 'error');
+    }
+    setLoading(false);
+  }
 
   useEffect(() => {
     let active = true;
@@ -50,6 +66,11 @@ export function LongOverduePage({ navigate, showToast }) {
 
   const openNotPresentProof = async (row) => {
     if (proofBusyId) return;
+    const days = Number(row.days_overdue) || 0;
+    if (days < LONG_OVERDUE_DAYS) {
+      showToast?.('Not-present proof is only for accounts 61 or more days overdue.', 'error');
+      return;
+    }
     setProofBusyId(row.customer_id);
     const result = await ensureLongOverdueNotPresentVisit(row.customer_id);
     setProofBusyId(null);
@@ -58,14 +79,15 @@ export function LongOverduePage({ navigate, showToast }) {
       return;
     }
     const visitId = result.data?.visit_id || row.today_visit_id;
-    navigate(
-      `/collector/field-reports?customer=${row.customer_id}${
-        visitId ? `&visitId=${visitId}` : ''
-      }&from=route`
-    );
+    if (!visitId) {
+      showToast?.('Could not open a visit for not-present proof.', 'error');
+      return;
+    }
+    setProofStop(buildNotPresentProofStop({ row, visitId }));
   };
 
   return (
+    <>
     <CustomerListShell
       title="Long overdue"
       count={rows.length}
@@ -148,14 +170,16 @@ export function LongOverduePage({ navigate, showToast }) {
                     label: 'View details',
                     onSelect: () => navigate(detailPath),
                   },
-                  {
-                    key: 'proof',
-                    label: proofBusyId === row.customer_id
-                      ? 'Opening…'
-                      : 'Add not-present proof',
-                    disabled: proofBusyId === row.customer_id,
-                    onSelect: () => openNotPresentProof(row),
-                  },
+                  days >= LONG_OVERDUE_DAYS
+                    ? {
+                      key: 'proof',
+                      label: proofBusyId === row.customer_id
+                        ? 'Opening…'
+                        : 'Add not-present proof',
+                      disabled: proofBusyId === row.customer_id,
+                      onSelect: () => openNotPresentProof(row),
+                    }
+                    : null,
                 ]}
               />
             </td>
@@ -164,5 +188,21 @@ export function LongOverduePage({ navigate, showToast }) {
       })}
       {!loading && !rows.length ? null : null}
     </CustomerListShell>
+      {proofStop ? (
+        <VisitOutcomeDrawer
+          stop={proofStop}
+          lockOutcome="not_available"
+          initialCard="not_available"
+          showToast={showToast}
+          onClose={() => setProofStop(null)}
+          onSaved={async ({ reportId, visitId } = {}) => {
+            setProofStop(null);
+            await loadRows();
+            if (reportId) navigate(`/collector/field-reports/${reportId}`);
+            else if (visitId) navigate(`/collector/field-reports/visit/${visitId}`);
+          }}
+        />
+      ) : null}
+    </>
   );
 }

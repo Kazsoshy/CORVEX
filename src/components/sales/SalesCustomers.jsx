@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   fetchCustomerById,
   fetchCustomers,
@@ -35,6 +36,7 @@ import {
 } from '../shared/customerDetail';
 import { CUSTOMER_DETAIL_ROLES } from '../../utils/customerDetailModel.js';
 import { FindExistingCustomerModal } from './FindExistingCustomerModal';
+import { customerPortalAccountStatus, customerPortalCanInvite } from '../../utils/customerPortalStatus.js';
 import { BranchTransferRequestForm } from './BranchTransferRequestForm';
 import {
   BranchTransferProgressModal,
@@ -101,6 +103,13 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
         label: 'Navigate',
         onSelect: () => handleCustomerNavigate(customer, showToast),
       } : null,
+      customerPortalCanInvite(customer) ? {
+        key: 'login',
+        label: customerPortalAccountStatus(customer) === 'Not Yet Created'
+          ? 'Create login account'
+          : 'Resend invitation',
+        onSelect: () => navigate(`/sales/customers/${id}?from=customers&invite=1`),
+      } : null,
     ];
 }
 
@@ -147,11 +156,8 @@ function areaOrAddress(customer) {
     return true;
   }
 
-  function portalStatusLabel(status) {
-    const raw = String(status || 'none').toLowerCase();
-    if (raw === 'active') return 'Active';
-    if (raw === 'invited') return 'Invited';
-    return 'None';
+  function portalStatusLabel(customer) {
+    return customerPortalAccountStatus(customer);
 }
 
 function creditStatusLabel(customer) {
@@ -547,6 +553,7 @@ export function CustomersPage({ navigate, showToast }) {
             <SortableTh label="Credit Limit" column="credit_limit" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
             <th>Eligibility</th>
             <SortableTh label="Status" column="status" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
+            <th>Login account</th>
             <th>Actions</th>
           </tr>
         )}
@@ -571,6 +578,7 @@ export function CustomersPage({ navigate, showToast }) {
               <td>{formatCurrency(customerCreditLimit(customer))}</td>
               <td>{accountEligibilityLabel(customer)}</td>
                         <td><StatusBadge status={customer.status} /></td>
+                        <td><StatusBadge status={portalStatusLabel(customer)} /></td>
                         <td className="table-actions" onClick={(e) => e.stopPropagation()}>
                 <RowActionMenu
                   label={`Actions for ${formatCustomerFullName(customer)}`}
@@ -605,6 +613,8 @@ export function CustomerDetailPage({
     const [inviteEmail, setInviteEmail] = useState('');
     const [inviteLink, setInviteLink] = useState('');
     const [portalBusy, setPortalBusy] = useState(false);
+    const [searchParams] = useSearchParams();
+    const openInviteFromQuery = searchParams.get('invite') === '1';
 
   useEffect(() => {
       let cancelled = false;
@@ -617,6 +627,10 @@ export function CustomerDetailPage({
         if (cancelled) return;
         if (res.success && res.data) {
           setCustomer(res.data);
+          if (openInviteFromQuery && customerPortalCanInvite(res.data)) {
+            setInviteEmail(res.data.portal_email || '');
+            setInviteOpen(true);
+          }
         } else {
           setCustomer(null);
         }
@@ -631,7 +645,7 @@ export function CustomerDetailPage({
     }
     load();
       return () => { cancelled = true; };
-  }, [customerId]);
+  }, [customerId, openInviteFromQuery]);
 
     if (loading || !customer) {
     return (
@@ -663,8 +677,9 @@ export function CustomerDetailPage({
       : null;
     const ciRevisionInstructions = latestCi?.decision_remarks || lastBmDecision?.remarks || null;
     const ciRejectionReason = latestCi?.rejection_reason || latestCi?.decision_remarks || null;
-    const portalActive = String(customer.portal_status || '').toLowerCase() === 'active';
-    const portalInvited = String(customer.portal_status || '').toLowerCase() === 'invited';
+    const portalAccountStatus = portalStatusLabel(customer);
+    const portalActive = portalAccountStatus === 'Active';
+    const registeredEmail = String(customer.portal_email || '').trim();
     const isFirstCredit = !(hasCredit && creditLimit > 0);
 
     const backTo = parentContext === 'schedule'
@@ -674,16 +689,16 @@ export function CustomerDetailPage({
         : '/sales/customers';
 
     const portalContent = (
-      <div>
-        <h4 className="subsection-title" style={{ marginTop: 0 }}>Customer portal</h4>
+      <div className="portal-login-account">
+        <h4 className="subsection-title" style={{ marginTop: 0 }}>Customer login account</h4>
         <p className="muted" style={{ marginTop: 0 }}>
-          Portal needs an email. Cash sales work without it — invite only when you have a reachable address.
+          Create a CORVEX login from the registered email. The customer sets their own password from the invitation. Cash sales can continue without a login.
         </p>
         <DetailRowsTable
           dense
           rows={[
-            { label: 'Portal Email', value: customer.portal_email || '—' },
-            { label: 'Portal Status', value: <StatusBadge status={portalStatusLabel(customer.portal_status)} /> },
+            { label: 'Registered email', value: registeredEmail || 'No email on file' },
+            { label: 'Login account', value: <StatusBadge status={portalAccountStatus} /> },
           ]}
         />
         {!portalActive ? (
@@ -695,22 +710,25 @@ export function CustomerDetailPage({
                 style={{ minHeight: 44 }}
                 disabled={portalBusy}
                 onClick={() => {
-                  setInviteEmail(customer.portal_email || '');
+                  setInviteEmail(registeredEmail);
                   setInviteOpen(true);
                 }}
               >
-                {portalInvited ? 'Resend invite' : 'Invite to portal'}
+                {portalAccountStatus === 'Not Yet Created' ? 'Create login account' : 'Resend invitation'}
               </button>
             ) : (
               <div className="form-group" style={{ marginBottom: 0 }}>
-                <label htmlFor="portal-invite-email">Email for invite</label>
+                <label htmlFor="portal-invite-email">
+                  {registeredEmail ? 'Login email' : 'Registered email'}
+                </label>
                 <div className="flex flex-wrap gap-2">
                   <input
                     id="portal-invite-email"
                     type="email"
                     className="customer-reg-grow-input"
                     value={inviteEmail}
-                    disabled={portalBusy}
+                    disabled={portalBusy || Boolean(registeredEmail)}
+                    readOnly={Boolean(registeredEmail)}
                     onChange={(e) => setInviteEmail(e.target.value)}
                     placeholder="customer@email.com"
                   />
@@ -722,34 +740,39 @@ export function CustomerDetailPage({
                     onClick={async () => {
                       const email = String(inviteEmail || '').trim();
                       if (!email) {
-                        showToast?.('Enter a portal email first.', 'error');
+                        showToast?.('Enter the registered email first.', 'error');
                         return;
                       }
                       setPortalBusy(true);
-                      const emailChanged = email.toLowerCase() !== String(customer.portal_email || '').trim().toLowerCase();
-                      if (emailChanged) {
+                      if (!registeredEmail) {
                         const saveRes = await updateCustomer(customer.customer_id, { portal_email: email });
                         if (!saveRes.success) {
                           setPortalBusy(false);
-                          showToast?.(saveRes.message || 'Could not save portal email.', 'error');
+                          showToast?.(saveRes.message || 'Could not save the registered email.', 'error');
                           return;
                         }
                       }
                       const inviteRes = await resendCustomerPortalInvitation(customer.customer_id, email);
                       setPortalBusy(false);
                       if (inviteRes.success) {
-                        showToast?.(inviteRes.message || 'Portal invitation sent.', 'success');
+                        const delivered = Boolean(inviteRes.portal?.emailSent);
+                        showToast?.(
+                          inviteRes.message || (delivered ? 'Invitation sent.' : 'Login created, but the invitation email was not delivered.'),
+                          delivered ? 'success' : 'error'
+                        );
                         setInviteLink(inviteRes.portal?.activationUrl || '');
                         setInviteOpen(false);
                         setInviteEmail('');
                         const refreshed = await fetchCustomerById(customerId);
                         if (refreshed.success && refreshed.data) setCustomer(refreshed.data);
                       } else {
-                        showToast?.(inviteRes.message || 'Could not send portal invitation.', 'error');
+                        showToast?.(inviteRes.message || 'Could not send the invitation.', 'error');
+                        const refreshed = await fetchCustomerById(customerId);
+                        if (refreshed.success && refreshed.data) setCustomer(refreshed.data);
                       }
                     }}
                   >
-                    {portalBusy ? 'Sending…' : 'Send invite'}
+                    {portalBusy ? 'Sending…' : (portalAccountStatus === 'Not Yet Created' ? 'Create and send invitation' : 'Resend invitation')}
                   </button>
                   <button
                     className="button secondary"
@@ -769,7 +792,7 @@ export function CustomerDetailPage({
             {inviteLink ? (
               <div style={{ marginTop: 10, padding: '10px 12px', background: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: 8 }}>
                 <p className="muted" style={{ margin: '0 0 6px', fontSize: 12 }}>
-                  Email delivery is not configured on this server. Share or open this activation link to set the customer password:
+                  The invitation email was not delivered. Share this activation link so the customer can set a password:
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
                   <input
@@ -777,12 +800,13 @@ export function CustomerDetailPage({
                     readOnly
                     value={inviteLink}
                     className="customer-reg-grow-input"
+                    aria-label="Activation link"
                     onFocus={(e) => e.target.select()}
                   />
                   <button
                     className="button secondary"
                     type="button"
-                    style={{ minHeight: 38 }}
+                    style={{ minHeight: 44 }}
                     onClick={() => {
                       navigator.clipboard?.writeText(inviteLink);
                       showToast?.('Activation link copied.', 'success');
@@ -795,7 +819,7 @@ export function CustomerDetailPage({
                     href={inviteLink}
                     target="_blank"
                     rel="noreferrer"
-                    style={{ minHeight: 38, display: 'inline-flex', alignItems: 'center' }}
+                    style={{ minHeight: 44, display: 'inline-flex', alignItems: 'center' }}
                   >
                     Open activation page
                   </a>
@@ -803,7 +827,11 @@ export function CustomerDetailPage({
               </div>
             ) : null}
           </div>
-        ) : null}
+        ) : (
+          <p className="muted" style={{ marginTop: 10, marginBottom: 0 }}>
+            This customer can sign in with the registered email and the password they set.
+          </p>
+        )}
         {customer.id_photo ? (
           <div style={{ marginTop: 12 }}>
             <p className="muted" style={{ marginBottom: 4, fontSize: 12 }}>ID Photo</p>
@@ -983,6 +1011,11 @@ export function CustomerDetailPage({
             <LocationPanel
               role={CUSTOMER_DETAIL_ROLES.sales}
               customer={customer}
+              showToast={showToast}
+              onCustomerUpdated={(patch) => {
+                setCustomer((prev) => (prev ? { ...prev, ...patch } : prev));
+              }}
+              onEditAddress={() => navigate(`/sales/customers/${customer.customer_id}/edit`)}
               onNavigate={() => handleCustomerNavigate(customer, showToast)}
             />
           )}
