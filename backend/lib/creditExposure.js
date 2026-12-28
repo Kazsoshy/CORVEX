@@ -1,3 +1,5 @@
+import { classifyOverdueDays, isDelinquentDays, LONG_OVERDUE_DAYS, SEVERE_OVERDUE_DAYS } from './customerStanding.js';
+
 function money(value) {
   return Math.round((Number(value) || 0) * 100) / 100;
 }
@@ -29,8 +31,8 @@ export async function readCreditExposure(pool, branchId) {
  * A customer is flagged delinquent from 61 days past due. Same "long overdue" band the delinquency
  * report already uses (statusIndicator 'long' = 61+, 'severe' = 90+); no new threshold.
  */
-export const DELINQUENT_FLAG_DAYS = 61;
-export const SEVERE_FLAG_DAYS = 90;
+export const DELINQUENT_FLAG_DAYS = LONG_OVERDUE_DAYS;
+export const SEVERE_FLAG_DAYS = SEVERE_OVERDUE_DAYS;
 
 function pct(num, den) {
   return den > 0 ? Math.round((num / den) * 1000) / 10 : null;
@@ -73,11 +75,11 @@ export function buildDelinquentCreditFlags(accounts, standing = new Map(), { lim
   const list = accounts || [];
   const overdueAmount = money(list.reduce((s, a) => s + (Number(a.outstanding) || 0), 0));
   const flagged = list
-    .filter((a) => (Number(a.daysOverdue) || 0) >= DELINQUENT_FLAG_DAYS)
+    .filter((a) => isDelinquentDays(a.daysOverdue))
     .sort((a, b) => (Number(b.daysOverdue) - Number(a.daysOverdue))
       || (Number(b.outstanding) - Number(a.outstanding)));
   const flaggedAmount = money(flagged.reduce((s, a) => s + (Number(a.outstanding) || 0), 0));
-  const severeAccounts = flagged.filter((a) => Number(a.daysOverdue) >= SEVERE_FLAG_DAYS).length;
+  const severeAccounts = flagged.filter((a) => classifyOverdueDays(a.daysOverdue) === 'severe').length;
   return {
     thresholdDays: DELINQUENT_FLAG_DAYS,
     severeDays: SEVERE_FLAG_DAYS,
@@ -93,7 +95,7 @@ export function buildDelinquentCreditFlags(accounts, standing = new Map(), { lim
         customerCode: a.customerCode ?? null,
         daysOverdue: a.daysOverdue,
         outstanding: a.outstanding,
-        flag: Number(a.daysOverdue) >= SEVERE_FLAG_DAYS ? 'severe' : 'delinquent',
+        flag: classifyOverdueDays(a.daysOverdue) === 'severe' ? 'severe' : 'delinquent',
         overdueReason: a.overdueReason ?? null,
         collectorName: a.collectorName ?? null,
         creditLimit: credit?.creditLimit ?? 0,
@@ -109,7 +111,7 @@ export function buildDelinquentCreditFlags(accounts, standing = new Map(), { lim
 export async function buildCreditAnalysis(pool, { accounts, branchId = null, limit = 10 }) {
   const exposure = await readCreditExposure(pool, branchId);
   const flagged = (accounts || [])
-    .filter((a) => (Number(a.daysOverdue) || 0) >= DELINQUENT_FLAG_DAYS)
+    .filter((a) => isDelinquentDays(a.daysOverdue))
     .map((a) => a.customerId);
   const standing = await readCustomerCreditStanding(pool, flagged);
   return {

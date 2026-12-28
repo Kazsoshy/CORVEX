@@ -35,6 +35,26 @@ export const CLOSED_FIELD_VISIT_STATUSES = Object.freeze([
 
 export const CLOSED_FIELD_VISIT_STATUS_SET = new Set(CLOSED_FIELD_VISIT_STATUSES);
 
+/** Performance counting: every non-cancelled stop is assigned. */
+export const COUNTED_FIELD_VISIT_STATUSES = Object.freeze(
+  FIELD_VISIT_STATUSES.filter((status) => status !== 'Cancelled')
+);
+export const DONE_FIELD_VISIT_STATUSES = Object.freeze(['Completed', 'Visited']);
+export const OPEN_FIELD_VISIT_STATUSES = Object.freeze([
+  'Pending',
+  'Pending Visit',
+  'Scheduled',
+  'In Progress',
+]);
+
+export function fieldVisitStatusSql(statuses) {
+  return statuses.map((status) => `'${status}'`).join(', ');
+}
+
+export const COUNTED_VISIT_SQL = fieldVisitStatusSql(COUNTED_FIELD_VISIT_STATUSES);
+export const DONE_VISIT_SQL = fieldVisitStatusSql(DONE_FIELD_VISIT_STATUSES);
+export const OPEN_VISIT_SQL = fieldVisitStatusSql(OPEN_FIELD_VISIT_STATUSES);
+
 export function isActiveFieldVisitStatus(status) {
   return ACTIVE_FIELD_VISIT_STATUS_SET.has(String(status || '').trim());
 }

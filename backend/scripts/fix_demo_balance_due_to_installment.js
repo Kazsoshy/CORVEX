@@ -3,7 +3,13 @@
  * into installment so Today's Route shows Installment instead of Balance due.
  * Leaves awaiting_pickup / collected / gcash_recorded Spot Cash untouched.
  *
- * Usage: node backend/scripts/fix_demo_balance_due_to_installment.js
+ * Usage:
+ *   node backend/scripts/fix_demo_balance_due_to_installment.js --schedules-only [--apply]
+ *     Adds missing installment schedules from each invoice's stored terms. Dry run without --apply.
+ *   node backend/scripts/fix_demo_balance_due_to_installment.js --follow-ups-only [--apply]
+ *     Sends open refusal reports that have no follow-up reason to BM review.
+ *   node backend/scripts/fix_demo_balance_due_to_installment.js --convert-full-pay
+ *     Rewrites open full-pay invoices as installment invoices.
  */
 import pkg from 'pg';
 import dotenv from 'dotenv';
@@ -11,6 +17,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { calculateSalesPricing } from '../lib/salesPricingPolicy.js';
 import { manilaDateString } from '../lib/sawCollection.js';
+import { backfillMissingInstallmentSchedules } from '../lib/collectionInstallmentTerms.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.join(__dirname, '..', '..', '.env') });
@@ -50,6 +57,45 @@ async function main() {
   let converted = 0;
   try {
     await client.query('BEGIN');
+
+    if (process.argv.includes('--schedules-only')) {
+      const apply = process.argv.includes('--apply');
+      const result = await backfillMissingInstallmentSchedules(client, { dryRun: !apply });
+      await client.query(apply ? 'COMMIT' : 'ROLLBACK');
+      console.log(`${apply ? 'Created' : 'Would create'} schedules for ${result.created.length} invoice(s).`);
+      if (result.created.length) console.log(result.created.join(', '));
+      if (result.skipped.length) console.log(`Skipped (missing term or due date): ${result.skipped.join(', ')}`);
+      return;
+    }
+    if (process.argv.includes('--follow-ups-only')) {
+      const apply = process.argv.includes('--apply');
+      const result = await client.query(
+        `UPDATE field_activity_reports f
+         SET follow_up_reason = 'bm_review', updated_at = CURRENT_TIMESTAMP
+         WHERE f.customer_id IS NOT NULL
+           AND f.follow_up_reason IS NULL
+           AND f.follow_up_status = 'open'
+           AND COALESCE(f.is_superseded, false) = false
+           AND f.activity_type IN ('Customer Refused', 'No Payment', 'Payment Dispute')
+           AND NOT EXISTS (
+             SELECT 1 FROM field_activity_reports o
+             WHERE o.customer_id = f.customer_id
+               AND o.report_id <> f.report_id
+               AND o.follow_up_status = 'open'
+               AND COALESCE(o.is_superseded, false) = false
+               AND (o.follow_up_reason IS NOT NULL OR o.report_id > f.report_id)
+           )
+         RETURNING f.report_id`
+      );
+      await client.query(apply ? 'COMMIT' : 'ROLLBACK');
+      console.log(`${apply ? 'Set' : 'Would set'} bm_review on ${result.rowCount} refusal report(s).`);
+      return;
+    }
+    if (!process.argv.includes('--convert-full-pay')) {
+      await client.query('ROLLBACK');
+      console.log('No mode selected. Use --schedules-only, --follow-ups-only, or --convert-full-pay.');
+      return;
+    }
 
     const open = await client.query(
       `SELECT si.sales_invoices_id,

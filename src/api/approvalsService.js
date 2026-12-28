@@ -45,6 +45,19 @@ export async function patchCreditInvestigation(id, body) {
 }
 
 /** BM/OM consolidated cross-branch obligations for a credit investigation. */
+export async function fetchCustomerCreditProfile(customerId) {
+  try {
+    const response = await apiClient.get(`/approvals/customers/${customerId}/credit-profile`);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      data: null,
+      message: getApiErrorMessage(error, 'Failed to load credit profile.'),
+    };
+  }
+}
+
 export async function fetchCiConsolidatedVerification(ciId) {
   try {
     const response = await apiClient.get(

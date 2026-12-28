@@ -4,8 +4,6 @@ import {
   createCustomer,
   updateCustomer,
   fetchCustomerById,
-  sendCustomerEmailOtp,
-  verifyCustomerEmailOtp,
   submitCustomerChangeRequest,
   resubmitCustomerIdentityReview,
   previewCustomerAddressGeocode,
@@ -29,6 +27,11 @@ import { PrivacyNoticeModal } from '../shared/PrivacyNoticeModal';
 import './CustomerRegistrationForm.css';
 import { StatusBadge } from '../StatusBadge';
 import { PRIVACY_NOTICE_VERSION } from '../../privacy/privacyNotice.js';
+import { CustomerCredentialNotice } from '../shared/customerDetail';
+
+function isCorvexLoginEmail(value) {
+  return /^[^\s@]+@corvex\.ph$/i.test(String(value || '').trim());
+}
 
 const NAME_SUFFIXES = ['Jr', 'Sr', 'II', 'III', 'IV', 'V'];
 
@@ -212,12 +215,9 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
   const [geoNote, setGeoNote] = useState('');
   const [locatingAddress, setLocatingAddress] = useState(false);
   const [territoryHint, setTerritoryHint] = useState(null);
-  const [emailOtpCode, setEmailOtpCode] = useState('');
-  const [emailVerified, setEmailVerified] = useState(false);
-  const [emailVerificationToken, setEmailVerificationToken] = useState('');
-  const [emailOtpSending, setEmailOtpSending] = useState(false);
-  const [emailOtpVerifying, setEmailOtpVerifying] = useState(false);
   const [privacyNoticeOpen, setPrivacyNoticeOpen] = useState(false);
+  const [createdCredential, setCreatedCredential] = useState(null);
+  const [createdCustomerId, setCreatedCustomerId] = useState(null);
 
   const currentUser = getCurrentUser();
   const isSalesAgent = [
@@ -262,12 +262,6 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
   );
   const cityOptions = useMemo(() => getCities(geoCodes.provCode) || [], [geoCodes.provCode]);
 
-  const clearEmailVerification = () => {
-    setEmailVerified(false);
-    setEmailVerificationToken('');
-    setEmailOtpCode('');
-  };
-
   const updateField = (key, value) => {
     if (lockedFromFind[key]) return;
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -277,7 +271,6 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
       delete next[key];
       return next;
     });
-    if (key === 'portal_email') clearEmailVerification();
   };
 
   useEffect(() => {
@@ -300,6 +293,7 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
         last_name: searchParams.get('lastName') || prev.last_name,
         contact_phone: searchParams.get('phone') || prev.contact_phone,
         portal_email: searchParams.get('email') || prev.portal_email,
+        address_street: searchParams.get('street') || prev.address_street,
       }));
     }
   }, [searchParams, isEdit]);
@@ -438,8 +432,9 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
       if (!String(form.last_name || '').trim()) next.last_name = 'Required';
       if (!String(form.contact_phone || '').trim()) next.contact_phone = 'Required';
       const emailValue = String(form.portal_email || '').trim();
-      if (emailValue && !isEdit && !emailVerified) {
-        next.portal_email = 'Verify this email with the code we send before continuing.';
+      const emailChanged = !isEdit || emailValue !== String(baseline?.portal_email || '').trim();
+      if (emailValue && emailChanged && !isCorvexLoginEmail(emailValue)) {
+        next.portal_email = 'Login email must end in @corvex.ph.';
       }
     }
     if (index === addressStepIndex) {
@@ -486,9 +481,6 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
     contact_phone: form.contact_phone.trim(),
     phone_verification_status: form.phone_verification_status === 'Verified' ? 'Verified' : 'Unverified',
     portal_email: form.portal_email.trim() || null,
-    email_verification_token: form.portal_email.trim() && !isEdit
-      ? (emailVerificationToken || null)
-      : undefined,
     address_region: form.address_region,
     address_province: form.address_province,
     address_city: form.address_city,
@@ -501,6 +493,7 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
     territory_id: form.territory_id ? Number(form.territory_id) : null,
     territory_override_note: form.territory_override_note.trim() || null,
     source_assignment_id: form.source_assignment_id ? Number(form.source_assignment_id) : null,
+    ...(!isEdit && searchParams.get('referralId') ? { referral_id: Number(searchParams.get('referralId')) } : {}),
     privacy_notice_acknowledged: Boolean(form.privacy_notice_acknowledged),
     privacy_notice_version: PRIVACY_NOTICE_VERSION,
     marketing_opt_in: Boolean(form.marketing_opt_in),
@@ -562,6 +555,16 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
   const submitPayload = async (payload) => {
     setSaving(true);
     if (!isBrowserOnline()) {
+      if (payload.referral_id) {
+        setSaving(false);
+        showToast?.('Referral registration needs a live connection to link the prospect.', 'error');
+        return;
+      }
+      if (String(payload.portal_email || '').trim()) {
+        setSaving(false);
+        showToast?.('Customer login needs a live connection so the temporary password can be shown once.', 'error');
+        return;
+      }
       if (!isSalesOfflineEnabled()) {
         setSaving(false);
         showToast?.('You are offline. Enable offline mode in Settings to save locally.', 'error');
@@ -702,6 +705,19 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
         sessionStorage.removeItem('corvex_transfer_target_customer_id');
       } catch { /* ignore */ }
       const id = result.data?.customer_id || customerId;
+      if (!isEdit && result.initialCredential?.temporaryPassword) {
+        setCreatedCustomerId(id);
+        setCreatedCredential({
+          customer: {
+            ...(result.data || {}),
+            first_name: form.first_name,
+            last_name: form.last_name,
+            portal_email: form.portal_email.trim(),
+          },
+          credential: result.initialCredential,
+        });
+        return;
+      }
       successNavigate(id);
     } else {
       if (result.code === 'REQUIRES_IDENTITY_VERIFICATION') {
@@ -714,60 +730,6 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
       }
       showToast?.(result.message || 'Failed to save customer.', 'error');
     }
-  };
-
-  const handleSendEmailOtp = async () => {
-    const email = String(form.portal_email || '').trim();
-    if (!email) {
-      setErrors((prev) => ({ ...prev, portal_email: 'Enter an email first.' }));
-      return;
-    }
-    setEmailOtpSending(true);
-    const res = await sendCustomerEmailOtp(email);
-    setEmailOtpSending(false);
-    if (res.success) {
-      setEmailVerified(false);
-      setEmailVerificationToken('');
-      setEmailOtpCode('');
-      setErrors((prev) => {
-        const next = { ...prev };
-        delete next.portal_email;
-        return next;
-      });
-      showToast?.(res.message || 'Verification code sent.', 'success');
-      return;
-    }
-    showToast?.(res.message || 'Failed to send verification code.', 'error');
-  };
-
-  const handleVerifyEmailOtp = async () => {
-    const email = String(form.portal_email || '').trim();
-    const code = String(emailOtpCode || '').trim();
-    if (!email) {
-      setErrors((prev) => ({ ...prev, portal_email: 'Enter an email first.' }));
-      return;
-    }
-    if (!/^\d{6}$/.test(code)) {
-      setErrors((prev) => ({ ...prev, portal_email: 'Enter the 6-digit code from the email.' }));
-      return;
-    }
-    setEmailOtpVerifying(true);
-    const res = await verifyCustomerEmailOtp(email, code);
-    setEmailOtpVerifying(false);
-    if (res.success && res.data?.email_verification_token) {
-      setEmailVerified(true);
-      setEmailVerificationToken(res.data.email_verification_token);
-      setErrors((prev) => {
-        const next = { ...prev };
-        delete next.portal_email;
-        return next;
-      });
-      showToast?.(res.message || 'Email verified.', 'success');
-      return;
-    }
-    setEmailVerified(false);
-    setEmailVerificationToken('');
-    showToast?.(res.message || 'Failed to verify email code.', 'error');
   };
 
   const handleSubmit = async () => {
@@ -871,6 +833,17 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
       autoApply: true,
     });
   };
+
+  if (createdCredential) {
+    return (
+      <CustomerCredentialNotice
+        customer={createdCredential.customer}
+        credential={createdCredential.credential}
+        title="Customer Login Created"
+        onClose={() => successNavigate(createdCustomerId)}
+      />
+    );
+  }
 
   if (loading) return <LoadingState message="Loading customer form..." />;
 
@@ -1054,7 +1027,7 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
               </div>
 
               <div className="crf-field">
-                <label className="crf-label" htmlFor="crf-email">Email (optional)</label>
+                <label className="crf-label" htmlFor="crf-email">Login email (optional)</label>
                 <div className="crf-email-row">
                   <div className="crf-input-wrap">
                     <span className="crf-input-icon" aria-hidden="true">
@@ -1071,49 +1044,15 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
                       readOnly={lockedFromFind.portal_email}
                       disabled={lockedFromFind.portal_email}
                       onChange={(e) => updateField('portal_email', e.target.value)}
-                      placeholder="e.g. customer@example.com"
+                      placeholder="name@corvex.ph"
+                      autoComplete="off"
                     />
                   </div>
-                  {!isEdit ? (
-                    <button
-                      className="crf-send-btn"
-                      type="button"
-                      disabled={emailOtpSending || !String(form.portal_email || '').trim()}
-                      onClick={handleSendEmailOtp}
-                    >
-                      {emailOtpSending ? 'Sending…' : 'Send code'}
-                    </button>
-                  ) : null}
                 </div>
-                {!isEdit && String(form.portal_email || '').trim() ? (
-                  <div className="flex flex-wrap gap-2 customer-reg-inline-field" style={{ marginTop: 6 }}>
-                    <input
-                      className="customer-reg-otp-input"
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
-                      placeholder="6-digit code"
-                      value={emailOtpCode}
-                      onChange={(e) => {
-                        setEmailOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6));
-                        if (emailVerified) clearEmailVerification();
-                      }}
-                    />
-                    <button
-                      className="crf-send-btn"
-                      type="button"
-                      disabled={emailOtpVerifying || emailVerified}
-                      onClick={handleVerifyEmailOtp}
-                    >
-                      {emailVerified ? 'Verified' : (emailOtpVerifying ? 'Verifying…' : 'Confirm code')}
-                    </button>
-                  </div>
-                ) : null}
                 <p className="crf-hint">
                   {isEdit
                     ? 'Login uses this email. Sales Agents can update it, then create the login from the customer profile.'
-                    : emailVerified
-                      ? 'Email verified. After register, or after Branch Manager territory approval, CORVEX emails an activation link.'
-                      : 'Optional. Leave blank for cash-only. If filled, confirm the verification code before register.'}
+                    : 'Optional. Leave blank for cash-only. If filled, it must be unique and end in @corvex.ph. After register, a temporary password is shown once.'}
                 </p>
                 {lockedFromFind.portal_email ? <p className="crf-hint">Locked from Find Existing search.</p> : null}
                 {errors.portal_email ? <p className="form-error">{errors.portal_email}</p> : null}
@@ -1401,27 +1340,31 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
                   </span>
                 </div>
                 <div className="crf-review-item">
-                  <span className="crf-review-label">Email</span>
+                  <span className="crf-review-label">Login email</span>
                   <span className="crf-review-value">
                     <span>{form.portal_email || '—'}</span>
-                    {form.portal_email ? (
-                      <StatusBadge
-                        status={
-                          isEdit
-                            ? (form.email_verification_status || 'Unverified')
-                            : (emailVerified ? 'Verified' : 'Unverified')
-                        }
-                      />
-                    ) : null}
+                  </span>
+                </div>
+                <div className="crf-review-item">
+                  <span className="crf-review-label">Role</span>
+                  <span className="crf-review-value">Customer</span>
+                  <span className="crf-review-sub">Sales Agents can create only a Customer login.</span>
+                </div>
+                <div className="crf-review-item">
+                  <span className="crf-review-label">Login status</span>
+                  <span className="crf-review-value">
+                    {!form.portal_email.trim()
+                      ? 'No login'
+                      : (String(form.territory_override_note || '').trim() || territoryHint?.classification === 'outside'
+                        ? 'Create after Branch Manager approval'
+                        : 'Active after register')}
                   </span>
                 </div>
                 <div className="crf-review-item">
                   <span className="crf-review-label">Portal Access</span>
                   <span className="crf-review-sub">
                     {form.portal_email.trim()
-                      ? (emailVerified || isEdit
-                        ? `Login invitation will use ${form.portal_email.trim()} after the customer record is Active.`
-                        : 'Email entered. Verify the code before register.')
+                      ? `Customer login uses ${form.portal_email.trim()}. A temporary password is shown once after save. The customer must change it at first sign-in.`
                       : 'No email. Cash account only. Create a login later from the customer profile.'}
                   </span>
                 </div>

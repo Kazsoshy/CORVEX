@@ -10,7 +10,7 @@ function ModalOverlay({ onDismiss, children }) {
   );
 }
 
-function CredentialNotice({ customer, credential, onClose }) {
+export function CustomerCredentialNotice({ customer, credential, title = 'Temporary Password Issued', onClose }) {
   const [copied, setCopied] = useState(false);
   const [revealed, setRevealed] = useState(false);
   const password = credential?.temporaryPassword || '';
@@ -35,7 +35,7 @@ function CredentialNotice({ customer, credential, onClose }) {
         aria-modal="true"
         aria-labelledby="portal-credential-title"
       >
-        <h3 id="portal-credential-title" style={{ marginTop: 0 }}>Temporary Portal Password Issued</h3>
+        <h3 id="portal-credential-title" style={{ marginTop: 0 }}>{title}</h3>
         <p style={{ fontSize: '0.9rem' }}>
           Give this temporary password to <strong>{name}</strong> in person or through a secure channel.
           It is shown <strong>only once</strong> and is not stored in readable form.
@@ -75,7 +75,7 @@ export function TemporaryPortalPasswordModal({ customer, onClose, showToast }) {
 
   if (credential) {
     return (
-      <CredentialNotice
+      <CustomerCredentialNotice
         customer={customer}
         credential={credential}
         onClose={onClose}

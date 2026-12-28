@@ -4,6 +4,7 @@
  */
 
 import { haversineKm } from './sawCollection.js';
+import { hasUsableCustomerCoords } from './customerLocation.js';
 
 /** Nearest-neighbor visit order from depot (pure distance fallback). */
 export function nearestNeighborOrder(depot, stops) {
@@ -123,10 +124,9 @@ export function optimizePriorityAwareRoute({
   const validStops = [];
   const withoutCoords = [];
   stops.forEach((stop) => {
-    const lat = Number(stop.lat ?? stop.latitude ?? stop.cust_lat);
-    const lon = Number(stop.lon ?? stop.longitude ?? stop.cust_lon);
-    if (Number.isFinite(lat) && Number.isFinite(lon)) {
-      validStops.push({ ...stop, _lat: lat, _lon: lon });
+    const coords = stopCoords(stop);
+    if (coords) {
+      validStops.push({ ...stop, _lat: coords.lat, _lon: coords.lon });
     } else {
       withoutCoords.push({ ...stop });
     }
@@ -345,27 +345,23 @@ function stopZoneKey(stop) {
   if (tid != null && Number.isFinite(Number(tid))) return `z:${Number(tid)}`;
   const name = String(stop.territory_name || stop.zone_name || '').trim();
   if (name) return `n:${name.toLowerCase()}`;
+  const barangay = String(stop.address_barangay || '').trim();
+  if (barangay) return `b:${barangay.toLowerCase()}`;
   return 'z:none';
 }
 
 function stopCoords(stop) {
-  const lat = Number(stop.lat ?? stop.latitude ?? stop.cust_lat);
-  const lon = Number(stop.lon ?? stop.longitude ?? stop.cust_lon);
-  if (!Number.isFinite(lat) || !Number.isFinite(lon) || (lat === 0 && lon === 0)) return null;
-  return { lat, lon };
+  const latitude = stop.lat ?? stop.latitude ?? stop.cust_lat;
+  const longitude = stop.lon ?? stop.longitude ?? stop.cust_lon;
+  if (!hasUsableCustomerCoords({ latitude, longitude })) return null;
+  return { lat: Number(latitude), lon: Number(longitude) };
 }
 
-function zoneCentroid(stops) {
-  const pts = stops.map(stopCoords).filter(Boolean);
-  if (!pts.length) return null;
-  return {
-    lat: pts.reduce((s, p) => s + p.lat, 0) / pts.length,
-    lon: pts.reduce((s, p) => s + p.lon, 0) / pts.length,
-  };
-}
-
-/** Pure nearest-neighbor + 2-opt on a distance matrix subset (local indices 0..n-1). */
-function nearestNeighborThen2Opt(localMatrix) {
+/**
+ * Nearest-neighbor + 2-opt on a distance matrix subset (local indices 0..n-1).
+ * entryCosts and exitCosts anchor the zone to the previous and next stops.
+ */
+function nearestNeighborThen2Opt(localMatrix, entryCosts = [], exitCosts = []) {
   const n = localMatrix.length;
   if (n <= 1) return Array.from({ length: n }, (_, i) => i);
 
@@ -396,7 +392,7 @@ function nearestNeighborThen2Opt(localMatrix) {
   }
 
   const tourLen = (seq) => {
-    let sum = 0;
+    let sum = (entryCosts[seq[0]] || 0) + (exitCosts[seq[seq.length - 1]] || 0);
     for (let i = 0; i < seq.length - 1; i += 1) {
       const v = Number(localMatrix[seq[i]]?.[seq[i + 1]]);
       sum += Number.isFinite(v) ? v : 1e6;
@@ -500,83 +496,77 @@ export function optimizeZoneAwareRoute({
     groups.get(key).push({ stop, globalIdx: idx });
   });
 
-  const depotPt = {
-    lat: Number(depot.lat ?? depot.latitude),
-    lon: Number(depot.lon ?? depot.longitude),
+  const cost = (from, to) => {
+    const v = Number(travelMatrix[from]?.[to]);
+    if (travelMatrix[from]?.[to] != null && Number.isFinite(v) && v >= 0) return v;
+    return Number(fallbackMatrix[from]?.[to]) || 1e6;
   };
+  const zoneEntry = (fromNode, zone) => Math.min(...zone.members.map((m) => cost(fromNode, m.globalIdx + 1)));
+  const zoneLink = (a, b) => Math.min(...a.members.map((m) => zoneEntry(m.globalIdx + 1, b)));
 
-  const zoneMeta = [...groups.entries()].map(([key, members]) => {
-    const centroid = zoneCentroid(members.map((m) => m.stop)) || depotPt;
-    return {
-      key,
-      members,
-      centroid,
-      depotDist: haversineKm(depotPt.lat, depotPt.lon, centroid.lat, centroid.lon),
-    };
-  });
+  const zoneMeta = [...groups.entries()]
+    .map(([key, members]) => ({ key, members }))
+    .sort((a, b) => a.key.localeCompare(b.key));
 
-  // Order zones: start nearest depot, then nearest unused centroid (chain).
   const remainingZones = [...zoneMeta];
-  remainingZones.sort((a, b) => a.depotDist - b.depotDist || a.key.localeCompare(b.key));
-  const orderedZones = [];
-  let cursor = depotPt;
+  let orderedZones = [];
+  let lastZone = null;
   while (remainingZones.length) {
     let bestAt = 0;
     let bestDist = Infinity;
-    for (let i = 0; i < remainingZones.length; i += 1) {
-      const d = haversineKm(
-        cursor.lat,
-        cursor.lon,
-        remainingZones[i].centroid.lat,
-        remainingZones[i].centroid.lon
-      );
+    remainingZones.forEach((zone, idx) => {
+      const d = lastZone ? zoneLink(lastZone, zone) : zoneEntry(0, zone);
       if (d < bestDist) {
         bestDist = d;
-        bestAt = i;
+        bestAt = idx;
+      }
+    });
+    [lastZone] = remainingZones.splice(bestAt, 1);
+    orderedZones.push(lastZone);
+  }
+
+  const linkCache = new Map();
+  const link = (a, b) => {
+    const key = `${a ? a.key : 'depot'}>${b.key}`;
+    if (!linkCache.has(key)) linkCache.set(key, a ? zoneLink(a, b) : zoneEntry(0, b));
+    return linkCache.get(key);
+  };
+  const zoneOrderCost = (seq) => seq.reduce((sum, zone, idx) => sum + link(idx ? seq[idx - 1] : null, zone), 0);
+  let bestZoneCost = zoneOrderCost(orderedZones);
+  for (let pass = 0, improved = true; improved && pass < 20; pass += 1) {
+    improved = false;
+    for (let a = 0; a < orderedZones.length - 1; a += 1) {
+      for (let b = a + 1; b < orderedZones.length; b += 1) {
+        const candidate = [...orderedZones.slice(0, a), ...orderedZones.slice(a, b + 1).reverse(), ...orderedZones.slice(b + 1)];
+        const candidateCost = zoneOrderCost(candidate);
+        if (candidateCost < bestZoneCost - 1e-6) {
+          orderedZones = candidate;
+          bestZoneCost = candidateCost;
+          improved = true;
+        }
       }
     }
-    const next = remainingZones.splice(bestAt, 1)[0];
-    orderedZones.push(next);
-    cursor = next.centroid;
   }
 
   const orderedGlobal = [];
-  for (const zone of orderedZones) {
+  orderedZones.forEach((zone, zoneIdx) => {
     const members = [...zone.members];
     if (members.length === 1) {
       orderedGlobal.push(members[0].globalIdx);
-      continue;
+      return;
     }
-    const prev = orderedGlobal.length
-      ? {
-        lat: withCoords[orderedGlobal[orderedGlobal.length - 1]]._lat,
-        lon: withCoords[orderedGlobal[orderedGlobal.length - 1]]._lon,
-      }
-      : depotPt;
-    // Seed: stop nearest the previous cursor, then NN+2-opt among zone stops.
-    let seed = 0;
-    let seedDist = Infinity;
-    members.forEach((m, localIdx) => {
-      const d = haversineKm(prev.lat, prev.lon, m.stop._lat, m.stop._lon);
-      if (d < seedDist) {
-        seedDist = d;
-        seed = localIdx;
-      }
-    });
-    if (seed !== 0) {
-      const tmp = members[0];
-      members[0] = members[seed];
-      members[seed] = tmp;
-    }
-    const localMatrix = members.map((a) => members.map((b) => {
-      if (a.globalIdx === b.globalIdx) return 0;
-      const v = Number(travelMatrix[a.globalIdx + 1]?.[b.globalIdx + 1]);
-      if (Number.isFinite(v) && v >= 0) return v;
-      return Number(fallbackMatrix[a.globalIdx + 1]?.[b.globalIdx + 1]) || 1e6;
-    }));
-    const localTour = nearestNeighborThen2Opt(localMatrix);
+    const prevNode = orderedGlobal.length ? orderedGlobal[orderedGlobal.length - 1] + 1 : 0;
+    const nextZone = orderedZones[zoneIdx + 1];
+    members.sort((a, b) => cost(prevNode, a.globalIdx + 1) - cost(prevNode, b.globalIdx + 1)
+      || a.globalIdx - b.globalIdx);
+    const localMatrix = members.map((a) => members.map((b) => (
+      a.globalIdx === b.globalIdx ? 0 : cost(a.globalIdx + 1, b.globalIdx + 1)
+    )));
+    const entryCosts = members.map((m) => cost(prevNode, m.globalIdx + 1));
+    const exitCosts = nextZone ? members.map((m) => zoneEntry(m.globalIdx + 1, nextZone)) : [];
+    const localTour = nearestNeighborThen2Opt(localMatrix, entryCosts, exitCosts);
     localTour.forEach((localIdx) => orderedGlobal.push(members[localIdx].globalIdx));
-  }
+  });
 
   let prevNode = 0;
   const orderedValid = orderedGlobal.map((globalIdx, idx) => {

@@ -13,6 +13,7 @@ import {
   formatCustomerFullName,
 } from '../../utils/customerDisplay';
 import { openExternalNavigation } from '../../utils/mapsNavigation';
+import { LONG_OVERDUE_DAYS } from '../../utils/customerStanding.js';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
 import { useServerPagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePagination';
 import { EmptyState } from '../shared/EmptyState';
@@ -386,7 +387,7 @@ export function AccountDetailPage({
         onClick: () => navigate(`/collector/collection-log/${customerId}?from=route`),
       }
       : null,
-    daysOverdue >= 61 && !visitClosed
+    daysOverdue >= LONG_OVERDUE_DAYS && !visitClosed
       ? {
         key: 'na-proof',
         label: proofBusy ? 'Opening…' : 'Not-present proof',

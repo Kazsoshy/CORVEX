@@ -73,6 +73,7 @@ export function CreditReviewRequestModal({
   recommendationId = null,
   isFirstCredit = null,
   pendingUpdate = false,
+  submitRequest = submitSalesCreditInvestigation,
 }) {
   const firstCredit = useMemo(() => {
     if (typeof isFirstCredit === 'boolean') return isFirstCredit;
@@ -235,7 +236,7 @@ export function CreditReviewRequestModal({
       }
       : null;
 
-    const result = await submitSalesCreditInvestigation({
+    const result = await submitRequest({
       customer_id: customerId,
       request_reason: showCreditProfile ? 'First installment' : reason,
       requested_credit_limit: requestedLimit !== '' ? Number(requestedLimit) : null,

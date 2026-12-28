@@ -12,6 +12,12 @@ import {
   mapPurchaseRequestRow,
   ensureReferralVisitCustomer,
   inferRequestType,
+  REFERRAL_VISIT_SELECT,
+  REFERRAL_VISIT_JOIN,
+  linkReferralVisit,
+  linkReferralCustomer,
+  syncReferralFromVisit,
+  attachOpenReferralsToVisit,
 } from '../lib/purchaseRequests.js';
 import {
   FIELD_VISIT_STATUS_SET,
@@ -1399,7 +1405,8 @@ router.get('/visits', async (req, res) => {
          c.source_assignment_id,
          c.assigned_sales_agent_id,
          CASE
-           WHEN ${OPEN_VISIT_REFERRAL_SQL('c', 'pr.sales_agent_id = fv.user_id OR c.assigned_sales_agent_id = fv.user_id')}
+           WHEN ${OPEN_VISIT_REFERRAL_SQL('c', 'pr.sales_agent_id = fv.user_id')}
+           OR EXISTS (SELECT 1 FROM purchase_requests linked WHERE linked.visit_id = fv.visit_id AND linked.request_type = 'referral')
            THEN 'Customer referral'
            WHEN c.source_assignment_id IS NOT NULL THEN 'Area canvass'
            WHEN c.assigned_sales_agent_id = fv.user_id THEN 'Assigned book'
@@ -1524,6 +1531,7 @@ router.post('/visits', async (req, res) => {
     if (status === 'Completed' && visitType === 'Sales' && req.currentUser.roleSlug === 'sales_staff') {
       await assignSalesAgentToCustomer(pool, customerId, req.currentUser.id);
     }
+    if (visitType === 'Sales') await attachOpenReferralsToVisit(pool, result.rows[0].visit_id);
 
     if (ACTIVE_FIELD_VISIT_STATUSES.includes(status)) {
       const nameRow = await pool.query(
@@ -1705,6 +1713,9 @@ router.put('/visits/:id', async (req, res) => {
     const effectiveType = visitType !== undefined ? String(visitType).trim() : (visit.visit_type || prior.visit_type);
     if (savedStatus === 'Completed' && effectiveType === 'Sales' && req.currentUser.roleSlug === 'sales_staff') {
       await assignSalesAgentToCustomer(pool, visit.customer_id, req.currentUser.id);
+    }
+    if (effectiveType === 'Sales' && (nextStatus || visitOutcome !== undefined)) {
+      await syncReferralFromVisit(pool, visitId);
     }
 
     await writeAuditFromReq(pool, req, {
@@ -1989,6 +2000,7 @@ router.get('/purchase-requests', async (req, res) => {
       `SELECT pr.request_id, pr.status, pr.notes, pr.agent_reply, pr.created_at, pr.updated_at,
               pr.sales_invoices_id, pr.sales_agent_id, pr.request_type,
               pr.referred_full_name, pr.referred_phone, pr.referred_address, pr.referred_customer_id,
+              ${REFERRAL_VISIT_SELECT},
               c.customer_id, c.customer_code, c.contact_phone, c.address,
               c.latitude::float AS latitude, c.longitude::float AS longitude,
               c.first_name || ' ' || c.last_name AS customer_name,
@@ -1998,6 +2010,7 @@ router.get('/purchase-requests', async (req, res) => {
        FROM purchase_requests pr
        JOIN customers c ON c.customer_id = pr.customer_id
        LEFT JOIN customers referred ON referred.customer_id = pr.referred_customer_id
+       ${REFERRAL_VISIT_JOIN}
        WHERE ${whereSql}
        ORDER BY pr.created_at DESC
        LIMIT 100`,
@@ -2095,7 +2108,11 @@ router.post('/purchase-requests/:id/visit', async (req, res) => {
       });
     }
 
-    const visitTarget = await ensureReferralVisitCustomer(pool, row, req.currentUser.id);
+    const isReferral = inferRequestType(row) === 'referral';
+    if (isReferral && row.status === 'Confirmed') {
+      return res.status(400).json({ success: false, message: 'This referral has already been visited.' });
+    }
+    const visitTarget = await ensureReferralVisitCustomer(pool, row);
     const customerResult = await pool.query(
       `SELECT customer_id, branch_id,
               COALESCE(NULLIF(TRIM(CONCAT_WS(' ', first_name, last_name)), ''), 'Customer') AS customer_name
@@ -2127,6 +2144,7 @@ router.post('/purchase-requests/:id/visit', async (req, res) => {
       [visitTarget.customerId, req.currentUser.id, scheduledDate, [...ACTIVE_FIELD_VISIT_STATUSES]]
     );
     if (existingVisit.rows.length) {
+      if (isReferral) await linkReferralVisit(pool, requestId, existingVisit.rows[0].visit_id);
       return res.status(200).json({
         success: true,
         message: `Visit already scheduled for ${customerResult.rows[0].customer_name} on ${scheduledDate}.`,
@@ -2146,6 +2164,7 @@ router.post('/purchase-requests/:id/visit', async (req, res) => {
        RETURNING visit_id`,
       [visitTarget.customerId, req.currentUser.id, scheduledDate]
     );
+    if (isReferral) await linkReferralVisit(pool, requestId, result.rows[0].visit_id);
 
     await notifyScheduleAssigned(pool, {
       userId: req.currentUser.id,
@@ -2182,6 +2201,34 @@ router.post('/purchase-requests/:id/visit', async (req, res) => {
   }
 });
 
+router.post('/purchase-requests/:id/prospect', async (req, res) => {
+  const pool = req.app.locals.pool;
+  const requestId = Number(req.params.id);
+  const customerId = Number(req.body?.customer_id);
+  if (!Number.isInteger(requestId) || requestId <= 0 || !Number.isInteger(customerId) || customerId <= 0) {
+    return res.status(400).json({ success: false, message: 'A valid referral and customer are required.' });
+  }
+  try {
+    const customer = await pool.query(
+      `SELECT customer_id FROM customers WHERE customer_id = $1 AND branch_id = $2`,
+      [customerId, req.currentUser.branchId]
+    );
+    const linked = customer.rows.length && await linkReferralCustomer(pool, {
+      requestId,
+      customerId,
+      agentUserId: req.currentUser.id,
+      branchId: req.currentUser.branchId,
+    });
+    if (!linked) {
+      return res.status(400).json({ success: false, message: 'This customer cannot be linked to the referral.' });
+    }
+    return res.status(200).json({ success: true, message: 'Prospect linked to the referral.' });
+  } catch (err) {
+    console.error('[Sales] POST /purchase-requests/:id/prospect error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to link prospect.' });
+  }
+});
+
 router.put('/purchase-requests/:id/items', async (req, res) => {
   const pool = req.app.locals.pool;
   const requestId = Number(req.params.id);
@@ -2204,7 +2251,7 @@ router.put('/purchase-requests/:id/items', async (req, res) => {
   const client = await pool.connect();
   try {
     const existing = await client.query(
-      `SELECT pr.request_id, pr.status, pr.sales_agent_id, pr.customer_id, c.assigned_sales_agent_id
+      `SELECT pr.request_id, pr.status, pr.sales_agent_id, pr.customer_id, pr.request_type, c.assigned_sales_agent_id
        FROM purchase_requests pr
        JOIN customers c ON c.customer_id = pr.customer_id
        WHERE pr.request_id = $1`,
@@ -2216,6 +2263,9 @@ router.put('/purchase-requests/:id/items', async (req, res) => {
     const row = existing.rows[0];
     if (!userCanManagePurchaseRequest(req.currentUser, row)) {
       return res.status(403).json({ success: false, message: 'You are not assigned to this request.' });
+    }
+    if (row.request_type === 'referral') {
+      return res.status(400).json({ success: false, message: 'Referrals do not have product lines.' });
     }
     if (!['Pending', 'In Review', 'Confirmed'].includes(row.status)) {
       return res.status(400).json({ success: false, message: 'Quantities can be adjusted before the request is invoiced, rejected, or cancelled.' });
@@ -2303,7 +2353,10 @@ router.patch('/purchase-requests/:id', async (req, res) => {
       if (block) return res.status(400).json({ success: false, message: block });
     }
     if (status === 'Confirmed' && inferRequestType(row) === 'referral') {
-      await ensureReferralVisitCustomer(pool, { ...row, request_id: requestId }, req.currentUser.id);
+      return res.status(400).json({
+        success: false,
+        message: 'Referral status updates from the recorded field visit outcome.',
+      });
     }
 
     const nextReply = replyText || (status === 'In Review' ? row.agent_reply : null);

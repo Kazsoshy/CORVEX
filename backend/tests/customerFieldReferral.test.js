@@ -6,6 +6,8 @@ import {
   purchaseRequestCustomerNotice,
   splitPersonName,
   validateReferralPayload,
+  referralStatusForVisit,
+  userCanManagePurchaseRequest,
 } from '../lib/purchaseRequests.js';
 
 describe('customer field referral', () => {
@@ -43,6 +45,34 @@ describe('customer field referral', () => {
     assert.equal(mapped.referred_by_name, 'Ana Cruz');
   });
 
+  it('does not place an unlocated prospect at the referrer location', () => {
+    const mapped = mapPurchaseRequestRow({
+      request_type: 'referral',
+      referred_full_name: 'Liza Magno',
+      latitude: 7.1,
+      longitude: 125.6,
+      address: 'Referrer address',
+      items: [],
+    });
+    assert.equal(mapped.latitude, null);
+    assert.equal(mapped.longitude, null);
+    assert.equal(mapped.visit_address, null);
+  });
+
+  it('limits a referral to the selected sales agent', () => {
+    const row = { request_type: 'referral', sales_agent_id: 5, assigned_sales_agent_id: 6 };
+    assert.equal(userCanManagePurchaseRequest({ id: 5 }, row), true);
+    assert.equal(userCanManagePurchaseRequest({ id: 6 }, row), false);
+  });
+
+  it('derives referral status from the visit outcome', () => {
+    assert.equal(referralStatusForVisit({ status: 'Pending Visit' }), null);
+    assert.equal(referralStatusForVisit({ status: 'Completed', visit_outcome: 'Interested' }), 'Confirmed');
+    assert.equal(referralStatusForVisit({ status: 'Completed', visit_outcome: 'Not interested' }), 'Rejected');
+    assert.equal(referralStatusForVisit({ status: 'Completed', visit_outcome: 'Not home' }), 'In Review');
+    assert.equal(referralStatusForVisit({ status: 'Unsuccessful Visit' }), 'In Review');
+  });
+
   it('keeps assistance notes classified even when request_type defaulted to purchase', () => {
     assert.equal(
       inferRequestType({ request_type: 'purchase', notes: '[Assistance] Need a visit', items: [] }),
@@ -57,7 +87,7 @@ describe('customer field referral', () => {
       requestType: 'referral',
     });
     assert.equal(notice.title, 'Referral confirmed');
-    assert.match(notice.message, /schedule a visit/i);
+    assert.match(notice.message, /visit/i);
     assert.doesNotMatch(notice.message, /invoice/i);
   });
 });

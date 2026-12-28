@@ -13,16 +13,23 @@ export const OPEN_VISIT_REFERRAL_SQL = (customerAlias, agentMatchSql) => `
   EXISTS (
     SELECT 1 FROM purchase_requests pr
     WHERE pr.status IN ('Pending', 'In Review')
+      AND pr.request_type = 'referral'
       AND (${agentMatchSql})
-      AND (
-        pr.referred_customer_id = ${customerAlias}.customer_id
-        OR (
-          pr.customer_id = ${customerAlias}.customer_id
-          AND COALESCE(pr.request_type, '') <> 'referral'
-        )
-      )
+      AND pr.referred_customer_id = ${customerAlias}.customer_id
   )
 `;
+
+export const REFERRAL_VISIT_SELECT = `
+  pr.visit_id,
+  rv.status AS visit_status,
+  rv.scheduled_date::text AS visit_scheduled_date,
+  rv.visit_outcome,
+  rv.visited_at,
+  COALESCE(NULLIF(CONCAT_WS(' ', agent.first_name, agent.last_name), ''), 'Unassigned') AS sales_agent_name`;
+
+export const REFERRAL_VISIT_JOIN = `
+  LEFT JOIN field_visits rv ON rv.visit_id = pr.visit_id
+  LEFT JOIN users agent ON agent.id = pr.sales_agent_id`;
 
 export async function resolveSalesAgentIdForCustomer(pool, customerId) {
   const result = await pool.query(
@@ -43,9 +50,14 @@ export async function assignSalesAgentToCustomer(client, customerId, salesAgentU
   );
 }
 
+function requestAccessClause(userIdParam) {
+  return `(pr.sales_agent_id = ${userIdParam}
+    OR (COALESCE(pr.request_type, '') <> 'referral' AND c.assigned_sales_agent_id = ${userIdParam}))`;
+}
+
 export function purchaseRequestListFilter(user) {
   const params = [user.id];
-  let whereSql = '(pr.sales_agent_id = $1 OR c.assigned_sales_agent_id = $1)';
+  let whereSql = requestAccessClause('$1');
   if (user.branchId != null && user.roleSlug === 'sales_staff') {
     whereSql += ' AND pr.branch_id = $2';
     params.push(user.branchId);
@@ -56,7 +68,7 @@ export function purchaseRequestListFilter(user) {
 export function purchaseRequestAccessSql(user, paramOffset = 2) {
   const userIdParam = `$${paramOffset}`;
   return {
-    sql: `(pr.sales_agent_id = ${userIdParam} OR c.assigned_sales_agent_id = ${userIdParam})`,
+    sql: requestAccessClause(userIdParam),
     extraParams: [user.id],
   };
 }
@@ -65,7 +77,9 @@ export function userCanManagePurchaseRequest(user, row) {
   if (!row || !user) return false;
   const userId = Number(user.id);
   if (!userId) return false;
-  return Number(row.sales_agent_id) === userId || Number(row.assigned_sales_agent_id) === userId;
+  if (Number(row.sales_agent_id) === userId) return true;
+  if (row.request_type === 'referral') return false;
+  return Number(row.assigned_sales_agent_id) === userId;
 }
 
 const STATUS_FROM = {
@@ -100,6 +114,7 @@ export async function getPurchaseRequestDetail(pool, user, requestId) {
             pr.created_at, pr.updated_at, pr.sales_invoices_id, pr.branch_id, pr.sales_agent_id,
             pr.request_type, pr.referred_full_name, pr.referred_phone, pr.referred_address,
             pr.referred_customer_id,
+            ${REFERRAL_VISIT_SELECT},
             c.customer_id, c.customer_code, c.contact_phone, c.assigned_sales_agent_id,
             c.first_name || ' ' || c.last_name AS customer_name,
             referred.customer_code AS referred_customer_code,
@@ -114,12 +129,17 @@ export async function getPurchaseRequestDetail(pool, user, requestId) {
      LEFT JOIN customer_activity ca ON ca.customer_id = c.customer_id
      LEFT JOIN customer_credit_info cci ON cci.customer_id = c.customer_id
      LEFT JOIN users reviewer ON reviewer.id = pr.reviewed_by
+     ${REFERRAL_VISIT_JOIN}
      WHERE pr.request_id = $1
        AND ${access.sql}`,
     [requestId, ...access.extraParams]
   );
   if (!result.rows.length) return null;
   const request = result.rows[0];
+  if (inferRequestType(request) === 'referral') {
+    const { outstanding_balance: _balance, credit_limit: _limit, ...referral } = request;
+    return mapPurchaseRequestRow({ ...referral, items: [] });
+  }
   const items = await pool.query(
     `SELECT pri.item_id, pri.product_id, pri.quantity, pri.notes,
             p.name AS product_name, p.sku, p.unit_price, p.image_url,
@@ -220,7 +240,7 @@ export function purchaseRequestCustomerNotice({
   else if (status === 'Cancelled') message = `${noun} #${requestId} was cancelled. Reason: ${reply}`;
   else if (status === 'Confirmed') {
     message = isReferral
-      ? `Referral #${requestId} was confirmed. Your sales agent can schedule a visit.${note}`
+      ? `Referral #${requestId} was confirmed after the sales agent's visit.${note}`
       : `Request #${requestId} was confirmed. Your sales agent will prepare the invoice.${note}`;
   }
   return {
@@ -277,8 +297,8 @@ export async function notifyPurchaseRequestSalesAgent(pool, {
   const message = isReferral
     ? `${customerName || 'A customer'} referred a person to visit. Open Customer Referrals to review request #${requestId}.`
     : isAssistance
-      ? `${customerName || 'A customer'} submitted assistance request #${requestId}. Open Customer Referrals to review.`
-      : `${customerName || 'A customer'} submitted purchase request #${requestId}. Open Customer Referrals to review.`;
+      ? `${customerName || 'A customer'} submitted assistance request #${requestId}. Open Customer Referrals > Purchase and help requests to review.`
+      : `${customerName || 'A customer'} submitted purchase request #${requestId}. Open Customer Referrals > Purchase and help requests to review.`;
   await insertUserNotification(pool, {
     userId: agentId,
     title,
@@ -317,10 +337,10 @@ export function mapPurchaseRequestRow(row) {
     ? (row.referred_full_name || 'Referred prospect')
     : (row.customer_name || 'Customer');
   const visitPhone = requestType === 'referral'
-    ? (row.referred_phone || row.contact_phone)
+    ? (row.referred_phone || null)
     : row.contact_phone;
   const visitAddress = requestType === 'referral'
-    ? (row.referred_address || row.address)
+    ? (row.referred_address || null)
     : row.address;
   const visitCustomerId = requestType === 'referral'
     ? (row.referred_customer_id || null)
@@ -340,10 +360,122 @@ export function mapPurchaseRequestRow(row) {
     visit_name: visitName,
     visit_phone: visitPhone,
     visit_address: visitAddress,
-    latitude: latitude != null ? Number(latitude) : row.latitude,
-    longitude: longitude != null ? Number(longitude) : row.longitude,
+    latitude: latitude != null ? Number(latitude) : null,
+    longitude: longitude != null ? Number(longitude) : null,
     referred_by_name: row.customer_name || null,
+    ...(requestType === 'referral' ? { referral_status: referralStatusLabel(row) } : {}),
   };
+}
+
+export function referralStatusLabel(row) {
+  if (row.status === 'Rejected') return 'Declined';
+  if (row.status === 'Cancelled') return 'Cancelled';
+  if (row.status === 'Confirmed') return 'Visited';
+  if (row.visit_status === 'Unsuccessful Visit') return 'Unsuccessful visit';
+  if (row.visit_status === 'Follow-up Required') return 'Follow-up required';
+  if (row.visit_id && row.visit_status && row.visit_status !== 'Cancelled') return 'Visit scheduled';
+  if (row.referred_customer_id) return 'Prospect registered';
+  return row.status === 'In Review' ? 'In review' : 'Pending';
+}
+
+/** Maps a recorded sales visit outcome onto the stored referral status. */
+export function referralStatusForVisit({ status, visit_outcome: outcome }) {
+  const text = String(outcome || '').toLowerCase();
+  if (status === 'Unsuccessful Visit' || status === 'Follow-up Required') return 'In Review';
+  if (status !== 'Visited' && status !== 'Completed') return null;
+  if (/not interested|declin|refus|reject/.test(text)) return 'Rejected';
+  if (/follow|not home|not available|unavailable|no answer|reschedul/.test(text)) return 'In Review';
+  return 'Confirmed';
+}
+
+export async function linkReferralVisit(db, requestId, visitId) {
+  await db.query(
+    `UPDATE purchase_requests
+     SET visit_id = $2,
+         status = CASE WHEN status = 'Pending' THEN 'In Review' ELSE status END,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE request_id = $1 AND request_type = 'referral'`,
+    [requestId, visitId]
+  );
+}
+
+export async function attachOpenReferralsToVisit(db, visitId) {
+  await db.query(
+    `UPDATE purchase_requests pr
+     SET visit_id = fv.visit_id,
+         status = CASE WHEN pr.status = 'Pending' THEN 'In Review' ELSE pr.status END,
+         updated_at = CURRENT_TIMESTAMP
+     FROM field_visits fv
+     WHERE fv.visit_id = $1
+       AND fv.visit_type = 'Sales'
+       AND pr.request_type = 'referral'
+       AND pr.referred_customer_id = fv.customer_id
+       AND pr.sales_agent_id = fv.user_id
+       AND pr.status IN ('Pending', 'In Review')`,
+    [visitId]
+  );
+  await syncReferralFromVisit(db, visitId);
+}
+
+export async function syncReferralFromVisit(db, visitId) {
+  const found = await db.query(
+    `SELECT pr.request_id, pr.customer_id, pr.status, fv.visit_id, fv.user_id,
+            fv.status AS visit_status, fv.visit_outcome, fv.visit_remarks
+     FROM field_visits fv
+     JOIN purchase_requests pr
+       ON pr.request_type = 'referral'
+      AND pr.referred_customer_id = fv.customer_id
+      AND pr.sales_agent_id = fv.user_id
+      AND pr.status IN ('Pending', 'In Review')
+     WHERE fv.visit_id = $1 AND fv.visit_type = 'Sales'`,
+    [visitId]
+  );
+  for (const row of found.rows) {
+    const next = referralStatusForVisit({ status: row.visit_status, visit_outcome: row.visit_outcome });
+    if (!next) continue;
+    const reply = next === 'Rejected'
+      ? String(row.visit_outcome || 'The prospect was not interested.').slice(0, 1000)
+      : null;
+    await db.query(
+      `UPDATE purchase_requests
+       SET status = $2::varchar,
+           visit_id = $3,
+           agent_reply = COALESCE($4::text, agent_reply),
+           reviewed_by = $5,
+           reviewed_at = CURRENT_TIMESTAMP,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE request_id = $1`,
+      [row.request_id, next, row.visit_id, reply, row.user_id]
+    );
+    if (next !== row.status) {
+      await notifyPurchaseRequestCustomer(db, {
+        customerId: row.customer_id,
+        requestId: row.request_id,
+        status: next,
+        reply,
+        requestType: 'referral',
+      });
+    }
+  }
+}
+
+export async function linkReferralCustomer(db, { requestId, customerId, agentUserId, branchId }) {
+  const result = await db.query(
+    `UPDATE purchase_requests
+     SET referred_customer_id = $2,
+         status = CASE WHEN status = 'Pending' THEN 'In Review' ELSE status END,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE request_id = $1
+       AND request_type = 'referral'
+       AND sales_agent_id = $3
+       AND branch_id = $4
+       AND customer_id <> $2
+       AND status IN ('Pending', 'In Review')
+       AND (referred_customer_id IS NULL OR referred_customer_id = $2)
+     RETURNING request_id`,
+    [requestId, customerId, agentUserId, branchId]
+  );
+  return result.rows.length > 0;
 }
 
 export function validateReferralPayload({ referred_full_name, referred_phone, referred_address }) {
@@ -383,7 +515,7 @@ export async function findSameBranchPhoneMatch(pool, { phone, name, branchId, ex
   return match || null;
 }
 
-export async function ensureReferralVisitCustomer(pool, request, agentUserId) {
+export async function ensureReferralVisitCustomer(pool, request) {
   if (inferRequestType(request) !== 'referral') {
     return { customerId: Number(request.customer_id), created: false };
   }
@@ -407,50 +539,8 @@ export async function ensureReferralVisitCustomer(pool, request, agentUserId) {
     return { customerId: Number(match.customer_id), created: false };
   }
 
-  const names = splitPersonName(request.referred_full_name);
-  if (!names) {
-    const err = new Error('Referred person needs a first and last name before a visit can be scheduled.');
-    err.status = 400;
-    throw err;
-  }
-
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const inserted = await client.query(
-      `INSERT INTO customers (
-         branch_id, assigned_sales_agent_id, first_name, last_name,
-         address, contact_phone, status, customer_type
-       ) VALUES ($1, $2, $3, $4, $5, $6, 'Active', 'Individual')
-       RETURNING customer_id, created_at`,
-      [
-        request.branch_id,
-        agentUserId,
-        names.first_name,
-        names.last_name,
-        String(request.referred_address || '').trim().slice(0, 150),
-        String(request.referred_phone || '').trim(),
-      ]
-    );
-    const customerId = inserted.rows[0].customer_id;
-    await client.query(
-      `INSERT INTO customer_activity (customer_id, outstanding_balance, purchase_volume)
-       VALUES ($1, 0, 0)
-       ON CONFLICT (customer_id) DO NOTHING`,
-      [customerId]
-    );
-    await client.query(
-      `UPDATE purchase_requests
-       SET referred_customer_id = $1, updated_at = CURRENT_TIMESTAMP
-       WHERE request_id = $2`,
-      [customerId, request.request_id]
-    );
-    await client.query('COMMIT');
-    return { customerId: Number(customerId), created: true };
-  } catch (err) {
-    await client.query('ROLLBACK');
-    throw err;
-  } finally {
-    client.release();
-  }
+  const err = new Error('Register this prospect with the customer registration form before scheduling a visit.');
+  err.status = 400;
+  err.code = 'REFERRAL_REGISTRATION_REQUIRED';
+  throw err;
 }

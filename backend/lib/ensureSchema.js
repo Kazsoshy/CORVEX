@@ -926,12 +926,44 @@ export async function ensureSchema(client) {
       )
     `);
     await client.query(`
+      ALTER TABLE collection_follow_up_counters
+        ADD COLUMN IF NOT EXISTS monitoring_status VARCHAR(20),
+        ADD COLUMN IF NOT EXISTS overdue_reason VARCHAR(120),
+        ADD COLUMN IF NOT EXISTS reason_recorded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        ADD COLUMN IF NOT EXISTS reason_recorded_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS monitoring_started_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS monitoring_closed_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS monitoring_history JSONB NOT NULL DEFAULT '[]'::jsonb;
+      ALTER TABLE collection_follow_up_counters
+        DROP CONSTRAINT IF EXISTS collection_follow_up_counters_monitoring_status_check;
+      ALTER TABLE collection_follow_up_counters
+        ADD CONSTRAINT collection_follow_up_counters_monitoring_status_check
+        CHECK (monitoring_status IS NULL OR monitoring_status IN ('open', 'closed'));
+      CREATE INDEX IF NOT EXISTS idx_follow_up_counters_monitoring_open
+        ON collection_follow_up_counters (monitoring_status)
+        WHERE monitoring_status = 'open';
+    `);
+    await client.query(`
       CREATE INDEX IF NOT EXISTS idx_far_follow_up_open
       ON field_activity_reports (customer_id, follow_up_status, next_visit_date)
       WHERE follow_up_status = 'open' AND next_visit_date IS NOT NULL
     `);
   } catch (err) {
     console.error('[ensureSchema] collection follow-up:', err.message);
+  }
+
+  try {
+    await client.query(`
+      ALTER TABLE purchase_requests
+        ADD COLUMN IF NOT EXISTS visit_id INTEGER REFERENCES field_visits(visit_id) ON DELETE SET NULL;
+      CREATE INDEX IF NOT EXISTS idx_purchase_requests_visit_id
+        ON purchase_requests (visit_id)
+        WHERE visit_id IS NOT NULL;
+      ALTER TABLE field_visits
+        ADD COLUMN IF NOT EXISTS route_sequence INTEGER;
+    `);
+  } catch (err) {
+    console.error('[ensureSchema] referral visit and route sequence:', err.message);
   }
 
   // General Collection: one visit per customer per day (sales_invoice_id IS NULL).

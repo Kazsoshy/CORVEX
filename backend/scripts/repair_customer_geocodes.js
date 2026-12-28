@@ -38,7 +38,7 @@ try {
   let located = 0;
   let cleared = 0;
   for (const row of rows) {
-    const result = await persistCustomerGeocode(pool, row.customer_id, { clearOnFail: true });
+    const result = await persistCustomerGeocode(pool, row.customer_id, { clearOnFail: false });
     if (result.ok) {
       located += 1;
       console.log(`located #${row.customer_id} ${row.customer_code}: ${row.address}`);

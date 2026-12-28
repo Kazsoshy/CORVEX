@@ -243,10 +243,10 @@ export async function discoverAreaCustomers(pool, assignment, salesAgentId) {
        fv.status AS visit_status,
        fv.scheduled_date::text AS visit_scheduled_date,
        fv.visit_type,
-       ${OPEN_VISIT_REFERRAL_SQL('c', '$5::int IS NULL OR pr.sales_agent_id = $5::int OR c.assigned_sales_agent_id = $5::int')}
+       ${OPEN_VISIT_REFERRAL_SQL('c', '$5::int IS NULL OR pr.sales_agent_id = $5::int')}
        AS has_open_referral,
        CASE
-         WHEN ${OPEN_VISIT_REFERRAL_SQL('c', '$5::int IS NULL OR pr.sales_agent_id = $5::int OR c.assigned_sales_agent_id = $5::int')}
+         WHEN ${OPEN_VISIT_REFERRAL_SQL('c', '$5::int IS NULL OR pr.sales_agent_id = $5::int')}
          THEN 'Customer referral'
          WHEN c.source_assignment_id IS NOT NULL THEN 'Area canvass'
          WHEN $5::int IS NOT NULL AND c.assigned_sales_agent_id = $5::int THEN 'Assigned book'
@@ -281,7 +281,7 @@ export async function discoverAreaCustomers(pool, assignment, salesAgentId) {
          )
        )
      ORDER BY
-       CASE WHEN ${OPEN_VISIT_REFERRAL_SQL('c', '$5::int IS NULL OR pr.sales_agent_id = $5::int OR c.assigned_sales_agent_id = $5::int')}
+       CASE WHEN ${OPEN_VISIT_REFERRAL_SQL('c', '$5::int IS NULL OR pr.sales_agent_id = $5::int')}
        THEN 0 ELSE 1 END,
        CASE WHEN $5::int IS NOT NULL AND c.assigned_sales_agent_id = $5::int THEN 0 ELSE 1 END,
        distance_meters NULLS LAST,

@@ -141,6 +141,21 @@ export async function lookupCustomersForDuplicate(params) {
   }
 }
 
+export async function fetchOverdueAccounts({ aging = 'all', branchId = null, ownAccount = false } = {}) {
+  try {
+    const response = ownAccount
+      ? await apiClient.get('/customer-portal/overdue')
+      : await apiClient.get('/customers/overdue', { params: { aging, branch_id: branchId || undefined } });
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      data: [],
+      message: error?.response?.data?.message || error?.message || 'Failed to load overdue accounts.',
+    };
+  }
+}
+
 export async function fetchCustomerPortalPayments(params = {}) {
   try {
     const response = await apiClient.get('/customer-portal/payments', { params });
@@ -218,6 +233,20 @@ export async function resendCustomerPortalInvitation(customerId, portalEmail) {
     return {
       success: false,
       message: error.response?.data?.message || 'Failed to resend invitation.',
+    };
+  }
+}
+
+export async function createCustomerLoginAccount(customerId, portalEmail) {
+  try {
+    const response = await apiClient.post(`/customers/${customerId}/portal/resend`, { portal_email: portalEmail });
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to create the customer login.',
+      status: error.response?.status,
+      code: error.response?.data?.code,
     };
   }
 }

@@ -6,7 +6,7 @@ import {
   fetchCustomerSalesAgents,
   submitCustomerPurchaseRequest,
 } from '../../api/customerPortalService.js';
-import { formatCurrency, formatDisplayDateTime, formatPhone } from '../../utils/formatters.js';
+import { formatCurrency, formatDisplayDate, formatDisplayDateTime, formatPhone } from '../../utils/formatters.js';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { StatusBadge } from '../StatusBadge';
@@ -44,7 +44,9 @@ export function CustomerPurchaseRequestsPage({ showToast }) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [mode, setMode] = useState('referral');
+  const [mode, setMode] = useState(() => (
+    new URLSearchParams(window.location.search).get('view') === 'help' ? 'assistance' : 'referral'
+  ));
   const [selectedAgentId, setSelectedAgentId] = useState('');
   const [notes, setNotes] = useState('');
   const [productId, setProductId] = useState('');
@@ -126,6 +128,13 @@ export function CustomerPurchaseRequestsPage({ showToast }) {
     }
   };
 
+  const isReferralView = mode === 'referral';
+  const visibleRequests = requests.filter((row) => (row.request_type === 'referral') === isReferralView);
+  const switchView = (next) => {
+    setMode(next);
+    setNotes('');
+  };
+
   if (loading) return <LoadingState message="Loading referrals…" />;
 
   if (loadError) {
@@ -141,25 +150,36 @@ export function CustomerPurchaseRequestsPage({ showToast }) {
 
   return (
     <div className="page customer-page">
+      <div className="segmented-control" role="tablist" aria-label="Referral and requests">
+        <button type="button" role="tab" aria-selected={isReferralView} className={isReferralView ? 'segment active' : 'segment'} onClick={() => switchView('referral')}>
+          Referrals
+        </button>
+        <button type="button" role="tab" aria-selected={!isReferralView} className={!isReferralView ? 'segment active' : 'segment'} onClick={() => switchView('purchase')}>
+          Purchase and help requests
+        </button>
+      </div>
       <section className="panel content-panel">
         <div className="list-section-header">
           <div>
-            <h3>Refer a customer</h3>
+            <h3>{isReferralView ? 'Refer a customer' : 'Request for your account'}</h3>
             <p className="list-section-subtitle">
-              Send a new or other customer to a sales agent. You can also request a purchase or ask for help on your own account.
+              {isReferralView
+                ? 'Refer a prospective customer to the sales agent you choose.'
+                : 'Request a purchase or ask for help on your own account.'}
             </p>
           </div>
         </div>
 
         <form className="form-grid" onSubmit={submit}>
-          <label>
-            Request type
-            <select className="filter-select" value={mode} onChange={(e) => setMode(e.target.value)}>
-              <option value="referral">Refer a customer</option>
-              <option value="purchase">Purchase request</option>
-              <option value="assistance">Ask for help</option>
-            </select>
-          </label>
+          {isReferralView ? null : (
+            <label>
+              Request type
+              <select className="filter-select" value={mode} onChange={(e) => setMode(e.target.value)}>
+                <option value="purchase">Purchase request</option>
+                <option value="assistance">Ask for help</option>
+              </select>
+            </label>
+          )}
           <label>
             Sales agent
             <select
@@ -180,7 +200,7 @@ export function CustomerPurchaseRequestsPage({ showToast }) {
           {mode === 'referral' ? (
             <>
               <label>
-                Customer name
+                Prospect name
                 <input
                   className="filter-input"
                   value={referredName}
@@ -283,33 +303,35 @@ export function CustomerPurchaseRequestsPage({ showToast }) {
 
       <section className="panel content-panel">
         <div className="list-section-header">
-          <h3>Referral status</h3>
+          <h3>{isReferralView ? 'Referral status' : 'Request status'}</h3>
         </div>
-        {!requests.length ? (
+        {!visibleRequests.length ? (
           <EmptyState
-            title="No referrals yet"
-            description="Referred customers, purchase requests, and help requests appear here with their review status."
+            title={isReferralView ? 'No referrals yet' : 'No requests yet'}
+            description={isReferralView
+              ? 'People you refer appear here with their referral status.'
+              : 'Your purchase and help requests appear here with their review status.'}
           />
         ) : (
           <div className="corvex-table-wrapper">
             <table className="corvex-table">
               <thead>
                 <tr>
-                  <th>Submitted</th>
-                  <th>Type</th>
+                  <th>{isReferralView ? 'Referral date' : 'Submitted'}</th>
+                  {isReferralView ? null : <th>Type</th>}
                   <th>Sales Agent</th>
                   <th>Status</th>
-                  <th>Summary</th>
+                  <th>{isReferralView ? 'Prospect' : 'Summary'}</th>
                   <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {requests.map((row) => (
+                {visibleRequests.map((row) => (
                   <tr key={row.request_id}>
                     <td>{formatDisplayDateTime(row.created_at)}</td>
-                    <td>{requestTypeLabel(row.request_type)}</td>
+                    {isReferralView ? null : <td>{requestTypeLabel(row.request_type)}</td>}
                     <td>{row.sales_agent_name || '-'}</td>
-                    <td><StatusBadge status={row.status} /></td>
+                    <td><StatusBadge status={row.referral_status || row.status} /></td>
                     <td>
                       <span className="cp-clip" title={requestSummary(row)}>
                         {requestSummary(row)}
@@ -331,21 +353,22 @@ export function CustomerPurchaseRequestsPage({ showToast }) {
       <Modal
         open={Boolean(selected)}
         onClose={() => setSelected(null)}
-        title={selected ? `Request #${selected.request_id}` : 'Request'}
+        title={selected ? `${selected.request_type === 'referral' ? 'Referral' : 'Request'} #${selected.request_id}` : 'Request'}
       >
         {selected ? (
           <>
             <p className="muted" style={{ marginTop: 0 }}>
-              {STATUS_HINT[selected.status] || 'Status on file with the sales agent.'}
+              {selected.referral_status || STATUS_HINT[selected.status] || 'Status on file with the sales agent.'}
             </p>
             <DetailRowsTable rows={[
-              { label: 'Type', value: requestTypeLabel(selected.request_type) },
+              ...(selected.request_type === 'referral' ? [] : [{ label: 'Type', value: requestTypeLabel(selected.request_type) }]),
               { label: 'Sales agent', value: selected.sales_agent_name || '-' },
               ...(selected.request_type === 'referral'
                 ? [
                   { label: 'Referred customer', value: selected.referred_full_name || '-' },
                   { label: 'Contact', value: formatPhone(selected.referred_phone) },
                   { label: 'Address', value: selected.referred_address || '-' },
+                  { label: 'Visit date', value: selected.visit_scheduled_date ? formatDisplayDate(selected.visit_scheduled_date) : 'Not scheduled' },
                 ]
                 : []),
               { label: 'Submitted', value: formatDisplayDateTime(selected.created_at) },

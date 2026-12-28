@@ -11,6 +11,14 @@ import {
 import { bucketCashSeriesByWeek, trendVsPrevious } from './staffPerformance.js';
 import { addManilaDays, buildDailySeries, resolveReportsRange } from './reportsDateRange.js';
 import { loadExpectedCollection, cashReceivedPct } from './expectedCollection.js';
+import {
+  classifyOverdueDays,
+  collectorCustomerScopeSql,
+  LONG_OVERDUE_DAYS,
+  OPEN_OVERDUE_CTE,
+  overdueBandLabel,
+  SEVERE_OVERDUE_DAYS,
+} from './customerStanding.js';
 
 /** Fixed page size of the server-paged overdue accounts list (GET /reports/delinquency?page=). */
 export const DELINQUENCY_PAGE_SIZE = 20;
@@ -79,6 +87,8 @@ export async function loadOverdueExplanations(pool, customerIds) {
   const res = await pool.query(
     `SELECT DISTINCT ON (far.customer_id)
        far.customer_id,
+       far.report_id,
+       far.user_id,
        far.activity_type,
        far.follow_up_reason,
        far.remarks,
@@ -103,9 +113,140 @@ export async function loadOverdueExplanations(pool, customerIds) {
       followUpReason: row.follow_up_reason || null,
       remarks: row.remarks || null,
       recordedAt: row.created_at || null,
+      reportId: row.report_id ?? null,
+      recordedBy: row.user_id ?? null,
     });
   }
   return map;
+}
+
+export function overdueAgingMinDays(aging) {
+  const key = String(aging || 'all').trim().toLowerCase();
+  if (key === 'severe') return SEVERE_OVERDUE_DAYS;
+  if (key === 'long') return LONG_OVERDUE_DAYS;
+  return 1;
+}
+
+/**
+ * Role-scoped overdue accounts.
+ * OM / super admin: all or one branch. BM: own branch. Sales: assigned customers.
+ * Collector: own book and today's route. Customer: own account only.
+ */
+export async function loadOverdueAccounts(pool, user, { aging = 'all', branchId = null, customerId = null } = {}) {
+  const role = String(user?.roleSlug || '');
+  const params = [Number(user?.id) || 0, overdueAgingMinDays(aging)];
+  const conditions = [
+    `c.status = 'Active'`,
+    'COALESCE(ca.outstanding_balance, 0) > 0',
+    'oo.days_overdue >= $2',
+  ];
+  const bind = (value) => {
+    params.push(value);
+    return `$${params.length}`;
+  };
+
+  if (role === 'customer') {
+    if (!customerId) return [];
+    conditions.push(`c.customer_id = ${bind(Number(customerId))}`);
+  } else if (role === 'super_admin' || role === 'operating_manager') {
+    if (branchId) conditions.push(`c.branch_id = ${bind(Number(branchId))}`);
+  } else if (['branch_manager', 'sales_staff', 'collector'].includes(role)) {
+    if (user.branchId == null) return [];
+    conditions.push(`c.branch_id = ${bind(Number(user.branchId))}`);
+    if (role === 'sales_staff') conditions.push('c.assigned_sales_agent_id = $1');
+    if (role === 'collector') conditions.push(collectorCustomerScopeSql('c', '$1'));
+  } else {
+    return [];
+  }
+
+  const result = await pool.query(
+    `WITH ${OPEN_OVERDUE_CTE}
+     SELECT
+       c.customer_id,
+       c.customer_code,
+       COALESCE(NULLIF(TRIM(CONCAT_WS(' ', c.first_name, c.middle_name, c.last_name)), ''), 'Customer') AS customer_name,
+       c.address,
+       c.address_barangay,
+       c.address_city,
+       c.contact_phone,
+       c.latitude::float AS latitude,
+       c.longitude::float AS longitude,
+       c.branch_id,
+       b.name AS branch_name,
+       COALESCE(NULLIF(TRIM(mgr.full_name), ''), NULLIF(TRIM(CONCAT_WS(' ', mgr.first_name, mgr.last_name)), '')) AS collector_name,
+       COALESCE(ca.outstanding_balance, 0)::float AS outstanding_balance,
+       ca.last_collection_date::text AS last_payment_date,
+       oo.earliest_due::text AS earliest_due_date,
+       oo.overdue_amount,
+       oo.overdue_invoices,
+       oo.days_overdue,
+       f.monitoring_status,
+       f.overdue_reason AS monitored_reason,
+       f.reason_recorded_at AS monitored_reason_at,
+       (
+         SELECT fv.visit_id FROM field_visits fv
+         WHERE fv.customer_id = c.customer_id
+           AND fv.user_id = $1
+           AND fv.visit_type = 'Collection'
+           AND fv.scheduled_date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Manila')::date
+         ORDER BY fv.visit_id DESC
+         LIMIT 1
+       ) AS today_visit_id
+     FROM customers c
+     JOIN open_overdue oo ON oo.customer_id = c.customer_id
+     LEFT JOIN customer_activity ca ON ca.customer_id = c.customer_id
+     LEFT JOIN branches b ON b.id = c.branch_id
+     LEFT JOIN users mgr ON mgr.id = c.account_manager_id
+     LEFT JOIN collection_follow_up_counters f ON f.customer_id = c.customer_id
+     WHERE ${conditions.join(' AND ')}
+     ORDER BY oo.days_overdue DESC, c.last_name ASC, c.first_name ASC
+     LIMIT 500`,
+    params
+  );
+
+  const explanations = await loadOverdueExplanations(pool, result.rows.map((row) => row.customer_id));
+  return result.rows.map((row) => {
+    const far = explanations.get(Number(row.customer_id)) || null;
+    const reason = explainOverdueAccount({
+      activityType: far?.activityType,
+      followUpReason: far?.followUpReason,
+    });
+    const monitored = row.monitoring_status === 'open' ? row.monitored_reason : null;
+    const recorded = reason.code !== 'other';
+    const base = {
+      customer_id: row.customer_id,
+      customer_code: row.customer_code,
+      customer_name: row.customer_name,
+      outstanding_balance: Number(row.outstanding_balance) || 0,
+      overdue_amount: Number(row.overdue_amount) || 0,
+      overdue_invoices: Number(row.overdue_invoices) || 0,
+      days_overdue: Number(row.days_overdue) || 0,
+      overdue_status: overdueBandLabel(row.days_overdue),
+      earliest_due_date: row.earliest_due_date,
+      last_payment_date: row.last_payment_date,
+      overdue_reason: recorded ? reason.label : (monitored || reason.label),
+      overdue_reason_code: reason.code,
+      overdue_reason_recorded_at: far?.recordedAt || (monitored ? row.monitored_reason_at : null),
+    };
+    if (role === 'customer') return base;
+    return {
+      ...base,
+      address: row.address,
+      address_barangay: row.address_barangay,
+      address_city: row.address_city,
+      contact_phone: row.contact_phone,
+      latitude: row.latitude,
+      longitude: row.longitude,
+      branch_id: row.branch_id,
+      branch_name: row.branch_name,
+      collector_name: row.collector_name,
+      monitoring_status: row.monitoring_status || null,
+      on_route_today: Boolean(row.today_visit_id),
+      today_visit_id: row.today_visit_id || null,
+      overdue_reason_detail: far?.remarks || null,
+      reason_editable: false,
+    };
+  });
 }
 
 /** Filter overdue accounts before OM paging (long = 61+, severe = 90+, or exact bucket). */
@@ -113,10 +254,10 @@ export function filterDelinquencyAccounts(accounts, agingFilter) {
   const key = String(agingFilter || '').trim().toLowerCase();
   if (!key || key === 'all') return accounts;
   if (key === 'long') {
-    return accounts.filter((a) => Number(a.daysOverdue) >= 61);
+    return accounts.filter((a) => Number(a.daysOverdue) >= LONG_OVERDUE_DAYS);
   }
   if (key === 'severe') {
-    return accounts.filter((a) => Number(a.daysOverdue) >= 90);
+    return accounts.filter((a) => Number(a.daysOverdue) >= SEVERE_OVERDUE_DAYS);
   }
   if (['1-30', '31-60', '61-90', '90+'].includes(key)) {
     return accounts.filter((a) => String(a.bucket) === key);
@@ -774,9 +915,7 @@ export async function loadDelinquencyReport(pool, { resolved, branchScoped, bid 
       overdueReasonCode: reason.code,
       overdueReasonDetail: far?.remarks || null,
       overdueReasonRecordedAt: far?.recordedAt || null,
-      statusIndicator: e.daysOverdue >= 90
-        ? 'severe'
-        : (e.daysOverdue >= 61 ? 'long' : (e.daysOverdue >= 31 ? 'watch' : 'early')),
+      statusIndicator: classifyOverdueDays(Math.max(1, e.daysOverdue)),
     };
   }).sort((a, b) => (b.daysOverdue - a.daysOverdue) || a.customerName.localeCompare(b.customerName));
 

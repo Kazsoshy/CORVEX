@@ -24,7 +24,9 @@ describe('office collection channel', () => {
     assert.match(src, /\/payments\/office-batch/);
     assert.match(src, /collection_channel:\s*'office'/);
     assert.match(src, /\/long-overdue/);
-    assert.match(src, /reason_editable:\s*false/);
+    assert.match(src, /loadOverdueAccounts\(pool, \{ \.\.\.user, roleSlug: 'collector' \}/);
+    const shared = readFileSync(path.join(root, 'lib/branchReports.js'), 'utf8');
+    assert.match(shared, /reason_editable:\s*false/);
   });
 
   it('lets Branch Manager record office collections and close pending visits', () => {

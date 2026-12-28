@@ -4,7 +4,10 @@ import {
   portalAccountStatusLabel,
   buildCustomerLoginUrl,
   hashPortalToken,
+  isCustomerLoginEmail,
+  normalizeCustomerLoginEmail,
 } from '../lib/customerPortal.js';
+import { NON_EMPLOYEE_ROLE_SLUGS } from '../lib/userDependencies.js';
 import { buildPortalActivationEmailContent } from '../lib/customerPortalEmail.js';
 
 describe('customer portal invitation helpers', () => {
@@ -49,5 +52,19 @@ describe('customer portal invitation helpers', () => {
     assert.doesNotMatch(content.html, /—/);
     assert.equal(buildCustomerLoginUrl().endsWith('/customer/login'), true);
     assert.equal(hashPortalToken('abc').length, 64);
+  });
+
+  it('accepts only unique-style Customer login emails ending in @corvex.ph', () => {
+    assert.equal(normalizeCustomerLoginEmail('  Name@Corvex.PH '), 'name@corvex.ph');
+    assert.equal(isCustomerLoginEmail('name@corvex.ph'), true);
+    assert.equal(isCustomerLoginEmail('name@gmail.com'), false);
+    assert.equal(isCustomerLoginEmail('name@corvex.ph.example'), false);
+    assert.equal(isCustomerLoginEmail(''), false);
+  });
+
+  it('keeps User Management employee-only for Customer roles', () => {
+    assert.equal(NON_EMPLOYEE_ROLE_SLUGS.has('customer'), true);
+    assert.equal(NON_EMPLOYEE_ROLE_SLUGS.has('client'), true);
+    assert.equal(NON_EMPLOYEE_ROLE_SLUGS.has('sales_staff'), false);
   });
 });

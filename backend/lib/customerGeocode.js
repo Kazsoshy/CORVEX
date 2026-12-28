@@ -169,11 +169,10 @@ export function pickCustomerGeocodeMatch(parts, rows = []) {
   for (const row of rows) {
     const latitude = Number(row.lat);
     const longitude = Number(row.lon);
-    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) continue;
-    if (latitude === 0 && longitude === 0) continue;
+    if (!hasUsableCustomerCoords({ latitude: row.lat, longitude: row.lon })) continue;
     if (!cityMatches(city, row)) continue;
     if (requireStreet && !streetMatches(street, row)) continue;
-    if (requireStreet && !isStreetLevelResult(row) && !streetMatches(street, row)) continue;
+    if (requireStreet && !isStreetLevelResult(row) && ['boundary', 'place'].includes(String(row.class || '').toLowerCase())) continue;
     if (barangay && !barangayMatches(barangay, row)) continue;
     return {
       latitude,
@@ -228,10 +227,10 @@ export function haversineKm(lat1, lon1, lat2, lon2) {
   return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-export async function persistCustomerGeocode(pool, customerId, { clearOnFail = true } = {}) {
+export async function persistCustomerGeocode(pool, customerId, { clearOnFail = false } = {}) {
   const existing = await pool.query(
     `SELECT customer_id, address, address_street, address_barangay, address_city, address_province,
-            latitude, longitude
+            latitude, longitude, location_verified
      FROM customers WHERE customer_id = $1`,
     [customerId]
   );
@@ -283,7 +282,13 @@ export async function persistCustomerGeocode(pool, customerId, { clearOnFail = t
     };
   }
 
-  return { ...geocoded, data: row };
+  return {
+    ...geocoded,
+    message: hasUsableCustomerCoords(row)
+      ? `${geocoded.message} The existing map pin was kept.`
+      : geocoded.message,
+    data: row,
+  };
 }
 
 export function pinAgreesWithGeocode(customer, geocode, maxKm = 1.5) {

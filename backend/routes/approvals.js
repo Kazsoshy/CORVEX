@@ -52,6 +52,7 @@ import { logWarehouseAudit } from '../lib/branchInventoryStock.js';
 
 import { CREDIT_POLICY_KEY, loadCreditPolicies, saveCreditPolicies } from '../lib/creditPolicies.js';
 import { getSystemSettingMeta } from '../lib/systemSettingMeta.js';
+import { loadApprovalDeadlines } from '../lib/alertAgingPolicies.js';
 
 const router = express.Router();
 const APPROVAL_ROLES = [...new Set([...ROLE_SETS.branchOps, 'operating_manager', 'super_admin'])];
@@ -370,6 +371,56 @@ router.get('/customers/:customerId/consolidated-verification', async (req, res) 
   } catch (err) {
     console.error('[Approvals] GET /customers/:customerId/consolidated-verification error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to load consolidated verification.' });
+  }
+});
+
+router.get('/customers/:customerId/credit-profile', async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const customerId = Number(req.params.customerId);
+    if (!Number.isInteger(customerId) || customerId <= 0) {
+      return res.status(400).json({ success: false, message: 'Invalid customer id.' });
+    }
+    const scope = branchFilter(user, 'c', 2);
+    const found = await pool.query(
+      `SELECT c.customer_id FROM customers c WHERE c.customer_id = $1 AND ${scope.sql}`,
+      [customerId, ...scope.params]
+    );
+    if (!found.rows.length) {
+      return res.status(404).json({ success: false, message: 'Customer not found.' });
+    }
+    const { loadOverdueMonitoring, listCustomerCollectionCases } = await import('../lib/collectionFollowUp.js');
+    const [evidence, monitoring, cases] = await Promise.all([
+      buildCustomerCreditEvidence(pool, customerId),
+      loadOverdueMonitoring(pool, [customerId]),
+      listCustomerCollectionCases(pool, { customerId, limit: 10 }),
+    ]);
+    return res.status(200).json({
+      success: true,
+      data: {
+        customer: {
+          customer_id: evidence.customer.customer_id,
+          name: evidence.customer.name,
+          credit_status: evidence.customer.credit_status,
+        },
+        financial: evidence.financial,
+        risk: evidence.risk,
+        pending_review: evidence.pending_review,
+        monitoring: monitoring.get(customerId) || null,
+        follow_ups: cases.map((row) => ({
+          report_id: row.report_id,
+          activity_type: row.activity_type,
+          follow_up_status: row.follow_up_status,
+          case_status_chip: row.case_status_chip,
+          collector_name: row.collector_name,
+          created_at: row.created_at,
+        })),
+      },
+    });
+  } catch (err) {
+    console.error('[Approvals] GET /customers/:customerId/credit-profile error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load credit profile.' });
   }
 });
 
@@ -1218,7 +1269,7 @@ router.patch('/customer-change-requests/:id', async (req, res) => {
       const coordsProvided = patch.latitude !== undefined || patch.longitude !== undefined;
       if (addressChanged && !coordsProvided) {
         try {
-          await persistCustomerGeocode(req.app.locals.pool, request.customer_id, { clearOnFail: true });
+          await persistCustomerGeocode(req.app.locals.pool, request.customer_id, { clearOnFail: false });
         } catch (geoError) {
           console.error('[Approvals] customer address geocode failed:', geoError.message);
         }
@@ -1332,6 +1383,7 @@ router.get('/center-summary', async (req, res) => {
         identity_pending,
         ci_pending,
         branch_transfers_pending_om,
+        ...(isUnscoped(user) ? { approval_deadlines: await loadApprovalDeadlines(pool) } : {}),
         needs_action:
           collections_pending
           + invoices_pending
@@ -1980,7 +2032,8 @@ router.post('/credit-recommendations/:id/convert', async (req, res) => {
       branchId: isUnscoped(user) ? null : user.branchId,
       submittedBy: user.id,
       requestReason: req.body?.request_reason || null,
-      requestedCreditLimit: req.body?.requested_credit_limit,
+      requestedCreditLimit: req.body?.requested_credit_limit || null,
+      requestedPaymentDueDay: req.body?.requested_payment_due_day || null,
       requestRemarks: req.body?.request_remarks || null,
       creditProfile,
       creditConsent,

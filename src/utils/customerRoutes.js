@@ -111,7 +111,7 @@ export function resolveCustomerPage(pathname) {
     login: 'Sign in with your account number and password.',
     dashboard: 'Account standing, purchases, payments, and recent activity.',
     profile: 'Your customer record and account status.',
-    accountDetails: 'View and update your account information.',
+    accountDetails: 'View your account information, payments, and standing.',
     purchases: 'Invoices, products, and payment status.',
     purchaseDetail: 'Products, quantities, and amounts on this invoice.',
     balances: 'Unpaid, partially paid, and overdue invoices.',

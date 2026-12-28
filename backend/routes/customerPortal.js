@@ -6,6 +6,8 @@ import {
   mapPurchaseRequestRow,
   validateReferralPayload,
   findSameBranchPhoneMatch,
+  REFERRAL_VISIT_SELECT,
+  REFERRAL_VISIT_JOIN,
 } from '../lib/purchaseRequests.js';
 import { digitsOnly } from '../lib/customerDuplicateLookup.js';
 import {
@@ -19,7 +21,7 @@ import {
   attachInvoiceRecordedOverdueReason,
 } from '../lib/customerPortalData.js';
 import { calculateCustomerMonthlyPayment } from '../lib/collectionInstallmentTerms.js';
-import { loadOverdueExplanations, explainOverdueAccount } from '../lib/branchReports.js';
+import { loadOverdueAccounts, loadOverdueExplanations, explainOverdueAccount } from '../lib/branchReports.js';
 import {
   loadCustomerPaymentLedger,
   loadCustomerPaymentLedgerById,
@@ -422,9 +424,9 @@ router.get('/purchase-requests', async (req, res) => {
       `SELECT pr.request_id, pr.status, pr.notes, pr.agent_reply, pr.reviewed_at, pr.created_at, pr.updated_at,
               pr.sales_agent_id, pr.request_type, pr.referred_full_name, pr.referred_phone,
               pr.referred_address, pr.referred_customer_id,
-              COALESCE(u.first_name || ' ' || u.last_name, 'Unassigned') AS sales_agent_name
+              ${REFERRAL_VISIT_SELECT}
        FROM purchase_requests pr
-       LEFT JOIN users u ON u.id = pr.sales_agent_id
+       ${REFERRAL_VISIT_JOIN}
        WHERE pr.customer_id = $1
        ORDER BY pr.created_at DESC`,
       [customer.customer_id]
@@ -448,10 +450,13 @@ router.get('/purchase-requests', async (req, res) => {
       }, {});
     }
 
-    const data = result.rows.map((row) => mapPurchaseRequestRow({
-      ...row,
-      items: itemsByRequest[row.request_id] || [],
-    }));
+    const data = result.rows.map((row) => {
+      const { visit_outcome: _outcome, ...mapped } = mapPurchaseRequestRow({
+        ...row,
+        items: itemsByRequest[row.request_id] || [],
+      });
+      return mapped;
+    });
 
     return res.status(200).json({ success: true, data });
   } catch (err) {
@@ -476,7 +481,7 @@ router.post('/purchase-requests', async (req, res) => {
     const isReferral = requestType === 'referral';
     const isAssistance = requestType === 'assistance';
     const noteText = notes ? String(notes).trim() : '';
-    const itemRows = Array.isArray(items) ? items : [];
+    const itemRows = !isReferral && Array.isArray(items) ? items : [];
 
     if (isReferral) {
       const referralError = validateReferralPayload({
@@ -490,7 +495,7 @@ router.post('/purchase-requests', async (req, res) => {
       if (digitsOnly(referred_phone) && digitsOnly(referred_phone) === digitsOnly(customer.contact_phone)) {
         return res.status(400).json({
           success: false,
-          message: 'Use Ask for help if you need a visit for your own account.',
+          message: 'Enter the contact number of the person you are referring.',
         });
       }
     } else if (isAssistance) {
@@ -530,6 +535,9 @@ router.post('/purchase-requests', async (req, res) => {
 
     let salesAgentId = await resolveSalesAgentIdForCustomer(pool, customer.customer_id);
     const requestedAgentId = Number(sales_agent_id);
+    if (isReferral && !(Number.isInteger(requestedAgentId) && requestedAgentId > 0)) {
+      return res.status(400).json({ success: false, message: 'Select a sales agent for this referral.' });
+    }
     if (Number.isInteger(requestedAgentId) && requestedAgentId > 0) {
       const agentCheck = await pool.query(
         `SELECT id
@@ -653,7 +661,7 @@ const PAYMENT_SELECT = `
   cp.payment_date,
   cp.payment_time,
   cp.status,
-  cp.notes,
+  cp.reference_number,
   cp.receipt_number AS collection_receipt_number,
   cp.early_settlement_discount,
   cp.early_settlement_invoice_id,
@@ -681,6 +689,23 @@ const PAYMENT_SELECT = `
     ) linked
   ) AS invoices
 `;
+
+router.get('/overdue', async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const customer = await getLinkedCustomer(pool, req.currentUser.id);
+    if (!customer) {
+      return res.status(404).json({ success: false, message: 'Customer record not found.' });
+    }
+    const data = await loadOverdueAccounts(pool, { id: req.currentUser.id, roleSlug: 'customer' }, {
+      customerId: customer.customer_id,
+    });
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    console.error('[CustomerPortal] GET /overdue error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load overdue information.' });
+  }
+});
 
 router.get('/payments', async (req, res) => {
   try {

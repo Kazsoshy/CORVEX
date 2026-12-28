@@ -10,6 +10,7 @@
  * - Fresh `saw_results` computed so the BM can run SAW route assignment on him
  *   and immediately see prioritized stops.
  */
+import { backfillMissingInstallmentSchedules } from '../lib/collectionInstallmentTerms.js';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -261,6 +262,7 @@ async function run() {
       });
     }
 
+    await backfillMissingInstallmentSchedules(client);
     await client.query('COMMIT');
 
     const saw = await ensureSawResultsFreshForManilaDate(pool, { force: true });

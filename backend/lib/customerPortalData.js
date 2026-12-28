@@ -346,7 +346,8 @@ export function attachRecordedOverdueReasons(summary, recorded, explainFn) {
   );
   let code = null;
   let label = null;
-  const remarks = recorded?.remarks ? String(recorded.remarks).trim() : null;
+  // Collector remarks are internal; customers only see the reason label.
+  const remarks = null;
   if (hasRecord && typeof explainFn === 'function') {
     const mapped = explainFn({
       activityType: recorded.activityType,

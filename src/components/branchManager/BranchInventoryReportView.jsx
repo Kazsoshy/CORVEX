@@ -18,6 +18,7 @@ import { EmptyState } from '../shared/EmptyState.jsx';
 import { InfoTip } from '../shared/InfoTip.jsx';
 import { Pagination } from '../shared/Pagination.jsx';
 import { StatusBadge } from '../StatusBadge.jsx';
+import { InventoryAnalysisPanel } from '../inventory/InventoryAnalysisPanel.jsx';
 import './BranchCollectionReportView.css';
 
 const MOVEMENT_FILTERS = [
@@ -213,8 +214,10 @@ function buildInventoryWhatToDo({
 export default function BranchInventoryReportView({
   data,
   canPickBranch = false,
+  branchId = '',
   onOpenInventory,
 }) {
+  const [showAnalysis, setShowAnalysis] = useState(false);
   const [movementFilter, setMovementFilter] = useState('all');
   const stockValue = Number(data?.stockValue) || 0;
   const unitsSold = Number(data?.unitsSold) || 0;
@@ -239,14 +242,6 @@ export default function BranchInventoryReportView({
       if (isZeroSaleWithStock(item)) zeroSale += 1;
     }
     return { attention, sold, zeroSale };
-  }, [items]);
-
-  const topByUnitsSold = useMemo(() => {
-    return [...items]
-      .filter((i) => (Number(i.unitsSold) || 0) > 0)
-      .sort((a, b) => (Number(b.unitsSold) || 0) - (Number(a.unitsSold) || 0)
-        || (Number(b.revenue) || 0) - (Number(a.revenue) || 0))
-      .slice(0, 5);
   }, [items]);
 
   const statusRows = useMemo(
@@ -552,73 +547,30 @@ export default function BranchInventoryReportView({
         </section>
       </div>
 
-      {/* Inventory analysis from existing status / sell-through / movement figures */}
-      {canPickBranch ? null : (
-        <section className="bcr-card" aria-label="Inventory analysis">
-          <div className="bcr-card-head">
-            <h3 className="bcr-card-title">
-              Inventory analysis
-              <InfoTip
-                label="About inventory analysis"
-                text="Uses existing stock status bands (Sufficient / Low / Critical / Out), sell-through, and Confirmed invoice units sold in this period. No separate fast-mover or excess-stock company thresholds."
-              />
-            </h3>
-            <span className="bcr-card-sub">
-              {sellThroughPct != null ? `${sellThroughPct}% sell-through` : 'No sell-through in range'}
-            </span>
-          </div>
-          <div className="map-standing-chips" role="group" aria-label="Analysis summary" style={{ marginBottom: 12 }}>
-            <button
-              type="button"
-              className="map-standing-chip"
-              onClick={() => setMovementFilter('attention')}
-            >
-              Needs replenishment
-              <em>{analysisCounts.attention}</em>
-            </button>
-            <button
-              type="button"
-              className="map-standing-chip"
-              onClick={() => setMovementFilter('sold')}
-            >
-              Sold in period
-              <em>{analysisCounts.sold}</em>
-            </button>
-            <button
-              type="button"
-              className="map-standing-chip"
-              onClick={() => setMovementFilter('zero-sale')}
-            >
-              On hand, no sales
-              <em>{analysisCounts.zeroSale}</em>
-            </button>
-          </div>
-          {topByUnitsSold.length ? (
-            <>
-              <h4 className="bcr-card-title" style={{ fontSize: '0.9rem', margin: '0 0 8px' }}>
-                Highest units sold (period)
-              </h4>
-              <ul className="bcr-method-list" style={{ marginBottom: 4 }}>
-                {topByUnitsSold.map((item) => (
-                  <li key={`top-${item.sku || item.product_name}`} className="bcr-method-row">
-                    <span className="bcr-method-name">{item.product_name}</span>
-                    <span className="bcr-method-amt">{item.unitsSold} units</span>
-                    <span className="bcr-method-pct">{formatCurrency(item.revenue || 0)}</span>
-                  </li>
-                ))}
-              </ul>
-              <p className="bcr-chart-footnote">
-                Ranked by units sold from Confirmed invoices in this period. Not a separate product class.
-              </p>
-            </>
-          ) : (
-            <EmptyState
-              title="No sales movement"
-              description="No Confirmed invoice units were sold in this period for monitored SKUs."
-            />
-          )}
-        </section>
-      )}
+      <section className="bcr-card" aria-label="Inventory analysis">
+        <div className="bcr-card-head">
+          <h3 className="bcr-card-title">Inventory analysis</h3>
+          <button
+            type="button"
+            className="button secondary"
+            aria-expanded={showAnalysis}
+            onClick={() => setShowAnalysis((open) => !open)}
+          >
+            {showAnalysis ? 'Hide analysis' : 'Show analysis'}
+          </button>
+        </div>
+        {showAnalysis ? (
+          <InventoryAnalysisPanel
+            key={branchId || 'own'}
+            canPickBranch={canPickBranch}
+            initialBranchId={branchId}
+          />
+        ) : (
+          <p className="bcr-chart-footnote">
+            Open the shared stock analysis for buyers, turnover, stock count accuracy, and movement.
+          </p>
+        )}
+      </section>
 
       {/* Product movement */}
       {canPickBranch ? null : (

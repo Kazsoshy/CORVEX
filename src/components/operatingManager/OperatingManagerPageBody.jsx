@@ -25,6 +25,7 @@ import { fetchCustomers, fetchCustomerById, setCustomerBlacklist } from '../../a
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { CustomerListShell } from '../shared/CustomerListShell';
+import { useOverdueView } from '../shared/OverdueAccountsList';
 import { RowActionMenu } from '../shared/RowActionMenu';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
 import {
@@ -1136,10 +1137,20 @@ function CustomerRecordsPage({
     resetKey: `${search}|${branchFilter}|${statusFilter}`,
   });
   const rows = pagination.paginatedData;
+  const overdue = useOverdueView({
+    branchId: branchFilter === 'All'
+      ? null
+      : customers.find((r) => r.branch_name === branchFilter)?.branch_id || null,
+    showBranch: true,
+    showCollector: true,
+    onOpen: (row) => navigate(`/operating-manager/customers/${row.customer_id}`),
+  });
+  if (overdue.view) return overdue.view;
   return (
     <CustomerListShell
       title="Customers"
       count={filtered.length}
+      headerActions={overdue.toggle}
       loading={loading}
       loadingMessage="Loading customer records..."
       hasRows={filtered.length > 0}

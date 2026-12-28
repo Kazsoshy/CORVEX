@@ -14,6 +14,7 @@ import {
   optimizeZoneAwareRoute,
   sortStopsBySaw,
 } from './routeOrder.js';
+import { hasUsableCustomerCoords } from './customerLocation.js';
 import {
   loadActiveCoversForCoveringCollector,
   loadActiveCoversForPrimaryCollector,
@@ -172,6 +173,7 @@ function openInvoicesCteSql({ dueOnOrBeforeAsOf = true, asOfParam = '$3' } = {})
         AND si.due_date IS NOT NULL
         ${dueFilter}
         AND si.customer_id IS NOT NULL
+        AND COALESCE(ip.paid, 0) < COALESCE(si.final_obligation, si.total_amount)
       ORDER BY si.customer_id, si.due_date ASC, si.sales_invoices_id ASC
     )`;
 }
@@ -209,6 +211,7 @@ export async function fetchSawSourceRows(pool, { collectorId, branchId, asOfDate
       c.first_name,
       c.last_name,
       c.address,
+      c.address_barangay,
       c.contact_phone,
       t.territory_id,
       t.territory_name,
@@ -298,6 +301,7 @@ export async function fetchSawFollowUpReturnRows(pool, { collectorId, branchId, 
       c.first_name,
       c.last_name,
       c.address,
+      c.address_barangay,
       c.contact_phone,
       t.territory_id,
       t.territory_name,
@@ -361,7 +365,7 @@ export async function fetchCoveredSawSourceRows(pool, {
       GROUP BY ch.sales_id
     ),
     open_invoices AS (
-      SELECT
+      SELECT DISTINCT ON (si.customer_id)
         si.customer_id,
         si.due_date,
         si.total_amount,
@@ -381,6 +385,8 @@ export async function fetchCoveredSawSourceRows(pool, {
         AND si.due_date IS NOT NULL
         AND si.due_date <= $4::date
         AND si.customer_id IS NOT NULL
+        AND COALESCE(ip.paid, 0) < COALESCE(si.final_obligation, si.total_amount)
+      ORDER BY si.customer_id, si.due_date ASC, si.sales_invoices_id ASC
     )
     SELECT
       c.customer_id,
@@ -410,6 +416,7 @@ export async function fetchCoveredSawSourceRows(pool, {
       c.first_name,
       c.last_name,
       c.address,
+      c.address_barangay,
       c.contact_phone,
       t.territory_id,
       t.territory_name,
@@ -562,9 +569,7 @@ export async function computeCollectorSawPriority(pool, {
         source,
         covering_for: coveringFor,
         effective_collector_id: effectiveId,
-        missing_coordinates: !(
-          Number.isFinite(Number(row.cust_lat)) && Number.isFinite(Number(row.cust_lon))
-        ),
+        missing_coordinates: !hasUsableCustomerCoords(row),
       };
 
       // Viewing the absent Primary: their permanent book is temporarily covered.
@@ -833,6 +838,7 @@ async function fetchNoGpsDispatchCandidates(pool, {
       c.customer_code,
       COALESCE(NULLIF(TRIM(CONCAT_WS(' ', c.first_name, c.last_name)), ''), 'Customer') AS customer_name,
       c.address,
+      c.address_barangay,
       c.account_manager_id,
       od.due_date::text AS due_date,
       COALESCE(ca.outstanding_balance, 0)::float AS outstanding_balance,
@@ -844,7 +850,11 @@ async function fetchNoGpsDispatchCandidates(pool, {
       AND c.status = 'Active'
       AND c.account_manager_id = ANY($4::int[])
       AND COALESCE(ca.outstanding_balance, 0) > 0
-      AND (c.latitude IS NULL OR c.longitude IS NULL)
+      AND (
+        c.latitude IS NULL OR c.longitude IS NULL
+        OR ABS(c.latitude) > 90 OR ABS(c.longitude) > 180
+        OR (ABS(c.latitude) < 0.01 AND ABS(c.longitude) < 0.01)
+      )
     ORDER BY od.due_date ASC, c.customer_id ASC
     LIMIT 50
     `,
@@ -985,6 +995,7 @@ export async function fetchOrgSawSourceRows(pool, { asOfDate } = {}) {
       c.first_name,
       c.last_name,
       c.address,
+      c.address_barangay,
       c.contact_phone,
       c.branch_id,
       false AS follow_up_return
@@ -1049,6 +1060,7 @@ export async function fetchOrgSawFollowUpReturnRows(pool, { asOfDate } = {}) {
       c.first_name,
       c.last_name,
       c.address,
+      c.address_barangay,
       c.contact_phone,
       c.branch_id,
       true AS follow_up_return
@@ -1379,8 +1391,7 @@ export function mapSawPriorityRow(row) {
     ? row.visit_reasons
     : buildVisitReasons(row);
   const locationVerified = Boolean(row.location_verified);
-  const hasCoords = [row.cust_lat ?? row.latitude, row.cust_lon ?? row.longitude]
-    .every((n) => Number.isFinite(Number(n)));
+  const hasCoords = hasUsableCustomerCoords(row);
   const locationStatus = !hasCoords
     ? 'missing'
     : (locationVerified ? 'verified' : 'unverified');
@@ -1442,8 +1453,8 @@ export function mapSawPriorityRow(row) {
     leg_distance_km: row.legDistanceKm ?? null,
     leg_duration_min: row.legDurationMin ?? null,
     generated_at: row.generated_at,
-    latitude: row.cust_lat,
-    longitude: row.cust_lon,
+    latitude: hasCoords ? row.cust_lat : null,
+    longitude: hasCoords ? row.cust_lon : null,
     location_verified: locationVerified,
     location_status: locationStatus,
     branch_lat: row.branch_lat ?? null,
@@ -1463,12 +1474,14 @@ export async function getCollectionAssignmentsForDate(pool, collectorId, schedul
   try {
     const result = await pool.query(
       `SELECT fv.visit_id, fv.customer_id, fv.status, fv.scheduled_date,
-              fv.visit_outcome, fv.visit_remarks, fv.visited_at, fv.sales_invoice_id
+              fv.visit_outcome, fv.visit_remarks, fv.visited_at, fv.sales_invoice_id,
+              fv.route_sequence
        FROM field_visits fv
        WHERE fv.user_id = $1
          AND fv.visit_type = 'Collection'
          AND fv.scheduled_date = $2::date
-       ORDER BY fv.visit_id ASC`,
+         AND fv.status <> 'Cancelled'
+       ORDER BY fv.route_sequence ASC NULLS LAST, fv.visit_id ASC`,
       [collectorId, date]
     );
     return result.rows;
@@ -1593,9 +1606,9 @@ export async function computeAssignedSawRoute(pool, {
       .map((row) => [Number(row.customer_id), row])
   );
 
-  // Match BM Published Route: visit_id ascending (publish insertion order).
-  const publishOrderedVisits = [...visitByCustomer.values()]
-    .sort((a, b) => Number(a.visit_id) - Number(b.visit_id));
+  // Match BM Published Route: stored sequence, then insertion order for legacy rows.
+  // assignments arrive in stored order; a customer keeps its earliest position.
+  const publishOrderedVisits = [...assignedIds].map((id) => visitByCustomer.get(id));
 
   const publishedAssigned = publishOrderedVisits.map((visit, idx) => {
     const row = mergedByCustomer.get(Number(visit.customer_id));
@@ -1646,6 +1659,7 @@ async function fetchAssignedCustomersOutsideSaw(pool, customerIds, collectorId, 
        c.first_name,
        c.last_name,
        c.address,
+       c.address_barangay,
        c.contact_phone,
        c.latitude::FLOAT AS cust_lat,
       c.longitude::FLOAT AS cust_lon,
@@ -1653,6 +1667,8 @@ async function fetchAssignedCustomersOutsideSaw(pool, customerIds, collectorId, 
        COALESCE(ca.outstanding_balance, 0)::FLOAT AS outstanding_balance,
        b.latitude::FLOAT AS branch_lat,
        b.longitude::FLOAT AS branch_lon,
+       t.territory_id,
+       t.territory_name,
        latest_inv.due_date,
        latest_inv.pay_type,
        latest_inv.monthly_amount,
@@ -1661,6 +1677,7 @@ async function fetchAssignedCustomersOutsideSaw(pool, customerIds, collectorId, 
      FROM customers c
      LEFT JOIN customer_activity ca ON ca.customer_id = c.customer_id
      LEFT JOIN branches b ON b.id = c.branch_id
+     LEFT JOIN territories t ON t.territory_id = c.territory_id
      LEFT JOIN LATERAL (
        SELECT si.due_date, si.pay_type, si.monthly_amount, si.discount_amount, si.final_obligation
        FROM sales_invoices si
@@ -1675,8 +1692,8 @@ async function fetchAssignedCustomersOutsideSaw(pool, customerIds, collectorId, 
   );
 
   return result.rows.map((row) => {
-    const hasCoords = [row.cust_lat, row.cust_lon, row.branch_lat, row.branch_lon]
-      .every((n) => Number.isFinite(Number(n)));
+    const hasCoords = hasUsableCustomerCoords(row)
+      && hasUsableCustomerCoords({ latitude: row.branch_lat, longitude: row.branch_lon });
     const balance = Number(row.outstanding_balance) || 0;
     return {
       customer_id: row.customer_id,
@@ -1685,6 +1702,7 @@ async function fetchAssignedCustomersOutsideSaw(pool, customerIds, collectorId, 
       first_name: row.first_name,
       last_name: row.last_name,
       address: row.address,
+      address_barangay: row.address_barangay,
       contact_phone: row.contact_phone,
       outstanding_balance: balance,
       invoice_status: balance > 0 ? 'Partial' : 'Paid',
@@ -1699,6 +1717,12 @@ async function fetchAssignedCustomersOutsideSaw(pool, customerIds, collectorId, 
         : 0,
       cust_lat: row.cust_lat,
       cust_lon: row.cust_lon,
+      location_verified: row.location_verified,
+      branch_lat: row.branch_lat,
+      branch_lon: row.branch_lon,
+      territory_id: row.territory_id,
+      territory_name: row.territory_name,
+      missing_coordinates: !hasUsableCustomerCoords(row),
       score: null,
       rank: null,
       generated_at: asOf,
@@ -1717,6 +1741,7 @@ export async function previewCollectionRoute(pool, {
   scheduledDate,
   asOfDate,
   preserveOrder = false,
+  includeGeometry = true,
 }) {
   const date = scheduledDate || manilaDateString();
   const asOf = asOfDate || date;
@@ -1769,18 +1794,19 @@ export async function previewCollectionRoute(pool, {
     combined = orderAssignedSawStops(selected, extras, new Map());
   }
 
-  let depotLat = Number(combined[0]?.branch_lat);
-  let depotLon = Number(combined[0]?.branch_lon);
-  if ((!Number.isFinite(depotLat) || !Number.isFinite(depotLon)) && branchId != null) {
+  let depotLat = combined[0]?.branch_lat ?? null;
+  let depotLon = combined[0]?.branch_lon ?? null;
+  if (!hasUsableCustomerCoords({ latitude: depotLat, longitude: depotLon }) && branchId != null) {
     const bRes = await pool.query(
       `SELECT latitude::float AS lat, longitude::float AS lon FROM branches WHERE id = $1`,
       [branchId]
     );
-    depotLat = Number(bRes.rows[0]?.lat);
-    depotLon = Number(bRes.rows[0]?.lon);
+    depotLat = bRes.rows[0]?.lat ?? null;
+    depotLon = bRes.rows[0]?.lon ?? null;
   }
-  const hasDepot = Number.isFinite(depotLat) && Number.isFinite(depotLon)
-    && !(depotLat === 0 && depotLon === 0);
+  const hasDepot = hasUsableCustomerCoords({ latitude: depotLat, longitude: depotLon });
+  depotLat = Number(depotLat);
+  depotLon = Number(depotLon);
 
   let optimized = combined.map((row, idx) => ({
     ...row,
@@ -1795,9 +1821,7 @@ export async function previewCollectionRoute(pool, {
   let geometryAvailable = false;
 
   if (hasDepot && combined.length >= 1) {
-    const coordRows = combined.filter(
-      (r) => Number.isFinite(Number(r.cust_lat)) && Number.isFinite(Number(r.cust_lon))
-    );
+    const coordRows = combined.filter((r) => hasUsableCustomerCoords(r));
     let costMatrix = null;
     let distanceMatrixKm = null;
     let durationMatrixMin = null;
@@ -1851,15 +1875,16 @@ export async function previewCollectionRoute(pool, {
     } else {
       // Attach leg estimates from the matrix for the preserved sequence.
       let prev = 0;
+      const nodeByRow = new Map(coordRows.map((row, i) => [row, i + 1]));
       optimized = combined.map((row, idx) => {
-        const node = idx + 1;
-        const legDist = Array.isArray(distanceMatrixKm) && Number.isFinite(distanceMatrixKm[prev]?.[node])
+        const node = nodeByRow.get(row);
+        const legDist = node && Array.isArray(distanceMatrixKm) && Number.isFinite(distanceMatrixKm[prev]?.[node])
           ? Math.round(Number(distanceMatrixKm[prev][node]) * 10) / 10
           : null;
-        const legDur = Array.isArray(durationMatrixMin) && Number.isFinite(durationMatrixMin[prev]?.[node])
+        const legDur = node && Array.isArray(durationMatrixMin) && Number.isFinite(durationMatrixMin[prev]?.[node])
           ? Math.round(Number(durationMatrixMin[prev][node]) * 10) / 10
           : null;
-        prev = node;
+        if (node) prev = node;
         return {
           ...row,
           route_sequence: idx + 1,
@@ -1871,10 +1896,8 @@ export async function previewCollectionRoute(pool, {
     }
 
     // Road geometry for the final visit order — never invent straight-line polylines.
-    const orderedCoords = optimized.filter(
-      (r) => Number.isFinite(Number(r.cust_lat)) && Number.isFinite(Number(r.cust_lon))
-    );
-    if (orderedCoords.length >= 1) {
+    const orderedCoords = optimized.filter((r) => hasUsableCustomerCoords(r));
+    if (includeGeometry && orderedCoords.length >= 1) {
       const routeWaypoints = [
         [depotLon, depotLat],
         ...orderedCoords.map((r) => [Number(r.cust_lon), Number(r.cust_lat)]),
@@ -1922,6 +1945,8 @@ export async function previewCollectionRoute(pool, {
       optimized: optimized.length,
       roadProvider,
       blocked: optimized.filter((r) => r.assignment_block).length,
+      missingCoordinates: optimized.filter((r) => !hasUsableCustomerCoords(r)).length,
+      zones: [...new Set(optimized.map((r) => r.territory_name).filter(Boolean))],
       routeEstimate,
       routePolyline,
       geometryAvailable,
@@ -1977,7 +2002,7 @@ async function loadPublishEligibilityMap(client, {
         AND si.customer_id = ANY($1::int[])
     ),
     follow_return AS (
-      SELECT DISTINCT ON (far.customer_id) far.customer_id
+      SELECT DISTINCT ON (far.customer_id) far.customer_id, far.follow_up_reason, far.assignee_collector_id
       FROM field_activity_reports far
       WHERE far.customer_id = ANY($1::int[])
         AND far.follow_up_status = 'open'
@@ -1992,6 +2017,9 @@ async function loadPublishEligibilityMap(client, {
       c.status AS customer_status,
       c.branch_id,
       c.account_manager_id,
+      c.territory_id,
+      c.latitude::float AS latitude,
+      c.longitude::float AS longitude,
       COALESCE(ca.outstanding_balance, 0)::float AS outstanding_balance,
       EXISTS (
         SELECT 1 FROM open_overdue oi
@@ -2000,13 +2028,19 @@ async function loadPublishEligibilityMap(client, {
       ) AS has_overdue_open,
       EXISTS (
         SELECT 1 FROM follow_return fr WHERE fr.customer_id = c.customer_id
-      ) AS has_follow_up_return
+      ) AS has_follow_up_return,
+      EXISTS (
+        SELECT 1 FROM follow_return fr
+        WHERE fr.customer_id = c.customer_id
+          AND fr.follow_up_reason = 'return_visit'
+          AND fr.assignee_collector_id = $4
+      ) AS has_assigned_return
     FROM customers c
     LEFT JOIN customer_activity ca ON ca.customer_id = c.customer_id
     WHERE c.customer_id = ANY($1::int[])
       AND c.branch_id = $2
     `,
-    [customerIds, branchId, scheduledDate]
+    [customerIds, branchId, scheduledDate, collectorId]
   );
 
   const found = new Set();
@@ -2026,10 +2060,18 @@ async function loadPublishEligibilityMap(client, {
       continue;
     }
     const am = Number(row.account_manager_id);
-    const inOwnBook = am === Number(collectorId);
-    const inCover = coveredPrimaryIds.has(am);
+    const inOwnBook = am === Number(collectorId) || row.has_assigned_return;
+    const inCover = coveredPrimaryIds.has(am) && covers.some((cover) => {
+      if (Number(cover.primary_collector_id) !== am) return false;
+      const zone = cover.zone_id ?? cover.territory_id ?? null;
+      return zone == null || zone === '' || Number(zone) === Number(row.territory_id);
+    });
     if (!inOwnBook && !inCover) {
       map.set(id, { ok: false, reason: 'not_in_book' });
+      continue;
+    }
+    if (!hasUsableCustomerCoords(row)) {
+      map.set(id, { ok: false, reason: 'missing_coordinates' });
       continue;
     }
     map.set(id, { ok: true });
@@ -2172,6 +2214,26 @@ export async function assignCollectionVisits(pool, {
       covers.map((c) => Number(c.primary_collector_id)).filter((n) => n > 0)
     );
 
+    await client.query(
+      `WITH day_visits AS (
+         SELECT visit_id, route_sequence,
+                ROW_NUMBER() OVER (ORDER BY route_sequence ASC NULLS LAST, visit_id ASC)::int AS seq
+         FROM field_visits
+         WHERE user_id = $1 AND visit_type = 'Collection' AND scheduled_date = $2::date
+       )
+       UPDATE field_visits fv SET route_sequence = d.seq
+       FROM day_visits d
+       WHERE fv.visit_id = d.visit_id AND fv.route_sequence IS DISTINCT FROM d.seq`,
+      [collectorId, date]
+    );
+    const seqRes = await client.query(
+      `SELECT COALESCE(MAX(route_sequence), 0)::int AS last_seq
+       FROM field_visits
+       WHERE user_id = $1 AND visit_type = 'Collection' AND scheduled_date = $2::date`,
+      [collectorId, date]
+    );
+    let nextSeq = Number(seqRes.rows[0]?.last_seq) || 0;
+
     for (const customerId of uniqueIds) {
       const gate = eligibility.get(customerId);
       if (!gate?.ok) {
@@ -2280,12 +2342,13 @@ export async function assignCollectionVisits(pool, {
       const ins = await client.query(
           `INSERT INTO field_visits (
              customer_id, user_id, visit_type, scheduled_date, status, sales_invoice_id,
-             dispatch_snapshot_json
+             dispatch_snapshot_json, route_sequence
            )
-           VALUES ($1, $2, 'Collection', $3::date, 'Pending', NULL, $4::jsonb)
-         RETURNING visit_id, customer_id, scheduled_date, status`,
-          [customerId, collectorId, date, JSON.stringify(snapshot)]
+           VALUES ($1, $2, 'Collection', $3::date, 'Pending', NULL, $4::jsonb, $5)
+         RETURNING visit_id, customer_id, scheduled_date, status, route_sequence`,
+          [customerId, collectorId, date, JSON.stringify(snapshot), nextSeq + 1]
       );
+      nextSeq += 1;
       created.push(ins.rows[0]);
       } catch (insertErr) {
         // Concurrent insert race — unique index may reject duplicates.

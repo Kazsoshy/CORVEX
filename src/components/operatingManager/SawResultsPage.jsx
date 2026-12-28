@@ -15,6 +15,14 @@ import { EmptyState } from '../shared/EmptyState';
 import { InfoTip } from '../shared/InfoTip';
 import { LoadingState } from '../shared/LoadingState';
 import { ConfirmModal } from '../shared/ConfirmModal';
+import { SawBreakdownModal } from '../shared/SawBreakdown';
+import {
+  finite,
+  formatSavedMoney,
+  hasStoredFactors,
+  normsMatchCohort,
+  scoreMatchesStoredFactors,
+} from '../../utils/sawBreakdown.js';
 import { RowActionMenu } from '../shared/RowActionMenu';
 import { NavIcon } from '../../navIcons';
 import { fetchSawResults, recomputeOrgSawResults } from '../../api/sawResultsService';
@@ -31,55 +39,6 @@ const SAW_FORMULA_TIP =
 
 const SAW_SCORE_TIP =
   'Preference score 0–1 after company-wide normalization. High ≥ 0.75 · Medium 0.45–0.749 · Lower < 0.45. Distance uses min ÷ actual. Customers without GPS are excluded before scoring.';
-
-function weightedPts(weight, norm) {
-  if (!Number.isFinite(Number(weight)) || !Number.isFinite(Number(norm))) return null;
-  return Math.round(Number(weight) * Number(norm) * 1000) / 1000;
-}
-
-function buildRankExplanation(row) {
-  if (!hasStoredFactors(row)) {
-    return 'Saved factor values are incomplete for this row. Recompute org SAW to refresh the breakdown.';
-  }
-  const parts = [
-    {
-      key: 'balance',
-      label: 'Balance',
-      why: 'Higher unpaid balance raises priority',
-      raw: formatSavedMoney(row.outstanding_balance),
-      norm: Number(row.balance_norm),
-      weight: Number(row.weight_balance),
-      pts: weightedPts(row.weight_balance, row.balance_norm),
-    },
-    {
-      key: 'days',
-      label: 'Days overdue',
-      why: 'More days past due raises priority',
-      raw: finite(row.days_overdue) == null ? '—' : `${Math.round(Number(row.days_overdue))} day${Math.round(Number(row.days_overdue)) === 1 ? '' : 's'}`,
-      norm: Number(row.days_norm),
-      weight: Number(row.weight_days),
-      pts: weightedPts(row.weight_days, row.days_norm),
-    },
-    {
-      key: 'distance',
-      label: 'Distance',
-      why: 'Closer to the branch raises priority',
-      raw: finite(row.distance_km) == null ? '—' : `${Number(row.distance_km).toFixed(2)} km`,
-      norm: Number(row.distance_norm),
-      weight: Number(row.weight_distance),
-      pts: weightedPts(row.weight_distance, row.distance_norm),
-    },
-  ];
-  const strongest = [...parts]
-    .filter((p) => p.pts != null)
-    .sort((a, b) => b.pts - a.pts)[0];
-  const score = finite(row.score);
-  const rank = row.ranking != null ? `#${row.ranking}` : '—';
-  const lead = strongest
-    ? `Rank ${rank} mainly from ${strongest.label.toLowerCase()} (${strongest.pts.toFixed(3)} of ${(score || 0).toFixed(3)}).`
-    : `Rank ${rank} from the 40/30/30 preference score.`;
-  return { lead, parts, score, matches: scoreMatchesStoredFactors(row) };
-}
 
 const SAW_BAND_LEGEND = [
   { key: 'high', className: 'high', label: 'High Priority ≥ 0.75' },
@@ -98,78 +57,6 @@ function hasCoords(lat, lng) {
   const a = Number(lat);
   const b = Number(lng);
   return Number.isFinite(a) && Number.isFinite(b) && !(a === 0 && b === 0);
-}
-
-function finite(value) {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
-}
-
-function round2(n) {
-  return Math.round(Number(n) * 100) / 100;
-}
-
-function round3(n) {
-  return Math.round(Number(n) * 1000) / 1000;
-}
-
-function hasStoredFactors(row) {
-  return [
-    'outstanding_balance',
-    'days_overdue',
-    'distance_km',
-    'balance_norm',
-    'days_norm',
-    'distance_norm',
-    'weight_balance',
-    'weight_days',
-    'weight_distance',
-  ].every((key) => finite(row?.[key]) != null);
-}
-
-function recomputedScore(row) {
-  if (!hasStoredFactors(row)) return null;
-  return round3(
-    Number(row.weight_balance) * Number(row.balance_norm)
-    + Number(row.weight_days) * Number(row.days_norm)
-    + Number(row.weight_distance) * Number(row.distance_norm)
-  );
-}
-
-function scoreMatchesStoredFactors(row) {
-  const next = recomputedScore(row);
-  const stored = finite(row?.score);
-  if (next == null || stored == null) return null;
-  return Math.abs(next - stored) < 0.0005;
-}
-
-function expectedNorms(row) {
-  const maxBalance = finite(row?.cohort_max_balance);
-  const maxDays = finite(row?.cohort_max_days);
-  const minDistance = finite(row?.cohort_min_distance);
-  const balance = finite(row?.outstanding_balance);
-  const days = finite(row?.days_overdue);
-  const distance = finite(row?.distance_km);
-  if ([maxBalance, maxDays, minDistance, balance, days, distance].some((n) => n == null)) return null;
-  return {
-    balance_norm: maxBalance > 0 ? round2(balance / maxBalance) : 0,
-    days_norm: maxDays > 0 ? round2(days / maxDays) : 0,
-    distance_norm: distance > 0 && minDistance > 0 ? round2(minDistance / distance) : 0,
-  };
-}
-
-function normsMatchCohort(row) {
-  const expected = expectedNorms(row);
-  if (!expected || !hasStoredFactors(row)) return null;
-  return ['balance_norm', 'days_norm', 'distance_norm'].every(
-    (key) => Math.abs(expected[key] - Number(row[key])) < 0.001
-  );
-}
-
-function formatSavedMoney(value) {
-  const n = finite(value);
-  if (n == null) return '—';
-  return formatCurrency(n);
 }
 
 function ranksFollowScores(rows) {
@@ -207,62 +94,6 @@ function exportSawCsv(rows) {
   if (!list.length) return false;
   downloadCsv(list, `saw-priority-${new Date().toISOString().slice(0, 10)}.csv`);
   return true;
-}
-
-function ScoreBreakdownModal({ row, open, onClose }) {
-  if (!open || !row) return null;
-  const explanation = buildRankExplanation(row);
-  const next = recomputedScore(row);
-  return (
-    <ConfirmModal
-      open={open}
-      title="Why this rank?"
-      description={`${row.customer_name || `Customer #${row.customer_id}`} · Rank #${row.ranking ?? '—'}`}
-      confirmLabel="Close"
-      showCancel={false}
-      onConfirm={onClose}
-      onCancel={onClose}
-    >
-      <div className="saw-breakdown">
-        <p className="saw-breakdown-lead">{typeof explanation === 'string' ? explanation : explanation.lead}</p>
-        {typeof explanation !== 'string' ? (
-          <>
-            <ul className="saw-breakdown-list">
-              {explanation.parts.map((part) => {
-                const maxPts = Number(part.weight) || 0;
-                const pct = maxPts > 0 && part.pts != null
-                  ? Math.min(100, Math.round((part.pts / maxPts) * 100))
-                  : 0;
-                return (
-                  <li key={part.key}>
-                    <div className="saw-breakdown-row">
-                      <strong>{part.label}</strong>
-                      <span>{part.raw}</span>
-                    </div>
-                    <p className="saw-breakdown-why">{part.why}</p>
-                    <div className="saw-breakdown-meter" aria-hidden="true">
-                      <span style={{ width: `${pct}%` }} />
-                    </div>
-                    <p className="saw-breakdown-math">
-                      {part.pts == null
-                        ? 'Contribution unavailable'
-                        : `${Math.round(part.weight * 100)}% × ${part.norm.toFixed(2)} norm = ${part.pts.toFixed(3)} pts`}
-                    </p>
-                  </li>
-                );
-              })}
-            </ul>
-            <p className="saw-breakdown-total">
-              Preference score{' '}
-              <strong>{explanation.score == null ? '—' : explanation.score.toFixed(3)}</strong>
-              {next != null ? ` · checks out as ${next.toFixed(3)}` : ''}
-              {' · '}company-wide cohort
-            </p>
-          </>
-        ) : null}
-      </div>
-    </ConfirmModal>
-  );
 }
 
 export function SawResultsPage({
@@ -842,7 +673,7 @@ export function SawResultsPage({
         </div>
       </ConfirmModal>
 
-      <ScoreBreakdownModal
+      <SawBreakdownModal
         row={breakdownRow}
         open={Boolean(breakdownRow)}
         onClose={() => setBreakdownRow(null)}

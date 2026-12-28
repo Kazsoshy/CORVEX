@@ -9,6 +9,7 @@ import {
 import { fetchTerritories } from '../../api/territoriesService.js';
 import { getBranchStaff } from '../../api/branchManagerService.js';
 import { CustomerListShell } from '../shared/CustomerListShell';
+import { useOverdueView } from '../shared/OverdueAccountsList';
 import { RowActionMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
 import {
@@ -184,6 +185,12 @@ export function BranchCustomersPage({ navigate, opsBase, showToast }) {
     page: pagination.currentPage,
   });
 
+  const overdue = useOverdueView({
+    showCollector: true,
+    onOpen: (row) => navigate(`${opsBase}/customers/${row.customer_id}`),
+  });
+  if (overdue.view) return overdue.view;
+
   return (
     <CustomerListShell
       title="Customers"
@@ -210,7 +217,7 @@ export function BranchCustomersPage({ navigate, opsBase, showToast }) {
         >
           Clear Sales Agent filter
         </button>
-      ) : null}
+      ) : overdue.toggle}
       loading={loading}
       loadingMessage="Loading branch customers..."
       hasRows={totalRecords > 0}

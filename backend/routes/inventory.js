@@ -3,6 +3,7 @@ import { requireAuth, requireRole, requireAssignedBranch, isUnscoped, ROLE_SETS 
 import {
   logWarehouseAudit,
   upsertBranchInventoryStock,
+  insertStockMovement,
 } from '../lib/branchInventoryStock.js';
 import {
   notifyRestockSubmitted,
@@ -203,6 +204,9 @@ router.get('/central', requireAuth, async (req, res) => {
                       'branch_id', b.id,
                       'branch_name', b.name,
                       'available_stock', stock.available_stock,
+                      'pending_outbound', COALESCE(flow.reserved, 0),
+                      'available_to_transfer', GREATEST(0, COALESCE(stock.available_stock, 0) - COALESCE(flow.reserved, 0)),
+                      'in_transit', COALESCE(flow.in_transit, 0),
                       'reorder_level', stock.reorder_level,
                       'stock_status', stock.stock_status
                     )
@@ -211,6 +215,7 @@ router.get('/central', requireAuth, async (req, res) => {
                   FROM branches b
                   LEFT JOIN branch_inventory stock
                     ON stock.branch_id = b.id AND stock.product_id = p.id
+                  ${openTransferFlowJoinSql({ branchColumn: 'b.id', productColumn: 'p.id' })}
                   WHERE b.status = 'Active'
                     ${scopedBranchId != null ? 'AND b.id = $1' : ''}
                 ) AS branches
@@ -371,7 +376,7 @@ router.get('/central', requireAuth, async (req, res) => {
          LEFT JOIN branches b ON b.id = sm.branch_id
          WHERE 1=1
            ${movementBranchSql}
-         ORDER BY sm.created_at DESC NULLS LAST, sm.id DESC
+         ORDER BY sm.movement_date DESC NULLS LAST, sm.created_at DESC NULLS LAST, sm.id DESC
          LIMIT 12`,
         branchParams
       ),
@@ -1295,7 +1300,7 @@ router.patch('/transfers/:id', requireAuth, async (req, res) => {
       });
 
       await client.query('COMMIT');
-      if (stockSnapshot) await publishStockAlerts(pool, [stockSnapshot]);
+      if (stockSnapshot?.length) await publishStockAlerts(pool, stockSnapshot);
 
       const branchNames = await pool.query(
         `SELECT
@@ -1564,21 +1569,14 @@ router.get('/branch-availability', requireAuth, requireRole(BRANCH_AVAILABILITY_
          p.sku,
          bi.available_stock,
          bi.stock_status,
-         COALESCE(pending.reserved, 0)::int AS pending_outbound,
-         GREATEST(0, bi.available_stock - COALESCE(pending.reserved, 0))::int AS available_to_transfer,
+         COALESCE(flow.reserved, 0)::int AS pending_outbound,
+         GREATEST(0, bi.available_stock - COALESCE(flow.reserved, 0))::int AS available_to_transfer,
          COALESCE(flow.pending_inbound, 0)::int AS pending_inbound,
+         COALESCE(flow.in_transit, 0)::int AS in_transit,
          flow.next_delivery_date
        FROM branch_inventory bi
        JOIN branches b ON b.id = bi.branch_id
        JOIN products p ON p.id = bi.product_id
-       LEFT JOIN LATERAL (
-         SELECT COALESCE(SUM(l.quantity), 0)::int AS reserved
-         FROM inventory_transfer_lines l
-         JOIN inventory_transfers t ON t.transfer_id = l.transfer_id
-         WHERE t.source_branch_id = bi.branch_id
-           AND l.product_id = bi.product_id
-           AND t.status IN ('Pending Approval', 'Submitted', 'Approved')
-       ) pending ON TRUE
        ${openTransferFlowJoinSql({ branchColumn: 'bi.branch_id', productColumn: 'bi.product_id' })}
        WHERE ${conditions.join(' AND ')}
        ORDER BY p.name, b.name`,
@@ -1596,6 +1594,7 @@ router.get('/branch-availability', requireAuth, requireRole(BRANCH_AVAILABILITY_
       pending_outbound: Number(row.pending_outbound) || 0,
       stock_status: row.stock_status,
       pending_inbound: Number(row.pending_inbound) || 0,
+      in_transit: Number(row.in_transit) || 0,
       next_delivery_date: toIsoDateOnly(row.next_delivery_date),
       is_own_branch: ownBranchId != null && Number(row.branch_id) === ownBranchId,
     }));
@@ -1664,9 +1663,10 @@ router.get('/branch-inventory', requireAuth, async (req, res) => {
          p.supplier_id,
          s.supplier_name,
          bi.available_stock,
-         COALESCE(pending.reserved, 0)::int AS pending_outbound,
-         GREATEST(0, bi.available_stock - COALESCE(pending.reserved, 0))::int AS available_to_transfer,
+         COALESCE(flow.reserved, 0)::int AS pending_outbound,
+         GREATEST(0, bi.available_stock - COALESCE(flow.reserved, 0))::int AS available_to_transfer,
          COALESCE(flow.pending_inbound, 0)::int AS pending_inbound,
+         COALESCE(flow.in_transit, 0)::int AS in_transit,
          flow.next_delivery_date,
          bi.reorder_level,
          bi.stock_status,
@@ -1677,17 +1677,6 @@ router.get('/branch-inventory', requireAuth, async (req, res) => {
        JOIN products p          ON p.id               = bi.product_id
        LEFT JOIN product_categories pc ON pc.category_id = p.category_id
        LEFT JOIN suppliers s ON s.suppliers_id = p.supplier_id
-       LEFT JOIN LATERAL (
-         SELECT COALESCE(SUM(qty), 0)::int AS reserved
-         FROM (
-           SELECT l.quantity AS qty
-           FROM inventory_transfer_lines l
-           JOIN inventory_transfers t ON t.transfer_id = l.transfer_id
-           WHERE t.source_branch_id = bi.branch_id
-             AND l.product_id = bi.product_id
-             AND t.status IN ('Pending Approval', 'Submitted', 'Approved')
-         ) reserved_rows
-       ) pending ON TRUE
        ${openTransferFlowJoinSql({ branchColumn: 'bi.branch_id', productColumn: 'bi.product_id' })}
        ${where}
        ORDER BY b.name, p.name`,
@@ -3369,6 +3358,15 @@ router.post('/products', requireAuth, requireRole(INVENTORY_WRITER_ROLES), async
         productId,
         delta: qty,
         reorderLevel: Number(reorderPoint) || 5,
+      });
+      await insertStockMovement(client, {
+        performedBy: user.id,
+        productId,
+        branchId,
+        quantity: qty,
+        type: 'Restock',
+        movementRef: `OPEN-${branchId}-${productId}`,
+        movementDate: manilaToday(),
       });
     }
 

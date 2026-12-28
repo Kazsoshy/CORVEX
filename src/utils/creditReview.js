@@ -7,6 +7,16 @@ export const CREDIT_REVIEW_REASONS = [
   'Other',
 ];
 
+export const RECOMMENDATION_REASON_MAP = {
+  'First Limit': 'First installment',
+  'Limit Increase': 'Need higher limit',
+  Delinquency: 'Other',
+  'Initial CI': 'First installment',
+  KYC: 'Other',
+  Exposure: 'Customer over limit but wants another sale',
+  'Collector Flag': 'Other',
+};
+
 /** @deprecated Prefer SALES_CI_OPEN_FILTERS / SALES_CI_HISTORY_FILTERS */
 export const CREDIT_REVIEW_FILTERS = [
   'All',

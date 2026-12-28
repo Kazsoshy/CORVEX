@@ -234,7 +234,7 @@ test('branch availability response excludes payment, credit, and price fields', 
       assert.deepEqual(
         Object.keys(row).sort(),
         [
-          'available_stock', 'available_to_transfer', 'branch_id', 'branch_name', 'is_own_branch',
+          'available_stock', 'available_to_transfer', 'branch_id', 'branch_name', 'in_transit', 'is_own_branch',
           'next_delivery_date', 'pending_inbound', 'pending_outbound', 'product_id', 'product_name',
           'sku', 'stock_status',
         ].sort()

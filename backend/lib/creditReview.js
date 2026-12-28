@@ -10,6 +10,8 @@ import {
   CREDIT_CONSENT_VERSION,
   persistCustomerCreditConsent,
 } from './creditConsent.js';
+import { classifyOverdueDays, isDelinquentDays, overdueBandLabel } from './customerStanding.js';
+import { daysOverdueFromDueDate, manilaDateString } from './sawCollection.js';
 
 export const CREDIT_REVIEW_REASONS = [
   'First installment',
@@ -149,14 +151,15 @@ export async function buildCustomerCreditEvidence(client, customerId) {
   });
 
   // Align with OVERDUE_CUSTOMER_SQL: unpaid + past due date (not merely past-due status).
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const overdueInvoices = openInvoices.filter((row) => {
-    if (!row.due_date) return false;
-    const due = new Date(row.due_date);
-    due.setHours(0, 0, 0, 0);
-    return due < today;
-  });
+  const today = manilaDateString();
+  const overdueInvoices = openInvoices.filter((row) => (
+    row.due_date
+    && ['Confirmed', 'Pending Review'].includes(String(row.status || ''))
+    && daysOverdueFromDueDate(today, row.due_date) > 0
+  ));
+  const daysOverdue = outstanding > 0
+    ? overdueInvoices.reduce((max, row) => Math.max(max, daysOverdueFromDueDate(today, row.due_date)), 0)
+    : 0;
 
   const previousDecisionsRes = await client.query(
     `SELECT ci.ci_id, ci.status, ci.purpose, ci.request_reason, ci.requested_credit_limit, ci.approved_credit_limit,
@@ -300,6 +303,12 @@ export async function buildCustomerCreditEvidence(client, customerId) {
         due_date: row.due_date,
       })),
       overdue_count: overdueInvoices.length,
+      days_overdue: daysOverdue,
+      delinquency_band: classifyOverdueDays(daysOverdue),
+      delinquency_status: overdueBandLabel(daysOverdue),
+      is_delinquent: isDelinquentDays(daysOverdue),
+      credit_exposure: outstanding,
+      over_limit_amount: hasLimit ? money(Math.max(0, outstanding - creditLimit)) : 0,
       overdue_amount: money(overdueInvoices.reduce((sum, row) => {
         const remaining = row.remaining_balance != null
           ? Number(row.remaining_balance)
@@ -843,7 +852,7 @@ export async function createCreditReview(client, {
       risk.level,
       risk.score,
       JSON.stringify(risk.reasons),
-      risk.level === 'High' ? 'Review' : 'Clear',
+      evidence.financial.delinquency_status,
       JSON.stringify(risk.reasons),
       JSON.stringify(evidence.financial.payment_history || []),
       consent.version,
@@ -1007,7 +1016,7 @@ export async function resubmitCreditReview(client, {
       risk.level,
       risk.score,
       JSON.stringify(risk.reasons),
-      risk.level === 'High' ? 'Review' : 'Clear',
+      evidence.financial.delinquency_status,
       JSON.stringify(risk.reasons),
       JSON.stringify(evidence.financial.payment_history || []),
       JSON.stringify(history),

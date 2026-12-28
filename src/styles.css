@@ -6281,6 +6281,16 @@ select {
   background: var(--brand, #153450);
 }
 
+.saw-breakdown-panel .list-section-actions,
+.saw-breakdown-panel .filter-select {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.saw-breakdown-panel .saw-breakdown-list {
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+}
+
 .saw-breakdown-total strong {
   color: var(--text, #0B2133);
 }

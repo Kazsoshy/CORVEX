@@ -63,7 +63,7 @@ test('attachRecordedOverdueReasons uses FAR signals only', () => {
   );
   assert.equal(withFar.overdue[0].overdue_reason, 'Payment dispute');
   assert.match(withFar.overdue[0].status_reason, /Payment dispute/);
-  assert.match(withFar.overdue[0].status_reason, /Customer disputes fee/);
+  assert.doesNotMatch(withFar.overdue[0].status_reason, /Customer disputes fee/);
 });
 
 test('recordedOverdueReasonFromFar and invoice attach reuse FAR mapping', () => {
@@ -72,7 +72,7 @@ test('recordedOverdueReasonFromFar and invoice attach reuse FAR mapping', () => 
     explainOverdueAccount,
   );
   assert.equal(recorded.label, 'Delayed collections');
-  assert.equal(recorded.remarks, 'Will pay Friday');
+  assert.equal(recorded.remarks, null);
 
   const paid = attachInvoiceRecordedOverdueReason(
     { payment_status: 'Paid', invoice_number: 'INV-2' },
@@ -87,5 +87,5 @@ test('recordedOverdueReasonFromFar and invoice attach reuse FAR mapping', () => 
     explainOverdueAccount,
   );
   assert.equal(overdue.overdue_reason, 'Delayed collections');
-  assert.equal(overdue.overdue_remarks, 'Will pay Friday');
+  assert.equal(overdue.overdue_remarks, null);
 });

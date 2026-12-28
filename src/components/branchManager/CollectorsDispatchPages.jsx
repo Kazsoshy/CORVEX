@@ -7,6 +7,8 @@ import { Pagination } from '../shared/Pagination';
 import { usePagination } from '../../hooks/usePagination';
 import { StatusBadge } from '../StatusBadge';
 import { CollapsibleCard } from '../shared/CollapsibleCard';
+import { SawBreakdownPanel } from '../shared/SawBreakdown';
+import { fetchSawResults } from '../../api/sawResultsService';
 import { NavIcon } from '../../navIcons';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
 import { getCurrentUser } from '../../api/authService.js';
@@ -1086,6 +1088,30 @@ function openSpotCashCount(result) {
   ).length;
 }
 
+function DispatchSawPanel({ navigate, opsBase }) {
+  const [rows, setRows] = useState([]);
+  useEffect(() => {
+    let active = true;
+    fetchSawResults({ limit: 100 })
+      .then((result) => {
+        if (active && result.success) setRows(result.data || []);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
+  return (
+    <SawBreakdownPanel
+      rows={rows}
+      subtitle="Highest-priority customers in your branch from the latest SAW results."
+      actions={(
+        <button className="button secondary" type="button" onClick={() => navigate(`${opsBase}/saw-results`)}>
+          All SAW results
+        </button>
+      )}
+    />
+  );
+}
+
 export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
   const { t, ts } = useI18n();
   const currentUser = getCurrentUser();
@@ -1651,6 +1677,7 @@ export function CollectorsDispatchRoster({ navigate, opsBase, showToast }) {
         ) : null}
       </section>
 
+      {deskTab === 'roster' && !orgScope ? <DispatchSawPanel navigate={navigate} opsBase={opsBase} /> : null}
       {deskTab === 'roster' && !orgScope ? (
         <SpotCashPickupsPanel
           showToast={showToast}

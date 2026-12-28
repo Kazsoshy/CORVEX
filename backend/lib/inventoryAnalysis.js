@@ -5,6 +5,7 @@
  */
 import { STOCK_STATUS_CASE_SQL_BI } from './inventoryHealth.js';
 import { sellThroughRate } from './branchReports.js';
+import { openTransferFlowJoinSql } from './inventoryDocuments.js';
 
 const LIST_LIMIT = 10;
 
@@ -13,7 +14,9 @@ export const ANALYSIS_NOTES = {
   salesPeriod: 'Units sold and buyer volume use Confirmed invoice lines in the selected dates.',
   movementPeriod: 'Stock-in and stock-out rows come from stock_movements in the selected dates.',
   sellThrough: 'CORVEX sell-through = units sold / (units sold + units on hand). Retail sell-through usually uses units received, which this screen does not substitute.',
-  turnover: 'Unit sales-to-on-hand = units sold / current on-hand. This is not ASCM inventory turnover, which uses cost of sales and average inventory.',
+  turnover: 'Unit turnover = units sold in the period / current units on hand. Product cost is not recorded, so no cost-based turnover is calculated.',
+  outOfStockShare: 'Out-of-stock share = out-of-stock SKU rows / SKU rows in this filter.',
+  countAccuracy: 'Stock count accuracy = completed count lines with no variance / completed count lines in this period.',
   slowMoving: 'Internal CORVEX rule for this screen: slow-moving means on-hand stock whose days of cover exceed the selected period. Non-moving means on-hand stock with zero Confirmed sales in the period. These are not universal industry cutoffs.',
   excess: 'Possible excess on this screen means on-hand stock with no Confirmed sales in the selected period. No overstock percentage is applied.',
   abc: 'ABC classes use typical ASCM display bands on Confirmed sales revenue: A until cumulative share reaches 70%, B until 90%, C the rest. ASCM describes typical ranges, not a CORVEX policy.',
@@ -27,6 +30,10 @@ function money(value) {
 
 function int(value) {
   return Number(value) || 0;
+}
+
+function sharePct(part, whole) {
+  return whole > 0 ? Math.round((part / whole) * 1000) / 10 : null;
 }
 
 export function inclusiveDayCount(start, end) {
@@ -106,6 +113,9 @@ function rowView(row, dayCount) {
     branchId: row.branch_id == null ? null : String(row.branch_id),
     branchName: row.branch_name || 'Unassigned',
     available_stock: availableStock,
+    reserved: int(row.reserved),
+    available: Math.max(0, availableStock - int(row.reserved)),
+    inTransit: int(row.in_transit),
     reorder_level: int(row.reorder_level),
     status: row.status,
     unitsSold,
@@ -248,6 +258,7 @@ export async function loadInventoryAnalysis(pool, {
   bid,
   category = '',
   search = '',
+  includeBuyers = true,
 }) {
   const dayCount = inclusiveDayCount(resolved.start, resolved.end);
   const categoryName = String(category || '').trim();
@@ -300,16 +311,26 @@ export async function loadInventoryAnalysis(pool, {
     moveWhere.push(`(p.name ILIKE $${moveParams.length} OR p.sku ILIKE $${moveParams.length})`);
   }
 
-  const [stockResult, salesResult, buyerResult, moveResult, weekResult, categoryResult] = await Promise.all([
+  const countWhere = [
+    `h.status = 'Completed'`,
+    `COALESCE(h.approved_at, h.created_at)::date >= $1::date`,
+    `COALESCE(h.approved_at, h.created_at)::date <= $2::date`,
+    ...moveWhere.slice(2).map((clause) => clause.replace('sm.branch_id', 'h.branch_id')),
+  ];
+
+  const [stockResult, salesResult, buyerResult, moveResult, weekResult, categoryResult, countResult] = await Promise.all([
     pool.query(
       `SELECT bi.branch_id, b.name AS branch_name, bi.product_id, p.name AS product_name, p.sku,
               COALESCE(pc.category_name, 'Uncategorized') AS category,
               bi.available_stock, bi.reorder_level,
+              COALESCE(flow.reserved, 0)::int AS reserved,
+              COALESCE(flow.in_transit, 0)::int AS in_transit,
               (${STOCK_STATUS_CASE_SQL_BI}) AS status
        FROM branch_inventory bi
        JOIN branches b ON b.id = bi.branch_id
        JOIN products p ON p.id = bi.product_id
        LEFT JOIN product_categories pc ON pc.category_id = p.category_id
+       ${openTransferFlowJoinSql({ branchColumn: 'bi.branch_id', productColumn: 'bi.product_id' })}
        WHERE ${stockWhere.join(' AND ')}`,
       stockParams,
     ),
@@ -328,7 +349,7 @@ export async function loadInventoryAnalysis(pool, {
        GROUP BY c.branch_id, b.name, p.id, p.name, p.sku, pc.category_name`,
       salesParams,
     ),
-    pool.query(
+    !includeBuyers ? { rows: [] } : pool.query(
       `SELECT c.customer_id,
               COALESCE(NULLIF(TRIM(CONCAT_WS(' ', c.first_name, c.middle_name, c.last_name)), ''), 'Customer') AS customer_name,
               c.branch_id,
@@ -382,6 +403,16 @@ export async function loadInventoryAnalysis(pool, {
        ORDER BY 1`,
       branchScoped && bid != null ? [bid] : [],
     ),
+    pool.query(
+      `SELECT COUNT(*)::int AS counted,
+              COUNT(*) FILTER (WHERE COALESCE(l.variance, l.physical_quantity - l.system_quantity, 0) = 0)::int AS matched
+       FROM stock_count_lines l
+       JOIN stock_count_headers h ON h.count_id = l.count_id
+       JOIN products p ON p.id = l.product_id
+       LEFT JOIN product_categories pc ON pc.category_id = p.category_id
+       WHERE ${countWhere.join(' AND ')}`,
+      moveParams,
+    ),
   ]);
 
   const salesByKey = new Map(
@@ -428,6 +459,13 @@ export async function loadInventoryAnalysis(pool, {
   };
   availability.sellThroughPct = sellThroughRate(availability.unitsSold, availability.unitsOnHand);
   availability.unitSalesToOnHand = unitSalesToOnHand(availability.unitsSold, availability.unitsOnHand);
+  availability.reserved = visible.reduce((sum, row) => sum + row.reserved, 0);
+  availability.available = visible.reduce((sum, row) => sum + row.available, 0);
+  availability.inTransit = visible.reduce((sum, row) => sum + row.inTransit, 0);
+  availability.outOfStockSharePct = sharePct(availability.outOfStock, availability.skuCount);
+  const counted = int(countResult.rows[0]?.counted);
+  const matched = int(countResult.rows[0]?.matched);
+  availability.stockCountAccuracy = { counted, matched, accuracyPct: sharePct(matched, counted) };
 
   const lowestStock = take(
     [...visible].sort((a, b) => a.available_stock - b.available_stock
@@ -550,11 +588,11 @@ export async function loadInventoryAnalysis(pool, {
         unitsSold: int(row.units_sold),
       })),
     },
-    buyers: {
+    buyers: includeBuyers ? {
       highest: highestBuyers,
       lowest: lowestBuyers,
       buyerCount: buyers.length,
-    },
+    } : null,
     byBranch: orgWide ? byBranch : [],
     recommendations: [],
     questions: [],

@@ -3,6 +3,7 @@ import {
   fetchAlertAgingPolicies,
   saveAlertAgingPolicies,
 } from '../../api/operationalAlertsService.js';
+import { APPROVAL_DEADLINE_FIELDS } from '../../utils/omApprovalCenter.js';
 import {
   OrgPolicyField,
   OrgPolicyFieldGrid,
@@ -14,6 +15,7 @@ import {
 
 export function AlertsGovernancePanel({ showToast, navigate }) {
   const [policy, setPolicy] = useState(null);
+  const [deadlines, setDeadlines] = useState({});
   const [meta, setMeta] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -25,6 +27,7 @@ export function AlertsGovernancePanel({ showToast, navigate }) {
         if (cancelled) return;
         if (res.success) {
           setPolicy(res.data);
+          setDeadlines(res.approvalDeadlines || {});
           setMeta(res.meta || null);
         } else {
           showToast?.(res.message || 'Failed to load alert aging policies.', 'error');
@@ -39,10 +42,11 @@ export function AlertsGovernancePanel({ showToast, navigate }) {
   const save = async () => {
     if (!policy) return;
     setSaving(true);
-    const res = await saveAlertAgingPolicies(policy);
+    const res = await saveAlertAgingPolicies({ ...policy, approvalDeadlines: deadlines });
     setSaving(false);
     if (res.success) {
       setPolicy(res.data);
+      setDeadlines(res.approvalDeadlines || {});
       setMeta(res.meta || meta);
       showToast?.(res.message || 'Alert aging thresholds saved.', 'success');
     } else {
@@ -132,6 +136,33 @@ export function AlertsGovernancePanel({ showToast, navigate }) {
               onChange={(e) => setPolicy((prev) => ({ ...prev, redHours: Number(e.target.value) }))}
             />
           </OrgPolicyField>
+        </OrgPolicyFieldGrid>
+      </OrgPolicyGroup>
+
+      <OrgPolicyGroup
+        title="Approval deadlines"
+        note="Leave a field blank to keep deadlines off for that request type."
+      >
+        <OrgPolicyFieldGrid>
+          {APPROVAL_DEADLINE_FIELDS.map((field) => (
+            <OrgPolicyField
+              key={field.key}
+              id={`ag-deadline-${field.key}`}
+              label={field.label}
+              suffix="hours"
+            >
+              <input
+                id={`ag-deadline-${field.key}`}
+                type="number"
+                min={1}
+                max={720}
+                className="filter-input"
+                placeholder="Off"
+                value={deadlines[field.key] ?? ''}
+                onChange={(e) => setDeadlines((prev) => ({ ...prev, [field.key]: e.target.value }))}
+              />
+            </OrgPolicyField>
+          ))}
         </OrgPolicyFieldGrid>
       </OrgPolicyGroup>
 

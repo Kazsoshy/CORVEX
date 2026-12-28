@@ -3,6 +3,7 @@
  * for productive visits % and promises kept %.
  */
 import { manilaDateString } from './sawCollection.js';
+import { COUNTED_VISIT_SQL, DONE_VISIT_SQL } from './fieldVisitStatuses.js';
 
 /** Keep in sync with staffPerformance.js PRODUCTIVE_OUTCOMES (avoid circular import). */
 const PRODUCTIVE_OUTCOMES = ['Collected', 'Partial', 'Early Settlement'];
@@ -100,10 +101,10 @@ async function loadCollectorVisitPromiseRates(pool, {
   const visits = await pool.query(
     `SELECT
        COUNT(*) FILTER (
-         WHERE fv.status IN ('Pending', 'Completed') AND NOT (${CONFIRMED_LEAVE_SQL})
+         WHERE fv.status IN (${COUNTED_VISIT_SQL}) AND NOT (${CONFIRMED_LEAVE_SQL})
        )::int AS valid_assigned,
        COUNT(*) FILTER (
-         WHERE fv.status = 'Completed'
+         WHERE fv.status IN (${DONE_VISIT_SQL})
            AND fv.visit_outcome IN (${productiveList})
            AND NOT (${CONFIRMED_LEAVE_SQL})
        )::int AS productive

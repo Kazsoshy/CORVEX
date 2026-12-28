@@ -120,7 +120,9 @@ function buildPaymentHistoryPdfRows(record) {
     { Field: 'Source', Value: dash(paymentSourceLabel(record)) },
     { Field: 'Received By', Value: `${receivedByLabel(record)}${receivedByRole(record) ? ` (${receivedByRole(record)})` : ''}` },
     { Field: 'Reference', Value: dash(remarks.referenceNumber) },
-    { Field: 'Remarks', Value: dash(remarks.freeText || remarks.raw) },
+    ...('collection_notes' in record
+      ? [{ Field: 'Remarks', Value: dash(remarks.freeText || remarks.raw) }]
+      : []),
   ];
 }
 
@@ -557,6 +559,12 @@ export function CreditHistoryListPage({
                     </span>
                   </h3>
                   <p className="muted" style={{ marginTop: 4, marginBottom: 0 }}>{pageSubtitle}</p>
+                  {isCustomer ? (
+                    <p style={{ marginTop: 8, marginBottom: 0, display: 'flex', flexWrap: 'wrap', gap: '4px 16px' }}>
+                      <span><span className="muted">Total paid</span> <strong className="tabular-nums">{formatCurrency(summary.total_collected)}</strong></span>
+                      <span><span className="muted">Outstanding balance</span> <strong className="tabular-nums">{formatCurrency(summary.total_outstanding)}</strong></span>
+                    </p>
+                  ) : null}
                 </>
               ) : null}
               {!isCustomer && customerFilterId ? (
@@ -716,6 +724,11 @@ export function CreditHistoryListPage({
                           primary={record.receipt_number}
                           secondary={record.invoice_number}
                         />
+                        {isCustomer && record.reference_number ? (
+                          <span className="muted" style={{ display: 'block', fontSize: '0.75rem' }}>
+                            Ref {record.reference_number}
+                          </span>
+                        ) : null}
                       </td>
                       <td className="is-money tabular-nums">{formatCurrency(record.payment_amount)}</td>
                       <td className={`is-money tabular-nums ${Number(record.remaining_balance) > 0 ? 'is-debt' : 'is-clear'}`}>
@@ -1097,7 +1110,7 @@ function PaymentDetailsModal({
                           </span>
                         ),
                       },
-                      {
+                      isCustomer ? null : {
                         label: 'Remarks',
                         value: remarks?.freeText || (remarks?.raw && !remarks?.referenceNumber ? remarks.raw : '—'),
                       },

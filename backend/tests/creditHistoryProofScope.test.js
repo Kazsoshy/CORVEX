@@ -22,7 +22,8 @@ test('payment detail returns proof only through branch-scoped credit history que
     'payment branch must match customer/caller branch'
   );
   assert.ok(
-    reports.includes("(ch.sales_id IS NULL OR si.status = 'Confirmed')"),
+    reports.includes('conditions.push(PAYMENT_LEDGER_VISIBLE_SQL)')
+      && ledgerSql.includes("(ch.sales_id IS NULL OR si.status = 'Confirmed')"),
     'invoice-linked payments wait for BM Confirmed before Payment History'
   );
 });

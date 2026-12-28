@@ -24,6 +24,7 @@ import {
   patchCustomerChangeRequest,
   fetchCreditInvestigations,
   patchCreditInvestigation,
+  fetchCiConsolidatedVerification,
 } from '../../api/approvalsService.js';
 import { fetchCreditSuggestionPolicies } from '../../api/creditPoliciesService.js';
 import apiClient from '../../api/apiClient.js';
@@ -36,6 +37,7 @@ import {
   omApprovalEmptyCopy,
   omApprovalRuleCopy,
   omDecisionRecordedMessage,
+  approvalDeadlineStatus,
 } from '../../utils/omApprovalCenter.js';
 import { mapCreditReviewRow } from '../../utils/creditReview.js';
 import {
@@ -201,6 +203,19 @@ function sortOldestFirst(rows, dateKey) {
 
 function waitingLabel(dateValue) {
   return waitingLabelManila(dateValue);
+}
+
+function ApprovalDeadline({ deadline }) {
+  const status = approvalDeadlineStatus(deadline);
+  if (!status) return null;
+  return (
+    <div
+      className={status.overdue ? 'waiting-age waiting-age--critical' : 'waiting-age waiting-age--ok'}
+      style={{ fontSize: '0.75rem', marginTop: 2 }}
+    >
+      Due {formatDisplayDateTime(deadline.deadline_at)} · {status.label}
+    </div>
+  );
 }
 
 function waitingToneClass(dateValue) {
@@ -761,6 +776,7 @@ function ConfirmDialog({
   onCancel,
   onConfirm,
   busy = false,
+  children = null,
 }) {
   const { t, tu } = useI18n();
   const resolvedConfirm = confirmLabel || t('action.confirm');
@@ -856,6 +872,7 @@ function ConfirmDialog({
               ))}
             </dl>
           ) : null}
+          {children}
         </div>
 
         <div className="rtm-footer" style={{ justifyContent: 'flex-end', borderTop: 'none', paddingTop: 6 }}>
@@ -1121,6 +1138,7 @@ export function ApprovalCenterPage({
   const [reasonDialog, setReasonDialog] = useState(null);
   const [reasonText, setReasonText] = useState('');
   const [confirmDialog, setConfirmDialog] = useState(null);
+  const [ciApproval, setCiApproval] = useState({ dueDay: '', needsAck: false, ack: false });
   const [pendingFocus, setPendingFocus] = useState(null);
   const [highlightReady, setHighlightReady] = useState(false);
 
@@ -1459,11 +1477,26 @@ export function ApprovalCenterPage({
     'branch-transfers': 'branch_transfer',
   };
 
+  const deadlineFor = (type, id) => summary?.approval_deadlines?.find(
+    (item) => item.type === type && Number(item.id) === Number(id)
+  );
+
   const approveEscalatedCi = async (ciId, approvedLimit) => {
+    const dueDay = Number(ciApproval.dueDay);
+    if (!Number.isInteger(dueDay) || dueDay < 1 || dueDay > 28) {
+      showToast?.('Select a payment due day from 1 to 28.', 'error');
+      return;
+    }
+    if (ciApproval.needsAck && !ciApproval.ack) {
+      showToast?.('Acknowledge the linked other-branch obligations before approving.', 'error');
+      return;
+    }
     setBusyKey(`ci-approve-${ciId}`);
     const result = await patchCreditInvestigation(ciId, {
       status: 'Approved',
       approved_credit_limit: approvedLimit,
+      approved_payment_due_day: dueDay,
+      cross_branch_obligations_acknowledged: Boolean(ciApproval.ack),
     });
     setBusyKey(null);
     if (result.success) {
@@ -2560,9 +2593,10 @@ export function ApprovalCenterPage({
                           {formatDisplayDateTime(row.submissionDate)}
                           {waitingLabel(row.submissionDate) ? (
                             <div className="muted" style={{ fontSize: '0.75rem' }}>
-                              Waiting {waitingLabel(row.submissionDate)}
+                              {waitingLabel(row.submissionDate)}
                             </div>
                           ) : null}
+                          <ApprovalDeadline deadline={deadlineFor('credit', row.id)} />
                         </td>
                         <td><StatusBadge status={row.status || row.displayStatus || 'Pending'} /></td>
                         <td className="table-actions" onClick={(e) => e.stopPropagation()}>
@@ -2574,17 +2608,34 @@ export function ApprovalCenterPage({
                                 label: 'Review details',
                                 onSelect: () => navigate(`${opsBase}/ci-approvals/${row.id || row.ci_id}`),
                               },
-                              {
+                              row.status === 'Pending' && {
                                 key: 'approve',
                                 label: 'Approve',
                                 disabled: Boolean(busyKey),
-                                onSelect: () => {
+                                onSelect: async () => {
                                   const limit = Number(row.requestedLimit);
                                   if (!Number.isFinite(limit) || limit <= 0) {
                                     showToast?.('Requested limit is missing.', 'error');
                                     return;
                                   }
+                                  setBusyKey(`ci-check-${row.id}`);
+                                  const verification = await fetchCiConsolidatedVerification(row.id);
+                                  setBusyKey(null);
+                                  if (!verification.success) {
+                                    showToast?.(verification.message || 'Could not check linked obligations.', 'error');
+                                    return;
+                                  }
+                                  const dueDay = row.requestedPaymentDueDay
+                                    ?? row.livePaymentDueDay
+                                    ?? row.approvedPaymentDueDay
+                                    ?? '';
+                                  setCiApproval({
+                                    dueDay: String(dueDay),
+                                    needsAck: Boolean(verification.data?.summary?.requires_acknowledgment),
+                                    ack: false,
+                                  });
                                   setConfirmDialog({
+                                    ciApproval: true,
                                     title: 'Approve escalated credit',
                                     description: 'Review the request details before approving.',
                                     confirmLabel: 'Approve',
@@ -2606,7 +2657,7 @@ export function ApprovalCenterPage({
                                   });
                                 },
                               },
-                              {
+                              row.status === 'Pending' && {
                                 key: 'reject',
                                 label: 'Reject',
                                 disabled: Boolean(busyKey),
@@ -2670,7 +2721,7 @@ export function ApprovalCenterPage({
                           {formatDisplayDateTime(row.submissionDate)}
                           {waitingLabel(row.submissionDate) ? (
                             <div className="muted" style={{ fontSize: '0.75rem' }}>
-                              Waiting {waitingLabel(row.submissionDate)}
+                              {waitingLabel(row.submissionDate)}
                             </div>
                           ) : null}
                         </td>
@@ -2990,9 +3041,10 @@ export function ApprovalCenterPage({
                               {formatDisplayDateTime(transferRow.date)}
                               {waitingLabel(transferRow.date) ? (
                                 <div className="muted" style={{ fontSize: '0.75rem' }}>
-                                  Waiting {waitingLabel(transferRow.date)}
+                                  {waitingLabel(transferRow.date)}
                                 </div>
                               ) : null}
+                              <ApprovalDeadline deadline={deadlineFor('transfer', transferRow.id)} />
                             </td>
                             <td><StatusBadge status={transferRow.status || 'Pending Approval'} /></td>
                             <td className="table-actions" onClick={(e) => e.stopPropagation()}>
@@ -3215,9 +3267,10 @@ export function ApprovalCenterPage({
                               {formatDisplayDateTime(row.submitted_at || row.created_at || row.received_date)}
                               {waitingLabel(row.submitted_at || row.created_at) ? (
                                 <div className="muted" style={{ fontSize: '0.75rem' }}>
-                                  Waiting {waitingLabel(row.submitted_at || row.created_at)}
+                                  {waitingLabel(row.submitted_at || row.created_at)}
                                 </div>
                               ) : null}
+                              <ApprovalDeadline deadline={deadlineFor('restock', row.restock_id)} />
                             </td>
                             <td><StatusBadge status={row.status || 'Pending Approval'} /></td>
                             <td className="table-actions" onClick={(e) => e.stopPropagation()}>
@@ -3608,9 +3661,10 @@ export function ApprovalCenterPage({
                             {formatDisplayDateTime(transfer.created_at || transfer.updated_at)}
                             {waitingLabel(transfer.created_at || transfer.updated_at) ? (
                               <div className="muted" style={{ fontSize: '0.75rem' }}>
-                                Waiting {waitingLabel(transfer.created_at || transfer.updated_at)}
+                                {waitingLabel(transfer.created_at || transfer.updated_at)}
                               </div>
                             ) : null}
+                            <ApprovalDeadline deadline={deadlineFor('branch_transfer', transfer.transfer_id)} />
                           </td>
                           <td><StatusBadge status={transfer.status || 'Pending OM'} /></td>
                           <td className="table-actions" onClick={(e) => e.stopPropagation()}>
@@ -4033,7 +4087,36 @@ export function ApprovalCenterPage({
           }
         }}
         busy={Boolean(busyKey)}
-      />
+      >
+        {confirmDialog?.ciApproval ? (
+          <div style={{ display: 'grid', gap: 10, marginTop: 12 }}>
+            <label htmlFor="om-ci-due-day" style={{ display: 'grid', gap: 4 }}>
+              <span className="muted">Payment due day</span>
+              <select
+                id="om-ci-due-day"
+                className="filter-select"
+                value={ciApproval.dueDay}
+                onChange={(e) => setCiApproval((prev) => ({ ...prev, dueDay: e.target.value }))}
+              >
+                <option value="">Select day of month</option>
+                {Array.from({ length: 28 }, (_, i) => i + 1).map((day) => (
+                  <option key={day} value={day}>{day}</option>
+                ))}
+              </select>
+            </label>
+            {ciApproval.needsAck ? (
+              <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+                <input
+                  type="checkbox"
+                  checked={ciApproval.ack}
+                  onChange={(e) => setCiApproval((prev) => ({ ...prev, ack: e.target.checked }))}
+                />
+                <span>I acknowledge the unsettled obligations on this customer's linked records at other branches.</span>
+              </label>
+            ) : null}
+          </div>
+        ) : null}
+      </ConfirmDialog>
     </div>
   );
 }

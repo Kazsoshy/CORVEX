@@ -46,12 +46,13 @@ export function InventoryAnalysisPanel({
   showToast,
   canPickBranch = false,
   ownBranchName = '',
+  initialBranchId = '',
 }) {
   const initialRange = getPresetDateRange('this_month');
   const [preset, setPreset] = useState('this_month');
   const [from, setFrom] = useState(initialRange.startDate);
   const [to, setTo] = useState(initialRange.endDate);
-  const [branchId, setBranchId] = useState('');
+  const [branchId, setBranchId] = useState(initialBranchId ? String(initialBranchId) : '');
   const [category, setCategory] = useState('All');
   const [search, setSearch] = useState('');
   const [appliedSearch, setAppliedSearch] = useState('');
@@ -113,6 +114,7 @@ export function InventoryAnalysisPanel({
     ) },
     { key: 'branch', label: 'Branch', render: (row) => row.branchName },
     { key: 'onHand', label: 'On hand', align: 'right', render: (row) => row.available_stock },
+    { key: 'available', label: 'Available', align: 'right', render: (row) => row.available ?? row.available_stock },
     { key: 'sold', label: 'Sold', align: 'right', render: (row) => row.unitsSold },
     { key: 'status', label: 'Status', render: (row) => <StatusBadge status={row.status} /> },
   ];
@@ -211,6 +213,18 @@ export function InventoryAnalysisPanel({
             <dd>{availability.unitsOnHand ?? 0}</dd>
           </div>
           <div>
+            <dt>Available</dt>
+            <dd>{availability.available ?? 0}</dd>
+          </div>
+          <div>
+            <dt>Reserved</dt>
+            <dd>{availability.reserved ?? 0}</dd>
+          </div>
+          <div>
+            <dt>In transit</dt>
+            <dd>{availability.inTransit ?? 0}</dd>
+          </div>
+          <div>
             <dt>Out of stock</dt>
             <dd>{availability.outOfStock ?? 0}</dd>
           </div>
@@ -235,6 +249,31 @@ export function InventoryAnalysisPanel({
               />
             </dt>
             <dd>{availability.unitsSold ?? 0}</dd>
+          </div>
+          <div>
+            <dt>
+              Unit turnover
+              <InfoTip label="About unit turnover" text={data?.notes?.turnover || ''} />
+            </dt>
+            <dd>{availability.unitSalesToOnHand == null ? '—' : `${availability.unitSalesToOnHand}x`}</dd>
+          </div>
+          <div>
+            <dt>
+              Out-of-stock share
+              <InfoTip label="About out-of-stock share" text={data?.notes?.outOfStockShare || ''} />
+            </dt>
+            <dd>{availability.outOfStockSharePct == null ? '—' : `${availability.outOfStockSharePct}%`}</dd>
+          </div>
+          <div>
+            <dt>
+              Stock count accuracy
+              <InfoTip label="About stock count accuracy" text={data?.notes?.countAccuracy || ''} />
+            </dt>
+            <dd>
+              {availability.stockCountAccuracy?.accuracyPct == null
+                ? 'No counts'
+                : `${availability.stockCountAccuracy.accuracyPct}%`}
+            </dd>
           </div>
         </dl>
         <p className="muted" style={{ margin: '8px 0 0', fontSize: '0.8rem' }}>
@@ -262,11 +301,12 @@ export function InventoryAnalysisPanel({
       <section className="panel content-panel">
         <h3 style={{ marginTop: 0 }}>Highest-selling products</h3>
         <p className="muted" style={{ fontSize: '0.85rem' }}>
-          Ranked by Confirmed units sold in this period. Buyer volume is listed separately below.
+          Ranked by Confirmed units sold in this period.{data?.buyers ? ' Buyer volume is listed separately below.' : ''}
         </p>
         <AnalysisTable
           columns={[
             ...productColumns,
+            { key: 'turnover', label: 'Unit turnover', align: 'right', render: (row) => (row.unitSalesToOnHand == null ? '—' : `${row.unitSalesToOnHand}x`) },
             { key: 'cover', label: 'Days of cover', align: 'right', render: (row) => (row.daysOfCover == null ? 'No sales' : row.daysOfCover) },
           ]}
           rows={(data?.highestSelling || []).map((row) => ({ ...row, key: `sold-${row.branchId}-${row.productId}` }))}
@@ -327,6 +367,7 @@ export function InventoryAnalysisPanel({
         />
       </section>
 
+      {data?.buyers ? (
       <section className="panel content-panel">
         <h3 style={{ marginTop: 0 }}>Buyer volume</h3>
         <p className="muted" style={{ fontSize: '0.85rem' }}>
@@ -363,6 +404,7 @@ export function InventoryAnalysisPanel({
           </div>
         </div>
       </section>
+      ) : null}
 
       <section className="panel content-panel">
         <h3 style={{ marginTop: 0 }}>Demand and remaining stock</h3>
@@ -388,6 +430,11 @@ export function InventoryAnalysisPanel({
               { key: 'out', label: 'Out', align: 'right', render: (row) => row.outOfStock },
               { key: 'crit', label: 'Critical', align: 'right', render: (row) => row.critical },
               { key: 'idle', label: 'No sales', align: 'right', render: (row) => row.nonMoving },
+              ...(canPickBranch ? [{ key: 'inspect', label: '', render: (row) => (row.branchId ? (
+                <button type="button" className="button secondary" onClick={() => setBranchId(String(row.branchId))}>
+                  Inspect
+                </button>
+              ) : null) }] : []),
             ]}
             rows={(data?.byBranch || []).map((row) => ({ ...row, key: row.branchId || row.branchName }))}
             emptyTitle="No branch rows"

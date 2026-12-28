@@ -133,6 +133,8 @@ const MIGRATIONS = [
   { file: '119_customer_field_referral.sql', label: '119_customer_field_referral.sql' },
   { file: '120_inventory_transfer_requests.sql', label: '120_inventory_transfer_requests.sql' },
   { file: '121_customer_portal_invite_status.sql', label: '121_customer_portal_invite_status.sql' },
+  { file: '122_overdue_monitoring.sql', label: '122_overdue_monitoring.sql' },
+  { file: '123_referral_visit_and_route_sequence.sql', label: '123_referral_visit_and_route_sequence.sql' },
 ];
 
 async function ensureMigrationsTable() {

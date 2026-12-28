@@ -64,6 +64,20 @@ export async function updateSalesPurchaseRequestStatus(requestId, status, extra 
   }
 }
 
+export async function linkSalesReferralProspect(requestId, customerId) {
+  try {
+    const response = await apiClient.post(`/sales/purchase-requests/${requestId}/prospect`, {
+      customer_id: customerId,
+    });
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to link prospect.',
+    };
+  }
+}
+
 export async function scheduleSalesReferralVisit(requestId, scheduledDate) {
   try {
     const response = await apiClient.post(`/sales/purchase-requests/${requestId}/visit`, {
@@ -106,6 +120,7 @@ export async function createCustomer(payload) {
       match_summary: body.match_summary,
       matches: body.matches,
       data: body.data,
+      initialCredential: body.initialCredential,
     };
   }
 }
@@ -354,7 +369,7 @@ export async function verifyCustomerLocation(customerId, verified = true) {
   }
 }
 
-/** OM/BM: issue a one-time temporary password for an active customer portal login. */
+/** Issue a one-time temporary password for an active customer login. */
 export async function issueTemporaryPortalPassword(customerId, reason) {
   try {
     const response = await apiClient.post(`/customers/${customerId}/temporary-portal-password`, {

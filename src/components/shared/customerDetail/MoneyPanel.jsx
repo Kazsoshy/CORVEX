@@ -21,6 +21,7 @@ import {
 } from '../../../utils/customerDetailModel.js';
 import { InvoiceTermsModal, isInstallmentSale } from './InvoiceTermsModal.jsx';
 import { OverdueReasonValue } from './OverdueReasonValue.jsx';
+import { CreditProfileSummary, useCustomerCreditProfile } from './CreditProfileSummary.jsx';
 
 function ProfileGrid({ rows }) {
   const visible = (rows || []).filter((row) => row && row.value != null && row.value !== '');
@@ -84,7 +85,11 @@ export function MoneyPanel({
   const openCount = invoices.filter((sale) => Number(sale.balance) > 0).length;
   const showFullCredit = role === CUSTOMER_DETAIL_ROLES.branch_manager
     || role === CUSTOMER_DETAIL_ROLES.operating_manager;
-  const canManageBlacklist = showFullCredit && typeof onBlacklistChange === 'function';  const isSales = role === CUSTOMER_DETAIL_ROLES.sales;
+  const canManageBlacklist = showFullCredit && typeof onBlacklistChange === 'function';
+  const creditProfile = useCustomerCreditProfile(
+    showFullCredit ? (customer?.customer_id || customer?.customerId || null) : null
+  );
+  const isSales = role === CUSTOMER_DETAIL_ROLES.sales;
   const showInvoices = !hideInvoices
     && role !== CUSTOMER_DETAIL_ROLES.operating_manager;
 
@@ -242,6 +247,13 @@ export function MoneyPanel({
         </p>
         <ProfileGrid rows={paymentRows} />
       </section>
+
+      {showFullCredit ? (
+        <section className="panel content-panel customer-detail-section">
+          <h3 className="customer-detail-section__title">Credit profile</h3>
+          <CreditProfileSummary {...creditProfile} showFollowUps />
+        </section>
+      ) : null}
 
       {creditExtra ? (
         <section className="panel content-panel customer-detail-section">

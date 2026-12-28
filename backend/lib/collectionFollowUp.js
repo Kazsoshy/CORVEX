@@ -3,6 +3,7 @@
  * Does not change SAW weights (40/30/30) or auto-publish routes.
  */
 import { manilaDateString } from './sawCollection.js';
+import { LONG_OVERDUE_DAYS, OPEN_OVERDUE_CTE, OVERDUE_CUSTOMER_SQL } from './customerStanding.js';
 
 export const FOLLOW_UP = {
   PTP: 'ptp',
@@ -549,12 +550,143 @@ export async function repairOpenFollowUpConsistency(pool, { asOfDate = null } = 
   return summary;
 }
 
+const OVERDUE_ACCOUNT_SQL = `SELECT c.customer_id, o.days_overdue, o.earliest_due::text AS earliest_due
+  FROM customers c
+  JOIN open_overdue o ON o.customer_id = c.customer_id
+  JOIN customer_activity ca ON ca.customer_id = c.customer_id
+  WHERE ca.outstanding_balance > 0`;
+
+/**
+ * Open monitoring for long overdue accounts, refresh the recorded reason,
+ * and close monitoring only once the account is no longer overdue.
+ */
+export async function syncOverdueMonitoring(db, { customerId = null } = {}) {
+  const { explainOverdueAccount, loadOverdueExplanations } = await import('./branchReports.js');
+  const scope = customerId != null ? [Number(customerId)] : [null];
+  const overdue = (await db.query(
+    `WITH ${OPEN_OVERDUE_CTE}
+     ${OVERDUE_ACCOUNT_SQL}
+       AND ($1::int IS NULL OR c.customer_id = $1::int)`,
+    scope
+  )).rows;
+  const overdueById = new Map(overdue.map((row) => [Number(row.customer_id), row]));
+  const existing = new Map((await db.query(
+    `SELECT customer_id, monitoring_status, overdue_reason, reason_recorded_at
+     FROM collection_follow_up_counters
+     WHERE monitoring_status IS NOT NULL
+       AND ($1::int IS NULL OR customer_id = $1::int)`,
+    scope
+  )).rows.map((row) => [Number(row.customer_id), row]));
+
+  const summary = { opened: 0, updated: 0, closed: 0 };
+  for (const [id, row] of existing) {
+    if (row.monitoring_status !== 'open' || overdueById.has(id)) continue;
+    await db.query(
+      `UPDATE collection_follow_up_counters
+       SET monitoring_status = 'closed',
+           monitoring_closed_at = CURRENT_TIMESTAMP,
+           monitoring_history = monitoring_history || $2::jsonb,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE customer_id = $1`,
+      [id, JSON.stringify([revisionEvent({ action: 'closed', note: 'Account is no longer overdue.' })])]
+    );
+    summary.closed += 1;
+  }
+
+  const tracked = overdue.filter((row) => (
+    Number(row.days_overdue) >= LONG_OVERDUE_DAYS
+    || existing.get(Number(row.customer_id))?.monitoring_status === 'open'
+  ));
+  const explanations = await loadOverdueExplanations(db, tracked.map((row) => row.customer_id));
+
+  for (const row of tracked) {
+    const id = Number(row.customer_id);
+    const current = existing.get(id);
+    const source = explanations.get(id) || null;
+    const reason = source ? explainOverdueAccount(source).label : null;
+    const recordedAt = source?.recordedAt ? new Date(source.recordedAt).toISOString() : null;
+    const isOpen = current?.monitoring_status === 'open';
+    const previousAt = current?.reason_recorded_at ? new Date(current.reason_recorded_at).toISOString() : null;
+    const reasonChanged = Boolean(reason) && (reason !== current?.overdue_reason || recordedAt !== previousAt);
+    if (isOpen && !reasonChanged) continue;
+
+    const events = [];
+    if (!isOpen) {
+      events.push(revisionEvent({
+        action: 'opened',
+        meta: { days_overdue: Number(row.days_overdue), overdue_since: row.earliest_due },
+      }));
+    }
+    if (reason && (!isOpen || reasonChanged)) {
+      events.push(revisionEvent({
+        actorUserId: source.recordedBy,
+        action: 'reason_recorded',
+        note: reason,
+        meta: { report_id: source.reportId, activity_type: source.activityType, recorded_at: recordedAt },
+      }));
+    }
+
+    await db.query(
+      `INSERT INTO collection_follow_up_counters (
+         customer_id, monitoring_status, overdue_reason, reason_recorded_by, reason_recorded_at,
+         monitoring_started_at, monitoring_history, updated_at
+       ) VALUES ($1, 'open', $2, $3, $4, CURRENT_TIMESTAMP, $5::jsonb, CURRENT_TIMESTAMP)
+       ON CONFLICT (customer_id) DO UPDATE
+         SET monitoring_status = 'open',
+             overdue_reason = EXCLUDED.overdue_reason,
+             reason_recorded_by = EXCLUDED.reason_recorded_by,
+             reason_recorded_at = EXCLUDED.reason_recorded_at,
+             monitoring_started_at = CASE
+               WHEN collection_follow_up_counters.monitoring_status = 'open'
+                 THEN collection_follow_up_counters.monitoring_started_at
+               ELSE CURRENT_TIMESTAMP END,
+             monitoring_closed_at = NULL,
+             monitoring_history = collection_follow_up_counters.monitoring_history || EXCLUDED.monitoring_history,
+             updated_at = CURRENT_TIMESTAMP`,
+      [id, reason, source?.recordedBy ?? null, recordedAt, JSON.stringify(events)]
+    );
+    if (isOpen) summary.updated += 1;
+    else summary.opened += 1;
+  }
+  return summary;
+}
+
+export async function loadOverdueMonitoring(db, customerIds) {
+  const ids = [...new Set((customerIds || []).map(Number).filter((n) => Number.isFinite(n) && n > 0))];
+  if (!ids.length) return new Map();
+  const res = await db.query(
+    `SELECT f.customer_id, f.monitoring_status, f.overdue_reason, f.reason_recorded_by,
+            f.reason_recorded_at, f.monitoring_started_at, f.monitoring_closed_at,
+            f.monitoring_history, u.full_name AS reason_recorded_by_name
+     FROM collection_follow_up_counters f
+     LEFT JOIN users u ON u.id = f.reason_recorded_by
+     WHERE f.customer_id = ANY($1::int[]) AND f.monitoring_status IS NOT NULL`,
+    [ids]
+  );
+  return new Map(res.rows.map((row) => [Number(row.customer_id), row]));
+}
+
 export async function resetFollowUpCountersOnPayment(client, customerId) {
   await client.query(
     `UPDATE collection_follow_up_counters
      SET not_available_count = 0, updated_at = CURRENT_TIMESTAMP
      WHERE customer_id = $1`,
     [customerId]
+  );
+  const stillOverdue = await client.query(
+    `SELECT 1 FROM customers c
+     JOIN customer_activity ca ON ca.customer_id = c.customer_id
+     WHERE c.customer_id = $1 AND ca.outstanding_balance > 0 AND ${OVERDUE_CUSTOMER_SQL}`,
+    [customerId]
+  );
+  if (stillOverdue.rows.length) return;
+  await client.query(
+    `UPDATE collection_follow_up_counters
+     SET monitoring_status = 'closed',
+         monitoring_closed_at = CURRENT_TIMESTAMP,
+         monitoring_history = monitoring_history || $2::jsonb
+     WHERE customer_id = $1 AND monitoring_status = 'open'`,
+    [customerId, JSON.stringify([revisionEvent({ action: 'closed', note: 'Account is no longer overdue.' })])]
   );
   await client.query(
     `UPDATE field_activity_reports
@@ -613,7 +745,7 @@ export async function markBrokenPromises(pool, { asOfDate, ptpGraceDays = DEFAUL
 
 /**
  * Customer IDs that must stay out of SAW on asOfDate for a collector.
- * - open bm_review / dispute_hold always
+ * - open dispute_hold always (bm_review stays dispatchable)
  * - open ptp/retry/return_visit with next_visit_date null or > asOf
  * - open case with excluded_collector_id = collectorId
  * - open return_visit with assignee set and !== collectorId (even when due)
@@ -638,7 +770,7 @@ export async function loadSawExcludedCustomerIds(pool, customerIds, asOfDate, {
          AND follow_up_reason = ANY($3::text[])
        ORDER BY customer_id, created_at DESC
      ) latest
-     WHERE follow_up_reason IN ('bm_review', 'dispute_hold')
+     WHERE follow_up_reason = 'dispute_hold'
         OR (
           follow_up_reason IN ('ptp', 'retry', 'return_visit')
           AND (next_visit_date IS NULL OR next_visit_date > $2::date)

@@ -21,8 +21,12 @@ import {
 import { CustomerPurchaseRequestsPage } from './CustomerPurchaseRequestsPage.jsx';
 import { downloadPdf } from '../../utils/dataExport.js';
 import { NotificationsInbox } from '../shared/NotificationsInbox';
+import { inferNotificationEntity } from '../../api/notificationService.js';
 import { formatDisplayDate, formatCurrency, formatPhone } from '../../utils/formatters.js';
-import { paymentStanding, daysOverdue } from '../../utils/customerStanding.js';
+import { paymentStanding, daysOverdue, overdueBandLabel } from '../../utils/customerStanding.js';
+import { CUSTOMER_DETAIL_ROLES } from '../../utils/customerDetailModel.js';
+import { CustomerDetailShell } from '../shared/customerDetail/CustomerDetailShell.jsx';
+import { ProfileFact, copyProfileValue } from '../shared/profileParts';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
@@ -72,6 +76,10 @@ function LoginPage({
     try {
       const data = await apiLogin(email.trim(), password);
       if (data.success && data.user?.role?.slug === 'customer') {
+        if (data.user.mustChangePassword) {
+          navigate('/login');
+          return;
+        }
         navigate(getEntryPathForRole('customer'));
         return;
       }
@@ -97,11 +105,11 @@ function LoginPage({
       </div>
 
       <h2>Sign in to your account</h2>
-      <p className="text-ink/70">Use the email and password you set when activating your portal account.</p>
+      <p className="text-ink/70">Use your @corvex.ph login email and password. First sign-in requires a new password.</p>
 
       <label>
         Email
-        <input value={email} onChange={e => setEmail(e.target.value)} placeholder="you@business.com" autoComplete="username" />
+        <input value={email} onChange={e => setEmail(e.target.value)} placeholder="name@corvex.ph" autoComplete="username" />
         {errors.email ? <span className="form-error">{errors.email}</span> : null}
       </label>
 
@@ -132,192 +140,159 @@ function monthStartKey(monthStart) {
   return String(monthStart).slice(0, 10);
 }
 
-const ACCOUNT_DETAIL_TABS = Object.freeze([
-  { id: 'personal', label: 'Personal Information' },
-  { id: 'account', label: 'Account Information' },
-  { id: 'financial', label: 'Financial Information' },
-  { id: 'monitoring', label: 'Account Monitoring' },
-]);
+function AccountSection({ title, facts, showToast, children }) {
+  return (
+    <section className="panel content-panel customer-detail-section">
+      <h3 className="customer-detail-section__title">{title}</h3>
+      <div className="profile-facts">
+        {facts.filter(Boolean).map((fact) => (
+          <ProfileFact
+            key={fact.label}
+            label={fact.label}
+            value={fact.value}
+            copyText={fact.copy || ''}
+            onCopy={(value, label) => copyProfileValue(value, label, showToast)}
+          />
+        ))}
+      </div>
+      {children ? <div className="flex flex-wrap gap-2 mt-3">{children}</div> : null}
+    </section>
+  );
+}
 
-function AccountDetailsPage() {
+function AccountDetailsPage({ showToast }) {
   const navigate = useNavigate();
   const [account, setAccount] = useState(null);
   const [balances, setBalances] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState('personal');
+  const [reloadKey, setReloadKey] = useState(0);
   useEffect(() => {
+    let active = true;
     async function load() {
+      setLoading(true);
       const [meRes, balRes] = await Promise.all([
         fetchCustomerPortalMe(),
         fetchCustomerPortalBalances(),
       ]);
-      if (meRes.success && meRes.data) setAccount(meRes.data);
-      if (balRes.success) setBalances(balRes.data || null);
+      if (!active) return;
+      setAccount(meRes.success && meRes.data ? meRes.data : null);
+      setBalances(balRes.success ? (balRes.data || null) : null);
       setLoading(false);
     }
     load();
-  }, []);
+    return () => { active = false; };
+  }, [reloadKey]);
   if (loading) return <LoadingState message="Loading account details…" />;
-  if (!account) return <EmptyState title="Account unavailable" description="Could not load your customer record." />;
+  if (!account) {
+    return (
+      <EmptyState
+        title="Account unavailable"
+        description="Could not load your customer record."
+        actionLabel="Try again"
+        onAction={() => setReloadKey((n) => n + 1)}
+      />
+    );
+  }
+  const customer = { ...account, daysOverdue: account.days_overdue };
   const standing = paymentStanding(account);
-  const overdueDays = daysOverdue({
-    ...account,
-    daysOverdue: account.days_overdue,
-    has_overdue_invoice: account.has_overdue_invoice,
-  });
-  const recorded = balances?.recorded_overdue_reason;
-  const onTabKeyDown = (event) => {
-    const keys = ACCOUNT_DETAIL_TABS.map((tab) => tab.id);
-    const at = keys.indexOf(activeTab);
-    let next = -1;
-    if (event.key === 'ArrowRight') next = (at + 1) % keys.length;
-    else if (event.key === 'ArrowLeft') next = (at - 1 + keys.length) % keys.length;
-    else if (event.key === 'Home') next = 0;
-    else if (event.key === 'End') next = keys.length - 1;
-    if (next < 0) return;
-    event.preventDefault();
-    const nextId = keys[next];
-    setActiveTab(nextId);
-    document.getElementById(`account-details-tab-${nextId}`)?.focus();
-  };
-  return <div className="page customer-page">
-    <div
-      className="segmented-control cp-account-details-tabs"
-      role="tablist"
-      aria-label="Account details sections"
-      onKeyDown={onTabKeyDown}
-    >
-      {ACCOUNT_DETAIL_TABS.map((tab) => (
-        <button
-          key={tab.id}
-          id={`account-details-tab-${tab.id}`}
-          type="button"
-          role="tab"
-          aria-selected={activeTab === tab.id}
-          aria-controls={`account-details-panel-${tab.id}`}
-          tabIndex={activeTab === tab.id ? 0 : -1}
-          className={activeTab === tab.id ? 'segment active' : 'segment'}
-          onClick={() => setActiveTab(tab.id)}
-        >
-          {tab.label}
-        </button>
-      ))}
-    </div>
+  const overdueDays = daysOverdue(customer);
+  const recorded = balances?.recorded_overdue_reason || account.recorded_overdue_reason;
+  const isOverdue = overdueDays > 0 || Number(balances?.overdue_count) > 0;
+  const name = [account.first_name, account.middle_name, account.last_name].filter(Boolean).join(' ') || 'Customer';
+  const customerId = account.customer_code || String(account.customer_id);
+  const phone = account.contact_phone ? (formatPhone(account.contact_phone) || account.contact_phone) : '';
+  const link = (label, path) => (
+    <button className="button secondary" type="button" onClick={() => navigate(path)}>{label}</button>
+  );
 
-    <section
-      className="panel content-panel relative overflow-hidden"
-      id="account-details-panel-personal"
-      role="tabpanel"
-      aria-labelledby="account-details-tab-personal"
-      hidden={activeTab !== 'personal'}
-    >
-      <div className="list-section-header"><h3>Personal Information</h3></div>
-      <DetailRowsTable rows={[
-        { label: 'Full Name', value: <strong>{`${account.first_name || ''} ${account.middle_name || ''} ${account.last_name || ''}`.replace(/\s+/g, ' ').trim() || '—'}</strong> },
-        { label: 'Customer ID', value: <span className="mono-cell">{account.customer_id || '—'}</span> },
-        { label: 'Account Number', value: <span className="mono-cell">{account.customer_code || '—'}</span> },
-        { label: 'Contact Number', value: formatPhone(account.contact_phone) },
-        { label: 'Portal Email', value: account.portal_email || '—' },
-        { label: 'Sign-in Email', value: account.sign_in_email || '—' },
-        { label: 'Registered Address', value: account.complete_address || account.address || '—' },
-      ]} />
-    </section>
-
-    <section
-      className="panel content-panel relative overflow-hidden"
-      id="account-details-panel-account"
-      role="tabpanel"
-      aria-labelledby="account-details-tab-account"
-      hidden={activeTab !== 'account'}
-    >
-      <div className="list-section-header"><h3>Account Information</h3></div>
-      <DetailRowsTable rows={[
-        { label: 'Account Status', value: <StatusBadge status={account.status || '—'} /> },
-        { label: 'Portal Status', value: <StatusBadge status={portalStatusLabel(account.portal_status)} /> },
-        { label: 'Account Created', value: account.created_at ? formatDisplayDate(account.created_at) : '—' },
-        { label: 'Assigned Branch', value: account.branch_name || '—' },
-        { label: 'Territory', value: account.territory_name || '—' },
-        { label: 'Assigned Sales Agent', value: account.assigned_sales_agent_name || 'Not assigned yet' },
-        { label: 'Agent Employee ID', value: account.assigned_sales_agent_employee_id || '—' },
-        { label: 'Credit Limit', value: formatCurrency(Number(account.credit_limit || 0)) },
-      ]} />
-    </section>
-
-    <section
-      className="panel content-panel relative overflow-hidden"
-      id="account-details-panel-financial"
-      role="tabpanel"
-      aria-labelledby="account-details-tab-financial"
-      hidden={activeTab !== 'financial'}
-    >
-      <div className="list-section-header"><h3>Financial Information</h3></div>
-      <DetailRowsTable rows={[
-        { label: 'Outstanding Balance', value: <strong>{formatCurrency(Number(account.outstanding_balance || 0))}</strong> },
-        { label: 'Total Overdue Balance', value: formatCurrency(Number(balances?.overdue_total || 0)) },
-        { label: 'Overdue Payments', value: String(balances?.overdue_count ?? 0) },
-        ...(overdueDays > 0 || Number(balances?.overdue_count) > 0 ? [{
-          label: 'Recorded Overdue Reason',
-          value: <OverdueReasonValue source={{ recorded_overdue_reason: recorded }} />,
-        }] : []),
-        {
-          label: 'Next Payment Deadline',
-          value: account.earliest_due_date ? formatDisplayDate(account.earliest_due_date) : '—',
-        },
-        {
-          label: 'Payment Due Day',
-          value: account.payment_due_day ? `Day ${account.payment_due_day}` : '—',
-        },
-        {
-          label: 'Monthly Payment',
-          value: Number(account.monthly_amount) > 0
-            ? formatCurrency(Number(account.monthly_amount))
-            : '—',
-        },
-      ]} />
-      <div className="flex flex-wrap gap-2 mt-3">
-        <button className="button secondary" type="button" onClick={() => navigate('/customer/payment-history')}>
-          Payment history
-        </button>
-        <button className="button secondary" type="button" onClick={() => navigate('/customer/payment-schedule')}>
-          Payment schedule
-        </button>
-      </div>
-    </section>
-
-    <section
-      className="panel content-panel relative overflow-hidden"
-      id="account-details-panel-monitoring"
-      role="tabpanel"
-      aria-labelledby="account-details-tab-monitoring"
-      hidden={activeTab !== 'monitoring'}
-    >
-      <div className="list-section-header"><h3>Account Monitoring</h3></div>
-      <DetailRowsTable rows={[
-        { label: 'Payment Standing', value: <StatusBadge status={standing} /> },
-        { label: 'Payment Status', value: <StatusBadge status={account.payment_status || '—'} /> },
-        {
-          label: 'Overdue Duration',
-          value: overdueDays > 0 ? `${overdueDays} day${overdueDays === 1 ? '' : 's'}` : 'None',
-        },
-        {
-          label: 'Recorded Overdue Reason',
-          value: <OverdueReasonValue source={{ recorded_overdue_reason: recorded }} />,
-        },
-        {
-          label: 'Collection Remarks',
-          value: recorded?.remarks || '—',
-        },
-      ]} />
-      <div className="flex flex-wrap gap-2 mt-3">
-        <button className="button secondary" type="button" onClick={() => navigate('/customer/balances')}>
-          View overdue accounts
-        </button>
-        <button className="button secondary" type="button" onClick={() => navigate('/customer/purchase-requests')}>
-          Contact sales agent
-        </button>
-      </div>
-    </section>
-  </div>;
+  return (
+    <CustomerDetailShell
+      role={CUSTOMER_DETAIL_ROLES.customer}
+      customer={customer}
+      primaryActions={[{
+        key: 'settings',
+        label: 'Update contact information',
+        variant: 'secondary',
+        onClick: () => navigate('/customer/account-settings'),
+      }]}
+      overview={(
+        <div className="customer-detail-stack">
+          <AccountSection title="Personal information" showToast={showToast} facts={[
+            { label: 'Customer ID', value: customerId, copy: customerId },
+            { label: 'Full Name', value: name },
+            { label: 'Email Address', value: account.portal_email, copy: account.portal_email },
+            { label: 'Sign-in email', value: account.sign_in_email, copy: account.sign_in_email },
+            { label: 'Contact Number', value: phone, copy: account.contact_phone },
+            { label: 'Account Registration Date', value: formatDisplayDate(account.created_at) },
+            { label: 'Account Status', value: <StatusBadge status={account.status || '—'} /> },
+            { label: 'Portal status', value: <StatusBadge status={portalStatusLabel(account.portal_status)} /> },
+          ]} />
+          <AccountSection title="Assigned staff" showToast={showToast} facts={[
+            { label: 'Branch', value: account.branch_name },
+            { label: 'Sales agent', value: account.assigned_sales_agent_name || 'Not assigned yet' },
+            account.assigned_sales_agent_employee_id
+              ? { label: 'Agent employee ID', value: account.assigned_sales_agent_employee_id }
+              : null,
+          ]}>
+            {link('Contact sales agent', '/customer/purchase-requests?view=help')}
+          </AccountSection>
+        </div>
+      )}
+      money={(
+        <div className="customer-detail-stack">
+          <AccountSection title="Balance" showToast={showToast} facts={[
+            { label: 'Outstanding balance', value: formatCurrency(Number(account.outstanding_balance || 0)) },
+            { label: 'Overdue balance', value: formatCurrency(Number(balances?.overdue_total || 0)) },
+            { label: 'Credit limit', value: formatCurrency(Number(account.credit_limit || 0)) },
+            { label: 'Purchase volume', value: formatCurrency(account.purchase_volume) },
+            { label: 'Last collection', value: formatDisplayDate(account.last_collection_date) },
+          ]}>
+            {link('Payment history', '/customer/payment-history')}
+          </AccountSection>
+          <AccountSection title="Payment terms" showToast={showToast} facts={[
+            { label: 'Next payment deadline', value: account.earliest_due_date ? formatDisplayDate(account.earliest_due_date) : '—' },
+            { label: 'Payment due day', value: account.payment_due_day ? `Day ${account.payment_due_day}` : '—' },
+            { label: 'Monthly payment', value: Number(account.monthly_amount) > 0 ? formatCurrency(Number(account.monthly_amount)) : '—' },
+          ]}>
+            {link('Payment schedule', '/customer/payment-schedule')}
+          </AccountSection>
+        </div>
+      )}
+      activity={(
+        <div className="customer-detail-stack">
+          <AccountSection title="Account standing" showToast={showToast} facts={[
+            { label: 'Payment standing', value: <StatusBadge status={standing} /> },
+            { label: 'Payment status', value: <StatusBadge status={account.payment_status || '—'} /> },
+            { label: 'Overdue payments', value: String(balances?.overdue_count ?? 0) },
+            {
+              label: 'Overdue duration',
+              value: overdueDays > 0
+                ? `${overdueDays} day${overdueDays === 1 ? '' : 's'} · ${overdueBandLabel(overdueDays)}`
+                : 'None',
+            },
+            isOverdue ? {
+              label: 'Recorded overdue reason',
+              value: <OverdueReasonValue source={{ recorded_overdue_reason: recorded }} />,
+            } : null,
+          ]}>
+            {link('View balances', '/customer/balances')}
+          </AccountSection>
+        </div>
+      )}
+      location={(
+        <div className="customer-detail-stack">
+          <AccountSection title="Location" showToast={showToast} facts={[
+            { label: 'Complete Address', value: account.complete_address || account.address },
+            { label: 'Assigned Territory', value: account.territory_name || 'Unassigned' },
+            account.address_barangay ? { label: 'Barangay', value: account.address_barangay } : null,
+            account.address_city ? { label: 'City / Municipality', value: account.address_city } : null,
+            account.address_province ? { label: 'Province', value: account.address_province } : null,
+            { label: 'Branch', value: account.branch_name },
+          ]} />
+        </div>
+      )}
+    />
+  );
 }
 function ReceiptsPage({
   navigate,
@@ -563,6 +538,7 @@ function NotificationsPage({
       roleKey="customer"
       resolveRelatedPath={(item) => {
         const category = String(item.category || '').toLowerCase();
+        if (inferNotificationEntity(item) === 'purchase_request') return '/customer/purchase-requests';
         if (category.includes('receipt') || category.includes('payment') || category.includes('collection')) return '/customer/payment-history';
         if (category.includes('invoice') || category.includes('purchase')) return '/customer/purchases';
         if (category.includes('overdue') || category.includes('due')) return '/customer/balances';

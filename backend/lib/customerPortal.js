@@ -1,6 +1,9 @@
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { sendPortalActivationEmail } from './customerPortalEmail.js';
+import { generateTemporaryPassword } from './initialCredentials.js';
+
+const CUSTOMER_LOGIN_EMAIL_RE = /^[^\s@]+@corvex\.ph$/;
 
 /** Default 24 hours — override with PORTAL_INVITE_TTL_HOURS in .env */
 const INVITE_TTL_MS = (Number(process.env.PORTAL_INVITE_TTL_HOURS) || 24) * 60 * 60 * 1000;
@@ -76,6 +79,175 @@ export async function getCustomerRoleId(client) {
     throw new Error('Customer role is not configured in the database.');
   }
   return result.rows[0].role_id;
+}
+
+export function normalizeCustomerLoginEmail(email) {
+  return String(email || '').trim().toLowerCase();
+}
+
+export function isCustomerLoginEmail(email) {
+  return CUSTOMER_LOGIN_EMAIL_RE.test(normalizeCustomerLoginEmail(email));
+}
+
+function loginError(message, status = 400, code = null) {
+  const err = new Error(message);
+  err.status = status;
+  if (code) err.code = code;
+  return err;
+}
+
+export async function assertCustomerLoginEmailAvailable(client, email, {
+  excludeUserId = null,
+  excludeCustomerId = null,
+} = {}) {
+  const normalized = normalizeCustomerLoginEmail(email);
+  if (!isCustomerLoginEmail(normalized)) {
+    throw loginError('Login email must be a unique address ending in @corvex.ph.');
+  }
+
+  const userDup = excludeUserId
+    ? await client.query(`SELECT id FROM users WHERE LOWER(email) = $1 AND id <> $2 LIMIT 1`, [normalized, excludeUserId])
+    : await client.query(`SELECT id FROM users WHERE LOWER(email) = $1 LIMIT 1`, [normalized]);
+  if (userDup.rows.length) {
+    throw loginError('An account with this email already exists (including disabled accounts).', 409, 'EMAIL_IN_USE');
+  }
+
+  const customerDup = excludeCustomerId
+    ? await client.query(
+      `SELECT customer_id FROM customers WHERE LOWER(portal_email) = $1 AND customer_id <> $2 LIMIT 1`,
+      [normalized, excludeCustomerId]
+    )
+    : await client.query(
+      `SELECT customer_id FROM customers WHERE LOWER(portal_email) = $1 LIMIT 1`,
+      [normalized]
+    );
+  if (customerDup.rows.length) {
+    throw loginError('This login email is already used by another customer.', 409, 'EMAIL_IN_USE');
+  }
+
+  return normalized;
+}
+
+/**
+ * Sales Agent / customer-record path: Active Customer login with a one-time temporary password.
+ * Role is always Customer. Does not send email.
+ */
+export async function createActiveCustomerLogin(client, {
+  customerId,
+  branchId,
+  portalEmail,
+  contactFirstName,
+  contactLastName,
+  contactPhone,
+}) {
+  const email = await assertCustomerLoginEmailAvailable(client, portalEmail, { excludeCustomerId: customerId });
+
+  const linked = await client.query(
+    `SELECT user_id, portal_status FROM customers WHERE customer_id = $1`,
+    [customerId]
+  );
+  if (!linked.rows.length) {
+    throw loginError('Customer not found.', 404);
+  }
+  if (linked.rows[0].user_id) {
+    throw loginError('This customer already has a login account.');
+  }
+
+  const roleId = await getCustomerRoleId(client);
+  const temporaryPassword = generateTemporaryPassword();
+  const passwordHash = await bcrypt.hash(temporaryPassword, 12);
+  const firstName = (contactFirstName || 'Customer').trim().slice(0, 50);
+  const lastName = (contactLastName || 'Account').trim().slice(0, 50);
+  const phone = contactPhone ? String(contactPhone).trim().slice(0, 30) : null;
+
+  const userResult = await client.query(
+    `INSERT INTO users
+       (first_name, last_name, email, password_hash, role_id, branch_id, status, phone, must_change_password)
+     VALUES ($1, $2, $3, $4, $5, $6, 'Active', $7, TRUE)
+     RETURNING id`,
+    [firstName, lastName, email, passwordHash, roleId, branchId, phone]
+  );
+  const userId = userResult.rows[0].id;
+
+  await client.query(
+    `UPDATE customers
+     SET user_id = $1, portal_email = $2, portal_status = 'active', updated_at = CURRENT_TIMESTAMP
+     WHERE customer_id = $3`,
+    [userId, email, customerId]
+  );
+
+  return {
+    userId,
+    portalEmail: email,
+    temporaryPassword,
+    mustChangePassword: true,
+  };
+}
+
+/**
+ * Finish or recover a Customer login without SMTP: set Active, issue a new temporary password.
+ */
+export async function issueCustomerLoginTemporaryPassword(client, {
+  customerId,
+  portalEmail,
+}) {
+  const customerResult = await client.query(
+    `SELECT customer_id, branch_id, user_id, portal_email, portal_status,
+            contact_person_fname, contact_person_lname, first_name, last_name, contact_phone
+     FROM customers WHERE customer_id = $1`,
+    [customerId]
+  );
+  if (!customerResult.rows.length) {
+    throw loginError('Customer not found.', 404);
+  }
+  const customer = customerResult.rows[0];
+  const email = portalEmail || customer.portal_email;
+
+  if (!customer.user_id) {
+    return createActiveCustomerLogin(client, {
+      customerId,
+      branchId: customer.branch_id,
+      portalEmail: email,
+      contactFirstName: customer.contact_person_fname || customer.first_name,
+      contactLastName: customer.contact_person_lname || customer.last_name,
+      contactPhone: customer.contact_phone,
+    });
+  }
+
+  const normalized = await assertCustomerLoginEmailAvailable(client, email, {
+    excludeUserId: customer.user_id,
+    excludeCustomerId: customerId,
+  });
+
+  const temporaryPassword = generateTemporaryPassword();
+  const passwordHash = await bcrypt.hash(temporaryPassword, 12);
+
+  await client.query(
+    `UPDATE users
+        SET email = $1,
+            password_hash = $2,
+            status = 'Active',
+            must_change_password = TRUE,
+            session_revoked_at = NOW(),
+            failed_login_count = 0,
+            login_locked_until = NULL,
+            updated_at = CURRENT_TIMESTAMP
+      WHERE id = $3`,
+    [normalized, passwordHash, customer.user_id]
+  );
+  await client.query(
+    `UPDATE customers
+        SET portal_email = $1, portal_status = 'active', updated_at = CURRENT_TIMESTAMP
+      WHERE customer_id = $2`,
+    [normalized, customerId]
+  );
+
+  return {
+    userId: customer.user_id,
+    portalEmail: normalized,
+    temporaryPassword,
+    mustChangePassword: true,
+  };
 }
 
 export async function createPortalInvitation(client, {

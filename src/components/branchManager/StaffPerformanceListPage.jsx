@@ -240,12 +240,16 @@ const STAFF_PERF_CALC_COPY = (
   </div>
 );
 
+function isRankedCollector(row) {
+  return Boolean(row.hasAssignments) || Number(row.collectedAmount) > 0;
+}
+
 function sortRows(rows, { tab, sortKey, sortDir }) {
   const list = [...rows];
   const dir = sortDir === 'asc' ? 1 : -1;
   list.sort((a, b) => {
-    if (tab === 'collectors' && Boolean(a.hasAssignments) !== Boolean(b.hasAssignments)) {
-      return a.hasAssignments ? -1 : 1;
+    if (tab === 'collectors' && isRankedCollector(a) !== isRankedCollector(b)) {
+      return isRankedCollector(a) ? -1 : 1;
     }
     let cmp = 0;
     if (tab === 'collectors') {
@@ -349,7 +353,7 @@ function rankByMetric(rows, getValue) {
   });
   const ranks = new Map();
   ordered.forEach((row, index) => {
-    ranks.set(String(row.id), index + 1);
+    if ((Number(getValue(row)) || 0) > 0) ranks.set(String(row.id), index + 1);
   });
   return ranks;
 }
@@ -592,8 +596,10 @@ export function StaffPerformanceListPage({
     [collectors],
   );
   const salesRanks = useMemo(
-    () => rankByMetric(salesAgents, (row) => row.confirmedRevenue),
-    [salesAgents],
+    () => rankByMetric(salesAgents, sortKey === 'prospects'
+      ? (row) => row.prospectVisits
+      : (row) => row.confirmedRevenue),
+    [salesAgents, sortKey],
   );
 
   const rangeLabel = payload?.displayRange
@@ -785,11 +791,11 @@ export function StaffPerformanceListPage({
       ),
     },
     {
-      label: 'Prospect visits',
+      label: 'Prospects visited',
       info: (
         <InfoTip
-          label="Prospect visits meaning"
-          text="Completed Sales visits to customers with no prior Confirmed invoice before the visit date."
+          label="Prospects visited meaning"
+          text="Distinct customers visited by each agent who had no Confirmed invoice before the visit date."
         />
       ),
       value: String(summary.prospectVisits ?? 0),
@@ -834,7 +840,7 @@ export function StaffPerformanceListPage({
 
   const collectorLeaders = useMemo(() => {
     const assigned = collectors.filter((c) => c.hasAssignments);
-    const topCash = pickLeader(assigned, (c) => c.collectedAmount);
+    const topCash = pickLeader(collectors, (c) => c.collectedAmount);
     const topStops = pickLeader(assigned, (c) => c.productiveVisits);
     const topFar = pickLeader(collectors, (c) => c.fieldActivitiesCompleted);
     return [
@@ -843,7 +849,7 @@ export function StaffPerformanceListPage({
         label: 'Highest collections',
         name: topCash.row.name,
         valueLabel: formatCurrency(topCash.value),
-        tip: 'Highest completed collections among collectors with assigned stops in this period.',
+        tip: 'Highest completed collections in this period.',
       } : null,
       topStops ? {
         key: 'stops',
@@ -884,10 +890,10 @@ export function StaffPerformanceListPage({
       } : null,
       topProspects ? {
         key: 'prospects',
-        label: 'Most prospect visits',
+        label: 'Most prospects visited',
         name: topProspects.row.name,
-        valueLabel: `${topProspects.value} visits`,
-        tip: 'Most completed visits to customers with no prior Confirmed invoice.',
+        valueLabel: `${topProspects.value} ${topProspects.value === 1 ? 'prospect' : 'prospects'}`,
+        tip: 'Most distinct customers visited who had no prior Confirmed invoice.',
       } : null,
       topFar ? {
         key: 'fars',
@@ -1363,8 +1369,8 @@ export function StaffPerformanceListPage({
                             onSort={() => toggleSort('visits')}
                           />
                           <TipHeader
-                            label="Prospect visits"
-                            tip="Completed Sales visits to customers with no prior Confirmed invoice before the visit date."
+                            label="Prospects visited"
+                            tip="Distinct customers visited who had no Confirmed invoice before the visit date."
                             align="right"
                             sortable
                             sortDir={sortKey === 'prospects' ? sortDir : null}

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { StatsGrid } from '../shared/StatsGrid';
 import { usePagination } from '../../hooks/usePagination';
 import { Pagination } from '../shared/Pagination';
+import { OverdueAccountsList } from '../shared/OverdueAccountsList';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
@@ -725,64 +726,12 @@ export function CustomerBalancesPage() {
         { label: 'Longest Overdue', value: longestOverdue > 0 ? `${longestOverdue} day${longestOverdue === 1 ? '' : 's'}` : 'None' },
       ]} />
 
-      <section className="panel content-panel relative overflow-hidden">
-        <div className="list-section-header">
-          <div>
-            <h3>Overdue Account Monitoring</h3>
-            <p className="list-section-subtitle">
-              Open invoices past their payment deadline, with remaining balances and recorded overdue reasons.
-            </p>
-          </div>
-        </div>
-        {!overdueRows.length ? (
-          <EmptyState
-            title="No overdue accounts"
-            description="You have no invoices past their payment deadline right now."
-          />
-        ) : (
-          <div className="corvex-table-wrapper">
-            <table className="corvex-table">
-              <thead>
-                <tr>
-                  <th>Invoice</th>
-                  <th>Outstanding</th>
-                  <th>Overdue Amount</th>
-                  <th>Payment Deadline</th>
-                  <th>Duration</th>
-                  <th>Reason / Status</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {overdueRows.map((invoice) => (
-                  <tr key={`monitor-${invoice.sales_invoices_id}`}>
-                    <td>
-                      <strong>{invoice.invoice_number}</strong>
-                      <div className="muted">{termsLabel(invoice)}</div>
-                    </td>
-                    <td>{formatCurrency(invoice.total_amount)}</td>
-                    <td>{formatCurrency(invoice.overdue_amount ?? invoice.remaining_balance)}</td>
-                    <td>{formatDisplayDate(invoice.payment_deadline || invoice.next_due_date || invoice.due_date)}</td>
-                    <td>{invoice.days_overdue > 0 ? `${invoice.days_overdue} day${invoice.days_overdue === 1 ? '' : 's'}` : '—'}</td>
-                    <td>
-                      <span className={paymentPill(invoice.payment_status)}>{invoice.payment_status}</span>
-                      <div className="muted" style={{ marginTop: 4 }}>
-                        {invoice.overdue_reason || invoice.status_reason || 'No recorded explanation'}
-                        {invoice.overdue_remarks ? ` · ${invoice.overdue_remarks}` : ''}
-                      </div>
-                    </td>
-                    <td className="table-actions">
-                      <button className="button secondary" type="button" onClick={() => open(invoice.sales_invoices_id)}>
-                        Details
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+      <OverdueAccountsList
+        ownAccount
+        title="Overdue Account Monitoring"
+        subtitle="Your overdue status and the reason recorded for your account."
+        emptyDescription="You have no invoices past their payment deadline right now."
+      />
 
       <BalanceTable title="Unpaid Invoices" rows={data.unpaid || []} onOpen={open} />
       <BalanceTable title="Partially Paid Invoices" rows={data.partial || []} onOpen={open} />

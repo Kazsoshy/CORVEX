@@ -8,7 +8,7 @@ import {
   resubmitBranchTransfer,
   updateCustomer,
 } from '../../api/salesService';
-import { resendCustomerPortalInvitation } from '../../api/customerPortalService.js';
+import { createCustomerLoginAccount } from '../../api/customerPortalService.js';
 import { getCurrentUser, getUserAssignedLocation } from '../../api/authService.js';
 import { getUserBranchId } from '../branchManager/approvalCenterHelpers.js';
 import {
@@ -23,6 +23,7 @@ import { useServerPagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePaginatio
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { CustomerListShell } from '../shared/CustomerListShell';
+import { useOverdueView } from '../shared/OverdueAccountsList';
 import { DetailRowsTable } from '../shared/DetailRowsTable';
 import { RowActionMenu } from '../shared/RowActionMenu';
 import { StatusBadge } from '../StatusBadge';
@@ -33,6 +34,8 @@ import {
   MoneyPanel,
   ActivityPanel,
   LocationPanel,
+  CustomerCredentialNotice,
+  TemporaryPortalPasswordModal,
 } from '../shared/customerDetail';
 import { CUSTOMER_DETAIL_ROLES } from '../../utils/customerDetailModel.js';
 import { FindExistingCustomerModal } from './FindExistingCustomerModal';
@@ -105,11 +108,13 @@ function SortableTh({ label, column, sortBy, sortDir, onSort }) {
       } : null,
       customerPortalCanInvite(customer) ? {
         key: 'login',
-        label: customerPortalAccountStatus(customer) === 'Not Yet Created'
-          ? 'Create login account'
-          : 'Resend invitation',
+        label: 'Create login account',
         onSelect: () => navigate(`/sales/customers/${id}?from=customers&invite=1`),
-      } : null,
+      } : {
+        key: 'login-reset',
+        label: 'Issue temporary password',
+        onSelect: () => navigate(`/sales/customers/${id}?from=customers&reset=1`),
+      },
     ];
 }
 
@@ -322,10 +327,18 @@ export function CustomersPage({ navigate, showToast }) {
         ? visibleCustomers.length
         : totalRecords);
 
+  const overdue = useOverdueView({
+    subtitle: 'Overdue accounts assigned to you.',
+    showCollector: true,
+    onOpen: (row) => navigate(`/sales/customers/${row.customer_id}?from=customers`),
+  });
+  if (overdue.view) return overdue.view;
+
   return (
       <CustomerListShell
         title="Customers"
         count={displayTotal}
+        headerActions={overdue.toggle}
         subtitle={`People and accounts you sell to in ${getUserAssignedLocation(currentUser)} — add new finds from the field, open a profile before logging a sale.`}
         loading={loading}
         loadingMessage="Loading customers..."
@@ -611,10 +624,12 @@ export function CustomerDetailPage({
     const [latestCi, setLatestCi] = useState(null);
     const [inviteOpen, setInviteOpen] = useState(false);
     const [inviteEmail, setInviteEmail] = useState('');
-    const [inviteLink, setInviteLink] = useState('');
     const [portalBusy, setPortalBusy] = useState(false);
+    const [createdCredential, setCreatedCredential] = useState(null);
+    const [resetPasswordOpen, setResetPasswordOpen] = useState(false);
     const [searchParams] = useSearchParams();
     const openInviteFromQuery = searchParams.get('invite') === '1';
+    const openResetFromQuery = searchParams.get('reset') === '1';
 
   useEffect(() => {
       let cancelled = false;
@@ -623,6 +638,8 @@ export function CustomerDetailPage({
         setLatestCi(null);
         setInviteOpen(false);
         setInviteEmail('');
+        setCreatedCredential(null);
+        setResetPasswordOpen(false);
       const res = await fetchCustomerById(customerId);
         if (cancelled) return;
         if (res.success && res.data) {
@@ -630,6 +647,9 @@ export function CustomerDetailPage({
           if (openInviteFromQuery && customerPortalCanInvite(res.data)) {
             setInviteEmail(res.data.portal_email || '');
             setInviteOpen(true);
+          }
+          if (openResetFromQuery && !customerPortalCanInvite(res.data)) {
+            setResetPasswordOpen(true);
           }
         } else {
           setCustomer(null);
@@ -645,7 +665,7 @@ export function CustomerDetailPage({
     }
     load();
       return () => { cancelled = true; };
-  }, [customerId, openInviteFromQuery]);
+  }, [customerId, openInviteFromQuery, openResetFromQuery]);
 
     if (loading || !customer) {
     return (
@@ -692,18 +712,23 @@ export function CustomerDetailPage({
       <div className="portal-login-account">
         <h4 className="subsection-title" style={{ marginTop: 0 }}>Customer login account</h4>
         <p className="muted" style={{ marginTop: 0 }}>
-          Create a CORVEX login from the registered email. The customer sets their own password from the invitation. Cash sales can continue without a login.
+          Create a Customer login with a unique @corvex.ph email. The temporary password is shown once. Cash sales can continue without a login.
         </p>
         <DetailRowsTable
           dense
           rows={[
-            { label: 'Registered email', value: registeredEmail || 'No email on file' },
+            { label: 'Login email', value: registeredEmail || 'No email on file' },
+            { label: 'Role', value: 'Customer' },
             { label: 'Login account', value: <StatusBadge status={portalAccountStatus} /> },
           ]}
         />
         {!portalActive ? (
           <div style={{ marginTop: 10 }}>
-            {!inviteOpen ? (
+            {customer.status !== 'Active' ? (
+              <p className="muted" style={{ marginBottom: 0 }}>
+                Create the login after this customer record is Active.
+              </p>
+            ) : !inviteOpen ? (
               <button
                 className="button secondary"
                 type="button"
@@ -714,12 +739,12 @@ export function CustomerDetailPage({
                   setInviteOpen(true);
                 }}
               >
-                {portalAccountStatus === 'Not Yet Created' ? 'Create login account' : 'Resend invitation'}
+                Create login account
               </button>
             ) : (
               <div className="form-group" style={{ marginBottom: 0 }}>
                 <label htmlFor="portal-invite-email">
-                  {registeredEmail ? 'Login email' : 'Registered email'}
+                  Login email
                 </label>
                 <div className="flex flex-wrap gap-2">
                   <input
@@ -727,10 +752,11 @@ export function CustomerDetailPage({
                     type="email"
                     className="customer-reg-grow-input"
                     value={inviteEmail}
-                    disabled={portalBusy || Boolean(registeredEmail)}
-                    readOnly={Boolean(registeredEmail)}
+                    disabled={portalBusy || (Boolean(registeredEmail) && /^[^\s@]+@corvex\.ph$/i.test(registeredEmail))}
+                    readOnly={Boolean(registeredEmail) && /^[^\s@]+@corvex\.ph$/i.test(registeredEmail)}
                     onChange={(e) => setInviteEmail(e.target.value)}
-                    placeholder="customer@email.com"
+                    placeholder="name@corvex.ph"
+                    autoComplete="off"
                   />
                   <button
                     className="button"
@@ -738,41 +764,44 @@ export function CustomerDetailPage({
                     style={{ minHeight: 44 }}
                     disabled={portalBusy || !String(inviteEmail || '').trim()}
                     onClick={async () => {
-                      const email = String(inviteEmail || '').trim();
+                      const email = String(inviteEmail || '').trim().toLowerCase();
                       if (!email) {
-                        showToast?.('Enter the registered email first.', 'error');
+                        showToast?.('Enter a login email first.', 'error');
+                        return;
+                      }
+                      if (!/^[^\s@]+@corvex\.ph$/.test(email)) {
+                        showToast?.('Login email must end in @corvex.ph.', 'error');
                         return;
                       }
                       setPortalBusy(true);
-                      if (!registeredEmail) {
+                      if (!registeredEmail || registeredEmail.toLowerCase() !== email) {
                         const saveRes = await updateCustomer(customer.customer_id, { portal_email: email });
                         if (!saveRes.success) {
                           setPortalBusy(false);
-                          showToast?.(saveRes.message || 'Could not save the registered email.', 'error');
+                          showToast?.(saveRes.message || 'Could not save the login email.', 'error');
                           return;
                         }
                       }
-                      const inviteRes = await resendCustomerPortalInvitation(customer.customer_id, email);
+                      const loginRes = await createCustomerLoginAccount(customer.customer_id, email);
                       setPortalBusy(false);
-                      if (inviteRes.success) {
-                        const delivered = Boolean(inviteRes.portal?.emailSent);
-                        showToast?.(
-                          inviteRes.message || (delivered ? 'Invitation sent.' : 'Login created, but the invitation email was not delivered.'),
-                          delivered ? 'success' : 'error'
-                        );
-                        setInviteLink(inviteRes.portal?.activationUrl || '');
+                      if (loginRes.success) {
+                        showToast?.(loginRes.message || 'Customer login created.', 'success');
                         setInviteOpen(false);
                         setInviteEmail('');
+                        setCreatedCredential({
+                          customer: { ...customer, portal_email: loginRes.portal?.email || email },
+                          credential: loginRes.initialCredential,
+                        });
                         const refreshed = await fetchCustomerById(customerId);
                         if (refreshed.success && refreshed.data) setCustomer(refreshed.data);
                       } else {
-                        showToast?.(inviteRes.message || 'Could not send the invitation.', 'error');
+                        showToast?.(loginRes.message || 'Could not create the login account.', 'error');
                         const refreshed = await fetchCustomerById(customerId);
                         if (refreshed.success && refreshed.data) setCustomer(refreshed.data);
                       }
                     }}
                   >
-                    {portalBusy ? 'Sending…' : (portalAccountStatus === 'Not Yet Created' ? 'Create and send invitation' : 'Resend invitation')}
+                    {portalBusy ? 'Creating…' : 'Create login account'}
                   </button>
                   <button
                     className="button secondary"
@@ -789,48 +818,21 @@ export function CustomerDetailPage({
                 </div>
               </div>
             )}
-            {inviteLink ? (
-              <div style={{ marginTop: 10, padding: '10px 12px', background: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: 8 }}>
-                <p className="muted" style={{ margin: '0 0 6px', fontSize: 12 }}>
-                  The invitation email was not delivered. Share this activation link so the customer can set a password:
-                </p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="text"
-                    readOnly
-                    value={inviteLink}
-                    className="customer-reg-grow-input"
-                    aria-label="Activation link"
-                    onFocus={(e) => e.target.select()}
-                  />
-                  <button
-                    className="button secondary"
-                    type="button"
-                    style={{ minHeight: 44 }}
-                    onClick={() => {
-                      navigator.clipboard?.writeText(inviteLink);
-                      showToast?.('Activation link copied.', 'success');
-                    }}
-                  >
-                    Copy link
-                  </button>
-                  <a
-                    className="button"
-                    href={inviteLink}
-                    target="_blank"
-                    rel="noreferrer"
-                    style={{ minHeight: 44, display: 'inline-flex', alignItems: 'center' }}
-                  >
-                    Open activation page
-                  </a>
-                </div>
-              </div>
-            ) : null}
           </div>
         ) : (
-          <p className="muted" style={{ marginTop: 10, marginBottom: 0 }}>
-            This customer can sign in with the registered email and the password they set.
-          </p>
+          <div style={{ marginTop: 10 }}>
+            <p className="muted" style={{ marginTop: 0 }}>
+              This customer signs in with the login email and password. Issue a temporary password only if they cannot sign in.
+            </p>
+            <button
+              className="button secondary"
+              type="button"
+              style={{ minHeight: 44 }}
+              onClick={() => setResetPasswordOpen(true)}
+            >
+              Issue temporary password
+            </button>
+          </div>
         )}
         {customer.id_photo ? (
           <div style={{ marginTop: 12 }}>
@@ -1020,6 +1022,22 @@ export function CustomerDetailPage({
             />
           )}
         />
+
+      {createdCredential?.credential?.temporaryPassword ? (
+        <CustomerCredentialNotice
+          customer={createdCredential.customer}
+          credential={createdCredential.credential}
+          title="Customer Login Created"
+          onClose={() => setCreatedCredential(null)}
+        />
+      ) : null}
+      {resetPasswordOpen ? (
+        <TemporaryPortalPasswordModal
+          customer={customer}
+          showToast={showToast}
+          onClose={() => setResetPasswordOpen(false)}
+        />
+      ) : null}
 
       <CreditReviewRequestModal
         open={creditReviewOpen}

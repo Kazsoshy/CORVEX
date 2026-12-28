@@ -17,6 +17,7 @@
  *   npm run seed:customer-portal-standing
  *   CONFIRM_MODULE_DEMO_SEED=YES npm run seed:customer-portal-standing
  */
+import { backfillMissingInstallmentSchedules } from '../lib/collectionInstallmentTerms.js';
 import { chargeCustomerForSale } from '../lib/salesInvoiceWrite.js';
 import {
   assertSeedAllowed,
@@ -379,15 +380,16 @@ async function main() {
 
     await client.query(
       `UPDATE customer_activity
-       SET outstanding_balance = $2,
+       SET outstanding_balance = GREATEST(0,
+             COALESCE((SELECT SUM(COALESCE(si.final_obligation, si.total_amount)) FROM sales_invoices si
+                       WHERE si.customer_id = $1 AND si.status IN ('Confirmed', 'Pending Review')), 0)
+             - COALESCE((SELECT SUM(ch.payment_amount) FROM credit_history ch WHERE ch.customer_id = $1), 0)),
            updated_at = CURRENT_TIMESTAMP
        WHERE customer_id = $1`,
-      [
-        portalCustomer.customer_id,
-        money(overdue.total - 3200 + (partial.total - 4500) + upcoming.total),
-      ]
+      [portalCustomer.customer_id]
     );
 
+    await backfillMissingInstallmentSchedules(client);
     await client.query('COMMIT');
     console.log('✓ seed_customer_portal_standing_demo');
     console.log(`  Reused existing portal customer: ${portalCustomer.customer_code} (#${portalCustomer.customer_id})`);

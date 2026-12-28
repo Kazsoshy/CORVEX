@@ -1218,6 +1218,7 @@ export function BranchReportsPage({
           <BranchInventoryReportView
             data={inventoryData}
             canPickBranch={canPickBranch}
+            branchId={branchId}
             onOpenInventory={() => navigate(`${opsBase}/branch-inventory`)}
           />
         )

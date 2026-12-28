@@ -2141,6 +2141,21 @@ router.post('/staff/collectors/:id/collection-assignments', requireAuth, async (
       });
     }
 
+    if (!req.body.preserve_order && customerIds.length > 1) {
+      const preview = await previewCollectionRoute(pool, {
+        collectorId,
+        branchId,
+        customerIds,
+        scheduledDate,
+        asOfDate: scheduledDate,
+        preserveOrder: false,
+        includeGeometry: false,
+      });
+      const optimizedIds = preview.ranked.map((row) => Number(row.customer_id));
+      const seen = new Set(optimizedIds);
+      customerIds = [...optimizedIds, ...customerIds.map(Number).filter((id) => !seen.has(id))];
+    }
+
     const result = await assignCollectionVisits(pool, {
       collectorId,
       branchId,
@@ -2890,7 +2905,8 @@ router.get('/staff/collectors/:id', requireAuth, async (req, res) => {
          WHERE fv.user_id = $1
            AND fv.visit_type = 'Collection'
            AND fv.scheduled_date = $2::date
-         ORDER BY fv.visit_id ASC`,
+           AND fv.status <> 'Cancelled'
+         ORDER BY fv.route_sequence ASC NULLS LAST, fv.visit_id ASC`,
         [collectorId, scheduledDate]
       ),
       pool.query(
@@ -3315,7 +3331,7 @@ async function queryCollectionRouteDetail(pool, {
      WHERE fv.user_id = $1
        AND fv.visit_type = 'Collection'
        AND fv.scheduled_date = $2::date
-     ORDER BY fv.visit_id ASC`,
+     ORDER BY fv.route_sequence ASC NULLS LAST, fv.visit_id ASC`,
     [collectorId, String(workDate).slice(0, 10)]
   );
 

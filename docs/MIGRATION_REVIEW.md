@@ -1,6 +1,60 @@
 # Migration review checklist
 
-## Current change: `121_customer_portal_invite_status.sql`
+## Current change: `123_referral_visit_and_route_sequence.sql`
+
+### 1. Search first
+
+- [x] Referrals stay on `purchase_requests` (`request_type = 'referral'`); no parallel referral table
+- [x] `field_visits` had no column for the published stop order
+
+### 2. Justify
+
+- [x] `purchase_requests.visit_id` links a referral to the visit whose outcome updates its status
+- [x] `field_visits.route_sequence` stores the generated collection visit sequence
+- [x] Unique `123_` prefix; registered in `run_migrations.js`
+
+### 3. Safety
+
+- [x] No DROP TABLE / TRUNCATE / mass DELETE
+- [x] Existing rows keep NULL values
+- [x] Mirrored in `ensureSchema.js`
+
+### 4. Verify
+
+- [x] `npm run check:migrations`
+- [x] Local migrate smoke when DB is available
+- [ ] No production execution without separate approval
+
+---
+
+## Previous change: `122_overdue_monitoring.sql`
+
+### 1. Search first
+
+- [x] Extends existing `collection_follow_up_counters` (one row per customer)
+- [x] Follow-up detail stays in `field_activity_reports`; customer endorsements remain separate
+
+### 2. Justify
+
+- [x] Long overdue monitoring needs status, reason, recorder, dates, and history (FR-37 / FR-38)
+- [x] Unique `122_` prefix; registered in `run_migrations.js`
+- [x] Non-destructive (`ADD COLUMN IF NOT EXISTS`, CHECK, partial index)
+
+### 3. Safety
+
+- [x] No DROP TABLE / TRUNCATE / mass DELETE
+- [x] Existing counter rows keep `monitoring_status = NULL`
+- [x] Mirrored in `ensureSchema.js`
+
+### 4. Verify
+
+- [x] `npm run check:migrations`
+- [x] Local migrate smoke when DB is available
+- [ ] No production execution without separate approval
+
+---
+
+## Previous change: `121_customer_portal_invite_status.sql`
 
 ### 1. Search first
 

@@ -25,6 +25,10 @@ import {
   PAYMENT_LEDGER_DETAIL_SELECT,
   PAYMENT_LEDGER_FROM,
   PAYMENT_LEDGER_SELECT,
+  PAYMENT_LEDGER_SUMMARY_SQL,
+  PAYMENT_LEDGER_VISIBLE_SQL,
+  appendLedgerFilters,
+  ledgerOrderBy,
 } from '../lib/paymentLedgerQuery.js';
 import {
   loadBranchComparison,
@@ -43,6 +47,7 @@ import { buildCreditAnalysis, readCreditExposure } from '../lib/creditExposure.j
 import {
   OVERDUE_CUSTOMER_SQL,
   overdueCustomerAsOfSql,
+  collectorCustomerScopeSql,
 } from '../lib/customerStanding.js';
 import { requireIsoDate, optionalBranchClause } from '../lib/sqlSafety.js';
 import { AUDIT_STATUS, writeAuditFromReq } from '../lib/auditLog.js';
@@ -118,6 +123,11 @@ function creditHistoryScope(user, { queryBranchId } = {}) {
     params.push(Number(user.id));
   }
 
+  if (user.roleSlug === 'collector') {
+    conditions.push(collectorCustomerScopeSql('c', `$${pIdx++}`));
+    params.push(Number(user.id));
+  }
+
   // Do not expose payments whose collection_payment belongs to another branch.
   conditions.push(`(cp.collectionpayment_id IS NULL OR cp.branch_id = c.branch_id)`);
   if (branchId !== null && Number.isFinite(Number(branchId))) {
@@ -128,7 +138,7 @@ function creditHistoryScope(user, { queryBranchId } = {}) {
   // Spot Cash GCash writes the ledger at sale time while the invoice is still
   // Pending Review. Keep those rows off Payment History until BM acknowledges
   // (Confirmed). Non-invoice collections (sales_id null) stay visible.
-  conditions.push(`(ch.sales_id IS NULL OR si.status = 'Confirmed')`);
+  conditions.push(PAYMENT_LEDGER_VISIBLE_SQL);
 
   return { conditions, params, pIdx, branchId };
 }
@@ -731,6 +741,7 @@ router.get('/inventory/analysis', requireAuth, async (req, res) => {
       bid: scope.bid,
       category: req.query.category,
       search: req.query.search || req.query.q,
+      includeBuyers: ROLE_SETS.branchOps.includes(user.roleSlug),
     });
     return res.status(200).json({
       success: true,
@@ -2547,102 +2558,17 @@ router.get('/credit-history', requireAuth, async (req, res) => {
       conditions.push(`ch.customer_id = $${pIdx++}`);
       params.push(Number(req.query.customer_id));
     }
-    if (req.query.payment_status && req.query.payment_status !== 'All') {
-      const status = String(req.query.payment_status).trim();
-      if (status === 'Overdue') {
-        conditions.push(`ch.remaining_balance > 0 AND si.due_date IS NOT NULL AND si.due_date < CURRENT_DATE`);
-      } else if (status === 'Partial') {
-        conditions.push(`ch.remaining_balance > 0 AND (
-          ch.payment_status = 'Partial'
-          OR (ch.payment_status = 'Paid' AND ch.remaining_balance > 0)
-        )`);
-      } else if (status === 'Paid') {
-        conditions.push(`ch.remaining_balance <= 0`);
-      } else {
-        conditions.push(`ch.payment_status = $${pIdx++}`);
-        params.push(status);
-      }
-    }
-    if (req.query.date_from) {
-      conditions.push(`ch.transaction_date >= $${pIdx++}`);
-      params.push(req.query.date_from);
-    }
-    if (req.query.date_to) {
-      conditions.push(`ch.transaction_date <= $${pIdx++}`);
-      params.push(req.query.date_to);
-    }
-    if (req.query.payment_method) {
-      conditions.push(`LOWER(COALESCE(pm.method_name, '')) = LOWER($${pIdx++})`);
-      params.push(String(req.query.payment_method).trim());
-    }
-    if (req.query.received_by_id) {
-      conditions.push(`cp.collector_id = $${pIdx++}`);
-      params.push(Number(req.query.received_by_id));
-    }
-    if (req.query.received_by) {
-      const receiver = String(req.query.received_by).trim();
-      if (receiver) {
-        conditions.push(`COALESCE(NULLIF(TRIM(collector.full_name), ''), collector.email, '') ILIKE $${pIdx++}`);
-        params.push(`%${receiver}%`);
-      }
-    }
-    if (req.query.payment_source) {
-      const source = String(req.query.payment_source).trim().toLowerCase();
-      if (source === 'spot_cash' || source === 'spot cash (at sale)') {
-        conditions.push(`(
-          COALESCE(si.spot_cash_settlement, '') IN ('gcash_recorded', 'awaiting_pickup', 'collected')
-          OR (si.pay_type = 'full' AND COALESCE(cp.notes, '') ILIKE '%Spot Cash%')
-        )`);
-      } else if (source === 'installment' || source === 'installment collection') {
-        conditions.push(`si.pay_type = 'installment'`);
-      } else if (source === 'field' || source === 'field collection') {
-        conditions.push(`(
-          COALESCE(si.pay_type, '') IS DISTINCT FROM 'installment'
-          AND COALESCE(si.spot_cash_settlement, '') NOT IN ('gcash_recorded', 'awaiting_pickup', 'collected')
-          AND COALESCE(cp.notes, '') NOT ILIKE '%Spot Cash%'
-        )`);
-      }
-    }
-    if (req.query.q || req.query.search) {
-      const q = String(req.query.q || req.query.search).trim();
-      if (q) {
-        conditions.push(`(
-          CONCAT_WS(' ', c.first_name, c.middle_name, c.last_name) ILIKE $${pIdx}
-          OR COALESCE(c.customer_code, '') ILIKE $${pIdx}
-          OR COALESCE(si.invoice_number, '') ILIKE $${pIdx}
-          OR COALESCE(cp.receipt_number, '') ILIKE $${pIdx}
-          OR COALESCE(cp.reference_number, '') ILIKE $${pIdx}
-          OR COALESCE(NULLIF(TRIM(collector.full_name), ''), collector.email, '') ILIKE $${pIdx}
-        )`);
-        params.push(`%${q}%`);
-        pIdx += 1;
-      }
-    }
+    pIdx = appendLedgerFilters(req.query, conditions, params, pIdx);
 
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
     const limit = Math.min(Math.max(Number(req.query.limit) || 500, 1), 1000);
     const page = Math.max(1, Number(req.query.page) || 1);
     const offset = (page - 1) * limit;
 
-    const sortKey = String(req.query.sort || 'date').toLowerCase();
-    const sortDir = String(req.query.sort_dir || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
-    const sortMap = {
-      date: `ch.transaction_date ${sortDir}, ch.credit_id ${sortDir}`,
-      paid: `ch.payment_amount ${sortDir}, ch.credit_id ${sortDir}`,
-      remaining: `ch.remaining_balance ${sortDir}, ch.credit_id ${sortDir}`,
-      status: `display_status ${sortDir}, ch.credit_id ${sortDir}`,
-    };
-    const orderBy = sortMap[sortKey] || sortMap.date;
+    const orderBy = ledgerOrderBy(req.query);
 
     const countResult = await pool.query(
-      `SELECT COUNT(*)::int AS total,
-              COALESCE(SUM(ch.payment_amount), 0)::float AS total_collected,
-              COALESCE(SUM(CASE WHEN ch.remaining_balance > 0 THEN ch.remaining_balance ELSE 0 END), 0)::float AS total_outstanding,
-              COUNT(*) FILTER (
-                WHERE ch.remaining_balance > 0
-                  AND si.due_date IS NOT NULL
-                  AND si.due_date < CURRENT_DATE
-              )::int AS overdue_count
+      `SELECT ${PAYMENT_LEDGER_SUMMARY_SQL}
        ${CREDIT_HISTORY_FROM} ${where}`,
       params
     );

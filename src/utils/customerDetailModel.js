@@ -234,4 +234,5 @@ export const CUSTOMER_DETAIL_ROLES = Object.freeze({
   sales: 'sales',
   branch_manager: 'branch_manager',
   operating_manager: 'operating_manager',
+  customer: 'customer',
 });
