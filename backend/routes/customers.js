@@ -4,22 +4,16 @@ import { linkReferralCustomer } from '../lib/purchaseRequests.js';
 import { customerCoordError } from '../lib/customerLocation.js';
 import { allow, assertSameBranch, canViewCustomerFinancialDetails, isUnscoped, ROLE_SETS } from '../middleware/auth.js';
 import {
-  createPortalInvitation,
-  resendPortalInvitation,
-  dispatchPortalActivationEmail,
   attachPortalAccountStatus,
-  recordPortalInviteDispatch,
   isCustomerLoginEmail,
   assertCustomerLoginEmailAvailable,
-  createActiveCustomerLogin,
+  generateUniqueCustomerLoginEmail,
   issueCustomerLoginTemporaryPassword,
 } from '../lib/customerPortal.js';
 import {
-  isValidEmailFormat,
   normalizeEmail,
   sendEmailOtpChallenge,
   verifyEmailOtpChallenge,
-  verifyEmailVerificationToken,
 } from '../lib/customerEmailOtp.js';
 import { AUDIT_STATUS, writeAuditFromReq } from '../lib/auditLog.js';
 import { generateTemporaryPassword } from '../lib/initialCredentials.js';
@@ -191,32 +185,6 @@ function salesAgentDisplayName(user) {
     || user.full_name
     || [user.first_name, user.last_name].filter(Boolean).join(' ')
     || 'Sales Agent';
-}
-
-function buildPortalApiPayload(portalMeta, emailResult) {
-  const emailSent = Boolean(emailResult?.sent);
-  return {
-    status: 'invited',
-    email: portalMeta.portalEmail,
-    expiresAt: portalMeta.expiresAt,
-    emailSent,
-    emailSkipped: Boolean(emailResult?.skipped),
-    ...(emailSent ? {} : { activationUrl: portalMeta.activationUrl }),
-    ...(emailResult?.error ? { emailError: emailResult.error } : {}),
-  };
-}
-
-async function loadSalesAgentContact(pool, userId) {
-  if (!userId) return { name: null, email: null };
-  const result = await pool.query(
-    `SELECT email,
-            COALESCE(NULLIF(TRIM(full_name), ''), CONCAT_WS(' ', first_name, last_name)) AS display_name
-     FROM users WHERE id = $1`,
-    [userId]
-  );
-  const row = result.rows[0];
-  if (!row) return { name: null, email: null };
-  return { name: row.display_name, email: row.email };
 }
 
 const router = express.Router();
@@ -1628,7 +1596,7 @@ router.post('/', async (req, res) => {
     secondary_contact_fname, secondary_contact_lname,
     secondary_contact_phone, secondary_contact_relationship,
     branch_id, territory_id, account_manager_id, status,
-    create_portal_account, portal_email,
+    create_portal_account: _createPortalAccount, portal_email,
     id_type, id_number, id_photo,
     customer_type: customerTypeRaw,
     business_name: businessNameRaw,
@@ -1647,7 +1615,6 @@ router.post('/', async (req, res) => {
     privacy_notice_version: privacyNoticeVersionRaw,
     marketing_opt_in: marketingOptInRaw,
     phone_verification_status: phoneVerificationStatusRaw,
-    email_verification_token: emailVerificationTokenRaw,
     cash_registration: cashRegistrationRaw,
   } = req.body;
 
@@ -1806,37 +1773,20 @@ router.post('/', async (req, res) => {
   if (isSalesAgent && (req.body?.password || req.body?.temporaryPassword || req.body?.temporary_password)) {
     return res.status(400).json({
       success: false,
-      message: 'Do not supply a password. CORVEX generates a temporary password after save.',
+      message: 'Do not supply a password. CORVEX assigns the default password after save.',
     });
   }
 
-  // Sales Agent: email is a Customer login, created Active with a one-time temporary password.
-  // Other writers keep the invitation workflow.
+  // Customer login uses a unique @corvex.ph email and the default password. SMTP is not required.
   const portalEmailNormalized = normalizeEmail(portal_email);
   const portalRequested = Boolean(portalEmailNormalized);
-  if (portalRequested && isSalesAgent && !isCustomerLoginEmail(portalEmailNormalized)) {
+  if (portalRequested && !isCustomerLoginEmail(portalEmailNormalized)) {
     return res.status(400).json({
       success: false,
       message: 'Login email must be a unique address ending in @corvex.ph.',
     });
   }
-  if (portalRequested && !isSalesAgent && !isValidEmailFormat(portalEmailNormalized)) {
-    return res.status(400).json({ success: false, message: 'A valid portal email is required.' });
-  }
-  let emailVerificationStatus = 'Unverified';
-  if (portalRequested && !isSalesAgent) {
-    const tokenCheck = verifyEmailVerificationToken(emailVerificationTokenRaw, portalEmailNormalized);
-    if (!tokenCheck.ok) {
-      return res.status(400).json({
-        success: false,
-        message: tokenCheck.reason === 'expired'
-          ? 'Email verification expired. Send a new code and verify again.'
-          : 'Verify the portal email with the code we sent before registering.',
-        code: 'EMAIL_VERIFICATION_REQUIRED',
-      });
-    }
-    emailVerificationStatus = 'Verified';
-  }
+  const emailVerificationStatus = 'Unverified';
   let idPhotoValue = null;
   try {
     idPhotoValue = normalizeIdPhoto(id_photo) ?? null;
@@ -1868,7 +1818,7 @@ router.post('/', async (req, res) => {
 
     await client.query('BEGIN');
 
-    if (isSalesAgent && portalRequested) {
+    if (portalRequested) {
       try {
         await assertCustomerLoginEmailAvailable(client, portalEmailNormalized);
       } catch (emailErr) {
@@ -2061,10 +2011,10 @@ router.post('/', async (req, res) => {
       account_eligibility: 'Cash',
     };
 
-    const territoryHold = Boolean(territoryOverrideNote)
+    const territoryException = Boolean(territoryOverrideNote)
       || Boolean(profileInput.territory_outside_review)
       || String(profileInput.hold_reason || '') === 'territory_exception';
-    if (territoryHold) {
+    if (territoryException) {
       if (!territoryOverrideNote) {
         await client.query('ROLLBACK');
         return res.status(400).json({
@@ -2073,9 +2023,11 @@ router.post('/', async (req, res) => {
           code: 'TERRITORY_EXCEPTION_NOTE_REQUIRED',
         });
       }
-      customerStatus = 'Pending Identity Review';
-      registrationProfile.hold_reason = 'territory_exception';
+      // Sales Agent registration stays Active so the agent can create the customer login next.
+      // Keep the outside-coverage note for audit; do not queue Branch Manager approval.
+      delete registrationProfile.hold_reason;
       registrationProfile.territory_outside_review = true;
+      customerStatus = 'Active';
     }
 
     const result = await client.query(
@@ -2182,31 +2134,10 @@ router.post('/', async (req, res) => {
       creditReview = createdCi;
     }
 
-    let portalMeta = null;
-    let createdLogin = null;
-    const deferPortalInvite = territoryHold && portalRequested;
-    if (isSalesAgent && portalRequested && !deferPortalInvite) {
-      createdLogin = await createActiveCustomerLogin(client, {
-        customerId,
-        branchId: resolvedBranchId,
-        portalEmail: portalEmailNormalized,
-        contactFirstName: resolvedFirstName,
-        contactLastName: resolvedLastName,
-        contactPhone: contact_phone,
-      });
-    } else if (portalRequested && !deferPortalInvite && !isSalesAgent) {
-      portalMeta = await createPortalInvitation(client, {
-        customerId,
-        branchId: resolvedBranchId,
-        portalEmail: portalEmailNormalized,
-        contactFirstName: contact_person_fname,
-        contactLastName: contact_person_lname,
-      });
-      console.log(`[CustomerPortal] Invitation created for customer ${customerId}: ${portalMeta.activationUrl}`);
-    } else if (deferPortalInvite) {
+    if (portalRequested) {
       await client.query(
         `UPDATE customers
-         SET portal_email = $1, portal_status = 'none'
+         SET portal_email = $1, portal_status = 'none', updated_at = CURRENT_TIMESTAMP
          WHERE customer_id = $2`,
         [portalEmailNormalized, customerId]
       );
@@ -2235,42 +2166,6 @@ router.post('/', async (req, res) => {
 
     await client.query('COMMIT');
 
-    let emailResult = null;
-    if (createdLogin) {
-      await writeAuditFromReq(req.app.locals.pool, req, {
-        module: 'Customer Management',
-        activity: 'Create Customer Login',
-        action: 'Create Customer Login',
-        description: `Created Active Customer login for customer #${customerId} (${createdLogin.portalEmail}). A temporary password was issued; change required at first sign-in.`,
-        status: AUDIT_STATUS.CREATED,
-        affectedRecord: `customer:${customerId}`,
-        branchId: resolvedBranchId,
-      });
-    } else if (portalMeta) {
-      const agentContact = await loadSalesAgentContact(req.app.locals.pool, req.currentUser?.id);
-      emailResult = await dispatchPortalActivationEmail(req.app.locals.pool, {
-        portalMeta,
-        customerFirstName: contact_person_fname,
-        salesAgentName: agentContact.name || salesAgentDisplayName(req.currentUser),
-        salesAgentEmail: agentContact.email || undefined,
-        branchId: resolvedBranchId,
-      });
-      await recordPortalInviteDispatch(req.app.locals.pool, {
-        customerId,
-        emailResult,
-      });
-      await writeAuditFromReq(req.app.locals.pool, req, {
-        module: 'Customer Management',
-        activity: 'Customer Login Invitation',
-        action: emailResult?.sent ? 'Send Customer Invitation' : 'Customer Invitation Failed',
-        description: emailResult?.sent
-          ? `Sent customer login invitation for customer #${customerId} to ${portalMeta.portalEmail}.`
-          : `Customer login created for customer #${customerId}, but the invitation email to ${portalMeta.portalEmail} was not delivered.`,
-        status: emailResult?.sent ? AUDIT_STATUS.SUCCESS : AUDIT_STATUS.FAILED,
-        affectedRecord: `customer:${customerId}`,
-      });
-    }
-
     const detail = await req.app.locals.pool.query(
       `SELECT ${CUSTOMER_SELECT_CORE}
        FROM customers c
@@ -2282,48 +2177,17 @@ router.post('/', async (req, res) => {
       [customerId]
     );
 
-    const portalPayload = createdLogin
-      ? { status: 'active', email: createdLogin.portalEmail }
-      : (portalMeta ? buildPortalApiPayload(portalMeta, emailResult) : null);
     const displayName = `${resolvedFirstName} ${resolvedLastName}`.trim();
     const actorLabel = salesAgentDisplayName(req.currentUser);
 
-    let createMessage = 'Customer created.';
-    if (territoryHold) {
-      createMessage = 'Customer submitted for Branch Manager territory exception review. Sales stay blocked until approved.';
-      if (deferPortalInvite) {
-        createMessage += isSalesAgent
-          ? ' Create the Customer login from the profile after approval.'
-          : ' Portal invitation will send after approval.';
-      }
-      await notifyTerritoryReviewSubmitted(req.app.locals.pool, {
-        branchId: resolvedBranchId,
-        customerId,
-        customerCode: generatedCode,
-        customerName: displayName,
-        actorName: actorLabel,
-        note: territoryOverrideNote,
-      });
-    } else {
-      if (createdLogin) {
-        createMessage = `Customer created. Hand the temporary password to the customer. They must change it at first sign-in with ${createdLogin.portalEmail}.`;
-      } else if (portalMeta) {
-      const inbox = portalMeta.portalEmail;
-      createMessage = emailResult?.sent
-        ? `Customer created. Activation email sent to ${inbox}. The customer can open it and set a password.`
-        : `Customer created, but the activation email could not be delivered to ${inbox}. Share the activation link or resend the invitation.`;
-      if (emailResult?.error) {
-        createMessage += ` (${emailResult.error})`;
-      }
-      }
-      await notifyCustomerCreated(req.app.locals.pool, {
-        branchId: resolvedBranchId,
-        customerId,
-        customerCode: generatedCode,
-        customerName: displayName,
-        actorName: actorLabel,
-      });
-    }
+    let createMessage = 'Customer saved. Create the login account next.';
+    await notifyCustomerCreated(req.app.locals.pool, {
+      branchId: resolvedBranchId,
+      customerId,
+      customerCode: generatedCode,
+      customerName: displayName,
+      actorName: actorLabel,
+    });
 
     if (creditReview?.row?.ci_id) {
       createMessage = `${createMessage.replace(/\.$/, '')}. Credit investigation #${creditReview.row.ci_id} submitted for Branch Manager review.`;
@@ -2332,9 +2196,9 @@ router.post('/', async (req, res) => {
     await writeAuditFromReq(req.app.locals.pool, req, {
       module: 'Customer Management',
       activity: 'Create Customer',
-      action: territoryHold ? 'Submit Territory Exception' : 'Create Customer',
-      description: territoryHold
-        ? `Submitted territory exception for ${displayName} (#${customerId}).`
+      action: territoryException ? 'Create Customer With Territory Note' : 'Create Customer',
+      description: territoryException
+        ? `Created customer ${displayName} (#${customerId}) with territory note.`
         : `Created customer ${displayName}${creditReview?.row?.ci_id ? ` with CI #${creditReview.row.ci_id}` : ''}.`,
       status: AUDIT_STATUS.CREATED,
       affectedRecord: `customer:${customerId}`,
@@ -2351,19 +2215,11 @@ router.post('/', async (req, res) => {
       });
     }
 
-    if (createdLogin) res.setHeader('Cache-Control', 'no-store');
     return res.status(201).json({
       success: true,
       message: createMessage,
       data: attachPortalAccountStatus(detail.rows[0] || {}),
-      portal: portalPayload,
-      ...(createdLogin ? {
-        initialCredential: {
-          temporaryPassword: createdLogin.temporaryPassword,
-          mustChangePassword: true,
-        },
-      } : {}),
-      territory_hold: territoryHold,
+      territory_hold: false,
       credit_investigation: creditReview?.row
         ? {
           ci_id: creditReview.row.ci_id,
@@ -2967,9 +2823,7 @@ router.post('/:id/temporary-portal-password', allow([...ROLE_SETS.branchOps, 'sa
     if (!customer.user_id) {
       return res.status(400).json({
         success: false,
-        message: req.currentUser?.roleSlug === 'sales_staff'
-          ? 'This customer has no login yet. Create the login account first.'
-          : 'This customer has no portal login yet. Send a portal invitation first.',
+        message: 'This customer has no login yet. Create the login account first.',
       });
     }
     if (String(customer.portal_status || '').toLowerCase() !== 'active'
@@ -3029,12 +2883,13 @@ router.post('/:id/temporary-portal-password', allow([...ROLE_SETS.branchOps, 'sa
   }
 });
 
-router.post('/:id/portal/resend', allow(ROLE_SETS.customerWrite), async (req, res) => {
-  const client = await req.app.locals.pool.connect();
+router.get('/:id/portal/login-identifier', allow(ROLE_SETS.customerWrite), async (req, res) => {
   try {
+    const pool = req.app.locals.pool;
     const customerId = Number(req.params.id);
-    const existing = await client.query(
-      `SELECT customer_id, branch_id, status, portal_email, portal_status, user_id, contact_person_fname, contact_person_lname, first_name, last_name
+    const existing = await pool.query(
+      `SELECT customer_id, customer_code, branch_id, status, portal_email, portal_status, user_id,
+              first_name, middle_name, last_name, name_suffix
        FROM customers WHERE customer_id = $1`,
       [customerId]
     );
@@ -3044,136 +2899,134 @@ router.post('/:id/portal/resend', allow(ROLE_SETS.customerWrite), async (req, re
     const customer = existing.rows[0];
     if (!assertSameBranch(res, req.currentUser, customer.branch_id)) return;
 
-    const registeredEmail = normalizeEmail(customer.portal_email);
-    const requestedEmail = normalizeEmail(req.body?.portal_email);
-    if (registeredEmail && requestedEmail && registeredEmail !== requestedEmail) {
+    if (String(customer.portal_status || '').toLowerCase() === 'active' && customer.user_id) {
       return res.status(400).json({
         success: false,
-        message: 'Login email must match the customer\'s registered email address.',
-      });
-    }
-    const portalEmail = registeredEmail || requestedEmail;
-    const isSalesAgent = req.currentUser?.roleSlug === 'sales_staff';
-
-    if (isSalesAgent) {
-      if (String(customer.status || '') !== 'Active') {
-        return res.status(400).json({
-          success: false,
-          message: 'Create the Customer login after the customer record is Active.',
-        });
-      }
-      if (!portalEmail || !isCustomerLoginEmail(portalEmail)) {
-        return res.status(400).json({
-          success: false,
-          message: 'Login email must be a unique address ending in @corvex.ph.',
-        });
-      }
-      if (String(customer.portal_status || '').toLowerCase() === 'active' && customer.user_id) {
-        return res.status(400).json({
-          success: false,
-          message: 'This customer already has an Active login. Issue a temporary password instead.',
-        });
-      }
-
-      await client.query('BEGIN');
-      if (!registeredEmail) {
-        await client.query(
-          `UPDATE customers SET portal_email = $1, updated_at = CURRENT_TIMESTAMP WHERE customer_id = $2`,
-          [portalEmail, customerId]
-        );
-      }
-      const createdLogin = await issueCustomerLoginTemporaryPassword(client, {
-        customerId,
-        portalEmail,
-      });
-      await client.query('COMMIT');
-
-      await writeAuditFromReq(req.app.locals.pool, req, {
-        module: 'Customer Management',
-        activity: 'Create Customer Login',
-        action: 'Create Customer Login',
-        description: `Created or recovered Active Customer login for customer #${customerId} (${createdLogin.portalEmail}). A temporary password was issued; change required at first sign-in.`,
-        status: AUDIT_STATUS.CREATED,
-        affectedRecord: `customer:${customerId}`,
-        branchId: customer.branch_id,
-      });
-
-      res.setHeader('Cache-Control', 'no-store');
-      return res.status(200).json({
-        success: true,
-        message: 'Customer login is Active. Hand the temporary password over securely. It will not be shown again.',
-        portal: { status: 'active', email: createdLogin.portalEmail },
-        initialCredential: {
-          temporaryPassword: createdLogin.temporaryPassword,
-          mustChangePassword: true,
-        },
+        message: 'This customer already has a login account.',
+        code: 'LOGIN_EXISTS',
       });
     }
 
-    if (!portalEmail || !isValidEmailFormat(portalEmail)) {
-      return res.status(400).json({ success: false, message: 'A valid registered email is required to create a login account.' });
+    const loginEmail = await generateUniqueCustomerLoginEmail(pool, {
+      firstName: customer.first_name,
+      lastName: customer.last_name,
+      excludeCustomerId: customerId,
+      excludeUserId: customer.user_id || null,
+    });
+
+    return res.json({
+      success: true,
+      data: {
+        customer_id: customer.customer_id,
+        customer_code: customer.customer_code,
+        first_name: customer.first_name,
+        middle_name: customer.middle_name,
+        last_name: customer.last_name,
+        name_suffix: customer.name_suffix,
+        status: customer.status,
+        can_create: String(customer.status || '') === 'Active',
+        login_email: loginEmail,
+      },
+    });
+  } catch (err) {
+    console.error('[Customers] GET /:id/portal/login-identifier error:', err.message);
+    return res.status(err.status || 500).json({
+      success: false,
+      message: err.message || 'Failed to generate the login identifier.',
+      code: err.code || undefined,
+    });
+  }
+});
+
+router.post('/:id/portal/resend', allow(ROLE_SETS.customerWrite), async (req, res) => {
+  const client = await req.app.locals.pool.connect();
+  try {
+    const customerId = Number(req.params.id);
+    const existing = await client.query(
+      `SELECT customer_id, customer_code, branch_id, status, portal_email, portal_status, user_id,
+              first_name, middle_name, last_name, name_suffix, contact_phone
+       FROM customers WHERE customer_id = $1`,
+      [customerId]
+    );
+    if (!existing.rows.length) {
+      return res.status(404).json({ success: false, message: 'Customer not found.' });
+    }
+    const customer = existing.rows[0];
+    if (!assertSameBranch(res, req.currentUser, customer.branch_id)) return;
+
+    if (String(customer.status || '') !== 'Active') {
+      return res.status(400).json({
+        success: false,
+        message: 'Create the Customer login after the customer record is Active.',
+      });
+    }
+    if (String(customer.portal_status || '').toLowerCase() === 'active' && customer.user_id) {
+      return res.status(400).json({
+        success: false,
+        message: 'This customer already has a login account.',
+        code: 'LOGIN_EXISTS',
+      });
+    }
+
+    const requestedEmail = normalizeEmail(req.body?.portal_email);
+    let portalEmail = requestedEmail;
+    if (portalEmail && !isCustomerLoginEmail(portalEmail)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Login email must be a unique address ending in @corvex.ph.',
+      });
+    }
+    if (!portalEmail) {
+      portalEmail = await generateUniqueCustomerLoginEmail(client, {
+        firstName: customer.first_name,
+        lastName: customer.last_name,
+        excludeCustomerId: customerId,
+      });
     }
 
     await client.query('BEGIN');
-
-    if (String(customer.portal_status || '').toLowerCase() === 'active') {
-      await client.query('ROLLBACK');
-      return res.status(400).json({ success: false, message: 'Portal account is already active for this customer.' });
-    }
-
-    if (!registeredEmail) {
-      await client.query(
-        `UPDATE customers SET portal_email = $1, updated_at = CURRENT_TIMESTAMP WHERE customer_id = $2`,
-        [portalEmail, customerId]
-      );
-    }
-
-    const portalMeta = await resendPortalInvitation(client, { customerId, portalEmail });
-
+    await client.query(
+      `UPDATE customers SET portal_email = $1, updated_at = CURRENT_TIMESTAMP WHERE customer_id = $2`,
+      [portalEmail, customerId]
+    );
+    const createdLogin = await issueCustomerLoginTemporaryPassword(client, {
+      customerId,
+      portalEmail,
+    });
     await client.query('COMMIT');
 
-    const agentRow = await req.app.locals.pool.query(
-      `SELECT agent.email AS agent_email,
-              COALESCE(NULLIF(TRIM(agent.full_name), ''), CONCAT_WS(' ', agent.first_name, agent.last_name)) AS agent_name
-       FROM customers c
-       LEFT JOIN users agent ON agent.id = c.assigned_sales_agent_id
-       WHERE c.customer_id = $1`,
-      [customerId]
-    );
-    const emailResult = await dispatchPortalActivationEmail(req.app.locals.pool, {
-      portalMeta,
-      customerFirstName: customer.contact_person_fname || customer.first_name,
-      salesAgentName: agentRow.rows[0]?.agent_name || salesAgentDisplayName(req.currentUser),
-      salesAgentEmail: agentRow.rows[0]?.agent_email || undefined,
-      branchId: customer.branch_id,
-    });
-    await recordPortalInviteDispatch(req.app.locals.pool, {
-      customerId,
-      emailResult,
-    });
     await writeAuditFromReq(req.app.locals.pool, req, {
       module: 'Customer Management',
-      activity: 'Customer Login Invitation',
-      action: emailResult?.sent ? 'Resend Customer Invitation' : 'Customer Invitation Failed',
-      description: emailResult?.sent
-        ? `Sent customer login invitation for customer #${customerId} to ${portalMeta.portalEmail}.`
-        : `Customer login invitation for customer #${customerId} was renewed, but email to ${portalMeta.portalEmail} was not delivered.`,
-      status: emailResult?.sent ? AUDIT_STATUS.SUCCESS : AUDIT_STATUS.FAILED,
+      activity: 'Create Customer Login',
+      action: 'Create Customer Login',
+      description: `Created Active Customer login for customer #${customerId} (${createdLogin.portalEmail}). Default password assigned; change required at first sign-in.`,
+      status: AUDIT_STATUS.CREATED,
       affectedRecord: `customer:${customerId}`,
+      branchId: customer.branch_id,
     });
 
-    const inbox = portalMeta.portalEmail;
-    let resendMessage = emailResult?.sent
-      ? `Activation email sent to ${inbox}.`
-      : `Invitation renewed but email could not be delivered to ${inbox}. Share the activation link so the customer can set a password.`;
-    if (emailResult?.error) {
-      resendMessage += ` (${emailResult.error})`;
-    }
-
+    res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({
       success: true,
-      message: resendMessage,
-      portal: buildPortalApiPayload(portalMeta, emailResult),
+      message: 'Customer login is Active. Hand the default password over securely. The customer must change it at first sign-in.',
+      portal: { status: 'active', email: createdLogin.portalEmail },
+      initialCredential: {
+        temporaryPassword: createdLogin.temporaryPassword,
+        mustChangePassword: true,
+      },
+      data: {
+        customer_id: customer.customer_id,
+        customer_code: customer.customer_code,
+        first_name: customer.first_name,
+        middle_name: customer.middle_name,
+        last_name: customer.last_name,
+        name_suffix: customer.name_suffix,
+        portal_email: createdLogin.portalEmail,
+        user_id: createdLogin.userId,
+        account_created_at: createdLogin.createdAt,
+        account_status: 'Successfully Created',
+        portal_status: 'active',
+      },
     });
   } catch (err) {
     try { await client.query('ROLLBACK'); } catch { /* ignore */ }

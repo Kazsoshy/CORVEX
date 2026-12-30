@@ -293,7 +293,6 @@ export function BranchCustomersPage({ navigate, opsBase, showToast }) {
           <th>Phone</th>
           <th>Eligibility</th>
           <th>Outstanding</th>
-          <th title="Branch rank from SAW Results (same data as the SAW Results page)">SAW Rank</th>
           <th>Standing</th>
           <th>Status</th>
           <th>Sales Agent</th>
@@ -324,21 +323,6 @@ export function BranchCustomersPage({ navigate, opsBase, showToast }) {
             <td>{customer.contact_phone || '—'}</td>
             <td>{accountEligibilityLabel(customer)}</td>
             <td>{formatCurrency(customer.outstandingBalance ?? customer.outstanding_balance ?? 0)}</td>
-            <td>
-              {customer.sawRank ? (
-                <>
-                  <strong>#{customer.sawRank.rank}</strong>
-                  <span className="muted"> of {customer.sawRank.total}</span>
-                  {customer.sawRank.score != null ? (
-                    <div className="muted" style={{ fontSize: '0.75rem' }}>
-                      score {Number(customer.sawRank.score).toFixed(3)}
-                    </div>
-                  ) : null}
-                </>
-              ) : (
-                <span className="muted" title="No SAW result (no outstanding balance)">—</span>
-              )}
-            </td>
             <td><StatusBadge status={standing} /></td>
             <td><StatusBadge status={customer.status || 'Active'} /></td>
             <td>{customer.assigned_sales_agent_name || '—'}</td>

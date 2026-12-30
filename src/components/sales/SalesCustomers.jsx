@@ -6,9 +6,8 @@ import {
   fetchSalesCreditInvestigations,
   fetchBranchTransfers,
   resubmitBranchTransfer,
-  updateCustomer,
 } from '../../api/salesService';
-import { createCustomerLoginAccount } from '../../api/customerPortalService.js';
+import { CustomerLoginAccountStep } from './CustomerLoginAccountStep';
 import { getCurrentUser, getUserAssignedLocation } from '../../api/authService.js';
 import { getUserBranchId } from '../branchManager/approvalCenterHelpers.js';
 import {
@@ -566,7 +565,6 @@ export function CustomersPage({ navigate, showToast }) {
             <SortableTh label="Credit Limit" column="credit_limit" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
             <th>Eligibility</th>
             <SortableTh label="Status" column="status" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
-            <th>Login account</th>
             <th>Actions</th>
           </tr>
         )}
@@ -591,7 +589,6 @@ export function CustomersPage({ navigate, showToast }) {
               <td>{formatCurrency(customerCreditLimit(customer))}</td>
               <td>{accountEligibilityLabel(customer)}</td>
                         <td><StatusBadge status={customer.status} /></td>
-                        <td><StatusBadge status={portalStatusLabel(customer)} /></td>
                         <td className="table-actions" onClick={(e) => e.stopPropagation()}>
                 <RowActionMenu
                   label={`Actions for ${formatCustomerFullName(customer)}`}
@@ -623,8 +620,6 @@ export function CustomerDetailPage({
   const [creditReviewOpen, setCreditReviewOpen] = useState(false);
     const [latestCi, setLatestCi] = useState(null);
     const [inviteOpen, setInviteOpen] = useState(false);
-    const [inviteEmail, setInviteEmail] = useState('');
-    const [portalBusy, setPortalBusy] = useState(false);
     const [createdCredential, setCreatedCredential] = useState(null);
     const [resetPasswordOpen, setResetPasswordOpen] = useState(false);
     const [searchParams] = useSearchParams();
@@ -637,7 +632,6 @@ export function CustomerDetailPage({
       setLoading(true);
         setLatestCi(null);
         setInviteOpen(false);
-        setInviteEmail('');
         setCreatedCredential(null);
         setResetPasswordOpen(false);
       const res = await fetchCustomerById(customerId);
@@ -645,7 +639,6 @@ export function CustomerDetailPage({
         if (res.success && res.data) {
           setCustomer(res.data);
           if (openInviteFromQuery && customerPortalCanInvite(res.data)) {
-            setInviteEmail(res.data.portal_email || '');
             setInviteOpen(true);
           }
           if (openResetFromQuery && !customerPortalCanInvite(res.data)) {
@@ -712,12 +705,12 @@ export function CustomerDetailPage({
       <div className="portal-login-account">
         <h4 className="subsection-title" style={{ marginTop: 0 }}>Customer login account</h4>
         <p className="muted" style={{ marginTop: 0 }}>
-          Create a Customer login with a unique @corvex.ph email. The temporary password is shown once. Cash sales can continue without a login.
+          Create a Customer login with a unique @corvex.ph identifier. The default password is Corvex@2026. Cash sales can continue without a login.
         </p>
         <DetailRowsTable
           dense
           rows={[
-            { label: 'Login email', value: registeredEmail || 'No email on file' },
+            { label: 'Login identifier', value: registeredEmail || 'Not generated yet' },
             { label: 'Role', value: 'Customer' },
             { label: 'Login account', value: <StatusBadge status={portalAccountStatus} /> },
           ]}
@@ -733,96 +726,34 @@ export function CustomerDetailPage({
                 className="button secondary"
                 type="button"
                 style={{ minHeight: 44 }}
-                disabled={portalBusy}
-                onClick={() => {
-                  setInviteEmail(registeredEmail);
-                  setInviteOpen(true);
-                }}
+                onClick={() => setInviteOpen(true)}
               >
                 Create login account
               </button>
             ) : (
-              <div className="form-group" style={{ marginBottom: 0 }}>
-                <label htmlFor="portal-invite-email">
-                  Login email
-                </label>
-                <div className="flex flex-wrap gap-2">
-                  <input
-                    id="portal-invite-email"
-                    type="email"
-                    className="customer-reg-grow-input"
-                    value={inviteEmail}
-                    disabled={portalBusy || (Boolean(registeredEmail) && /^[^\s@]+@corvex\.ph$/i.test(registeredEmail))}
-                    readOnly={Boolean(registeredEmail) && /^[^\s@]+@corvex\.ph$/i.test(registeredEmail)}
-                    onChange={(e) => setInviteEmail(e.target.value)}
-                    placeholder="name@corvex.ph"
-                    autoComplete="off"
-                  />
-                  <button
-                    className="button"
-                    type="button"
-                    style={{ minHeight: 44 }}
-                    disabled={portalBusy || !String(inviteEmail || '').trim()}
-                    onClick={async () => {
-                      const email = String(inviteEmail || '').trim().toLowerCase();
-                      if (!email) {
-                        showToast?.('Enter a login email first.', 'error');
-                        return;
-                      }
-                      if (!/^[^\s@]+@corvex\.ph$/.test(email)) {
-                        showToast?.('Login email must end in @corvex.ph.', 'error');
-                        return;
-                      }
-                      setPortalBusy(true);
-                      if (!registeredEmail || registeredEmail.toLowerCase() !== email) {
-                        const saveRes = await updateCustomer(customer.customer_id, { portal_email: email });
-                        if (!saveRes.success) {
-                          setPortalBusy(false);
-                          showToast?.(saveRes.message || 'Could not save the login email.', 'error');
-                          return;
-                        }
-                      }
-                      const loginRes = await createCustomerLoginAccount(customer.customer_id, email);
-                      setPortalBusy(false);
-                      if (loginRes.success) {
-                        showToast?.(loginRes.message || 'Customer login created.', 'success');
-                        setInviteOpen(false);
-                        setInviteEmail('');
-                        setCreatedCredential({
-                          customer: { ...customer, portal_email: loginRes.portal?.email || email },
-                          credential: loginRes.initialCredential,
-                        });
-                        const refreshed = await fetchCustomerById(customerId);
-                        if (refreshed.success && refreshed.data) setCustomer(refreshed.data);
-                      } else {
-                        showToast?.(loginRes.message || 'Could not create the login account.', 'error');
-                        const refreshed = await fetchCustomerById(customerId);
-                        if (refreshed.success && refreshed.data) setCustomer(refreshed.data);
-                      }
-                    }}
-                  >
-                    {portalBusy ? 'Creating…' : 'Create login account'}
-                  </button>
-                  <button
-                    className="button secondary"
-                    type="button"
-                    style={{ minHeight: 44 }}
-                    disabled={portalBusy}
-                    onClick={() => {
-                      setInviteOpen(false);
-                      setInviteEmail('');
-                    }}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
+              <CustomerLoginAccountStep
+                customer={customer}
+                showToast={showToast}
+                skipLabel="Cancel"
+                onSkip={() => setInviteOpen(false)}
+                onCreated={async (loginRes) => {
+                  showToast?.(loginRes.message || 'Customer login created.', 'success');
+                  setInviteOpen(false);
+                  setCreatedCredential({
+                    customer: { ...customer, portal_email: loginRes.data?.portal_email || loginRes.portal?.email },
+                    credential: loginRes.initialCredential,
+                    confirmation: loginRes.data,
+                  });
+                  const refreshed = await fetchCustomerById(customerId);
+                  if (refreshed.success && refreshed.data) setCustomer(refreshed.data);
+                }}
+              />
             )}
           </div>
         ) : (
           <div style={{ marginTop: 10 }}>
             <p className="muted" style={{ marginTop: 0 }}>
-              This customer signs in with the login email and password. Issue a temporary password only if they cannot sign in.
+              This customer signs in with the login email. After first sign-in they must set their own password. Issue a temporary password only if they cannot sign in.
             </p>
             <button
               className="button secondary"
@@ -1027,7 +958,10 @@ export function CustomerDetailPage({
         <CustomerCredentialNotice
           customer={createdCredential.customer}
           credential={createdCredential.credential}
+          confirmation={createdCredential.confirmation}
           title="Customer Login Created"
+          onViewProfile={() => setCreatedCredential(null)}
+          onGoToList={() => navigate('/sales/customers')}
           onClose={() => setCreatedCredential(null)}
         />
       ) : null}

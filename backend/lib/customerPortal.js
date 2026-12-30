@@ -1,9 +1,15 @@
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { sendPortalActivationEmail } from './customerPortalEmail.js';
-import { generateTemporaryPassword } from './initialCredentials.js';
 
 const CUSTOMER_LOGIN_EMAIL_RE = /^[^\s@]+@corvex\.ph$/;
+
+/** Assigned on new Customer login creation. Hashed before storage. Change required at first sign-in. */
+export const CUSTOMER_DEFAULT_PASSWORD = 'Corvex@2026';
+
+export function isCustomerDefaultPassword(password) {
+  return String(password || '') === CUSTOMER_DEFAULT_PASSWORD;
+}
 
 /** Default 24 hours — override with PORTAL_INVITE_TTL_HOURS in .env */
 const INVITE_TTL_MS = (Number(process.env.PORTAL_INVITE_TTL_HOURS) || 24) * 60 * 60 * 1000;
@@ -89,6 +95,25 @@ export function isCustomerLoginEmail(email) {
   return CUSTOMER_LOGIN_EMAIL_RE.test(normalizeCustomerLoginEmail(email));
 }
 
+export function slugCustomerLoginPart(value) {
+  return String(value || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '')
+    .slice(0, 30);
+}
+
+export function buildCustomerLoginLocalPart(firstName, lastName) {
+  const first = slugCustomerLoginPart(firstName) || 'customer';
+  const last = slugCustomerLoginPart(lastName) || 'account';
+  return `${first}.${last}`;
+}
+
+export function buildCustomerLoginEmail(firstName, lastName, suffix = '') {
+  return `${buildCustomerLoginLocalPart(firstName, lastName)}${suffix}@corvex.ph`;
+}
+
 function loginError(message, status = 400, code = null) {
   const err = new Error(message);
   err.status = status;
@@ -128,9 +153,30 @@ export async function assertCustomerLoginEmailAvailable(client, email, {
   return normalized;
 }
 
+export async function generateUniqueCustomerLoginEmail(client, {
+  firstName,
+  lastName,
+  excludeCustomerId = null,
+  excludeUserId = null,
+} = {}) {
+  const baseLocal = buildCustomerLoginLocalPart(firstName, lastName);
+  for (let n = 0; n < 100; n += 1) {
+    const local = n === 0 ? baseLocal : `${baseLocal}${n + 1}`;
+    const candidate = `${local}@corvex.ph`;
+    try {
+      return await assertCustomerLoginEmailAvailable(client, candidate, {
+        excludeCustomerId,
+        excludeUserId,
+      });
+    } catch (err) {
+      if (err.code !== 'EMAIL_IN_USE') throw err;
+    }
+  }
+  throw loginError('Could not generate a unique login identifier.', 409, 'LOGIN_ID_GENERATION_FAILED');
+}
+
 /**
- * Sales Agent / customer-record path: Active Customer login with a one-time temporary password.
- * Role is always Customer. Does not send email.
+ * Active Customer login with the default password. Role is always Customer. Does not send email.
  */
 export async function createActiveCustomerLogin(client, {
   customerId,
@@ -154,7 +200,7 @@ export async function createActiveCustomerLogin(client, {
   }
 
   const roleId = await getCustomerRoleId(client);
-  const temporaryPassword = generateTemporaryPassword();
+  const temporaryPassword = CUSTOMER_DEFAULT_PASSWORD;
   const passwordHash = await bcrypt.hash(temporaryPassword, 12);
   const firstName = (contactFirstName || 'Customer').trim().slice(0, 50);
   const lastName = (contactLastName || 'Account').trim().slice(0, 50);
@@ -164,10 +210,11 @@ export async function createActiveCustomerLogin(client, {
     `INSERT INTO users
        (first_name, last_name, email, password_hash, role_id, branch_id, status, phone, must_change_password)
      VALUES ($1, $2, $3, $4, $5, $6, 'Active', $7, TRUE)
-     RETURNING id`,
+     RETURNING id, created_at`,
     [firstName, lastName, email, passwordHash, roleId, branchId, phone]
   );
   const userId = userResult.rows[0].id;
+  const createdAt = userResult.rows[0].created_at;
 
   await client.query(
     `UPDATE customers
@@ -181,11 +228,12 @@ export async function createActiveCustomerLogin(client, {
     portalEmail: email,
     temporaryPassword,
     mustChangePassword: true,
+    createdAt,
   };
 }
 
 /**
- * Finish or recover a Customer login without SMTP: set Active, issue a new temporary password.
+ * Finish a Customer login without SMTP: set Active and assign the default password.
  */
 export async function issueCustomerLoginTemporaryPassword(client, {
   customerId,
@@ -219,7 +267,7 @@ export async function issueCustomerLoginTemporaryPassword(client, {
     excludeCustomerId: customerId,
   });
 
-  const temporaryPassword = generateTemporaryPassword();
+  const temporaryPassword = CUSTOMER_DEFAULT_PASSWORD;
   const passwordHash = await bcrypt.hash(temporaryPassword, 12);
 
   await client.query(
@@ -242,11 +290,17 @@ export async function issueCustomerLoginTemporaryPassword(client, {
     [normalized, customerId]
   );
 
+  const createdRow = await client.query(
+    `SELECT created_at FROM users WHERE id = $1`,
+    [customer.user_id]
+  );
+
   return {
     userId: customer.user_id,
     portalEmail: normalized,
     temporaryPassword,
     mustChangePassword: true,
+    createdAt: createdRow.rows[0]?.created_at || new Date(),
   };
 }
 
@@ -409,6 +463,9 @@ export async function activatePortalAccount(pool, { token, password }) {
 
   if (!password || String(password).length < 8) {
     return { ok: false, status: 400, message: 'Password must be at least 8 characters.' };
+  }
+  if (isCustomerDefaultPassword(password)) {
+    return { ok: false, status: 400, message: 'Choose a password other than the default login password.' };
   }
 
   const passwordHash = await bcrypt.hash(String(password), 12);

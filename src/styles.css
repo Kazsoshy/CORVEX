@@ -6295,6 +6295,50 @@ select {
   color: var(--text, #0B2133);
 }
 
+.saw-rank-customer-button {
+  display: inline;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.saw-rank-customer-button:hover,
+.saw-rank-customer-button:focus-visible {
+  color: var(--brand, #153450);
+  text-decoration: underline;
+}
+
+.saw-rank-customer-button:focus-visible {
+  outline: 2px solid var(--brand, #153450);
+  outline-offset: 2px;
+}
+
+.corvex-table tbody tr.saw-breakdown-detail-row,
+.corvex-table tbody tr.saw-breakdown-detail-row:hover {
+  background: var(--surface, #fff);
+  cursor: default;
+}
+
+.saw-breakdown-detail {
+  padding: 4px 0 8px;
+}
+
+.saw-breakdown-detail h4 {
+  margin: 0;
+  font-size: 1rem;
+  color: var(--text, #0B2133);
+}
+
+.saw-breakdown-detail .saw-breakdown-list {
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+}
+
 .modal-actions--single {
   justify-content: flex-end;
 }

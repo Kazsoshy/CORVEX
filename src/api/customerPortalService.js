@@ -237,9 +237,25 @@ export async function resendCustomerPortalInvitation(customerId, portalEmail) {
   }
 }
 
+export async function fetchCustomerLoginIdentifier(customerId) {
+  try {
+    const response = await apiClient.get(`/customers/${customerId}/portal/login-identifier`);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to generate the login identifier.',
+      status: error.response?.status,
+      code: error.response?.data?.code,
+    };
+  }
+}
+
 export async function createCustomerLoginAccount(customerId, portalEmail) {
   try {
-    const response = await apiClient.post(`/customers/${customerId}/portal/resend`, { portal_email: portalEmail });
+    const response = await apiClient.post(`/customers/${customerId}/portal/resend`, {
+      portal_email: portalEmail || undefined,
+    });
     return response.data;
   } catch (error) {
     return {

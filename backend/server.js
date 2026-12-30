@@ -289,9 +289,9 @@ async function startServer() {
     console.log(`🚀 CORVEX API running at http://localhost:${PORT}`);
     console.log(`   Environment: ${process.env.NODE_ENV || 'development'}`);
     if (isMailConfigured()) {
-      console.log('   ✉️  Customer portal email: ON (invitations sent via SMTP to the customer inbox)');
+      console.log('   Customer portal email: ON (optional SMTP for leftover invitation and OTP mail)');
     } else {
-      console.warn('   ⚠️  Customer portal email: OFF — set SMTP_* in .env (Gmail) so sales can email activation links');
+      console.log('   Customer portal email: OFF (login create does not need SMTP)');
     }
   });
 }

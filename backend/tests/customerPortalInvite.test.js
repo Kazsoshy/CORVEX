@@ -6,6 +6,9 @@ import {
   hashPortalToken,
   isCustomerLoginEmail,
   normalizeCustomerLoginEmail,
+  CUSTOMER_DEFAULT_PASSWORD,
+  buildCustomerLoginEmail,
+  slugCustomerLoginPart,
 } from '../lib/customerPortal.js';
 import { NON_EMPLOYEE_ROLE_SLUGS } from '../lib/userDependencies.js';
 import { buildPortalActivationEmailContent } from '../lib/customerPortalEmail.js';
@@ -60,6 +63,17 @@ describe('customer portal invitation helpers', () => {
     assert.equal(isCustomerLoginEmail('name@gmail.com'), false);
     assert.equal(isCustomerLoginEmail('name@corvex.ph.example'), false);
     assert.equal(isCustomerLoginEmail(''), false);
+  });
+
+  it('keeps the customer default password as the assigned first-login secret', () => {
+    assert.equal(CUSTOMER_DEFAULT_PASSWORD, 'Corvex@2026');
+  });
+
+  it('builds a mandatory @corvex.ph login identifier from the customer name', () => {
+    assert.equal(slugCustomerLoginPart('Dela Cruz'), 'delacruz');
+    assert.equal(buildCustomerLoginEmail('Juan', 'Dela Cruz'), 'juan.delacruz@corvex.ph');
+    assert.equal(buildCustomerLoginEmail('José', "O'Neil"), 'jose.oneil@corvex.ph');
+    assert.equal(isCustomerLoginEmail(buildCustomerLoginEmail('', '')), true);
   });
 
   it('keeps User Management employee-only for Customer roles', () => {

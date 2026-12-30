@@ -160,7 +160,7 @@ export async function getIntegrationStatuses(pool, options = {}) {
     {
       key: 'mail_smtp',
       name: 'Mail / SMTP',
-      purpose: 'Outbound email transport for customer portal activation invitations, OTP delivery, and system notifications.',
+      purpose: 'Optional outbound email for leftover portal invitations, OTP delivery, and mail that still uses SMTP.',
       configStatus: mailResult.configured ? 'Configured' : 'Not Configured',
       operationalStatus: mailResult.configured ? mailResult.status : 'Unavailable',
       latencyMs: mailResult.latencyMs,

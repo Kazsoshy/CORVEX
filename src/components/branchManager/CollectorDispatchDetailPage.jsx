@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { InfoTip } from '../shared/InfoTip.jsx';
 import { ConfirmModal } from '../shared/ConfirmModal';
-import { SawBreakdownPanel } from '../shared/SawBreakdown';
+import { SawBreakdown } from '../shared/SawBreakdown';
 import { Pagination } from '../shared/Pagination';
 import { usePagination } from '../../hooks/usePagination';
 import { StatusBadge } from '../StatusBadge';
@@ -780,11 +780,24 @@ export function CollectorDispatchDetailPage({
       paginationEligible.goToPage(Math.floor(idx / pageSize) + 1);
     }
     window.setTimeout(() => {
-      document.querySelector(`[data-dispatch-customer="${id}"]`)?.scrollIntoView({
-        behavior: 'smooth',
+      const target = document.querySelector(`[data-saw-breakdown="${id}"]`)
+        || document.querySelector(`[data-dispatch-customer="${id}"]`);
+      target?.scrollIntoView({
+        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
         block: 'nearest',
       });
     }, 80);
+  }
+
+  function toggleSawBreakdown(customerId) {
+    const id = String(customerId);
+    setFocusedCustomerId((prev) => (prev === id ? null : id));
+    window.setTimeout(() => {
+      document.querySelector(`[data-saw-breakdown="${id}"]`)?.scrollIntoView({
+        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+        block: 'nearest',
+      });
+    }, 40);
   }
 
   /* ---------- map ---------- */
@@ -1007,7 +1020,6 @@ export function CollectorDispatchDetailPage({
   function toggleSelected(customerId) {
     const id = String(customerId);
     setSelectedOrder((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-    setFocusedCustomerId((prev) => (prev === id ? null : prev));
   }
 
   function selectAllEligible() {
@@ -1547,13 +1559,14 @@ export function CollectorDispatchDetailPage({
               const draggable = isSelected && canSelect && !assignBusy;
               const isFocused = focusedCustomerId === id;
               return (
+                <Fragment key={id}>
                 <tr
-                  key={id}
                   data-dispatch-customer={id}
+                  className="clickable-row"
                   draggable={draggable}
                   onClick={(e) => {
                     if (e.target.closest('input, a, button')) return;
-                    setFocusedCustomerId(id);
+                    toggleSawBreakdown(id);
                   }}
                   onDragStart={(e) => {
                     if (!draggable) return;
@@ -1611,7 +1624,15 @@ export function CollectorDispatchDetailPage({
                   </td>
                   <td><strong>#{row.rank}</strong></td>
                   <td>
-                    <div>{row.customer_name}</div>
+                    <button
+                      type="button"
+                      className="saw-rank-customer-button"
+                      aria-expanded={isFocused}
+                      aria-controls={`saw-breakdown-${id}`}
+                      onClick={() => toggleSawBreakdown(id)}
+                    >
+                      {row.customer_name || `Customer #${row.customer_id}`}
+                    </button>
                     <div className="text-ink/70" style={{ fontSize: '0.85rem' }}>{row.customer_code || '—'}</div>
                   </td>
                   <td><PhoneLink value={row.contact_number || row.phone} /></td>
@@ -1655,6 +1676,24 @@ export function CollectorDispatchDetailPage({
                     </span>
                   </td>
                 </tr>
+                {isFocused ? (
+                  <tr className="saw-breakdown-detail-row" data-saw-breakdown={id}>
+                    <td colSpan={9}>
+                      <section
+                        id={`saw-breakdown-${id}`}
+                        className="saw-breakdown-detail"
+                        aria-label="SAW result breakdown"
+                      >
+                        <h4>SAW result breakdown</h4>
+                        <p className="muted" style={{ margin: '0 0 8px' }}>
+                          #{row.rank ?? '—'} {row.customer_name || `Customer #${row.customer_id}`}
+                        </p>
+                        <SawBreakdown row={row} cohortLabel="this collector's customers" />
+                      </section>
+                    </td>
+                  </tr>
+                ) : null}
+                </Fragment>
               );
             })}
           </tbody>
@@ -2351,14 +2390,6 @@ export function CollectorDispatchDetailPage({
           )}
         </div>
       </section>
-
-      <SawBreakdownPanel
-        rows={sawRows}
-        cohortLabel="this collector's customers"
-        subtitle="Why each recommended customer holds its SAW rank for this work date."
-        selectedId={focusedCustomerId ?? ''}
-        onSelect={setFocusedCustomerId}
-      />
 
       {/* Published route */}
       {hasPublished ? (

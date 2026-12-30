@@ -105,7 +105,7 @@ function LoginPage({
       </div>
 
       <h2>Sign in to your account</h2>
-      <p className="text-ink/70">Use your @corvex.ph login email and password. First sign-in requires a new password.</p>
+      <p className="text-ink/70">Use your @corvex.ph login email and password. First sign-in requires a new password before the dashboard opens.</p>
 
       <label>
         Email

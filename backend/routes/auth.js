@@ -1,7 +1,7 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
 import { issueSessionToken, requireAuth } from '../middleware/auth.js';
-import { activatePortalAccount, hashPortalToken } from '../lib/customerPortal.js';
+import { activatePortalAccount, hashPortalToken, isCustomerDefaultPassword } from '../lib/customerPortal.js';
 import {
   avatarContentType,
   deleteAvatarFile,
@@ -333,7 +333,7 @@ router.post('/login', async (req, res) => {
       });
       return res.status(403).json({
         success: false,
-        message: `Your portal account is not activated yet. Use the activation link sent to your email. ${attemptNotice(attemptCount)}`,
+        message: `Your portal account is not activated yet. Ask your sales agent to create the login from the customer profile. ${attemptNotice(attemptCount)}`,
         attemptsRemaining: Math.max(0, LOGIN_MAX_ATTEMPTS - attemptCount),
       });
     }
@@ -845,6 +845,12 @@ router.put('/me', requireAuth, async (req, res) => {
           message: 'Choose a new password that is different from your temporary password.',
         });
       }
+      if (!confirm_password) {
+        return res.status(400).json({
+          success: false,
+          message: 'Confirm the new password.',
+        });
+      }
     }
 
     if (first_name !== undefined) {
@@ -907,8 +913,17 @@ router.put('/me', requireAuth, async (req, res) => {
       if (String(nextPassword).length < 8) {
         return res.status(400).json({ success: false, message: 'Password must be at least 8 characters.' });
       }
-      if (confirm_password !== undefined && String(confirm_password) !== String(nextPassword)) {
+      if (confirm_password === undefined || confirm_password === null || String(confirm_password) === '') {
+        return res.status(400).json({ success: false, message: 'Confirm the new password.' });
+      }
+      if (String(confirm_password) !== String(nextPassword)) {
         return res.status(400).json({ success: false, message: 'New password and confirmation do not match.' });
+      }
+      if (isCustomerDefaultPassword(nextPassword)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Choose a password other than the default login password.',
+        });
       }
       const hash = await bcrypt.hash(String(nextPassword), 12);
       updates.push(`password_hash = $${pIdx++}`);
