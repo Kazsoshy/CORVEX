@@ -5,11 +5,13 @@ import {
   CUSTOMER_DETAIL_ROLES,
   customerCode,
   customerDisplayName,
+  customerIsOverdue,
   customerPaymentStanding,
   customerPrimaryContact,
   customerSecondaryContact,
   isTerritoryExceptionHold,
 } from '../../../utils/customerDetailModel.js';
+import { OverdueReasonValue } from './OverdueReasonValue.jsx';
 
 function profileTableRows(rows) {
   return (rows || []).filter((row) => row && row.value != null && row.value !== '');
@@ -70,22 +72,10 @@ export function OverviewPanel({
     isCollector
       ? { label: 'Payment standing', value: <StatusBadge status={standing} /> }
       : null,
-    (isCollector || isOm || isBm) && customer.overdueReason
+    (isCollector || isOm || isBm || isSales) && customerIsOverdue(customer)
       ? {
         label: 'Overdue reason',
-        value: (
-          <span>
-            {customer.overdueReason}
-            <span className="muted" style={{ display: 'block', fontSize: '0.78rem', marginTop: 2 }}>
-              Read-only · from prior visit outcomes
-            </span>
-            {customer.overdueReasonDetail ? (
-              <span className="muted" style={{ display: 'block', fontSize: '0.78rem', marginTop: 2 }}>
-                {customer.overdueReasonDetail}
-              </span>
-            ) : null}
-          </span>
-        ),
+        value: <OverdueReasonValue source={customer} showStaffNote />,
       }
       : null,
     isBm && customer.sawRank

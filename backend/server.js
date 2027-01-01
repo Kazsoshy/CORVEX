@@ -100,6 +100,11 @@ const pool = new Pool({
   connectionTimeoutMillis: 5000,
 });
 
+// An idle client dropped by PostgreSQL emits 'error' on the pool; without a listener Node exits the API.
+pool.on('error', (err) => {
+  console.error('[DB] Idle client error:', err.message);
+});
+
 // Make pool and technical limits available to all routes via app.locals
 app.locals.pool = pool;
 app.locals.technicalLimits = {
@@ -284,9 +289,9 @@ async function startServer() {
     console.log(`🚀 CORVEX API running at http://localhost:${PORT}`);
     console.log(`   Environment: ${process.env.NODE_ENV || 'development'}`);
     if (isMailConfigured()) {
-      console.log('   ✉️  Customer portal email: ON (invitations sent via SMTP to the customer inbox)');
+      console.log('   Customer portal email: ON (optional SMTP for leftover invitation and OTP mail)');
     } else {
-      console.warn('   ⚠️  Customer portal email: OFF — set SMTP_* in .env (Gmail) so sales can email activation links');
+      console.log('   Customer portal email: OFF (login create does not need SMTP)');
     }
   });
 }

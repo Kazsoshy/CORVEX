@@ -1,11 +1,19 @@
 import { useEffect, useState } from 'react';
-import { fetchAccounts, fetchAccountById, flagCustomerForCreditReview } from '../../api/collectorService';
+import {
+  buildNotPresentProofStop,
+  ensureLongOverdueNotPresentVisit,
+  fetchAccounts,
+  fetchAccountById,
+  flagCustomerForCreditReview,
+} from '../../api/collectorService';
+import { VisitOutcomeDrawer } from './VisitOutcomeDrawer';
 import { getCurrentUser, getUserAssignedLocation } from '../../api/authService.js';
 import {
   formatCustomerDisplayId,
   formatCustomerFullName,
 } from '../../utils/customerDisplay';
 import { openExternalNavigation } from '../../utils/mapsNavigation';
+import { LONG_OVERDUE_DAYS } from '../../utils/customerStanding.js';
 import { formatCurrency, formatDisplayDate } from '../../utils/formatters.js';
 import { useServerPagination, DEFAULT_PAGE_SIZE } from '../../hooks/usePagination';
 import { EmptyState } from '../shared/EmptyState';
@@ -248,17 +256,30 @@ export function AccountDetailPage({
   const [flagReason, setFlagReason] = useState('');
   const [flagNote, setFlagNote] = useState('');
   const [flagging, setFlagging] = useState(false);
+  const [proofBusy, setProofBusy] = useState(false);
+  const [proofStop, setProofStop] = useState(null);
   const isFromRoute = parentContext === 'route';
 
+  async function loadCustomer() {
+    setLoading(true);
+    const res = await fetchAccountById(accountId);
+    if (res.success && res.data) setCustomer(res.data);
+    else setCustomer(null);
+    setLoading(false);
+  }
+
   useEffect(() => {
+    let active = true;
     async function load() {
       setLoading(true);
       const res = await fetchAccountById(accountId);
+      if (!active) return;
       if (res.success && res.data) setCustomer(res.data);
       else setCustomer(null);
       setLoading(false);
     }
     load();
+    return () => { active = false; };
   }, [accountId]);
 
   const todayVisit = customer?.todayVisit || null;
@@ -366,16 +387,32 @@ export function AccountDetailPage({
         onClick: () => navigate(`/collector/collection-log/${customerId}?from=route`),
       }
       : null,
-    onRouteToday && daysOverdue >= 61
+    daysOverdue >= LONG_OVERDUE_DAYS && !visitClosed
       ? {
         key: 'na-proof',
-        label: 'Not-present proof',
+        label: proofBusy ? 'Opening…' : 'Not-present proof',
         variant: 'secondary',
-        onClick: () => navigate(
-          `/collector/field-reports?customer=${customerId}${
-            todayVisit?.visit_id ? `&visitId=${todayVisit.visit_id}` : ''
-          }&from=route`
-        ),
+        disabled: proofBusy,
+        onClick: async () => {
+          if (proofBusy) return;
+          setProofBusy(true);
+          let visitId = todayVisit?.visit_id || null;
+          if (!visitId) {
+            const result = await ensureLongOverdueNotPresentVisit(customerId);
+            if (!result.success) {
+              setProofBusy(false);
+              showToast?.(result.message || 'Could not open not-present proof.', 'error');
+              return;
+            }
+            visitId = result.data?.visit_id || null;
+          }
+          setProofBusy(false);
+          if (!visitId) {
+            showToast?.('Could not open a visit for not-present proof.', 'error');
+            return;
+          }
+          setProofStop(buildNotPresentProofStop({ account: customer, visitId }));
+        },
       }
       : null,
   ].filter(Boolean);
@@ -400,6 +437,7 @@ export function AccountDetailPage({
   ) : null;
 
   return (
+    <>
     <CustomerDetailShell
       role={CUSTOMER_DETAIL_ROLES.collector}
       customer={customer}
@@ -452,5 +490,21 @@ export function AccountDetailPage({
         />
       )}
     />
+      {proofStop ? (
+        <VisitOutcomeDrawer
+          stop={proofStop}
+          lockOutcome="not_available"
+          initialCard="not_available"
+          showToast={showToast}
+          onClose={() => setProofStop(null)}
+          onSaved={async ({ reportId, visitId } = {}) => {
+            setProofStop(null);
+            await loadCustomer();
+            if (reportId) navigate(`/collector/field-reports/${reportId}`);
+            else if (visitId) navigate(`/collector/field-reports/visit/${visitId}`);
+          }}
+        />
+      ) : null}
+    </>
   );
 }

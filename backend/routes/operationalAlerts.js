@@ -9,6 +9,9 @@ import {
   ALERT_AGING_POLICY_KEY,
   loadAlertAgingPolicies,
   saveAlertAgingPolicies,
+  loadApprovalDeadlinePolicies,
+  normalizeApprovalDeadlinePolicies,
+  saveApprovalDeadlinePolicies,
 } from '../lib/alertAgingPolicies.js';
 import { getSystemSettingMeta } from '../lib/systemSettingMeta.js';
 
@@ -23,7 +26,8 @@ router.get('/aging-policies', async (req, res) => {
     const pool = req.app.locals.pool;
     const data = await loadAlertAgingPolicies(pool);
     const meta = await getSystemSettingMeta(pool, ALERT_AGING_POLICY_KEY);
-    return res.status(200).json({ success: true, data, meta });
+    const approvalDeadlines = await loadApprovalDeadlinePolicies(pool);
+    return res.status(200).json({ success: true, data, meta, approvalDeadlines });
   } catch (err) {
     console.error('[OperationalAlerts] GET /aging-policies error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to load alert aging policies.' });
@@ -33,12 +37,18 @@ router.get('/aging-policies', async (req, res) => {
 router.put('/aging-policies', requireRole(ORG_POLICY_ROLES), async (req, res) => {
   try {
     const pool = req.app.locals.pool;
+    const deadlines = req.body?.approvalDeadlines != null
+      ? normalizeApprovalDeadlinePolicies(req.body.approvalDeadlines)
+      : null;
     const saved = await saveAlertAgingPolicies(pool, req.body || {});
+    if (deadlines) await saveApprovalDeadlinePolicies(pool, deadlines);
     await writeAuditFromReq(pool, req, {
       module: 'Org Policies',
       activity: 'Update Alert Aging Policies',
       action: 'Update Alert Aging Policies',
-      description: `Alert aging set to amber=${saved.amberHours}h, red=${saved.redHours}h.`,
+      description: `Alert aging set to amber=${saved.amberHours}h, red=${saved.redHours}h.${deadlines
+        ? ` Approval deadlines: ${Object.entries(deadlines).map(([k, v]) => `${k}=${v ? `${v}h` : 'off'}`).join(', ')}.`
+        : ''}`,
       status: AUDIT_STATUS.UPDATED,
       affectedRecord: `system_settings:${ALERT_AGING_POLICY_KEY}`,
     });
@@ -48,6 +58,7 @@ router.put('/aging-policies', requireRole(ORG_POLICY_ROLES), async (req, res) =>
       message: 'Alert aging thresholds saved.',
       data: saved,
       meta,
+      approvalDeadlines: deadlines || await loadApprovalDeadlinePolicies(pool),
     });
   } catch (err) {
     if (err.status === 400) {

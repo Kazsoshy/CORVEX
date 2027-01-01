@@ -9,7 +9,7 @@ import { CatalogPoliciesPanel } from './CatalogPoliciesPanel';
 import { InfoTip } from '../shared/InfoTip.jsx';
 
 const ORG_POLICIES_TIP =
-  'Organization rules for territories, accounts, branches, catalog review, credit escalations, and alert aging. Branch Managers cannot edit these policies.';
+  'Organization rules for territories, accounts, branches, catalog review, credit escalations, alert aging, and approval deadlines. Branch Managers cannot edit these policies.';
 
 export const ORG_POLICY_TABS = [
   { id: 'territories', label: 'Territories' },

@@ -116,8 +116,7 @@ export function movementRefForStockCount(countRef, productId) {
 }
 
 /**
- * Qty reserved on outbound transfers that have not completed/rejected.
- * Counts multi-line transfer lines, plus legacy header-only transfers (no lines yet).
+ * Qty reserved on outbound transfers that have not shipped yet.
  */
 export const PENDING_OUTBOUND_SQL = `
   SELECT COALESCE(SUM(qty), 0)::int AS reserved
@@ -149,8 +148,14 @@ export function openTransferFlowJoinSql({ branchColumn, productColumn, alias = '
        LEFT JOIN LATERAL (
          SELECT
            COALESCE(SUM(l.quantity) FILTER (
+             WHERE t.source_branch_id = ${branchColumn} AND t.status <> 'Shipped'
+           ), 0)::int AS reserved,
+           COALESCE(SUM(l.quantity) FILTER (
              WHERE t.destination_branch_id = ${branchColumn}
            ), 0)::int AS pending_inbound,
+           COALESCE(SUM(l.quantity) FILTER (
+             WHERE t.destination_branch_id = ${branchColumn} AND t.status = 'Shipped'
+           ), 0)::int AS in_transit,
            to_char(
              MIN(COALESCE(t.confirmed_delivery_date, t.requested_delivery_date)) FILTER (
                WHERE COALESCE(t.delivery_status, '') <> 'Cancelled'
@@ -201,43 +206,7 @@ export async function loadTransferLines(client, transferId) {
      ORDER BY p.name`,
     [transferId]
   );
-  if (result.rows.length) return result.rows;
-
-  // Legacy single-SKU headers may predate inventory_transfer_lines.
-  // Backfill one line so detail/complete stay consistent with header qty.
-  const legacy = await client.query(
-    `SELECT transfer_id, product_id, quantity
-     FROM inventory_transfers
-     WHERE transfer_id = $1
-       AND product_id IS NOT NULL
-       AND quantity IS NOT NULL
-       AND quantity > 0`,
-    [transferId]
-  );
-  if (!legacy.rows.length) return [];
-
-  const row = legacy.rows[0];
-  await client.query(
-    `INSERT INTO inventory_transfer_lines (transfer_id, product_id, quantity)
-     VALUES ($1, $2, $3)
-     ON CONFLICT (transfer_id, product_id) DO NOTHING`,
-    [transferId, row.product_id, row.quantity]
-  );
-
-  const again = await client.query(
-    `SELECT
-       l.line_id,
-       l.product_id,
-       l.quantity,
-       p.name AS product_name,
-       p.sku
-     FROM inventory_transfer_lines l
-     JOIN products p ON p.id = l.product_id
-     WHERE l.transfer_id = $1
-     ORDER BY p.name`,
-    [transferId]
-  );
-  return again.rows;
+  return result.rows;
 }
 
 export async function loadRestockLines(client, restockId) {
@@ -291,7 +260,7 @@ export async function postRestockStock(client, {
       branchId,
       productId: line.product_id,
       delta: line.quantity,
-      reorderLevel: reorder,
+      defaultReorderLevel: reorder,
     });
     snapshots.push(stockSnapshot);
     await insertStockMovement(client, {
@@ -373,7 +342,7 @@ export async function shipTransferStock(client, transferRow, lines, userId) {
       branchId: sourceId,
       productId,
       delta: -quantity,
-      reorderLevel: reorder,
+      defaultReorderLevel: reorder,
     });
     await insertStockMovement(client, {
       performedBy: userId,
@@ -387,7 +356,7 @@ export async function shipTransferStock(client, transferRow, lines, userId) {
     snapshots.push(sourceSnapshot);
   }
 
-  return snapshots[0] || null;
+  return snapshots;
 }
 
 /** Destination warehouse: Transfer In only (stock arrives at destination). */
@@ -406,7 +375,7 @@ export async function receiveTransferStock(client, transferRow, lines, userId) {
       branchId: destId,
       productId,
       delta: quantity,
-      reorderLevel: reorder,
+      defaultReorderLevel: reorder,
     });
     await insertStockMovement(client, {
       performedBy: userId,
@@ -420,7 +389,7 @@ export async function receiveTransferStock(client, transferRow, lines, userId) {
     snapshots.push(destSnapshot);
   }
 
-  return snapshots[0] || null;
+  return snapshots;
 }
 
 /** Legacy helper: ship + receive in one step (kept for scripts/tests). Prefer ship/receive. */

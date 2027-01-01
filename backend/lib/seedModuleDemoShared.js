@@ -214,6 +214,17 @@ export async function upsertMarkedCustomer(client, {
     [code]
   );
 
+  const territory = territoryId
+    ? (await client.query(
+      `SELECT COALESCE(barangay_name, territory_name) AS barangay, municipality_name, province_name
+       FROM territories WHERE territory_id = $1`,
+      [territoryId]
+    )).rows[0] || {}
+    : {};
+  const barangay = territory.barangay || 'Matina';
+  const city = territory.municipality_name || 'Davao City';
+  const province = territory.province_name || 'Davao del Sur';
+
   let customerId;
   if (existing.rows[0]) {
     customerId = existing.rows[0].customer_id;
@@ -225,9 +236,9 @@ export async function upsertMarkedCustomer(client, {
          contact_phone = $5,
          address = $6,
          address_street = $7,
-         address_barangay = 'Matina',
-         address_city = 'Davao City',
-         address_province = 'Davao del Sur',
+         address_barangay = $14,
+         address_city = $15,
+         address_province = $16,
          latitude = $8,
          longitude = $9,
          territory_id = COALESCE($10, territory_id),
@@ -254,6 +265,9 @@ export async function upsertMarkedCustomer(client, {
         assignedSalesAgentId,
         accountManagerId,
         sourceAssignmentId,
+        barangay,
+        city,
+        province,
       ]
     );
   } else {
@@ -266,7 +280,7 @@ export async function upsertMarkedCustomer(client, {
          id_type, id_number
        ) VALUES (
          $1,$2,$3,$4,$5,
-         $6,$7,$8,'Matina','Davao City','Davao del Sur',
+         $6,$7,$8,$16,$17,$18,
          $9,$10,$11,$12,$13,
          $14,'Active','Individual','Verified','Verified',
          'PhilSys',$15
@@ -288,6 +302,9 @@ export async function upsertMarkedCustomer(client, {
         accountManagerId,
         sourceAssignmentId,
         `SEED-${code}`,
+        barangay,
+        city,
+        province,
       ]
     );
     customerId = inserted.rows[0].customer_id;

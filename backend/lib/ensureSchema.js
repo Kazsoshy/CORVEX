@@ -48,6 +48,12 @@ export async function ensureSchema(client) {
 
     ALTER TABLE customers ADD COLUMN IF NOT EXISTS portal_email VARCHAR(150);
     ALTER TABLE customers ADD COLUMN IF NOT EXISTS portal_status VARCHAR(30) NOT NULL DEFAULT 'none';
+    ALTER TABLE customers DROP CONSTRAINT IF EXISTS customers_portal_status_check;
+    ALTER TABLE customers ADD CONSTRAINT customers_portal_status_check
+      CHECK (portal_status IN ('none', 'pending', 'invited', 'active', 'invite_failed'));
+    CREATE UNIQUE INDEX IF NOT EXISTS customers_user_id_unique
+      ON customers (user_id)
+      WHERE user_id IS NOT NULL;
     ALTER TABLE customers ALTER COLUMN status TYPE VARCHAR(30);
     ALTER TABLE customers ALTER COLUMN first_name TYPE VARCHAR(100);
     ALTER TABLE customers ALTER COLUMN middle_name TYPE VARCHAR(50);
@@ -233,6 +239,25 @@ export async function ensureSchema(client) {
     ALTER TABLE purchase_requests ADD COLUMN IF NOT EXISTS agent_reply TEXT;
     ALTER TABLE purchase_requests ADD COLUMN IF NOT EXISTS reviewed_by INTEGER;
     ALTER TABLE purchase_requests ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMP;
+    ALTER TABLE purchase_requests ADD COLUMN IF NOT EXISTS request_type VARCHAR(20) DEFAULT 'purchase';
+    ALTER TABLE purchase_requests ADD COLUMN IF NOT EXISTS referred_full_name VARCHAR(160);
+    ALTER TABLE purchase_requests ADD COLUMN IF NOT EXISTS referred_phone VARCHAR(30);
+    ALTER TABLE purchase_requests ADD COLUMN IF NOT EXISTS referred_address TEXT;
+    ALTER TABLE purchase_requests ADD COLUMN IF NOT EXISTS referred_customer_id INTEGER;
+
+    DO $purchase_request_referral_fk$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'purchase_requests_referred_customer_id_fkey'
+      ) THEN
+        ALTER TABLE purchase_requests
+          ADD CONSTRAINT purchase_requests_referred_customer_id_fkey
+          FOREIGN KEY (referred_customer_id) REFERENCES customers(customer_id) ON DELETE SET NULL;
+      END IF;
+    EXCEPTION
+      WHEN duplicate_object THEN NULL;
+    END
+    $purchase_request_referral_fk$;
 
     ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS reviewed_by INTEGER;
     ALTER TABLE sales_invoices ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMP;
@@ -472,6 +497,7 @@ export async function ensureSchema(client) {
     ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS delivery_schedule_notes TEXT;
     ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS schedule_updated_at TIMESTAMP;
     ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS transport_available BOOLEAN NOT NULL DEFAULT TRUE;
+    ALTER TABLE inventory_transfers ADD COLUMN IF NOT EXISTS initiation_kind VARCHAR(20) NOT NULL DEFAULT 'outbound';
   `);
 
   await client.query(`
@@ -900,12 +926,44 @@ export async function ensureSchema(client) {
       )
     `);
     await client.query(`
+      ALTER TABLE collection_follow_up_counters
+        ADD COLUMN IF NOT EXISTS monitoring_status VARCHAR(20),
+        ADD COLUMN IF NOT EXISTS overdue_reason VARCHAR(120),
+        ADD COLUMN IF NOT EXISTS reason_recorded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        ADD COLUMN IF NOT EXISTS reason_recorded_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS monitoring_started_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS monitoring_closed_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS monitoring_history JSONB NOT NULL DEFAULT '[]'::jsonb;
+      ALTER TABLE collection_follow_up_counters
+        DROP CONSTRAINT IF EXISTS collection_follow_up_counters_monitoring_status_check;
+      ALTER TABLE collection_follow_up_counters
+        ADD CONSTRAINT collection_follow_up_counters_monitoring_status_check
+        CHECK (monitoring_status IS NULL OR monitoring_status IN ('open', 'closed'));
+      CREATE INDEX IF NOT EXISTS idx_follow_up_counters_monitoring_open
+        ON collection_follow_up_counters (monitoring_status)
+        WHERE monitoring_status = 'open';
+    `);
+    await client.query(`
       CREATE INDEX IF NOT EXISTS idx_far_follow_up_open
       ON field_activity_reports (customer_id, follow_up_status, next_visit_date)
       WHERE follow_up_status = 'open' AND next_visit_date IS NOT NULL
     `);
   } catch (err) {
     console.error('[ensureSchema] collection follow-up:', err.message);
+  }
+
+  try {
+    await client.query(`
+      ALTER TABLE purchase_requests
+        ADD COLUMN IF NOT EXISTS visit_id INTEGER REFERENCES field_visits(visit_id) ON DELETE SET NULL;
+      CREATE INDEX IF NOT EXISTS idx_purchase_requests_visit_id
+        ON purchase_requests (visit_id)
+        WHERE visit_id IS NOT NULL;
+      ALTER TABLE field_visits
+        ADD COLUMN IF NOT EXISTS route_sequence INTEGER;
+    `);
+  } catch (err) {
+    console.error('[ensureSchema] referral visit and route sequence:', err.message);
   }
 
   // General Collection: one visit per customer per day (sales_invoice_id IS NULL).

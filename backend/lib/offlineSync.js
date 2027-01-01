@@ -12,6 +12,14 @@ import { applySalesInvoice } from './salesInvoiceWrite.js';
 import { createCreditReview } from './creditReview.js';
 import { requireCreditConsent } from './creditConsent.js';
 import { SyncConflict } from './syncErrors.js';
+import {
+  bumpNotAvailableCounter,
+  parsePromiseFromRemarks,
+  parseRefusalReasonId,
+  planFollowUpForOutcome,
+  supersedeOpenFollowUps,
+  syncOverdueMonitoring,
+} from './collectionFollowUp.js';
 
 const FIELD_REPORT = 'field_activity_reports';
 const COLLECTION = 'collection_payment';
@@ -201,6 +209,62 @@ async function applyFieldReport(client, user, payload) {
       [visitId]
     );
     resolvedCustomerId = visitCustomer.rows[0]?.customer_id ?? null;
+  }
+
+  if (user.roleSlug === 'collector' && hasVisit && resolvedCustomerId) {
+    const remarks = cleanText(payload.remarks);
+    const parsed = parsePromiseFromRemarks(remarks);
+    const context = (await client.query(
+      `SELECT fv.sales_invoice_id, ca.outstanding_balance
+       FROM field_visits fv
+       LEFT JOIN customer_activity ca ON ca.customer_id = fv.customer_id
+       WHERE fv.visit_id = $1`,
+      [visitId]
+    )).rows[0] || {};
+    const promisedAmount = payload.promised_amount ?? parsed.promisedAmount;
+    const plan = await planFollowUpForOutcome(client, {
+      branchId: user.branchId,
+      customerId: resolvedCustomerId,
+      activityType: activity,
+      refusalReasonId: parseRefusalReasonId(remarks, payload.refusal_reason_id),
+      promiseDate: payload.promise_date || parsed.promiseDate,
+      promisedAmount: promisedAmount != null ? Number(promisedAmount) : null,
+      outstanding: Number(context.outstanding_balance) || 0,
+    });
+    if (!plan.ok) throw new Error(plan.message);
+    if (plan.bumpNotAvailable) {
+      await bumpNotAvailableCounter(client, resolvedCustomerId, context.sales_invoice_id || null);
+    }
+    if (plan.followUpReason) await supersedeOpenFollowUps(client, resolvedCustomerId);
+    const report = await client.query(
+      `INSERT INTO field_activity_reports
+         (visit_id, assignment_id, customer_id, user_id, activity_type, severity, remarks, photo, sync_status,
+          promise_date, promised_amount, next_visit_date, follow_up_reason, not_available_count,
+          follow_up_status, sales_invoice_id, excluded_collector_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'Synced',
+               $9::date, $10, $11::date, $12, $13, $14, $15, $16)
+       RETURNING report_id`,
+      [
+        visitId,
+        hasAssignment ? assignmentId : null,
+        resolvedCustomerId,
+        user.id,
+        activity,
+        severity || null,
+        remarks,
+        photoValue,
+        plan.promiseDate,
+        plan.promisedAmount,
+        plan.nextVisitDate,
+        plan.followUpReason,
+        plan.notAvailableCount,
+        plan.followUpStatus || 'open',
+        context.sales_invoice_id || null,
+        plan.excludeRecorder ? user.id : null,
+      ]
+    );
+    await syncOverdueMonitoring(client, { customerId: resolvedCustomerId });
+    return report.rows[0].report_id;
   }
 
   const inserted = await client.query(

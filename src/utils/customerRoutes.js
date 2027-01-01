@@ -56,7 +56,7 @@ export function buildCustomerBreadcrumbs(pageType, params = {}) {
     case 'balances':
       return [...crumbs, { label: 'Outstanding Balances', to: '/customer/balances' }];
     case 'purchaseRequests':
-      return [...crumbs, { label: 'Sales Agent Referral', to: '/customer/purchase-requests' }];
+      return [...crumbs, { label: 'Referral', to: '/customer/purchase-requests' }];
     case 'paymentSchedule':
       return [...crumbs, { label: 'Payment Schedule', to: '/customer/payment-schedule' }];
     case 'paymentHistory':
@@ -94,7 +94,7 @@ export function resolveCustomerPage(pathname) {
     purchases: 'My Purchases',
     purchaseDetail: 'Invoice Details',
     balances: 'Outstanding Balances',
-    purchaseRequests: 'Sales Agent Referral',
+    purchaseRequests: 'Referral',
     paymentSchedule: 'Payment Schedule',
     paymentHistory: 'Payment History',
     salesHistory: 'Sales History',
@@ -111,11 +111,11 @@ export function resolveCustomerPage(pathname) {
     login: 'Sign in with your account number and password.',
     dashboard: 'Account standing, purchases, payments, and recent activity.',
     profile: 'Your customer record and account status.',
-    accountDetails: 'View and update your account information.',
+    accountDetails: 'View your account information, payments, and standing.',
     purchases: 'Invoices, products, and payment status.',
     purchaseDetail: 'Products, quantities, and amounts on this invoice.',
     balances: 'Unpaid, partially paid, and overdue invoices.',
-    purchaseRequests: 'Refer or request help from your sales agent and track request status.',
+    purchaseRequests: 'Refer a new or other customer to a sales agent and track the request.',
     paymentSchedule: 'Monthly installment amounts, due dates, and settlement status.',
     paymentHistory: 'Payments, the invoices they covered, and receipts.',
     salesHistory: 'Products and invoices from your previous purchases.',

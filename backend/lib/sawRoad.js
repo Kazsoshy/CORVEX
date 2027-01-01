@@ -1,5 +1,6 @@
 import { osrmDrivingRouteReliable } from './osrm.js';
 import { computeAssignedSawRoute } from './sawCollectionData.js';
+import { hasUsableCustomerCoords } from './customerLocation.js';
 
 function finiteCoord(value) {
   const n = Number(value);
@@ -9,7 +10,7 @@ function finiteCoord(value) {
 function stopFromRow(row) {
   const lat = finiteCoord(row.cust_lat ?? row.latitude);
   const lng = finiteCoord(row.cust_lon ?? row.longitude);
-  if (lat == null || lng == null) return null;
+  if (!hasUsableCustomerCoords(row)) return null;
   const rank = row.rank == null || row.rank === '' ? null : Number(row.rank);
   const score = row.score == null || row.score === '' ? null : Number(row.score);
   const routeSequence = row.route_sequence ?? row.routeIndex ?? rank;

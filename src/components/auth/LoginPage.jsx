@@ -81,7 +81,9 @@ export function LoginPage() {
     if (!currentPassword) next.currentPassword = t('login.error.tempRequired');
     if (newPassword.length < 8) next.newPassword = t('login.error.minLength');
     else if (newPassword === currentPassword) next.newPassword = t('login.error.different');
-    if (confirmPassword !== newPassword) next.confirmPassword = t('login.error.mismatch');
+    else if (newPassword === 'Corvex@2026') next.newPassword = t('login.error.defaultPassword');
+    if (!confirmPassword) next.confirmPassword = t('login.error.confirmRequired');
+    else if (confirmPassword !== newPassword) next.confirmPassword = t('login.error.mismatch');
     setErrors(next);
     if (Object.keys(next).length) return;
 

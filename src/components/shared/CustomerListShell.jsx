@@ -26,13 +26,14 @@ export function CustomerListShell({
   emptyActionLabel = 'Clear filters',
   onEmptyAction = null,
   className = '',
+  embedded = false,
 }) {
   if (loading && !hasRows) {
     return <LoadingState message={loadingMessage} />;
   }
 
   return (
-    <div className="page">
+    <div className={embedded ? undefined : 'page'}>
       <section className={`panel content-panel relative overflow-hidden ${className}`.trim()}>
         <div className="list-section-header">
           <div>

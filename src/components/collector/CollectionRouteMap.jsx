@@ -29,13 +29,17 @@ import {
   collectionAreaFitPoints,
   normalizeCollectionAreas,
 } from '../../utils/collectionAreaLayers.js';
-import { resolveCustomerLocationStatus } from '../../utils/customerLocation.js';
+import {
+  hasUsableCustomerCoords,
+  resolveCustomerLocationStatus,
+} from '../../utils/customerLocation.js';
 
 function stopCoords(stop) {
-  const lat = Number(stop.latitude);
-  const lng = Number(stop.longitude);
-  if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng };
-  return null;
+  if (!hasUsableCustomerCoords(stop)) return null;
+  return {
+    lat: Number(stop.latitude ?? stop.cust_lat),
+    lng: Number(stop.longitude ?? stop.cust_lon),
+  };
 }
 
 /** Geometry-only key — visit status must not refetch/clear the road line. */
@@ -141,9 +145,17 @@ export default function CollectionRouteMap({
         }
         setRouteData(next);
         onRoadStatsRef.current?.(next?.road);
+        if (!(Array.isArray(roadPositions) && roadPositions.length >= 2) && !lastRoadRef.current) {
+          showToastRef.current?.(
+            next?.road?.error || 'Road path unavailable. Stops are shown without a route line.',
+            'error'
+          );
+        }
       } else {
-        showToastRef.current?.(res.message || 'Route path unavailable — showing stop connectors.', 'error');
-        // Keep prior successful route geometry; never wipe the line on a transient OSRM miss.
+        showToastRef.current?.(
+          res.message || 'Road path unavailable. Stops are shown without a route line.',
+          'error'
+        );
         setRouteData((prev) => prev || {
           orderedStops: payload.map((stop, idx) => ({
             ...stop,
@@ -153,7 +165,7 @@ export default function CollectionRouteMap({
           })),
           road: {
             positions: lastRoadRef.current || [],
-            provider: 'cached-or-fallback',
+            provider: lastRoadRef.current ? 'cached' : 'osrm-unavailable',
             error: res.message || 'Route path unavailable',
           },
         });
@@ -388,27 +400,14 @@ export default function CollectionRouteMap({
     return list;
   }, [depot, orderedStops, selectedId, navigate]);
 
-  const connectorPositions = useMemo(() => {
-    const points = [];
-    if (depot?.latitude != null && depot?.longitude != null) {
-      points.push([Number(depot.latitude), Number(depot.longitude)]);
-    }
-    orderedStops.forEach((s) => {
-      if (Number.isFinite(s.latitude) && Number.isFinite(s.longitude)) {
-        points.push([s.latitude, s.longitude]);
-      }
-    });
-    return points.length >= 2 ? points : [];
-  }, [depot, orderedStops]);
-
   const roadPositions = useMemo(() => {
     const live = routeData?.road?.positions;
     if (Array.isArray(live) && live.length >= 2) return live;
     if (Array.isArray(lastRoadRef.current) && lastRoadRef.current.length >= 2) {
       return lastRoadRef.current;
     }
-    return connectorPositions;
-  }, [routeData, connectorPositions]);
+    return [];
+  }, [routeData]);
 
   const polylines = useMemo(() => (
     roadPositions.length >= 2

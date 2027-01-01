@@ -1,7 +1,7 @@
 import { usePreferences } from '../settings/PreferencesProvider.jsx';
 import { useI18n } from '../i18n/I18nProvider.jsx';
 
-const NEUTRAL_EXACT = new Set(['draft', 'disabled', 'n/a', '—', '-', 'na', 'logout']);
+const NEUTRAL_EXACT = new Set(['draft', 'disabled', 'n/a', '—', '-', 'na', 'logout', 'not yet created']);
 
 const STATUS_MARKS = {
   success: '●',
@@ -36,7 +36,7 @@ const SUCCESS_TERMS = [
   'reviewed', 'acknowledged', 'settled', 'operational', 'configured',
 ];
 
-const INFO_TERMS = ['shipped', 'in transit', 'informational', 'info', 'updated', 'exported', 'imported', 'password'];
+const INFO_TERMS = ['shipped', 'in transit', 'informational', 'info', 'updated', 'exported', 'imported', 'password', 'invitation sent'];
 
 /**
  * Maps a status label to a semantic tone used for colored text.

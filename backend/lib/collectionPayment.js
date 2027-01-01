@@ -162,6 +162,11 @@ export function isOfficeCollectionChannel(body = {}) {
   return channel === 'office' || channel === 'walk_in' || channel === 'walkin';
 }
 
+/** Branch Manager (and Super Admin) may record office collections for the assigned branch. */
+export function isBranchOfficeRecorder(user = {}) {
+  return ['branch_manager', 'super_admin'].includes(String(user.roleSlug || ''));
+}
+
 /**
  * Office collections: permanent book only (Primary Collector).
  * Cover stops and directory browsing alone are not enough.
@@ -185,6 +190,67 @@ export async function assertCollectorPermanentBook(pool, user, customerId) {
     };
   }
   return { ok: true, row };
+}
+
+/**
+ * BM office collection: any Active customer in the manager's branch.
+ */
+export async function assertBranchOfficeCustomer(pool, user, customerId) {
+  const result = await pool.query(
+    `SELECT customer_id, branch_id, account_manager_id, first_name, last_name, status
+     FROM customers WHERE customer_id = $1`,
+    [customerId]
+  );
+  if (!result.rows.length) return { ok: false, status: 404, message: 'Customer not found.' };
+  const row = result.rows[0];
+  if (user.branchId != null && Number(row.branch_id) !== Number(user.branchId)) {
+    return { ok: false, status: 403, message: 'Customer is outside your branch.' };
+  }
+  if (String(row.status || '') !== 'Active') {
+    return { ok: false, status: 409, message: 'Office collection is limited to Active customers.' };
+  }
+  return { ok: true, row };
+}
+
+/**
+ * After an office payment, close open Collection stops for this customer so they
+ * leave the pending list for the current payment period.
+ */
+export async function closePendingOfficeCollectionVisits(client, customerId, visitOutcome) {
+  const id = Number(customerId);
+  if (!Number.isFinite(id) || id <= 0) return [];
+  const today = manilaDateString();
+  const outcome = String(visitOutcome || 'Collected').slice(0, 40);
+  try {
+    const completed = await client.query(
+      `UPDATE field_visits
+       SET status = 'Completed',
+           visit_outcome = $3,
+           visited_at = COALESCE(visited_at, CURRENT_TIMESTAMP),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE customer_id = $1
+         AND visit_type = 'Collection'
+         AND scheduled_date <= $2::date
+         AND status NOT IN ('Completed', 'Cancelled')
+         AND sales_invoice_id IS NULL
+       RETURNING visit_id, user_id`,
+      [id, today, outcome]
+    );
+    return completed.rows;
+  } catch {
+    const completed = await client.query(
+      `UPDATE field_visits
+       SET status = 'Completed'
+       WHERE customer_id = $1
+         AND visit_type = 'Collection'
+         AND scheduled_date <= $2::date
+         AND status NOT IN ('Completed', 'Cancelled')
+         AND sales_invoice_id IS NULL
+       RETURNING visit_id, user_id`,
+      [id, today]
+    );
+    return completed.rows;
+  }
 }
 
 /**
@@ -309,8 +375,11 @@ async function resolvePaymentMethodId(client, methodName) {
 }
 
 export async function applyCollectionPayment(client, user, body, ipAddress = '127.0.0.1') {
+  const officeChannelEarly = isOfficeCollectionChannel(body);
   if (user.roleSlug && user.roleSlug !== 'collector') {
-    throw new ApplyError('Only a collector can sync a collection.', 403);
+    if (!(officeChannelEarly && isBranchOfficeRecorder(user))) {
+      throw new ApplyError('Only a collector can sync a collection.', 403);
+    }
   }
   const customerId = Number(body.customer_id);
   const amount = money(body.amount);
@@ -363,7 +432,9 @@ export async function applyCollectionPayment(client, user, body, ipAddress = '12
   let access;
   let visitGate;
   if (officeChannel) {
-    access = await assertCollectorPermanentBook(client, user, customerId);
+    access = isBranchOfficeRecorder(user)
+      ? await assertBranchOfficeCustomer(client, user, customerId)
+      : await assertCollectorPermanentBook(client, user, customerId);
     if (!access.ok) throw new ApplyError(access.message, access.status);
     visitGate = { ok: true, visit: null };
   } else {
@@ -419,18 +490,37 @@ export async function applyCollectionPayment(client, user, body, ipAddress = '12
     }
   }
 
+  const paymentCollectorId = (
+    officeChannel
+    && isBranchOfficeRecorder(user)
+    && Number(access.row?.account_manager_id) > 0
+  )
+    ? Number(access.row.account_manager_id)
+    : Number(user.id);
+
   // Prevent accidental rapid duplicate submissions for the same customer and amount
-  const recentDup = await client.query(
-    `SELECT collectionpayment_id, receipt_number
-     FROM collection_payment
-     WHERE collector_id = $1
-       AND customer_id = $2
-       AND amount = $3
-       AND status <> 'Cancelled'
-       AND created_at >= CURRENT_TIMESTAMP - INTERVAL '60 seconds'
-     LIMIT 1`,
-    [user.id, customerId, amount]
-  );
+  const recentDup = isBranchOfficeRecorder(user) && officeChannel
+    ? await client.query(
+      `SELECT collectionpayment_id, receipt_number
+       FROM collection_payment
+       WHERE customer_id = $1
+         AND amount = $2
+         AND status <> 'Cancelled'
+         AND created_at >= CURRENT_TIMESTAMP - INTERVAL '60 seconds'
+       LIMIT 1`,
+      [customerId, amount]
+    )
+    : await client.query(
+      `SELECT collectionpayment_id, receipt_number
+       FROM collection_payment
+       WHERE collector_id = $1
+         AND customer_id = $2
+         AND amount = $3
+         AND status <> 'Cancelled'
+         AND created_at >= CURRENT_TIMESTAMP - INTERVAL '60 seconds'
+       LIMIT 1`,
+      [user.id, customerId, amount]
+    );
   if (recentDup.rows.length) {
     throw new ApplyError(
       `Duplicate submission prevented: collection ${recentDup.rows[0].receipt_number} for this amount was just recorded.`,
@@ -503,7 +593,9 @@ export async function applyCollectionPayment(client, user, body, ipAddress = '12
   const receiptNumber = await nextReceiptNumber(client);
   const { date, time } = manilaNow();
   const combinedNotes = [
-    officeChannel ? 'Office collection' : null,
+    officeChannel
+      ? (isBranchOfficeRecorder(user) ? 'Office collection at branch' : 'Office collection')
+      : null,
     earlyPlan
       ? `Early settlement (1st month): paid PHP ${earlyPlan.settleAmount.toFixed(2)}, discount PHP ${earlyPlan.savingsAmount.toFixed(2)}`
       : null,
@@ -525,7 +617,7 @@ export async function applyCollectionPayment(client, user, body, ipAddress = '12
     [
       receiptNumber,
       customerId,
-      user.id,
+      paymentCollectorId,
       user.branchId,
       amount,
       paymentMethodId,
@@ -546,7 +638,7 @@ export async function applyCollectionPayment(client, user, body, ipAddress = '12
   const paymentWithLate = {
     ...payment,
     customer_id: customerId,
-    collector_id: user.id,
+    collector_id: paymentCollectorId,
     visit_id: visitGate.visit?.visit_id ?? null,
     spot_cash_late_note: spotCashLateNote,
     spot_cash_late_reason: spotCashLateReason,
@@ -555,6 +647,14 @@ export async function applyCollectionPayment(client, user, body, ipAddress = '12
   const balances = earlyPlan
     ? await applyEarlySettlementCollection(client, paymentWithLate, earlyPlan, user.id)
     : await applyConfirmedCollection(client, paymentWithLate);
+
+  let closedOfficeVisits = [];
+  if (officeChannel) {
+    const outcome = earlyPlan
+      ? 'Early Settlement'
+      : await collectionVisitOutcomeLabel(client, customerId, amount, balances.previousBalance);
+    closedOfficeVisits = await closePendingOfficeCollectionVisits(client, customerId, outcome);
+  }
 
   let receiptsId = null;
   if (generateReceipt) {
@@ -594,6 +694,10 @@ export async function applyCollectionPayment(client, user, body, ipAddress = '12
     previousBalance: balances.previousBalance,
     remainingBalance: balances.remainingBalance,
     awaitingReview: false,
+    collectorId: paymentCollectorId,
+    closedVisitCollectorIds: [...new Set(
+      closedOfficeVisits.map((row) => Number(row.user_id)).filter((id) => Number.isFinite(id) && id > 0)
+    )],
   };
 }
 

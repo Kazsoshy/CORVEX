@@ -59,6 +59,16 @@ const REQUESTS = [
     notes: '[Assistance] Requested weekend home visit outside coverage hours.',
     reply: 'Weekend field visits are unavailable. Please choose a weekday morning.',
   },
+  {
+    key: 'refer-prospect',
+    status: 'Pending',
+    type: 'referral',
+    notes: 'Neighbor asked to be visited about a dining set.',
+    reply: null,
+    referred_full_name: 'Liza Magno',
+    referred_phone: '09171230001',
+    referred_address: 'Purok 3, Matina, Davao City',
+  },
 ];
 
 async function resolveExistingPortalCustomer(client) {
@@ -126,20 +136,31 @@ async function upsertRequest(client, {
            agent_reply = $5,
            reviewed_at = COALESCE(reviewed_at, $6::timestamptz),
            reviewed_by = COALESCE(reviewed_by, $7::int),
+           request_type = $8,
+           referred_full_name = $9,
+           referred_phone = $10,
+           referred_address = $11,
            updated_at = CURRENT_TIMESTAMP
        WHERE request_id = $1`,
-      [requestId, spec.status, salesId, notes, spec.reply, reviewedAt, reviewedBy]
+      [
+        requestId, spec.status, salesId, notes, spec.reply, reviewedAt, reviewedBy,
+        spec.type, spec.referred_full_name || null, spec.referred_phone || null, spec.referred_address || null,
+      ]
     );
     await client.query(`DELETE FROM purchase_request_items WHERE request_id = $1`, [requestId]);
   } else {
     const inserted = await client.query(
       `INSERT INTO purchase_requests (
-         customer_id, branch_id, sales_agent_id, status, notes, agent_reply, reviewed_by, reviewed_at
+         customer_id, branch_id, sales_agent_id, status, notes, agent_reply, reviewed_by, reviewed_at,
+         request_type, referred_full_name, referred_phone, referred_address
        ) VALUES (
-         $1,$2,$3,$4::varchar,$5,$6,$7::int,$8::timestamptz
+         $1,$2,$3,$4::varchar,$5,$6,$7::int,$8::timestamptz,$9,$10,$11,$12
        )
        RETURNING request_id`,
-      [customerId, branchId, salesId, spec.status, notes, spec.reply, reviewedBy, reviewedAt]
+      [
+        customerId, branchId, salesId, spec.status, notes, spec.reply, reviewedBy, reviewedAt,
+        spec.type, spec.referred_full_name || null, spec.referred_phone || null, spec.referred_address || null,
+      ]
     );
     requestId = inserted.rows[0].request_id;
   }
@@ -198,7 +219,7 @@ async function main() {
     for (const row of created) {
       console.log(`  Request #${row.request_id}: ${row.type} [${row.status}] (${row.key})`);
     }
-    console.log('  Verify: Customer → Sales Agent Referral; Sales → Customer Referrals.');
+    console.log('  Verify: Customer → Referral; Sales → Customer Referrals.');
   } catch (err) {
     await client.query('ROLLBACK');
     console.error('seed_customer_referral_requests_demo failed:', err.message);

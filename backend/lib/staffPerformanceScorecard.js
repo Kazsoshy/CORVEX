@@ -11,6 +11,7 @@ import {
   resolveStaffPerformanceRange,
 } from './staffPerformance.js';
 import { loadStaffPerformanceTargets } from './staffPerformanceTargets.js';
+import { COUNTED_VISIT_SQL, DONE_FIELD_VISIT_STATUSES, OPEN_FIELD_VISIT_STATUSES } from './fieldVisitStatuses.js';
 
 const CONFIRMED_LEAVE_SQL = `
   EXISTS (
@@ -92,7 +93,7 @@ function visitResultLabel({
   refusedFar,
 }) {
   if (onLeave) return 'Excluded — approved leave';
-  if (status === 'Completed') {
+  if (DONE_FIELD_VISIT_STATUSES.includes(status)) {
     const outcome = String(visitOutcome || '').trim();
     if (PRODUCTIVE_OUTCOMES.includes(outcome)) return outcome || 'Collected';
     if (WORKED_NO_CASH_OUTCOMES.includes(outcome) || refusedFar) {
@@ -101,8 +102,8 @@ function visitResultLabel({
     }
     return outcome || 'Closed';
   }
-  if (status === 'Pending' && scheduledDate < today) return 'Missed';
-  if (status === 'Pending') return 'Pending';
+  if (OPEN_FIELD_VISIT_STATUSES.includes(status) && scheduledDate < today) return 'Missed';
+  if (OPEN_FIELD_VISIT_STATUSES.includes(status)) return status;
   return status || '—';
 }
 
@@ -135,7 +136,7 @@ async function loadCollectorVisits(pool, staffId, range, today, branchScoped, bi
        AND fv.visit_type = 'Collection'
        AND fv.scheduled_date >= $2::date
        AND fv.scheduled_date <= $3::date
-       AND fv.status IN ('Pending', 'Completed')
+       AND fv.status IN (${COUNTED_VISIT_SQL})
        ${branchSql}
      ORDER BY fv.scheduled_date ASC, fv.visit_id ASC`,
     params
@@ -178,7 +179,7 @@ async function loadSalesVisits(pool, staffId, range, branchScoped, bid) {
        AND fv.visit_type = 'Sales'
        AND fv.scheduled_date >= $2::date
        AND fv.scheduled_date <= $3::date
-       AND fv.status IN ('Pending', 'Completed')
+       AND fv.status IN (${COUNTED_VISIT_SQL})
        ${branchSql}
      ORDER BY fv.scheduled_date ASC, fv.visit_id ASC`,
     params
@@ -188,8 +189,8 @@ async function loadSalesVisits(pool, staffId, range, branchScoped, bid) {
     customerId: row.customer_id,
     customerName: customerName(row),
     scheduledDate: String(row.scheduled_date).slice(0, 10),
-    result: row.status === 'Completed'
-      ? (String(row.visit_outcome || '').trim() || 'Completed')
+    result: DONE_FIELD_VISIT_STATUSES.includes(row.status)
+      ? (String(row.visit_outcome || '').trim() || row.status)
       : (row.status || 'Pending'),
     status: row.status,
   }));
@@ -352,7 +353,9 @@ function buildSalesVerdict(metrics) {
   const revenue = Number(metrics.confirmedRevenue) || 0;
   const invoices = Number(metrics.invoiceCount) || 0;
   const customers = Number(metrics.newCustomers) || 0;
-  return `This period: PHP ${revenue.toFixed(2)} confirmed revenue, ${invoices} invoice${invoices === 1 ? '' : 's'}, ${customers} new customer${customers === 1 ? '' : 's'}.`;
+  const prospects = Number(metrics.prospectVisits) || 0;
+  const reports = Number(metrics.fieldActivitiesCompleted) || 0;
+  return `This period: PHP ${revenue.toFixed(2)} confirmed revenue, ${invoices} invoice${invoices === 1 ? '' : 's'}, ${customers} new customer${customers === 1 ? '' : 's'}, ${prospects} prospect${prospects === 1 ? '' : 's'} visited, ${reports} field report${reports === 1 ? '' : 's'}.`;
 }
 
 /**
@@ -409,7 +412,7 @@ export async function loadStaffPerformanceScorecard(pool, opts) {
     from: resolved.start,
     to: resolved.end,
     preset: 'custom',
-    status: 'all',
+    status: 'active',
   });
   // a read by the OM / Super Admin never writes back (the legacy goal clean-up stays a Branch Manager read)
   const targets = bid != null

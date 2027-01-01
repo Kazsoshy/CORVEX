@@ -5,9 +5,14 @@
  */
 
 export function hasUsableCustomerCoords(customer = {}) {
-  const lat = Number(customer.latitude ?? customer.cust_lat);
-  const lng = Number(customer.longitude ?? customer.cust_lon);
-  return Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0);
+  const rawLat = customer.latitude ?? customer.cust_lat;
+  const rawLng = customer.longitude ?? customer.cust_lon;
+  if (rawLat == null || rawLng == null || String(rawLat).trim() === '' || String(rawLng).trim() === '') return false;
+  const lat = Number(rawLat);
+  const lng = Number(rawLng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return false;
+  return !(Math.abs(lat) < 0.01 && Math.abs(lng) < 0.01);
 }
 
 export function isCustomerLocationVerified(customer = {}) {

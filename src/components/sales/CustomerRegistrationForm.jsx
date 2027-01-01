@@ -4,10 +4,9 @@ import {
   createCustomer,
   updateCustomer,
   fetchCustomerById,
-  sendCustomerEmailOtp,
-  verifyCustomerEmailOtp,
   submitCustomerChangeRequest,
   resubmitCustomerIdentityReview,
+  previewCustomerAddressGeocode,
 } from '../../api/salesService';
 import { fetchTerritories, reverseGeocodeLocation, suggestTerritoryForLocation } from '../../api/territoriesService';
 import { composeCustomerAddress } from '../../utils/customerDisplay';
@@ -28,6 +27,11 @@ import { PrivacyNoticeModal } from '../shared/PrivacyNoticeModal';
 import './CustomerRegistrationForm.css';
 import { StatusBadge } from '../StatusBadge';
 import { PRIVACY_NOTICE_VERSION } from '../../privacy/privacyNotice.js';
+import { CustomerLoginAccountStep } from './CustomerLoginAccountStep';
+
+function isCorvexLoginEmail(value) {
+  return /^[^\s@]+@corvex\.ph$/i.test(String(value || '').trim());
+}
 
 const NAME_SUFFIXES = ['Jr', 'Sr', 'II', 'III', 'IV', 'V'];
 
@@ -35,6 +39,7 @@ const CREATE_STEPS = [
   { key: 'details', label: 'Customer Details' },
   { key: 'address', label: 'Address & Territory' },
   { key: 'review', label: 'Review & Register' },
+  { key: 'account', label: 'Create Account' },
 ];
 
 const EDIT_STEPS = [
@@ -209,13 +214,12 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
   const [barangaysLoading, setBarangaysLoading] = useState(false);
   const [mapExpanded, setMapExpanded] = useState(false);
   const [geoNote, setGeoNote] = useState('');
+  const [locatingAddress, setLocatingAddress] = useState(false);
   const [territoryHint, setTerritoryHint] = useState(null);
-  const [emailOtpCode, setEmailOtpCode] = useState('');
-  const [emailVerified, setEmailVerified] = useState(false);
-  const [emailVerificationToken, setEmailVerificationToken] = useState('');
-  const [emailOtpSending, setEmailOtpSending] = useState(false);
-  const [emailOtpVerifying, setEmailOtpVerifying] = useState(false);
   const [privacyNoticeOpen, setPrivacyNoticeOpen] = useState(false);
+  const [createdCredential, setCreatedCredential] = useState(null);
+  const [createdCustomerId, setCreatedCustomerId] = useState(null);
+  const [pendingLoginCustomer, setPendingLoginCustomer] = useState(null);
 
   const currentUser = getCurrentUser();
   const isSalesAgent = [
@@ -260,12 +264,6 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
   );
   const cityOptions = useMemo(() => getCities(geoCodes.provCode) || [], [geoCodes.provCode]);
 
-  const clearEmailVerification = () => {
-    setEmailVerified(false);
-    setEmailVerificationToken('');
-    setEmailOtpCode('');
-  };
-
   const updateField = (key, value) => {
     if (lockedFromFind[key]) return;
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -275,7 +273,6 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
       delete next[key];
       return next;
     });
-    if (key === 'portal_email') clearEmailVerification();
   };
 
   useEffect(() => {
@@ -298,6 +295,7 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
         last_name: searchParams.get('lastName') || prev.last_name,
         contact_phone: searchParams.get('phone') || prev.contact_phone,
         portal_email: searchParams.get('email') || prev.portal_email,
+        address_street: searchParams.get('street') || prev.address_street,
       }));
     }
   }, [searchParams, isEdit]);
@@ -428,6 +426,8 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
   const detailsStepIndex = 0;
   const addressStepIndex = 1;
   const reviewStepIndex = 2;
+  const accountStepIndex = 3;
+  const registrationSaved = Boolean(pendingLoginCustomer || createdCredential);
 
   const collectStepErrors = (index) => {
     const next = {};
@@ -435,9 +435,12 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
       if (!String(form.first_name || '').trim()) next.first_name = 'Required';
       if (!String(form.last_name || '').trim()) next.last_name = 'Required';
       if (!String(form.contact_phone || '').trim()) next.contact_phone = 'Required';
-      const emailValue = String(form.portal_email || '').trim();
-      if (emailValue && !isEdit && !emailVerified) {
-        next.portal_email = 'Verify this email with the code we send before continuing.';
+      if (isEdit) {
+        const emailValue = String(form.portal_email || '').trim();
+        const emailChanged = emailValue !== String(baseline?.portal_email || '').trim();
+        if (emailValue && emailChanged && !isCorvexLoginEmail(emailValue)) {
+          next.portal_email = 'Login email must end in @corvex.ph.';
+        }
       }
     }
     if (index === addressStepIndex) {
@@ -483,10 +486,7 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
     name_suffix: form.name_suffix || null,
     contact_phone: form.contact_phone.trim(),
     phone_verification_status: form.phone_verification_status === 'Verified' ? 'Verified' : 'Unverified',
-    portal_email: form.portal_email.trim() || null,
-    email_verification_token: form.portal_email.trim() && !isEdit
-      ? (emailVerificationToken || null)
-      : undefined,
+    portal_email: isEdit ? (form.portal_email.trim() || null) : null,
     address_region: form.address_region,
     address_province: form.address_province,
     address_city: form.address_city,
@@ -499,6 +499,7 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
     territory_id: form.territory_id ? Number(form.territory_id) : null,
     territory_override_note: form.territory_override_note.trim() || null,
     source_assignment_id: form.source_assignment_id ? Number(form.source_assignment_id) : null,
+    ...(!isEdit && searchParams.get('referralId') ? { referral_id: Number(searchParams.get('referralId')) } : {}),
     privacy_notice_acknowledged: Boolean(form.privacy_notice_acknowledged),
     privacy_notice_version: PRIVACY_NOTICE_VERSION,
     marketing_opt_in: Boolean(form.marketing_opt_in),
@@ -506,10 +507,6 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
       cash_registration: !isEdit,
       territory_outside_review: Boolean(form.territory_override_note.trim())
         || territoryHint?.classification === 'outside',
-      hold_reason: (
-        Boolean(form.territory_override_note.trim())
-        || territoryHint?.classification === 'outside'
-      ) ? 'territory_exception' : undefined,
       account_eligibility: 'Cash',
       find_lookup_summary: 'no_match',
     },
@@ -560,6 +557,16 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
   const submitPayload = async (payload) => {
     setSaving(true);
     if (!isBrowserOnline()) {
+      if (payload.referral_id) {
+        setSaving(false);
+        showToast?.('Referral registration needs a live connection to link the prospect.', 'error');
+        return;
+      }
+      if (String(payload.portal_email || '').trim()) {
+        setSaving(false);
+        showToast?.('Customer login needs a live connection so the default password can be shown.', 'error');
+        return;
+      }
       if (!isSalesOfflineEnabled()) {
         setSaving(false);
         showToast?.('You are offline. Enable offline mode in Settings to save locally.', 'error');
@@ -688,9 +695,7 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
         result.message
           || (result.pending
             ? 'Change request submitted for Branch Manager approval.'
-            : (result.territory_hold
-              ? 'Submitted for Branch Manager territory review.'
-              : 'Customer saved.')),
+            : 'Customer saved. Create the login account next.'),
         'success'
       );
       try {
@@ -700,6 +705,20 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
         sessionStorage.removeItem('corvex_transfer_target_customer_id');
       } catch { /* ignore */ }
       const id = result.data?.customer_id || customerId;
+      if (!isEdit && id) {
+        setCreatedCustomerId(id);
+        setPendingLoginCustomer({
+          ...(result.data || {}),
+          customer_id: id,
+          first_name: result.data?.first_name || form.first_name,
+          middle_name: result.data?.middle_name || form.middle_name,
+          last_name: result.data?.last_name || form.last_name,
+          name_suffix: result.data?.name_suffix || form.name_suffix,
+          status: result.data?.status || 'Active',
+        });
+        setStep(accountStepIndex);
+        return;
+      }
       successNavigate(id);
     } else {
       if (result.code === 'REQUIRES_IDENTITY_VERIFICATION') {
@@ -714,62 +733,8 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
     }
   };
 
-  const handleSendEmailOtp = async () => {
-    const email = String(form.portal_email || '').trim();
-    if (!email) {
-      setErrors((prev) => ({ ...prev, portal_email: 'Enter an email first.' }));
-      return;
-    }
-    setEmailOtpSending(true);
-    const res = await sendCustomerEmailOtp(email);
-    setEmailOtpSending(false);
-    if (res.success) {
-      setEmailVerified(false);
-      setEmailVerificationToken('');
-      setEmailOtpCode('');
-      setErrors((prev) => {
-        const next = { ...prev };
-        delete next.portal_email;
-        return next;
-      });
-      showToast?.(res.message || 'Verification code sent.', 'success');
-      return;
-    }
-    showToast?.(res.message || 'Failed to send verification code.', 'error');
-  };
-
-  const handleVerifyEmailOtp = async () => {
-    const email = String(form.portal_email || '').trim();
-    const code = String(emailOtpCode || '').trim();
-    if (!email) {
-      setErrors((prev) => ({ ...prev, portal_email: 'Enter an email first.' }));
-      return;
-    }
-    if (!/^\d{6}$/.test(code)) {
-      setErrors((prev) => ({ ...prev, portal_email: 'Enter the 6-digit code from the email.' }));
-      return;
-    }
-    setEmailOtpVerifying(true);
-    const res = await verifyCustomerEmailOtp(email, code);
-    setEmailOtpVerifying(false);
-    if (res.success && res.data?.email_verification_token) {
-      setEmailVerified(true);
-      setEmailVerificationToken(res.data.email_verification_token);
-      setErrors((prev) => {
-        const next = { ...prev };
-        delete next.portal_email;
-        return next;
-      });
-      showToast?.(res.message || 'Email verified.', 'success');
-      return;
-    }
-    setEmailVerified(false);
-    setEmailVerificationToken('');
-    showToast?.(res.message || 'Failed to verify email code.', 'error');
-  };
-
   const handleSubmit = async () => {
-    const failStep = validateThrough(steps.length);
+    const failStep = validateThrough(reviewStepIndex + 1);
     if (failStep >= 0) {
       setStep(failStep);
       showToast?.(`Fix required fields on ${steps[failStep].label} before submitting.`, 'error');
@@ -895,6 +860,11 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
             review. Do not create a new customer.
           </p>
         ) : null}
+        {!isEdit && registrationSaved ? (
+          <p className="muted" style={{ marginTop: 4 }}>
+            Customer registration is saved. Create the login account on this last step, or create it later from the customer profile.
+          </p>
+        ) : null}
 
         <div className="crf-stepper" role="tablist" aria-label="Registration steps">
           {steps.map((s, idx) => (
@@ -903,8 +873,18 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
                 type="button"
                 role="tab"
                 aria-selected={step === idx}
+                disabled={!isEdit && registrationSaved && idx !== accountStepIndex}
                 className={`crf-step-btn${step === idx ? ' is-active' : ''}${idx < step ? ' is-done' : ''}`}
                 onClick={() => {
+                  if (!isEdit && registrationSaved) {
+                    setStep(accountStepIndex);
+                    return;
+                  }
+                  if (!isEdit && idx === accountStepIndex) {
+                    showToast?.('Continue to Create Account from Review after the customer is saved.', 'error');
+                    setStep(reviewStepIndex);
+                    return;
+                  }
                   if (idx <= step) {
                     setStep(idx);
                     return;
@@ -1051,8 +1031,9 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
                 {errors.contact_phone ? <p className="form-error">{errors.contact_phone}</p> : null}
               </div>
 
+              {isEdit ? (
               <div className="crf-field">
-                <label className="crf-label" htmlFor="crf-email">Email (optional)</label>
+                <label className="crf-label" htmlFor="crf-email">Login email</label>
                 <div className="crf-email-row">
                   <div className="crf-input-wrap">
                     <span className="crf-input-icon" aria-hidden="true">
@@ -1069,53 +1050,18 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
                       readOnly={lockedFromFind.portal_email}
                       disabled={lockedFromFind.portal_email}
                       onChange={(e) => updateField('portal_email', e.target.value)}
-                      placeholder="e.g. customer@example.com"
+                      placeholder="name@corvex.ph"
+                      autoComplete="off"
                     />
                   </div>
-                  {!isEdit ? (
-                    <button
-                      className="crf-send-btn"
-                      type="button"
-                      disabled={emailOtpSending || !String(form.portal_email || '').trim()}
-                      onClick={handleSendEmailOtp}
-                    >
-                      {emailOtpSending ? 'Sending…' : 'Send code'}
-                    </button>
-                  ) : null}
                 </div>
-                {!isEdit && String(form.portal_email || '').trim() ? (
-                  <div className="flex flex-wrap gap-2 customer-reg-inline-field" style={{ marginTop: 6 }}>
-                    <input
-                      className="customer-reg-otp-input"
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
-                      placeholder="6-digit code"
-                      value={emailOtpCode}
-                      onChange={(e) => {
-                        setEmailOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6));
-                        if (emailVerified) clearEmailVerification();
-                      }}
-                    />
-                    <button
-                      className="crf-send-btn"
-                      type="button"
-                      disabled={emailOtpVerifying || emailVerified}
-                      onClick={handleVerifyEmailOtp}
-                    >
-                      {emailVerified ? 'Verified' : (emailOtpVerifying ? 'Verifying…' : 'Confirm code')}
-                    </button>
-                  </div>
-                ) : null}
                 <p className="crf-hint">
-                  {isEdit
-                    ? 'Portal needs an email. Soft field — Sales Agents can update this directly, then invite from customer detail.'
-                    : emailVerified
-                      ? 'Email verified. After register (or BM territory approve), an activation invite is emailed for the customer portal.'
-                      : 'Optional — needed only for customer portal. Leave blank for cash-only; add email later to invite. If filled, confirm the verification code before register.'}
+                  Login uses this identifier. Create the login from the customer profile if it is not created yet.
                 </p>
                 {lockedFromFind.portal_email ? <p className="crf-hint">Locked from Find Existing search.</p> : null}
                 {errors.portal_email ? <p className="form-error">{errors.portal_email}</p> : null}
               </div>
+              ) : null}
             </div>
           </>
         ) : null}
@@ -1224,7 +1170,43 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
               <button
                 className="crf-send-btn"
                 type="button"
+                disabled={locatingAddress}
+                onClick={async () => {
+                  setLocatingAddress(true);
+                  const result = await previewCustomerAddressGeocode({
+                    address_street: form.address_street,
+                    address_barangay: form.address_barangay,
+                    address_city: form.address_city,
+                    address_province: form.address_province,
+                    address: [form.address_street, form.address_barangay, form.address_city]
+                      .filter(Boolean)
+                      .join(', '),
+                  });
+                  setLocatingAddress(false);
+                  if (!result.success || !result.data) {
+                    setGeoNote(result.message || 'The registered address could not be placed on the map. Correct the street or barangay, or drop a pin only after confirming the site.');
+                    showToast?.(result.message || 'Address could not be located.', 'error');
+                    return;
+                  }
+                  updateField('latitude', String(Number(result.data.latitude).toFixed(7)));
+                  updateField('longitude', String(Number(result.data.longitude).toFixed(7)));
+                  setMapExpanded(true);
+                  setGeoNote(`Located at ${result.data.displayName}. Review the pin before saving.`);
+                  await refreshTerritoryHint({
+                    lat: result.data.latitude,
+                    lng: result.data.longitude,
+                    barangay: form.address_barangay,
+                    autoApply: true,
+                  });
+                }}
+              >
+                {locatingAddress ? 'Locating address…' : 'Locate address on map'}
+              </button>
+              <button
+                className="crf-send-btn"
+                type="button"
                 onClick={() => setMapExpanded((v) => !v)}
+                style={{ marginLeft: 8 }}
               >
                 {mapExpanded ? 'Hide Map' : (hasMapPin ? 'Show Map Location' : 'Set Location on Map')}
               </button>
@@ -1327,8 +1309,7 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
                   placeholder="Why assign this territory outside coverage?"
                 />
                 <p className="muted">
-                  Required for outside coverage. Registration will wait for Branch Manager approve/reject
-                  before the account can be used for cash sales.
+                  Required when the map pin is outside territory coverage. The sales agent can still continue and create the customer login.
                 </p>
                 {errors.territory_override_note ? <p className="form-error">{errors.territory_override_note}</p> : null}
               </div>
@@ -1362,29 +1343,33 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
                     <StatusBadge status={form.phone_verification_status || 'Unverified'} />
                   </span>
                 </div>
+                {isEdit ? (
                 <div className="crf-review-item">
-                  <span className="crf-review-label">Email</span>
+                  <span className="crf-review-label">Login email</span>
                   <span className="crf-review-value">
                     <span>{form.portal_email || '—'}</span>
-                    {form.portal_email ? (
-                      <StatusBadge
-                        status={
-                          isEdit
-                            ? (form.email_verification_status || 'Unverified')
-                            : (emailVerified ? 'Verified' : 'Unverified')
-                        }
-                      />
-                    ) : null}
+                  </span>
+                </div>
+                ) : null}
+                <div className="crf-review-item">
+                  <span className="crf-review-label">Role</span>
+                  <span className="crf-review-value">Customer</span>
+                  <span className="crf-review-sub">Sales Agents can create only a Customer login.</span>
+                </div>
+                <div className="crf-review-item">
+                  <span className="crf-review-label">Login status</span>
+                  <span className="crf-review-value">
+                    {isEdit
+                      ? (form.portal_email.trim() ? 'Uses the saved login identifier' : 'Create from the customer profile')
+                      : 'Create Account is the next step'}
                   </span>
                 </div>
                 <div className="crf-review-item">
                   <span className="crf-review-label">Portal Access</span>
                   <span className="crf-review-sub">
-                    {form.portal_email.trim()
-                      ? (emailVerified || isEdit
-                        ? `Invite will use ${form.portal_email.trim()} after the account is Active.`
-                        : 'Email entered — verify the code before register.')
-                      : 'No email — cash account only (portal invite later when email is available).'}
+                    {isEdit
+                      ? 'Login account creation stays on the customer profile when no login exists yet.'
+                      : 'After this customer is saved, Create Account generates a unique @corvex.ph login email and the default password Corvex@2026.'}
                   </span>
                 </div>
               </div>
@@ -1406,9 +1391,9 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
                 </div>
                 {String(form.territory_override_note || '').trim() ? (
                   <div className="crf-review-item">
-                    <span className="crf-review-label">Territory Exception</span>
+                    <span className="crf-review-label">Territory note</span>
                     <span className="crf-review-value">{String(form.territory_override_note).trim()}</span>
-                    <span className="crf-review-sub">Branch Manager will review before activation.</span>
+                    <span className="crf-review-sub">Recorded with this registration. The sales agent creates the login on the next step.</span>
                   </div>
                 ) : null}
                 <div className="crf-review-item">
@@ -1502,6 +1487,39 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
           </>
         ) : null}
 
+        {!isEdit && step === accountStepIndex && (pendingLoginCustomer || createdCredential) ? (
+          <CustomerLoginAccountStep
+            customer={pendingLoginCustomer || createdCredential.customer}
+            showToast={showToast}
+            heading="Create Account"
+            confirmation={createdCredential ? {
+              ...(createdCredential.confirmation || {}),
+              ...(createdCredential.customer || {}),
+              portal_email: createdCredential.confirmation?.portal_email
+                || createdCredential.customer?.portal_email,
+              temporaryPassword: createdCredential.credential?.temporaryPassword || 'Corvex@2026',
+            } : null}
+            onCreated={(loginRes) => {
+              const email = loginRes.data?.portal_email || loginRes.portal?.email;
+              showToast?.(loginRes.message || 'Customer login account created successfully.', 'success');
+              setCreatedCredential({
+                customer: {
+                  ...(pendingLoginCustomer || {}),
+                  portal_email: email,
+                },
+                credential: loginRes.initialCredential,
+                confirmation: loginRes.data,
+              });
+            }}
+            onSkip={createdCredential ? undefined : () => successNavigate(pendingLoginCustomer.customer_id)}
+            skipLabel="Create login later"
+            onViewProfile={createdCredential ? () => successNavigate(createdCustomerId) : undefined}
+            onGoToList={createdCredential ? () => navigate('/sales/customers') : undefined}
+            onDone={createdCredential ? () => successNavigate(createdCustomerId) : undefined}
+          />
+        ) : null}
+
+        {!isEdit && step === accountStepIndex ? null : (
         <div className="flex flex-wrap justify-between gap-2 mt-4">
           <button
             className="button ghost"
@@ -1517,7 +1535,7 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
             {step === 0 ? 'Cancel' : 'Back'}
           </button>
           <div className="flex gap-2">
-            {step < steps.length - 1 ? (
+            {step < (isEdit ? steps.length - 1 : reviewStepIndex) ? (
               <button
                 className="button"
                 type="button"
@@ -1551,11 +1569,12 @@ export function CustomerFormPage({ customerId, navigate, showToast }) {
                               : 'Submit for BM Approval')
                             : 'Save')
                           : 'Save Customer')
-                    : 'Register Customer'))}
+                    : 'Continue to Create Account'))}
               </button>
             )}
           </div>
         </div>
+        )}
       </section>
 
       <PrivacyNoticeModal

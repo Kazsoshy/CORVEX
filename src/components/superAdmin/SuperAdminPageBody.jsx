@@ -2111,7 +2111,13 @@ function UsersPage({
                 role_id: e.target.value
               })}>
                     <option value="">Select Role</option>
-                    {roles.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
+                    {roles
+                      .filter((r) => {
+                        const slug = String(r.slug || '').toLowerCase();
+                        if (slug !== 'customer' && slug !== 'client') return true;
+                        return String(formData.role_id) === String(r.id);
+                      })
+                      .map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
                   </select>
                 </div>
                 <div className="form-group">

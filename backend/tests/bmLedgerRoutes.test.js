@@ -39,6 +39,15 @@ test('branch manager ledger replaces the payment history list and keeps payment 
   assert.equal(invoice.params.invoiceId, 'INV-9');
 });
 
+test('office collection is a branch manager page, not a customer page', () => {
+  const page = resolveBranchManagerPage('/branch-manager/office-collection');
+  assert.equal(page.pageType, 'officeCollection');
+  assert.equal(page.title, 'Office Collection');
+  assert.equal(isBranchManagerNavActive('/branch-manager/office-collection', '/branch-manager/office-collection'), true);
+  const customerRole = readFileSync(new URL('../../src/rolePages/customer.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(customerRole, /office-collection/);
+});
+
 test('payments and ledger nav stays active on the shell, payment detail, and invoice detail', () => {
   const link = '/branch-manager/ledger';
   assert.equal(isBranchManagerNavActive(link, link), true);

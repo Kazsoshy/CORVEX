@@ -5,7 +5,12 @@ import {
   fetchCreditInvestigationById,
   fetchCiConsolidatedVerification,
   patchCreditInvestigation,
+  evaluateCreditRecommendations,
+  fetchCreditRecommendations,
+  patchCreditRecommendation,
+  convertCreditRecommendation,
 } from '../../api/approvalsService.js';
+import { creditProfileRows } from '../shared/customerDetail/CreditProfileSummary.jsx';
 import { fetchCustomerById, fetchSalesCreditInvestigationById } from '../../api/salesService.js';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
@@ -28,6 +33,7 @@ import {
   isFirstInstallmentApplication,
   mapCreditReviewRow,
   missingInfoLabel,
+  RECOMMENDATION_REASON_MAP,
   resolveCurrentCreditLimit,
   sanitizeBmSuggestionMessage,
   waitingLabelManila,
@@ -90,9 +96,12 @@ function buildReviewConsiderations(review, { snapFin, liveFin, evCustomer, evEmp
 
   const overdue = Number(liveFin?.overdue_count ?? snapFin?.overdue_count ?? 0);
   if (overdue > 0) {
+    const days = Number(liveFin?.days_overdue ?? snapFin?.days_overdue ?? 0);
     findings.push({
       key: 'overdue',
-      text: `${overdue} overdue invoice(s) on file — confirm collection standing before increasing credit.`,
+      text: days > 0
+        ? `${liveFin?.delinquency_status || snapFin?.delinquency_status}: ${days} days overdue on ${overdue} invoice(s). Confirm collection standing before increasing credit.`
+        : `${overdue} overdue invoice(s) on file — confirm collection standing before increasing credit.`,
     });
   }
   return findings;
@@ -101,6 +110,7 @@ function buildReviewConsiderations(review, { snapFin, liveFin, evCustomer, evEmp
 function resolveInitialQueueTab(searchParams) {
   const tab = (searchParams.get('tab') || '').toLowerCase();
   if (tab === 'history' || tab === 'investigation-history') return 'history';
+  if (tab === 'recommendations') return 'recommendations';
   const raw = searchParams.get('filter') || searchParams.get('status') || '';
   const decoded = decodeURIComponent(raw).replace(/\+/g, ' ').trim();
   if (decoded === 'Completed' || decoded === 'Approved' || decoded === 'Rejected') return 'history';
@@ -118,6 +128,186 @@ function resolveInitialStatusFilter(searchParams, mainTab) {
   if (decoded === 'Needs More Info') return 'Revision Requested';
   if (BM_CI_APPLICATION_FILTERS.some((f) => f.value === decoded)) return decoded;
   return 'Needs Decision';
+}
+
+function CreditRecommendationsPanel({ navigate, opsBase, showToast }) {
+  const [rows, setRows] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [conversion, setConversion] = useState(null);
+  const [dismissal, setDismissal] = useState(null);
+  const [dismissReason, setDismissReason] = useState('');
+  const pagination = useServerPagination({ totalRecords: total, pageSize: DEFAULT_PAGE_SIZE, resetKey: 'recommendations' });
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    fetchCreditRecommendations({ page: pagination.currentPage, limit: DEFAULT_PAGE_SIZE }).then((res) => {
+      if (!active) return;
+      setRows(res.success ? res.data || [] : []);
+      setTotal(res.success ? Number(res.pagination?.total) || 0 : 0);
+      if (!res.success) showToast?.(res.message, 'error');
+      setLoading(false);
+    });
+    return () => { active = false; };
+  }, [pagination.currentPage, reloadKey, showToast]);
+
+  const evaluate = async () => {
+    setBusy(true);
+    const res = await evaluateCreditRecommendations();
+    setBusy(false);
+    if (!res.success) {
+      showToast?.(res.message, 'error');
+      return;
+    }
+    showToast?.(`Checked ${res.data.scanned} customers. ${res.data.created} new recommendation(s).`, 'success');
+    setReloadKey((k) => k + 1);
+  };
+
+  const setStatus = async (row, body) => {
+    setBusy(true);
+    const res = await patchCreditRecommendation(row.recommendation_id, body);
+    setBusy(false);
+    if (!res.success) {
+      showToast?.(res.message, 'error');
+      return;
+    }
+    setDismissal(null);
+    setReloadKey((k) => k + 1);
+  };
+
+  const openConversion = async (row) => {
+    setBusy(true);
+    const res = await fetchCustomerById(row.customer_id);
+    setBusy(false);
+    if (!res.success || !res.data) {
+      showToast?.(res.message || 'Customer not found.', 'error');
+      return;
+    }
+    setConversion({ row, customer: { ...res.data, credit_limit: row.credit_limit } });
+  };
+
+  return (
+    <section className="panel content-panel">
+      <div className="list-section-header" style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+        <p className="muted" style={{ margin: 0 }}>
+          Customers whose credit standing may need a formal investigation.
+        </p>
+        <button type="button" className="button secondary" disabled={busy} onClick={evaluate}>
+          {busy ? 'Working…' : 'Refresh recommendations'}
+        </button>
+      </div>
+      {loading && !rows.length ? (
+        <LoadingState message="Loading recommendations…" />
+      ) : rows.length ? (
+        <>
+          <div className="corvex-table-wrapper">
+            <table className="corvex-table">
+              <thead>
+                <tr>
+                  <th>Customer</th>
+                  <th>Type</th>
+                  <th>Trigger</th>
+                  <th>Outstanding</th>
+                  <th>Risk</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => (
+                  <tr key={row.recommendation_id}>
+                    <td>
+                      <strong>{row.customer_name}</strong>
+                      <div className="muted" style={{ fontSize: '0.78rem' }}>{row.customer_code}</div>
+                    </td>
+                    <td>{row.recommendation_type}</td>
+                    <td style={{ maxWidth: 320 }}>{row.trigger_reason}</td>
+                    <td>{formatCurrency(row.outstanding_balance)}</td>
+                    <td><StatusBadge status={row.risk_level || '—'} /></td>
+                    <td><StatusBadge status={row.status} /></td>
+                    <td className="table-actions">
+                      <RowActionMenu
+                        label={`Actions for ${row.customer_name}`}
+                        items={[
+                          { key: 'convert', label: 'Convert to investigation', disabled: busy, onSelect: () => openConversion(row) },
+                          row.status !== 'Watching' && {
+                            key: 'watch', label: 'Watch', disabled: busy, onSelect: () => setStatus(row, { status: 'Watching' }),
+                          },
+                          {
+                            key: 'dismiss',
+                            label: 'Dismiss',
+                            disabled: busy,
+                            onSelect: () => { setDismissReason(''); setDismissal(row); },
+                          },
+                        ]}
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <Pagination {...pagination} />
+        </>
+      ) : (
+        <EmptyState
+          title="No open recommendations"
+          description="Refresh recommendations to check this branch's customers."
+        />
+      )}
+
+      {conversion ? (
+        <CreditReviewRequestModal
+          open
+          customer={conversion.customer}
+          isFirstCredit={!(Number(conversion.row.credit_limit) > 0)}
+          recommendationId={conversion.row.recommendation_id}
+          defaultReason={RECOMMENDATION_REASON_MAP[conversion.row.recommendation_type] || 'Other'}
+          defaultRequestedLimit={Number(conversion.row.credit_limit) > 0 ? conversion.row.credit_limit : ''}
+          defaultRequestedPaymentDueDay={conversion.row.payment_due_day ?? ''}
+          defaultRemarks={conversion.row.trigger_reason || ''}
+          submitRequest={(body) => convertCreditRecommendation(conversion.row.recommendation_id, body)}
+          showToast={showToast}
+          onClose={() => setConversion(null)}
+          onSubmitted={(ciId) => {
+            setConversion(null);
+            if (ciId) navigate(`${opsBase}/ci-approvals/${ciId}`);
+            else setReloadKey((k) => k + 1);
+          }}
+        />
+      ) : null}
+
+      <ConfirmModal
+        open={Boolean(dismissal)}
+        title="Dismiss recommendation"
+        description={dismissal ? `${dismissal.customer_name}: ${dismissal.recommendation_type}` : ''}
+        confirmLabel="Dismiss"
+        busy={busy}
+        onCancel={() => setDismissal(null)}
+        onConfirm={() => {
+          if (!dismissReason.trim()) {
+            showToast?.('Enter a dismissal reason.', 'error');
+            return;
+          }
+          setStatus(dismissal, { status: 'Dismissed', dismissed_reason: dismissReason.trim() });
+        }}
+      >
+        <label htmlFor="rec-dismiss-reason" style={{ display: 'grid', gap: 4 }}>
+          <span className="muted">Reason</span>
+          <textarea
+            id="rec-dismiss-reason"
+            className="input"
+            rows={3}
+            value={dismissReason}
+            onChange={(e) => setDismissReason(e.target.value)}
+          />
+        </label>
+      </ConfirmModal>
+    </section>
+  );
 }
 
 export function CreditInvestigationQueuePage({ navigate, opsBase, showToast, isOperatingManager = false }) {
@@ -247,10 +437,20 @@ export function CreditInvestigationQueuePage({ navigate, opsBase, showToast, isO
             >
               Investigation History
             </button>
+            <button
+              type="button"
+              className={mainTab === 'recommendations' ? 'segment active' : 'segment'}
+              onClick={() => switchTab('recommendations')}
+            >
+              Recommendations
+            </button>
           </div>
         )}
       </section>
 
+      {mainTab === 'recommendations' && !isOmQueue ? (
+        <CreditRecommendationsPanel navigate={navigate} opsBase={opsBase} showToast={showToast} />
+      ) : (
       <section className="panel content-panel">
         <div className="list-section-toolbar suppliers-toolbar" style={{ marginBottom: 12 }}>
           <div className="list-section-controls" style={{ flexWrap: 'wrap', gap: 8 }}>
@@ -433,6 +633,7 @@ export function CreditInvestigationQueuePage({ navigate, opsBase, showToast, isO
               />
             )}
           </section>
+      )}
     </div>
   );
 }
@@ -1160,6 +1361,9 @@ export function CreditInvestigationDetailPage({
                     { label: 'Remaining Credit', value: formatCreditAmount(liveFin.remaining_credit) },
                     { label: 'Current Utilization', value: liveFin.utilization_pct != null ? `${liveFin.utilization_pct}%` : missingInfoLabel('not_on_file') },
                     { label: 'Current Overdue Amount', value: formatCreditAmount(liveFin.overdue_amount, { emptyLabel: missingInfoLabel('no_records') }) },
+                    ...(liveFin.days_overdue != null
+                      ? creditProfileRows(liveFin).filter((row) => ['Days overdue', 'Delinquency status', 'Credit exposure'].includes(row.label))
+                      : []),
                   ]}
                 />
       </section>

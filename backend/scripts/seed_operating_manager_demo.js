@@ -42,6 +42,7 @@
  *      Long-overdue list + filters All / 61+ / 90+
  *   4. Inspect account → payment history + overdue reason + Sales Agent
  */
+import { backfillMissingInstallmentSchedules } from '../lib/collectionInstallmentTerms.js';
 import pkg from 'pg';
 import dotenv from 'dotenv';
 import path from 'path';
@@ -255,8 +256,8 @@ async function ensureTerritory(client, branch) {
   const existing = await client.query(
     `SELECT territory_id, territory_name FROM territories
      WHERE branch_id = $1 AND COALESCE(status, 'Active') = 'Active'
-     ORDER BY territory_id LIMIT 1`,
-    [branch.id]
+     ORDER BY (LOWER(COALESCE(barangay_name, territory_name)) = $2) DESC, territory_id LIMIT 1`,
+    [branch.id, branch.key === 'gensan' ? 'lagao' : branch.key === 'oriental' ? 'central' : 'matina']
   );
   if (existing.rows[0]) return existing.rows[0];
 
@@ -1621,7 +1622,7 @@ async function main() {
       // 1–30
       {
         code: 'OM-DEMO-OD-130-A', first: 'Early', last: 'Overduealpha', days: 15, amount: 6200,
-        bucket: '1-30', branch: davao, pack: packD, far: { type: 'No Payment', follow: null, remarks: 'Missed scheduled installment' }, pay: true, phone: 301,
+        bucket: '1-30', branch: davao, pack: packD, far: { type: 'Customer Refused', follow: 'bm_review', remarks: 'Refusal reason: Cannot pay\nMissed scheduled installment' }, pay: true, phone: 301,
       },
       {
         code: 'OM-DEMO-OD-130-B', first: 'Early', last: 'Overduebravo', days: 28, amount: 4800,
@@ -1630,7 +1631,7 @@ async function main() {
       // 31–60
       {
         code: 'OM-DEMO-OD-3160-A', first: 'Watch', last: 'Overduecharlie', days: 40, amount: 9100,
-        bucket: '31-60', branch: davao, pack: packD, far: { type: 'Customer Refused', follow: null, remarks: 'Customer refused collection visit' }, pay: true, phone: 303,
+        bucket: '31-60', branch: davao, pack: packD, far: { type: 'Customer Refused', follow: 'bm_review', remarks: 'Customer refused collection visit' }, pay: true, phone: 303,
       },
       {
         code: 'OM-DEMO-OD-3160-B', first: 'Watch', last: 'Overduedelta', days: 55, amount: 7600,
@@ -1639,7 +1640,7 @@ async function main() {
       // 61–90 long
       {
         code: 'OM-DEMO-OD-6190-A', first: 'Long', last: 'Overdueecho', days: 65, amount: 12400,
-        bucket: '61-90', branch: davao, pack: packD, far: { type: 'Payment Dispute', follow: null, remarks: 'Disputes remaining balance' }, pay: true, phone: 305,
+        bucket: '61-90', branch: davao, pack: packD, far: { type: 'Payment Dispute', follow: 'bm_review', remarks: 'Disputes remaining balance' }, pay: true, phone: 305,
       },
       {
         code: 'OM-DEMO-OD-6190-B', first: 'Long', last: 'Overduefoxtrot', days: 75, amount: 15800,
@@ -1656,11 +1657,11 @@ async function main() {
       },
       {
         code: 'OM-DEMO-OD-90P-B', first: 'Severe', last: 'Overdueindia', days: 120, amount: 22100,
-        bucket: '90+', branch: gensan, pack: packG, far: null, pay: false, phone: 309,
+        bucket: '90+', branch: gensan, pack: packG, far: { type: 'Customer Not Available', follow: 'bm_review', remarks: 'Customer not found on repeated visits' }, pay: false, phone: 309,
       },
       {
         code: 'OM-DEMO-OD-90P-C', first: 'Severe', last: 'Overduejuliet', days: 150, amount: 25400,
-        bucket: '90+', branch: oriental || davao, pack: packO || packD, far: { type: 'Customer Unavailable', follow: 'retry', remarks: 'Repeated unavailable — delayed collections' }, pay: true, phone: 310,
+        bucket: '90+', branch: oriental || davao, pack: packO || packD, far: { type: 'Customer Not Available', follow: 'retry', remarks: 'Repeated unavailable — delayed collections' }, pay: true, phone: 310,
       },
     ];
 
@@ -1785,6 +1786,7 @@ async function main() {
       );
     }
 
+    await backfillMissingInstallmentSchedules(client);
     await client.query('COMMIT');
 
     console.log('');

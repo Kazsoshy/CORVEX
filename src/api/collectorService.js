@@ -562,6 +562,37 @@ export async function fetchCollectorLongOverdue({ aging = 'long' } = {}) {
   }
 }
 
+/** Build the VisitOutcomeDrawer stop used for long-overdue not-present proof. */
+export function buildNotPresentProofStop({ row = null, account = null, visitId = null } = {}) {
+  const source = account || row || {};
+  const sales = source.recentSales || source.recent_sales || [];
+  const openSale = sales.find((sale) => Number(sale.balance ?? sale.outstanding) > 0) || sales[0] || {};
+  const visit = source.todayVisit || null;
+  const outstanding = Number(
+    source.outstandingBalance ?? source.outstanding_balance ?? row?.outstanding_balance
+  ) || 0;
+  const daysOverdue = Number(source.daysOverdue ?? source.days_overdue ?? row?.days_overdue) || 0;
+  const dueDate = source.earliestDueDate || source.earliest_due_date || row?.earliest_due_date || null;
+  const resolvedVisitId = visitId || visit?.visit_id || source.today_visit_id || row?.today_visit_id || null;
+
+  return {
+    id: String(source.customer_id || source.id || row?.customer_id || ''),
+    customerName: source.customerName || source.customer_name || row?.customer_name || 'Customer',
+    visitId: resolvedVisitId,
+    outstandingBalance: outstanding,
+    amountDueNow: Number(source.overdue_amount ?? row?.overdue_amount ?? outstanding) || outstanding,
+    payType: String(openSale.pay_type || openSale.payType || source.pay_type || 'installment').toLowerCase(),
+    monthlyAmount: openSale.monthly_amount ?? openSale.monthlyAmount ?? null,
+    daysOverdue,
+    dueDate,
+    earliestDueDate: dueDate,
+    status: visit?.status || 'Pending',
+    visitStatus: visit?.status || 'Pending',
+    visitOutcome: visit?.visit_outcome || visit?.visitOutcome || null,
+    salesInvoiceId: visit?.sales_invoice_id || null,
+  };
+}
+
 /** Open or reuse today's visit so not-present photo evidence can be attached. */
 export async function ensureLongOverdueNotPresentVisit(customerId) {
   try {

@@ -3,6 +3,19 @@
  * Overdue requires a past-due unpaid invoice flag — not merely balance > 0.
  */
 
+/** Mirrors backend/lib/customerStanding.js. */
+export const LONG_OVERDUE_DAYS = 61;
+export const SEVERE_OVERDUE_DAYS = 90;
+
+export function overdueBandLabel(days) {
+  const d = Number(days) || 0;
+  if (d <= 0) return 'Current';
+  if (d >= SEVERE_OVERDUE_DAYS) return 'Severe overdue';
+  if (d >= LONG_OVERDUE_DAYS) return 'Long overdue';
+  if (d >= 31) return 'Needs attention';
+  return 'Overdue';
+}
+
 function money(value) {
   return Math.round(Number(value || 0) * 100) / 100;
 }

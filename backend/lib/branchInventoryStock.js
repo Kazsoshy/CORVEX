@@ -29,12 +29,13 @@ export async function upsertBranchInventoryStock(client, {
   productId,
   delta,
   reorderLevel,
+  defaultReorderLevel = 5,
 }) {
   await client.query('SELECT pg_advisory_xact_lock(748392100, $1)', [Number(productId)]);
   const existing = await getBranchInventoryRow(client, branchId, productId);
   const reorder = reorderLevel != null
     ? Number(reorderLevel)
-    : Number(existing?.reorder_level) || 5;
+    : existing?.reorder_level != null ? Number(existing.reorder_level) : Number(defaultReorderLevel);
 
   const snapshot = {
     branchId,

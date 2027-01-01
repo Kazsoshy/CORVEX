@@ -37,13 +37,13 @@ async function throttle() {
   lastRequestAt = Date.now();
 }
 
-async function nominatimSearch(query) {
+export async function nominatimSearchRows(query, { limit = 1, addressdetails = false } = {}) {
   const params = new URLSearchParams({
     q: query,
     format: 'json',
-    limit: '1',
+    limit: String(limit),
     countrycodes: 'ph',
-    addressdetails: '0',
+    addressdetails: addressdetails ? '1' : '0',
   });
 
   await throttle();
@@ -59,7 +59,12 @@ async function nominatimSearch(query) {
   }
 
   const rows = await response.json();
-  if (!Array.isArray(rows) || !rows.length) return null;
+  return Array.isArray(rows) ? rows : [];
+}
+
+async function nominatimSearch(query) {
+  const rows = await nominatimSearchRows(query, { limit: 1, addressdetails: false });
+  if (!rows.length) return null;
 
   const latitude = Number(rows[0].lat);
   const longitude = Number(rows[0].lon);

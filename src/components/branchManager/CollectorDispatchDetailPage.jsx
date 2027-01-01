@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { InfoTip } from '../shared/InfoTip.jsx';
 import { ConfirmModal } from '../shared/ConfirmModal';
+import { SawBreakdown } from '../shared/SawBreakdown';
 import { Pagination } from '../shared/Pagination';
 import { usePagination } from '../../hooks/usePagination';
 import { StatusBadge } from '../StatusBadge';
+import { hasUsableCustomerCoords } from '../../utils/customerLocation.js';
 import LeafletMap from '../common/LeafletMap';
 import {
   COLLECTION_AREA_LEGEND_ITEM,
@@ -64,7 +66,7 @@ function validLatLng(lat, lng) {
   const a = parseCoord(lat);
   const b = parseCoord(lng);
   if (a == null || b == null) return null;
-  if (a === 0 && b === 0) return null;
+  if (!hasUsableCustomerCoords({ latitude: a, longitude: b })) return null;
   return [a, b];
 }
 
@@ -146,7 +148,7 @@ function buildClientRouteEstimate(orderedRows, depotLat, depotLon) {
       row.longitude ?? row.cust_lon ?? row.lon
     ))
     .filter(Boolean);
-  if (!stops.length || !Number.isFinite(Number(depotLat)) || !Number.isFinite(Number(depotLon))) {
+  if (!stops.length || !validLatLng(depotLat, depotLon)) {
     return null;
   }
   let distanceKm = 0;
@@ -533,6 +535,8 @@ export function CollectorDispatchDetailPage({
   const [collectionAreas, setCollectionAreas] = useState([]);
   const dragIdRef = useRef(null);
   const suppressAutoPreviewRef = useRef(false);
+  const manualOrderRef = useRef(false);
+  const optimizedOrderRef = useRef('');
   const previewRequestIdRef = useRef(0);
   const [dragOverId, setDragOverId] = useState(null);
   const CAPACITY_SOFT_LIMIT = 12;
@@ -641,6 +645,14 @@ export function CollectorDispatchDetailPage({
     if (due && asOf) return due <= asOf;
     return Number.isFinite(days) && days >= 0;
   }
+
+  const bookOnlyZones = useMemo(() => {
+    const staffed = new Set((detail?.profile?.territories || []).map((t) => t.territory_name || t.name));
+    const names = [...sawRows, ...publishedRoute]
+      .map((row) => row.territory_name)
+      .filter((name) => name && !staffed.has(name));
+    return [...new Set(names)].sort();
+  }, [detail, sawRows, publishedRoute]);
 
   const eligibleRows = useMemo(
     () => sawRows.filter((row) => (
@@ -768,11 +780,24 @@ export function CollectorDispatchDetailPage({
       paginationEligible.goToPage(Math.floor(idx / pageSize) + 1);
     }
     window.setTimeout(() => {
-      document.querySelector(`[data-dispatch-customer="${id}"]`)?.scrollIntoView({
-        behavior: 'smooth',
+      const target = document.querySelector(`[data-saw-breakdown="${id}"]`)
+        || document.querySelector(`[data-dispatch-customer="${id}"]`);
+      target?.scrollIntoView({
+        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
         block: 'nearest',
       });
     }, 80);
+  }
+
+  function toggleSawBreakdown(customerId) {
+    const id = String(customerId);
+    setFocusedCustomerId((prev) => (prev === id ? null : id));
+    window.setTimeout(() => {
+      document.querySelector(`[data-saw-breakdown="${id}"]`)?.scrollIntoView({
+        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+        block: 'nearest',
+      });
+    }, 40);
   }
 
   /* ---------- map ---------- */
@@ -995,7 +1020,6 @@ export function CollectorDispatchDetailPage({
   function toggleSelected(customerId) {
     const id = String(customerId);
     setSelectedOrder((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-    setFocusedCustomerId((prev) => (prev === id ? null : prev));
   }
 
   function selectAllEligible() {
@@ -1025,6 +1049,7 @@ export function CollectorDispatchDetailPage({
 
   function moveSelected(fromId, toId) {
     if (!fromId || !toId || fromId === toId) return;
+    manualOrderRef.current = true;
     setSelectedOrder((prev) => {
       const from = prev.indexOf(fromId);
       const to = prev.indexOf(toId);
@@ -1102,18 +1127,25 @@ export function CollectorDispatchDetailPage({
 
   // Keep road geometry + estimates in sync with the current visit order (drag / select).
   useEffect(() => {
+    if (!selectedOrder.length) {
+      manualOrderRef.current = false;
+      optimizedOrderRef.current = '';
+    }
     if (suppressAutoPreviewRef.current) return undefined;
     if (!collectorId || selectedOrder.length < 1) {
       if (!selectedOrder.length) setPreviewMeta(null);
       return undefined;
     }
+    const orderKey = `${collectorId}|${scheduledDate}|${selectedOrder.join(',')}`;
+    if (!manualOrderRef.current && optimizedOrderRef.current === orderKey) return undefined;
     const timer = window.setTimeout(async () => {
       const requestId = ++previewRequestIdRef.current;
       setRouteGeometryBusy(true);
+      const preserveOrder = manualOrderRef.current;
       const res = await previewCollectorCollectionRoute(collectorId, {
         scheduled_date: scheduledDate,
         customer_ids: selectedOrder.map(Number),
-        preserve_order: true,
+        preserve_order: preserveOrder,
       });
       if (requestId !== previewRequestIdRef.current) return;
       setRouteGeometryBusy(false);
@@ -1131,10 +1163,19 @@ export function CollectorDispatchDetailPage({
         } : null));
         return;
       }
+      if (!preserveOrder) {
+        const optimized = (res.data || []).map((row) => String(row.customer_id));
+        const known = new Set(optimized);
+        const next = [...optimized, ...selectedOrder.filter((id) => !known.has(id))];
+        optimizedOrderRef.current = `${collectorId}|${scheduledDate}|${next.join(',')}`;
+        if (next.join(',') !== selectedOrder.join(',')) setSelectedOrder(next);
+      }
       applyPreviewMeta(res.meta || {}, res.data || [], selectedOrder.map(Number));
     }, 420);
     return () => {
       window.clearTimeout(timer);
+      previewRequestIdRef.current += 1;
+      setRouteGeometryBusy(false);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [collectorId, scheduledDate, selectedOrder.join(',')]);
@@ -1175,10 +1216,13 @@ export function CollectorDispatchDetailPage({
       const optimized = (res.data || []).map((row) => String(row.customer_id));
       if (optimized.length) {
         const known = new Set(optimized);
-        setSelectedOrder([
+        const next = [
           ...optimized,
           ...(ids || selectedOrder).filter((id) => !known.has(String(id))).map(String),
-        ]);
+        ];
+        manualOrderRef.current = false;
+        optimizedOrderRef.current = `${collectorId}|${scheduledDate}|${next.join(',')}`;
+        setSelectedOrder(next);
         setSort({ key: 'order', dir: 'asc' });
       }
       applyPreviewMeta(res.meta || {}, res.data || [], customerIds);
@@ -1219,9 +1263,11 @@ export function CollectorDispatchDetailPage({
     setCloseoutContinued(true);
     setPtpReviewed(true);
     setAssignBusy(true);
+    const orderKey = `${collectorId}|${scheduledDate}|${customerIds.join(',')}`;
     const res = await assignCollectorCollectionRoute(collectorId, {
       scheduled_date: scheduledDate,
       customer_ids: customerIds,
+      preserve_order: manualOrderRef.current || optimizedOrderRef.current === orderKey,
     });
     setAssignBusy(false);
     setActionConfirm(null);
@@ -1513,13 +1559,14 @@ export function CollectorDispatchDetailPage({
               const draggable = isSelected && canSelect && !assignBusy;
               const isFocused = focusedCustomerId === id;
               return (
+                <Fragment key={id}>
                 <tr
-                  key={id}
                   data-dispatch-customer={id}
+                  className="clickable-row"
                   draggable={draggable}
                   onClick={(e) => {
                     if (e.target.closest('input, a, button')) return;
-                    setFocusedCustomerId(id);
+                    toggleSawBreakdown(id);
                   }}
                   onDragStart={(e) => {
                     if (!draggable) return;
@@ -1577,7 +1624,15 @@ export function CollectorDispatchDetailPage({
                   </td>
                   <td><strong>#{row.rank}</strong></td>
                   <td>
-                    <div>{row.customer_name}</div>
+                    <button
+                      type="button"
+                      className="saw-rank-customer-button"
+                      aria-expanded={isFocused}
+                      aria-controls={`saw-breakdown-${id}`}
+                      onClick={() => toggleSawBreakdown(id)}
+                    >
+                      {row.customer_name || `Customer #${row.customer_id}`}
+                    </button>
                     <div className="text-ink/70" style={{ fontSize: '0.85rem' }}>{row.customer_code || '—'}</div>
                   </td>
                   <td><PhoneLink value={row.contact_number || row.phone} /></td>
@@ -1621,6 +1676,24 @@ export function CollectorDispatchDetailPage({
                     </span>
                   </td>
                 </tr>
+                {isFocused ? (
+                  <tr className="saw-breakdown-detail-row" data-saw-breakdown={id}>
+                    <td colSpan={9}>
+                      <section
+                        id={`saw-breakdown-${id}`}
+                        className="saw-breakdown-detail"
+                        aria-label="SAW result breakdown"
+                      >
+                        <h4>SAW result breakdown</h4>
+                        <p className="muted" style={{ margin: '0 0 8px' }}>
+                          #{row.rank ?? '—'} {row.customer_name || `Customer #${row.customer_id}`}
+                        </p>
+                        <SawBreakdown row={row} cohortLabel="this collector's customers" />
+                      </section>
+                    </td>
+                  </tr>
+                ) : null}
+                </Fragment>
               );
             })}
           </tbody>
@@ -1745,6 +1818,15 @@ export function CollectorDispatchDetailPage({
                   None assigned — assign zones in Territories (or User setup).
                 </span>
               )}
+              {bookOnlyZones.map((name) => (
+                <span
+                  key={`book-${name}`}
+                  title="Customers in this collector's book are located in this zone"
+                  style={{ ...CHIP_STYLE, borderStyle: 'dashed' }}
+                >
+                  {name} (book)
+                </span>
+              ))}
             </p>
             {isUnavailable ? (
               <p className="muted" style={{ marginTop: 8, marginBottom: 0 }}>
@@ -2247,7 +2329,7 @@ export function CollectorDispatchDetailPage({
             <p className="muted" style={{ marginBottom: 12, marginTop: 0, fontSize: '0.85rem' }}>
               {routeGeometryBusy
                 ? 'Calculating route estimates for the current visit order…'
-                : 'Select stops to load route estimates, or click Optimize to reorder by road-network travel times.'}
+                : 'Selected stops are ordered automatically by road-network travel times.'}
             </p>
           ) : null}
 

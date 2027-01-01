@@ -141,6 +141,21 @@ export async function lookupCustomersForDuplicate(params) {
   }
 }
 
+export async function fetchOverdueAccounts({ aging = 'all', branchId = null, ownAccount = false } = {}) {
+  try {
+    const response = ownAccount
+      ? await apiClient.get('/customer-portal/overdue')
+      : await apiClient.get('/customers/overdue', { params: { aging, branch_id: branchId || undefined } });
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      data: [],
+      message: error?.response?.data?.message || error?.message || 'Failed to load overdue accounts.',
+    };
+  }
+}
+
 export async function fetchCustomerPortalPayments(params = {}) {
   try {
     const response = await apiClient.get('/customer-portal/payments', { params });
@@ -184,12 +199,30 @@ export async function fetchCustomerPortalInvoiceById(invoiceId) {
   return fetchCustomerPortalInvoice(invoiceId);
 }
 
-export async function fetchCustomerPortalLedger() {
+export async function fetchCustomerPortalLedger(params = {}) {
   try {
-    const response = await apiClient.get('/customer-portal/ledger');
+    const response = await apiClient.get('/customer-portal/ledger', { params });
     return response.data;
   } catch (error) {
-    return { success: false, data: [] };
+    return {
+      success: false,
+      data: [],
+      count: 0,
+      message: error?.response?.data?.message || 'Failed to load payment history.',
+    };
+  }
+}
+
+export async function fetchCustomerPortalLedgerById(id) {
+  try {
+    const response = await apiClient.get(`/customer-portal/ledger/${id}`);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      data: null,
+      message: error?.response?.data?.message || 'Failed to load payment record.',
+    };
   }
 }
 export async function resendCustomerPortalInvitation(customerId, portalEmail) {
@@ -200,6 +233,36 @@ export async function resendCustomerPortalInvitation(customerId, portalEmail) {
     return {
       success: false,
       message: error.response?.data?.message || 'Failed to resend invitation.',
+    };
+  }
+}
+
+export async function fetchCustomerLoginIdentifier(customerId) {
+  try {
+    const response = await apiClient.get(`/customers/${customerId}/portal/login-identifier`);
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to generate the login identifier.',
+      status: error.response?.status,
+      code: error.response?.data?.code,
+    };
+  }
+}
+
+export async function createCustomerLoginAccount(customerId, portalEmail) {
+  try {
+    const response = await apiClient.post(`/customers/${customerId}/portal/resend`, {
+      portal_email: portalEmail || undefined,
+    });
+    return response.data;
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to create the customer login.',
+      status: error.response?.status,
+      code: error.response?.data?.code,
     };
   }
 }

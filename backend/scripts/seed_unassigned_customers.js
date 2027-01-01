@@ -4,6 +4,7 @@
  * credit info, a confirmed installment invoice, and positive outstanding balance
  * so Branch Managers can test assigning unassigned customers to collectors.
  */
+import { backfillMissingInstallmentSchedules } from '../lib/collectionInstallmentTerms.js';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -176,6 +177,7 @@ async function run() {
       }
     }
 
+    await backfillMissingInstallmentSchedules(client);
     await client.query('COMMIT');
     console.log(JSON.stringify({ ok: true, count: created.length, customers: created }, null, 2));
   } catch (err) {

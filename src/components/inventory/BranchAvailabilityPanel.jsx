@@ -178,8 +178,8 @@ export function BranchAvailabilityPanel({ showToast, navigate, ownBranchId, init
           <h3 style={{ margin: 0 }}>Branch availability</h3>
           <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
             {canAct
-              ? 'One row per product. Compare on-hand stock and incoming transfers across branches before requesting a transfer. Stock changes stay on your branch only.'
-              : 'One row per product. Compare on-hand stock across branches. Your branch is shown first and highlighted.'}
+              ? 'One row per product. Compare available stock after reservations and incoming transfers across branches before requesting a transfer. Stock changes stay on your branch only.'
+              : 'One row per product. Compare available stock after reservations across branches. Your branch is shown first and highlighted.'}
           </p>
         </div>
         <span className="muted" style={{ fontSize: '0.8rem', fontWeight: 600 }}>
@@ -271,14 +271,20 @@ export function BranchAvailabilityPanel({ showToast, navigate, ownBranchId, init
                             }}
                           >
                             <div style={{ fontWeight: isOwn ? 700 : 600 }}>
-                              {cell.available_stock ?? 0}
+                              {cell.available_to_transfer ?? cell.available_stock ?? 0}
                             </div>
+                            {Number(cell.pending_outbound) > 0 ? (
+                              <div className="muted" style={{ fontSize: '0.75rem' }}>
+                                {Number(cell.pending_outbound)} reserved
+                              </div>
+                            ) : null}
                             <div style={{ marginTop: 4, display: 'flex', justifyContent: 'flex-end' }}>
                               <StatusBadge status={cell.stock_status || '—'} />
                             </div>
                             {Number(cell.pending_inbound) > 0 || cell.next_delivery_date ? (
                               <div className="muted" style={{ marginTop: 4, fontSize: '0.75rem' }}>
                                 {Number(cell.pending_inbound) > 0 ? `${Number(cell.pending_inbound)} incoming` : null}
+                                {Number(cell.in_transit) > 0 ? ` (${Number(cell.in_transit)} in transit)` : null}
                                 {Number(cell.pending_inbound) > 0 && cell.next_delivery_date ? ' · ' : null}
                                 {cell.next_delivery_date ? `Delivery ${formatDisplayDate(cell.next_delivery_date)}` : null}
                               </div>
@@ -299,8 +305,8 @@ export function BranchAvailabilityPanel({ showToast, navigate, ownBranchId, init
                               },
                               {
                                 key: 'transfer',
-                                label: 'Request transfer',
-                                onSelect: () => navigate(`/warehouse/product/${product.product_id}/transfer`),
+                                label: 'Request Inventory',
+                                onSelect: () => navigate(`/warehouse/transfers/new?intent=request&product=${product.product_id}`),
                               },
                               {
                                 key: 'restock',

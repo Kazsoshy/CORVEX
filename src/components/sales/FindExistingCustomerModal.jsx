@@ -232,6 +232,8 @@ export function FindExistingCustomerModal({
   navigate,
   showToast,
   registerPath = '/sales/customers/new',
+  initialQuery = null,
+  onExistingCustomer = null,
 }) {
   const currentUser = getCurrentUser();
   const [findQuery, setFindQuery] = useState({
@@ -239,6 +241,7 @@ export function FindExistingCustomerModal({
     first_name: '',
     middle_name: '',
     last_name: '',
+    ...(initialQuery || {}),
   });
   const [findLoading, setFindLoading] = useState(false);
   const [findResult, setFindResult] = useState(null);
@@ -303,6 +306,10 @@ export function FindExistingCustomerModal({
   const openExistingProfile = (customerId) => {
     if (!customerId) return;
     onClose?.();
+    if (onExistingCustomer) {
+      onExistingCustomer(customerId);
+      return;
+    }
     navigate(`/sales/customers/${customerId}?from=customers`);
   };
 

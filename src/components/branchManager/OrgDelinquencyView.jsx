@@ -12,6 +12,7 @@ import {
 } from 'recharts';
 import { formatCurrency, formatDisplayDate, formatDisplayDateTime } from '../../utils/formatters.js';
 import { formatCustomerDisplayId } from '../../utils/customerDisplay.js';
+import { overdueBandLabel } from '../../utils/customerStanding.js';
 import {
   branchConcentration,
   buildAgingChartNarrative,
@@ -23,7 +24,7 @@ import { Pagination } from '../shared/Pagination.jsx';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
 import { StatusBadge } from '../StatusBadge';
-import { getCreditHistory } from '../../api/reportsService.js';
+import { CreditProfileSummary, useCustomerCreditProfile } from '../shared/customerDetail/CreditProfileSummary.jsx';
 import { getFieldActivityReports } from '../../api/branchManagerService.js';
 import {
   ChartEmpty,
@@ -46,10 +47,10 @@ const AGING_FILTERS = [
 ];
 
 function overdueStatusLabel(indicator, daysOverdue) {
-  if (indicator === 'severe' || Number(daysOverdue) >= 90) return 'Severe overdue';
-  if (indicator === 'long' || Number(daysOverdue) >= 61) return 'Long overdue';
-  if (indicator === 'watch' || Number(daysOverdue) >= 31) return 'Needs attention';
-  return 'Overdue';
+  if (indicator === 'severe') return 'Severe overdue';
+  if (indicator === 'long') return 'Long overdue';
+  if (indicator === 'watch') return 'Needs attention';
+  return Number(daysOverdue) > 0 ? overdueBandLabel(daysOverdue) : 'Overdue';
 }
 
 /**
@@ -74,9 +75,8 @@ const FOLLOW_UP_STATUS_LABELS = {
   resolved: 'Resolved',
 };
 
-function OverdueAccountInspectDrawer({ account, onClose, onViewCustomer }) {
-  const [payments, setPayments] = useState(null);
-  const [error, setError] = useState('');
+export function OverdueAccountInspectDrawer({ account, onClose, onViewCustomer }) {
+  const credit = useCustomerCreditProfile(account?.customerId);
   const [delays, setDelays] = useState(null);
   const [delaysError, setDelaysError] = useState('');
 
@@ -105,30 +105,7 @@ function OverdueAccountInspectDrawer({ account, onClose, onViewCustomer }) {
     return () => { active = false; };
   }, [account?.customerId]);
 
-  useEffect(() => {
-    if (!account?.customerId) return undefined;
-    let active = true;
-    getCreditHistory({ customer_id: account.customerId, limit: 12 })
-      .then((res) => {
-        if (!active) return;
-        if (res.success) {
-          setPayments(Array.isArray(res.data) ? res.data : []);
-          setError('');
-        } else {
-          setPayments([]);
-          setError(res.message || 'Could not load payment history.');
-        }
-      })
-      .catch(() => {
-        if (!active) return;
-        setPayments([]);
-        setError('Could not load payment history.');
-      });
-    return () => { active = false; };
-  }, [account?.customerId]);
-
   if (!account) return null;
-  const loading = payments == null;
 
   return (
     <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="overdue-inspect-title" onClick={onClose}>
@@ -198,6 +175,11 @@ function OverdueAccountInspectDrawer({ account, onClose, onViewCustomer }) {
           </div>
         </dl>
 
+        <h4 style={{ margin: '0 0 8px', fontSize: '0.95rem' }}>Credit profile</h4>
+        <div style={{ marginBottom: 16 }}>
+          <CreditProfileSummary {...credit} />
+        </div>
+
         <h4 style={{ margin: '0 0 8px', fontSize: '0.95rem' }}>Delay history</h4>
         <p className="muted" style={{ margin: '0 0 8px', fontSize: '0.8rem' }}>
           Field reports on this customer that explain missed or late payments, newest first.
@@ -238,38 +220,6 @@ function OverdueAccountInspectDrawer({ account, onClose, onViewCustomer }) {
                     </td>
                     <td>{FOLLOW_UP_STATUS_LABELS[d.follow_up_status] || '-'}</td>
                     <td>{d.collector_name || d.staff_name || '-'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        <h4 style={{ margin: '0 0 8px', fontSize: '0.95rem' }}>Payment history</h4>
-        {loading ? (
-          <LoadingState message="Loading payments…" />
-        ) : error ? (
-          <p className="muted">{error}</p>
-        ) : !payments.length ? (
-          <EmptyState title="No payments on file" description="No credit history rows for this customer yet." />
-        ) : (
-          <div className="corvex-table-wrapper">
-            <table className="corvex-table">
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Amount</th>
-                  <th>Method</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {payments.map((p) => (
-                  <tr key={p.credit_history_id || p.id || `${p.transaction_date}-${p.payment_amount}`}>
-                    <td>{formatDisplayDate(p.transaction_date || p.payment_date)}</td>
-                    <td>{formatCurrency(p.payment_amount ?? p.amount)}</td>
-                    <td>{p.payment_method || p.method || '—'}</td>
-                    <td>{p.status || p.payment_status || '—'}</td>
                   </tr>
                 ))}
               </tbody>

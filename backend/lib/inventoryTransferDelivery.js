@@ -15,6 +15,7 @@ const OPEN_DELIVERY = new Set(['Pending', 'Approved', 'Scheduled', 'In Transit',
 
 export function parseIsoDateOnly(value) {
   if (value == null || value === '') return null;
+  if (value instanceof Date) return toIsoDateOnly(value);
   const raw = String(value).trim().slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return null;
   const [y, m, d] = raw.split('-').map(Number);
@@ -23,6 +24,41 @@ export function parseIsoDateOnly(value) {
     return null;
   }
   return raw;
+}
+
+/** Normalize a DATE column or ISO date into YYYY-MM-DD. */
+export function toIsoDateOnly(value) {
+  if (value == null || value === '') return null;
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return null;
+    const year = value.getFullYear();
+    const month = String(value.getMonth() + 1).padStart(2, '0');
+    const day = String(value.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  }
+  return parseIsoDateOnly(value);
+}
+
+/** Keep transfer DATE fields as YYYY-MM-DD in API payloads. */
+export function withIsoTransferDates(row) {
+  if (!row || typeof row !== 'object') return row;
+  const next = { ...row };
+  if (Object.prototype.hasOwnProperty.call(next, 'requested_delivery_date')) {
+    next.requested_delivery_date = toIsoDateOnly(next.requested_delivery_date);
+  }
+  if (Object.prototype.hasOwnProperty.call(next, 'confirmed_delivery_date')) {
+    next.confirmed_delivery_date = toIsoDateOnly(next.confirmed_delivery_date);
+  }
+  if (Object.prototype.hasOwnProperty.call(next, 'completed_date') && next.completed_date != null) {
+    next.completed_date = toIsoDateOnly(next.completed_date);
+  }
+  if (Object.prototype.hasOwnProperty.call(next, 'delivery_date') && next.delivery_date != null) {
+    next.delivery_date = toIsoDateOnly(next.delivery_date);
+  }
+  if (Object.prototype.hasOwnProperty.call(next, 'next_delivery_date') && next.next_delivery_date != null) {
+    next.next_delivery_date = toIsoDateOnly(next.next_delivery_date);
+  }
+  return next;
 }
 
 export function computeDeliveryStatus(row) {
@@ -83,7 +119,7 @@ export async function findVehicleDeliveryConflicts(client, {
      FROM inventory_transfers
      WHERE vehicle_id = $1
        AND COALESCE(confirmed_delivery_date, requested_delivery_date) = $2::date
-       AND status <> 'Rejected'
+       AND status NOT IN ('Rejected', 'Cancelled')
        AND delivery_status = ANY($3::text[])
        ${excludeSql}
      ORDER BY transfer_id`,
@@ -134,7 +170,7 @@ export async function listBranchVehiclesWithAvailability(client, {
      FROM inventory_transfers
      WHERE vehicle_id IS NOT NULL
        AND COALESCE(confirmed_delivery_date, requested_delivery_date) = $1::date
-       AND status <> 'Rejected'
+       AND status NOT IN ('Rejected', 'Cancelled')
        AND delivery_status = ANY($2::text[])
        AND ($3::int IS NULL OR transfer_id <> $3)`,
     [deliveryDate, [...OPEN_DELIVERY], excludeTransferId]
@@ -182,8 +218,8 @@ export async function recordDeliveryHistory(client, {
       transferId,
       eventType,
       deliveryStatus,
-      requestedDeliveryDate,
-      confirmedDeliveryDate,
+      toIsoDateOnly(requestedDeliveryDate),
+      toIsoDateOnly(confirmedDeliveryDate),
       vehicleId,
       transportAvailable,
       remarks,

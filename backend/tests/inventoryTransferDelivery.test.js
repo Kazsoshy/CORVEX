@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   computeDeliveryStatus,
   parseIsoDateOnly,
+  toIsoDateOnly,
+  withIsoTransferDates,
   DELIVERY_STATUSES,
 } from '../lib/inventoryTransferDelivery.js';
 
@@ -11,6 +13,18 @@ test('parseIsoDateOnly accepts calendar dates only', () => {
   assert.equal(parseIsoDateOnly('2026-05-01T12:00:00Z'), '2026-05-01');
   assert.equal(parseIsoDateOnly('2026-13-01'), null);
   assert.equal(parseIsoDateOnly(''), null);
+});
+
+test('toIsoDateOnly formats Date values from PostgreSQL DATE columns', () => {
+  const localMidnight = new Date(2026, 11, 30);
+  assert.equal(toIsoDateOnly(localMidnight), '2026-12-30');
+  assert.equal(toIsoDateOnly('2026-12-30'), '2026-12-30');
+  assert.equal(parseIsoDateOnly(localMidnight), '2026-12-30');
+  assert.equal(String(localMidnight).slice(0, 10) === '2026-12-30', false);
+  assert.equal(withIsoTransferDates({
+    requested_delivery_date: localMidnight,
+    confirmed_delivery_date: localMidnight,
+  }).confirmed_delivery_date, '2026-12-30');
 });
 
 test('DELIVERY_STATUSES includes delayed rejected cancelled', () => {

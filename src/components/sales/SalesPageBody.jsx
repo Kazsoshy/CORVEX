@@ -1217,9 +1217,7 @@ function RouteTrackingPage({
     [filteredVisits]
   );
 
-  const routeStatusParam = filters.status === 'Active' || filters.status === 'All'
-    ? 'All'
-    : filters.status;
+  const routeStatusParam = filters.status || 'Active';
 
   const refreshRoute = async () => {
     setRouteLoading(true);

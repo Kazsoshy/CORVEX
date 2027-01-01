@@ -6281,8 +6281,62 @@ select {
   background: var(--brand, #153450);
 }
 
+.saw-breakdown-panel .list-section-actions,
+.saw-breakdown-panel .filter-select {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.saw-breakdown-panel .saw-breakdown-list {
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+}
+
 .saw-breakdown-total strong {
   color: var(--text, #0B2133);
+}
+
+.saw-rank-customer-button {
+  display: inline;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.saw-rank-customer-button:hover,
+.saw-rank-customer-button:focus-visible {
+  color: var(--brand, #153450);
+  text-decoration: underline;
+}
+
+.saw-rank-customer-button:focus-visible {
+  outline: 2px solid var(--brand, #153450);
+  outline-offset: 2px;
+}
+
+.corvex-table tbody tr.saw-breakdown-detail-row,
+.corvex-table tbody tr.saw-breakdown-detail-row:hover {
+  background: var(--surface, #fff);
+  cursor: default;
+}
+
+.saw-breakdown-detail {
+  padding: 4px 0 8px;
+}
+
+.saw-breakdown-detail h4 {
+  margin: 0;
+  font-size: 1rem;
+  color: var(--text, #0B2133);
+}
+
+.saw-breakdown-detail .saw-breakdown-list {
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
 }
 
 .modal-actions--single {
@@ -13853,4 +13907,63 @@ html[data-theme="dark"] .report-branch-select__list {
   .inv-details-skeleton__block {
     animation: none;
   }
+}
+
+.office-collection-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 280px;
+  overflow: auto;
+  border: 1px solid var(--border, #d7dde6);
+}
+
+.office-collection-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border, #d7dde6);
+}
+
+.office-collection-row:last-child {
+  border-bottom: 0;
+}
+
+.office-collection-row__who {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.office-collection-row__who .muted {
+  font-size: 0.78rem;
+}
+
+.office-collection-row__amount {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.office-collection-row .button {
+  min-height: 44px;
+  min-width: 72px;
+}
+
+.office-collection-row--pay {
+  align-items: flex-end;
+}
+
+.office-collection-row__pay {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 140px;
+  min-width: 120px;
+  font-size: 0.82rem;
+}
+
+.office-collection-row__pay .filter-input {
+  width: 100%;
+  min-height: 44px;
 }

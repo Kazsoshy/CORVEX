@@ -684,6 +684,33 @@ export async function fetchBranchProducts(params = {}) {
   }
 }
 
+export async function fetchOfficeCollectionCandidates() {
+  try {
+    const response = await apiClient.get('/branch-manager/office-collections/candidates');
+    return response.data;
+  } catch (error) {
+    console.error('Failed to load office collection members:', error);
+    return {
+      success: false,
+      data: { members: [], pending: [] },
+      message: error.response?.data?.message || 'Failed to load office collection members.',
+    };
+  }
+}
+
+export async function submitBranchOfficeCollectionBatch(body) {
+  try {
+    const response = await apiClient.post('/branch-manager/office-collections/batch', body);
+    return response.data;
+  } catch (error) {
+    console.error('Failed to record office collections:', error);
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Failed to record office collections.',
+    };
+  }
+}
+
 export async function getBranchPaymentSettings() {
   try {
     const response = await apiClient.get('/branches/me/payment-settings');

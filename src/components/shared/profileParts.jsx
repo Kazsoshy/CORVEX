@@ -213,6 +213,10 @@ export function ProfilePasswordForm({ showToast, onUpdated, onDirtyChange }) {
       showToast?.('New password and confirmation do not match.', 'error');
       return;
     }
+    if (password.trim() === 'Corvex@2026') {
+      showToast?.('Choose a password other than the default login password.', 'error');
+      return;
+    }
     if (saving) return;
     const confirmed = await confirmAction({
       title: 'Change password',

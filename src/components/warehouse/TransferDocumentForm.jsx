@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   createBranchVehicle,
   createInventoryTransfer,
+  fetchBranchAvailability,
   fetchBranchInventory,
   fetchBranchVehicles,
   fetchInventoryBranches,
@@ -12,7 +13,6 @@ import { LoadingState } from '../shared/LoadingState';
 import { QuantityStepper } from '../shared/QuantityStepper.jsx';
 import { NavIcon } from '../../navIcons';
 import { ProductSearchSelect } from './ProductSearchSelect.jsx';
-import { confirmAction } from '../shared/confirmAction.jsx';
 
 function manilaTodayInput() {
   return new Intl.DateTimeFormat('en-CA', {
@@ -24,21 +24,25 @@ function manilaTodayInput() {
 }
 
 /**
- * Multi-product transfer request form.
- * Optional prefills: initialProductId from product detail shortcut.
+ * Multi-product transfer form.
+ * intent=request: requesting branch pulls stock from a supplying branch.
+ * intent=outbound: source branch sends stock to a destination branch.
  */
 export function TransferDocumentForm({
   navigate,
   showToast,
   initialProductId = '',
   cancelTo = '/warehouse/transfers?tab=requests',
+  intent = 'outbound',
 }) {
+  const isRequest = intent === 'request';
   const user = getCurrentUser();
-  const sourceBranchId = user?.branch?.id;
+  const ownBranchId = user?.branch?.id;
   const [branchStock, setBranchStock] = useState([]);
   const [branches, setBranches] = useState([]);
   const [loading, setLoading] = useState(true);
   const [destination, setDestination] = useState('');
+  const [sourceBranch, setSourceBranch] = useState('');
   const [notes, setNotes] = useState('');
   const [deliveryDate, setDeliveryDate] = useState(manilaTodayInput());
   const [transportAvailable, setTransportAvailable] = useState(true);
@@ -52,20 +56,47 @@ export function TransferDocumentForm({
   const [errors, setErrors] = useState({});
   const [submitting, setSubmitting] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [stockError, setStockError] = useState('');
 
   useEffect(() => {
     async function load() {
       setLoading(true);
-      const [invRes, branchRes] = await Promise.all([
-        fetchBranchInventory(),
-        fetchInventoryBranches(),
-      ]);
-      if (invRes.success) setBranchStock(invRes.data || []);
+      const branchRes = await fetchInventoryBranches();
       if (branchRes.success) setBranches(branchRes.data || []);
+      if (!isRequest) {
+        const invRes = await fetchBranchInventory();
+        if (invRes.success) setBranchStock(invRes.data || []);
+      }
       setLoading(false);
     }
     load();
-  }, []);
+  }, [isRequest]);
+
+  useEffect(() => {
+    if (!isRequest) return undefined;
+    let cancelled = false;
+    async function loadSupplyingStock() {
+      if (!sourceBranch) {
+        setBranchStock([]);
+        setStockError('');
+        return;
+      }
+      setLoading(true);
+      const result = await fetchBranchAvailability({ for_branch_id: sourceBranch });
+      if (cancelled) return;
+      setLoading(false);
+      if (!result.success) {
+        setBranchStock([]);
+        setStockError(result.message || 'Could not load supplying branch stock.');
+        return;
+      }
+      setStockError('');
+      setBranchStock(result.data || []);
+      setLines([]);
+    }
+    loadSupplyingStock();
+    return () => { cancelled = true; };
+  }, [isRequest, sourceBranch]);
 
   useEffect(() => {
     let cancelled = false;
@@ -74,8 +105,15 @@ export function TransferDocumentForm({
         setVehicles([]);
         return;
       }
+      if (isRequest && !sourceBranch) {
+        setVehicles([]);
+        return;
+      }
       setLoadingVehicles(true);
-      const result = await fetchBranchVehicles({ date: deliveryDate });
+      const result = await fetchBranchVehicles({
+        date: deliveryDate,
+        ...(isRequest ? { for_branch_id: sourceBranch } : {}),
+      });
       if (cancelled) return;
       setLoadingVehicles(false);
       if (result.success) setVehicles(result.data || []);
@@ -83,7 +121,7 @@ export function TransferDocumentForm({
     }
     loadVehicles();
     return () => { cancelled = true; };
-  }, [deliveryDate]);
+  }, [deliveryDate, isRequest, sourceBranch]);
 
   const availOf = (row) => Number(
     row.available_to_transfer ?? Math.max(0, Number(row.available_stock ?? 0) - Number(row.pending_outbound ?? 0))
@@ -147,20 +185,32 @@ export function TransferDocumentForm({
     [vehicles, vehicleId]
   );
 
+  const availableVehicleCount = useMemo(
+    () => vehicles.filter((v) => v.available !== false).length,
+    [vehicles]
+  );
+
   const validateTransfer = () => {
     const nextErrors = {};
-    if (!destination) nextErrors.destination = 'Select destination branch.';
+    if (isRequest) {
+      if (!sourceBranch) nextErrors.source = 'Select the supplying branch.';
+      if (String(notes || '').trim().length < 8) {
+        nextErrors.notes = 'Enter a reason or purpose (at least 8 characters).';
+      }
+    } else if (!destination) {
+      nextErrors.destination = 'Select destination branch.';
+    }
     if (!deliveryDate) nextErrors.deliveryDate = 'Expected delivery date is required.';
     else if (deliveryDate < manilaTodayInput()) {
       nextErrors.deliveryDate = 'Expected delivery date cannot be in the past.';
     }
-    if (transportAvailable) {
+    if (!isRequest && transportAvailable) {
       if (!vehicleId) {
         nextErrors.vehicle = 'Select an available delivery truck for the expected date.';
       } else if (selectedVehicle?.available === false) {
         nextErrors.vehicle = 'Selected vehicle is already booked on this date.';
       }
-    } else if (String(notes || '').trim().length < 8) {
+    } else if (!isRequest && String(notes || '').trim().length < 8) {
       nextErrors.notes = 'Describe alternative delivery arrangements (at least 8 characters).';
     }
     if (!lines.length) nextErrors.lines = 'Add at least one product.';
@@ -229,31 +279,24 @@ export function TransferDocumentForm({
       setConfirmOpen(false);
       return;
     }
-    if (submitting) return;
-
-    const destinationName = branches.find((branch) => String(branch.branch_id) === String(destination))?.branch_name
-      || 'the selected branch';
-    const preview = normalized.slice(0, 4).map((line) => {
-      const name = lines.find((item) => Number(item.product_id) === Number(line.product_id))?.product_name || 'Product';
-      return `${name} · ${line.quantity}`;
-    }).join(', ');
-    const confirmed = await confirmAction({
-      title: 'Submit transfer request',
-      message: `This sends ${normalized.length} product line${normalized.length === 1 ? '' : 's'} from ${user?.branch?.name || 'your branch'} to ${destinationName} for approval.`,
-      detail: preview,
-      confirmLabel: 'Submit request',
-    });
-    if (!confirmed) return;
 
     setSubmitting(true);
-    const result = await createInventoryTransfer({
-      destination_branch_id: Number(destination),
-      notes: notes.trim(),
-      requested_delivery_date: deliveryDate,
-      transport_available: transportAvailable,
-      vehicle_id: transportAvailable && vehicleId ? Number(vehicleId) : null,
-      lines: normalized,
-    });
+    const result = await createInventoryTransfer(isRequest
+      ? {
+        initiation_kind: 'request',
+        source_branch_id: Number(sourceBranch),
+        notes: notes.trim(),
+        requested_delivery_date: deliveryDate,
+        lines: normalized,
+      }
+      : {
+        destination_branch_id: Number(destination),
+        notes: notes.trim(),
+        requested_delivery_date: deliveryDate,
+        transport_available: transportAvailable,
+        vehicle_id: transportAvailable && vehicleId ? Number(vehicleId) : null,
+        lines: normalized,
+      });
     setSubmitting(false);
     if (!result.success) {
       showToast(result.message || 'Request failed.', 'error');
@@ -263,7 +306,7 @@ export function TransferDocumentForm({
     showToast(result.message || 'Submitted for manager approval.', 'success');
     const id = result.data?.transfer_id;
     if (id) navigate(`/warehouse/transfers/${id}?from=requests`);
-    else navigate('/warehouse/transfers?tab=requests');
+    else navigate('/warehouse/transfers?tab=requests&segment=All');
   };
 
   const totalUnits = useMemo(
@@ -271,28 +314,60 @@ export function TransferDocumentForm({
     [lines]
   );
 
-  const destinationName = useMemo(
-    () => branches.find((b) => String(b.branch_id) === String(destination))?.branch_name || '—',
-    [branches, destination]
-  );
+  const partnerName = useMemo(() => {
+    const id = isRequest ? sourceBranch : destination;
+    return branches.find((b) => String(b.branch_id) === String(id))?.branch_name || '—';
+  }, [branches, destination, isRequest, sourceBranch]);
 
-  if (loading) return <LoadingState message="Loading branch stock…" />;
+  if (loading && !isRequest) return <LoadingState message="Loading branch stock…" />;
+  if (loading && isRequest && !branches.length) return <LoadingState message="Loading branches…" />;
+
+  const requestBlocked = isRequest && sourceBranch && !loading && !stockOptions.length;
 
   return (
     <div className="page">
       <section className="panel form-panel content-panel">
-        <h3 style={{ marginTop: 0 }}>New Transfer</h3>
+        <h3 style={{ marginTop: 0 }}>{isRequest ? 'Request inventory' : 'New Transfer'}</h3>
+        <p className="muted" style={{ marginTop: 0, fontSize: '0.88rem' }}>
+          {isRequest
+            ? 'Ask another branch to supply stock. Quantities stay unchanged until the supplying branch ships and your branch confirms receipt.'
+            : 'Send stock from your branch to another branch. Quantities stay unchanged until shipment.'}
+        </p>
 
-        <div className="form-group">
-          <label>Destination branch<span className="required">*</span></label>
-          <select className="filter-select" value={destination} onChange={(e) => setDestination(e.target.value)}>
-            <option value="">Select destination</option>
-            {branches.filter((b) => Number(b.branch_id) !== Number(sourceBranchId)).map((b) => (
-              <option key={b.branch_id} value={b.branch_id}>{b.branch_name}</option>
-            ))}
-          </select>
-          {errors.destination ? <p className="form-error">{errors.destination}</p> : null}
-        </div>
+        {isRequest ? (
+          <div className="form-group">
+            <label htmlFor="supplying-branch">Supplying branch<span className="required">*</span></label>
+            <select
+              id="supplying-branch"
+              className="filter-select"
+              value={sourceBranch}
+              onChange={(e) => setSourceBranch(e.target.value)}
+            >
+              <option value="">Select supplying branch</option>
+              {branches.filter((b) => Number(b.branch_id) !== Number(ownBranchId)).map((b) => (
+                <option key={b.branch_id} value={b.branch_id}>{b.branch_name}</option>
+              ))}
+            </select>
+            {errors.source ? <p className="form-error">{errors.source}</p> : null}
+            {stockError ? <p className="form-error">{stockError}</p> : null}
+          </div>
+        ) : (
+          <div className="form-group">
+            <label htmlFor="destination-branch">Destination branch<span className="required">*</span></label>
+            <select
+              id="destination-branch"
+              className="filter-select"
+              value={destination}
+              onChange={(e) => setDestination(e.target.value)}
+            >
+              <option value="">Select destination</option>
+              {branches.filter((b) => Number(b.branch_id) !== Number(ownBranchId)).map((b) => (
+                <option key={b.branch_id} value={b.branch_id}>{b.branch_name}</option>
+              ))}
+            </select>
+            {errors.destination ? <p className="form-error">{errors.destination}</p> : null}
+          </div>
+        )}
 
         <div className="form-group">
           <label>Products<span className="required">*</span></label>
@@ -301,7 +376,7 @@ export function TransferDocumentForm({
               options={availableOptions}
               onSelect={addProduct}
               placeholder="Search product or SKU…"
-              emptyLabel="No matching products"
+              emptyLabel={isRequest && !sourceBranch ? 'Select a supplying branch first' : 'No matching products'}
               disabled={!stockOptions.length}
             />
           </div>
@@ -314,9 +389,9 @@ export function TransferDocumentForm({
                   <tr>
                     <th>Product</th>
                     <th>SKU</th>
-                    <th>On hand</th>
+                    <th>{isRequest ? 'On hand at supplier' : 'On hand'}</th>
                     <th>Available</th>
-                    <th>Qty to send</th>
+                    <th>{isRequest ? 'Qty requested' : 'Qty to send'}</th>
                     <th></th>
                   </tr>
                 </thead>
@@ -347,13 +422,19 @@ export function TransferDocumentForm({
               </table>
             </div>
           ) : (
-            <EmptyState title="No products yet" description="Search and select a product to add." />
+            <EmptyState
+              title="No products yet"
+              description={isRequest
+                ? 'Select a supplying branch, then add products from that branch’s available stock.'
+                : 'Search and select a product to add.'}
+            />
           )}
         </div>
 
         <div className="form-group">
-          <label>Expected delivery date<span className="required">*</span></label>
+          <label htmlFor="expected-delivery-date">Expected delivery date<span className="required">*</span></label>
           <input
+            id="expected-delivery-date"
             type="date"
             className="filter-select"
             min={manilaTodayInput()}
@@ -365,115 +446,150 @@ export function TransferDocumentForm({
 
         <div className="form-group">
           <label>Transportation availability<span className="required">*</span></label>
-          <div className="flex flex-wrap gap-3" style={{ marginBottom: 8 }}>
-            <label className="flex items-center gap-2" style={{ minHeight: 44 }}>
-              <input
-                type="radio"
-                name="transport-available"
-                checked={transportAvailable}
-                onChange={() => {
-                  setTransportAvailable(true);
-                  setErrors((prev) => ({ ...prev, vehicle: undefined, notes: undefined }));
-                }}
-              />
-              Truck available
-            </label>
-            <label className="flex items-center gap-2" style={{ minHeight: 44 }}>
-              <input
-                type="radio"
-                name="transport-available"
-                checked={!transportAvailable}
-                onChange={() => {
-                  setTransportAvailable(false);
-                  setVehicleId('');
-                  setErrors((prev) => ({ ...prev, vehicle: undefined }));
-                }}
-              />
-              No truck available
-            </label>
-          </div>
-          {transportAvailable ? (
+          {isRequest ? (
             <>
-              <p className="muted" style={{ margin: '0 0 8px', fontSize: '0.85rem' }}>
-                Pick a delivery truck that is free on the expected date. Add a vehicle below if none are listed.
-              </p>
               {loadingVehicles ? (
-                <LoadingState message="Checking vehicles…" />
+                <LoadingState message="Checking supplying branch vehicles…" />
               ) : (
-                <select
-                  className="filter-select"
-                  value={vehicleId}
-                  onChange={(e) => setVehicleId(e.target.value)}
-                >
-                  <option value="">Select available vehicle</option>
+                <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }} role="status">
+                  {!sourceBranch
+                    ? 'Select a supplying branch to check delivery trucks for this date.'
+                    : availableVehicleCount
+                      ? `${availableVehicleCount} delivery vehicle${availableVehicleCount === 1 ? '' : 's'} free at the supplying branch on ${deliveryDate}. The supplying branch assigns the vehicle after approval.`
+                      : 'No free delivery vehicle at the supplying branch on this date. You can still submit; the supplying branch can reschedule or assign another arrangement.'}
+                </p>
+              )}
+              {vehicles.length ? (
+                <ul style={{ margin: '8px 0 0', paddingLeft: 18, fontSize: '0.85rem' }}>
                   {vehicles.map((v) => (
-                    <option
-                      key={v.vehicle_id}
-                      value={v.vehicle_id}
-                      disabled={v.available === false}
-                    >
+                    <li key={v.vehicle_id}>
                       {v.label}
                       {v.plate_number ? ` · ${v.plate_number}` : ''}
                       {v.available === false
                         ? ` (booked: ${v.conflict?.transfer_ref || 'another transfer'})`
                         : ' (available)'}
-                    </option>
+                    </li>
                   ))}
-                </select>
-              )}
-              {errors.vehicle ? <p className="form-error">{errors.vehicle}</p> : null}
-              {!vehicles.length && !loadingVehicles ? (
-                <p className="muted" style={{ marginTop: 8, fontSize: '0.85rem' }}>
-                  No vehicles registered for your branch yet. Add one below before submitting.
-                </p>
+                </ul>
               ) : null}
-              <div className="flex flex-wrap gap-2" style={{ marginTop: 10, alignItems: 'center' }}>
-                <input
-                  className="filter-select"
-                  style={{ minWidth: 160, flex: 1 }}
-                  placeholder="New vehicle label"
-                  value={newVehicleLabel}
-                  onChange={(e) => setNewVehicleLabel(e.target.value)}
-                  disabled={addingVehicle || submitting}
-                />
-                <input
-                  className="filter-select"
-                  style={{ minWidth: 120, flex: 1 }}
-                  placeholder="Plate (optional)"
-                  value={newVehiclePlate}
-                  onChange={(e) => setNewVehiclePlate(e.target.value)}
-                  disabled={addingVehicle || submitting}
-                />
-                <button
-                  className="button secondary"
-                  type="button"
-                  disabled={addingVehicle || submitting}
-                  onClick={addVehicle}
-                >
-                  {addingVehicle ? 'Adding…' : 'Add vehicle'}
-                </button>
-              </div>
             </>
           ) : (
-            <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }} role="status">
-              Managers will see that transportation is unavailable and must arrange an alternative
-              before this transfer can be scheduled for shipping. Stock will not move until approved
-              and shipped.
-            </p>
+            <>
+              <div className="flex flex-wrap gap-3" style={{ marginBottom: 8 }}>
+                <label className="flex items-center gap-2" style={{ minHeight: 44 }}>
+                  <input
+                    type="radio"
+                    name="transport-available"
+                    checked={transportAvailable}
+                    onChange={() => {
+                      setTransportAvailable(true);
+                      setErrors((prev) => ({ ...prev, vehicle: undefined, notes: undefined }));
+                    }}
+                  />
+                  Truck available
+                </label>
+                <label className="flex items-center gap-2" style={{ minHeight: 44 }}>
+                  <input
+                    type="radio"
+                    name="transport-available"
+                    checked={!transportAvailable}
+                    onChange={() => {
+                      setTransportAvailable(false);
+                      setVehicleId('');
+                      setErrors((prev) => ({ ...prev, vehicle: undefined }));
+                    }}
+                  />
+                  No truck available
+                </label>
+              </div>
+              {transportAvailable ? (
+                <>
+                  <p className="muted" style={{ margin: '0 0 8px', fontSize: '0.85rem' }}>
+                    Pick a delivery truck that is free on the expected date. Add a vehicle below if none are listed.
+                  </p>
+                  {loadingVehicles ? (
+                    <LoadingState message="Checking vehicles…" />
+                  ) : (
+                    <select
+                      className="filter-select"
+                      value={vehicleId}
+                      onChange={(e) => setVehicleId(e.target.value)}
+                      aria-label="Delivery vehicle"
+                    >
+                      <option value="">Select available vehicle</option>
+                      {vehicles.map((v) => (
+                        <option
+                          key={v.vehicle_id}
+                          value={v.vehicle_id}
+                          disabled={v.available === false}
+                        >
+                          {v.label}
+                          {v.plate_number ? ` · ${v.plate_number}` : ''}
+                          {v.available === false
+                            ? ` (booked: ${v.conflict?.transfer_ref || 'another transfer'})`
+                            : ' (available)'}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {errors.vehicle ? <p className="form-error">{errors.vehicle}</p> : null}
+                  {!vehicles.length && !loadingVehicles ? (
+                    <p className="muted" style={{ marginTop: 8, fontSize: '0.85rem' }}>
+                      No vehicles registered for your branch yet. Add one below before submitting.
+                    </p>
+                  ) : null}
+                  <div className="flex flex-wrap gap-2" style={{ marginTop: 10, alignItems: 'center' }}>
+                    <input
+                      className="filter-select"
+                      style={{ minWidth: 160, flex: 1 }}
+                      placeholder="New vehicle label"
+                      value={newVehicleLabel}
+                      onChange={(e) => setNewVehicleLabel(e.target.value)}
+                      disabled={addingVehicle || submitting}
+                    />
+                    <input
+                      className="filter-select"
+                      style={{ minWidth: 120, flex: 1 }}
+                      placeholder="Plate (optional)"
+                      value={newVehiclePlate}
+                      onChange={(e) => setNewVehiclePlate(e.target.value)}
+                      disabled={addingVehicle || submitting}
+                    />
+                    <button
+                      className="button secondary"
+                      type="button"
+                      disabled={addingVehicle || submitting}
+                      onClick={addVehicle}
+                    >
+                      {addingVehicle ? 'Adding…' : 'Add vehicle'}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }} role="status">
+                  Managers will see that transportation is unavailable and must arrange an alternative
+                  before this transfer can be scheduled for shipping. Stock will not move until approved
+                  and shipped.
+                </p>
+              )}
+            </>
           )}
         </div>
 
         <div className="form-group">
-          <label>
-            Notes
-            {!transportAvailable ? <span className="required">*</span> : null}
+          <label htmlFor="transfer-reason">
+            {isRequest ? 'Reason or purpose' : 'Notes'}
+            {isRequest || !transportAvailable ? <span className="required">*</span> : null}
           </label>
           <textarea
+            id="transfer-reason"
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
-            placeholder={transportAvailable
-              ? 'Reason for transfer (recommended for Branch Head / OM review)'
-              : 'Describe alternative arrangements (courier, pickup, later truck date, etc.)'}
+            placeholder={isRequest
+              ? 'Why this branch needs the stock (low stock, customer demand, replacement, etc.)'
+              : transportAvailable
+                ? 'Reason for transfer (recommended for Branch Head / OM review)'
+                : 'Describe alternative arrangements (courier, pickup, later truck date, etc.)'}
           />
           {errors.notes ? <p className="form-error">{errors.notes}</p> : null}
         </div>
@@ -487,13 +603,16 @@ export function TransferDocumentForm({
           className="button"
           type="button"
           onClick={openConfirm}
-          disabled={submitting || !stockOptions.length || !lines.length}
+          disabled={submitting || !lines.length || (isRequest ? !sourceBranch : !stockOptions.length)}
         >
-          {submitting ? 'Submitting…' : 'Submit transfer request'}
+          {submitting ? 'Submitting…' : (isRequest ? 'Submit inventory request' : 'Submit transfer request')}
         </button>
       </div>
-      {!stockOptions.length ? (
-        <p className="form-error">No products with stock at your branch. Restock first.</p>
+      {!isRequest && !stockOptions.length ? (
+        <p className="form-error">No products with stock at your branch. Request inventory from another branch, or restock first.</p>
+      ) : null}
+      {requestBlocked ? (
+        <p className="form-error">The supplying branch has no products available to transfer.</p>
       ) : null}
 
       {confirmOpen ? (
@@ -512,7 +631,7 @@ export function TransferDocumentForm({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-header">
-              <h3 id="transfer-confirm-title">Submit transfer request</h3>
+              <h3 id="transfer-confirm-title">{isRequest ? 'Submit inventory request' : 'Submit transfer request'}</h3>
               <button
                 className="icon-action-button"
                 type="button"
@@ -524,18 +643,20 @@ export function TransferDocumentForm({
               </button>
             </div>
             <p className="muted" style={{ margin: '0 0 12px', fontSize: '0.88rem' }}>
-              Are you sure you want to submit this transfer request? Please review the transfer details before proceeding.
+              {isRequest
+                ? 'Submit this inventory request? Stock is not deducted until the supplying branch ships after approval.'
+                : 'Are you sure you want to submit this transfer request? Please review the transfer details before proceeding.'}
             </p>
             <div className="panel" style={{ padding: '10px 12px', marginBottom: 4, boxShadow: 'none' }}>
               <div style={{ fontWeight: 650 }}>
-                {lines.length} product{lines.length === 1 ? '' : 's'} · +{totalUnits} total units
+                {lines.length} product{lines.length === 1 ? '' : 's'} · {totalUnits} total units
               </div>
               <div className="muted" style={{ fontSize: '0.85rem', marginTop: 4 }}>
-                Destination: {destinationName}
+                {isRequest ? `Supplying branch: ${partnerName}` : `Destination: ${partnerName}`}
               </div>
               <div className="muted" style={{ fontSize: '0.85rem', marginTop: 4 }}>
                 Expected delivery: {deliveryDate || '—'}
-                {selectedVehicle ? ` · ${selectedVehicle.label}` : ''}
+                {!isRequest && selectedVehicle ? ` · ${selectedVehicle.label}` : ''}
               </div>
             </div>
             <div className="modal-actions">

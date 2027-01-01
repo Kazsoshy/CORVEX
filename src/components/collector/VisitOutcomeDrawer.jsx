@@ -78,17 +78,27 @@ function isSpotCashStop(stop) {
   return payType === 'full' && reasons.includes('Spot Cash');
 }
 
-export function VisitOutcomeDrawer({ stop, onClose, onSaved, showToast }) {
+export function VisitOutcomeDrawer({
+  stop,
+  onClose,
+  onSaved,
+  showToast,
+  initialCard = '',
+  lockOutcome = '',
+}) {
   const spotCash = isSpotCashStop(stop);
   const isInstallmentPay = ['installment', 'monthly'].includes(String(stop?.payType || '').toLowerCase());
   const stopAlreadyClosed = String(stop?.status || stop?.visitStatus || '') === 'Completed';
   const closedOutcome = String(stop?.visitOutcome || stop?.visit_outcome || '').trim() || 'Completed';
-  const cards = spotCash
+  const availableCards = spotCash
     ? SPOT_CASH_CARDS
     : (isInstallmentPay
       ? INSTALLMENT_CARDS
       : INSTALLMENT_CARDS.filter((item) => item.id !== 'promise_to_pay'));
-  const [card, setCard] = useState('');
+  const cards = lockOutcome
+    ? availableCards.filter((item) => item.id === lockOutcome)
+    : availableCards;
+  const [card, setCard] = useState(lockOutcome || initialCard || '');
   const [promiseDate, setPromiseDate] = useState('');
   const [refusalReason, setRefusalReason] = useState('');
   const [remarks, setRemarks] = useState('');
@@ -131,6 +141,14 @@ export function VisitOutcomeDrawer({ stop, onClose, onSaved, showToast }) {
   const bmNote = extractBmDecisionNote(
     stop?.followupRemark || stop?.followup_remark || stop?.visitRemarks || ''
   );
+
+  useEffect(() => {
+    function onKey(event) {
+      if (event.key === 'Escape' && !saving) onClose?.();
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose, saving]);
 
   useEffect(() => {
     let cancelled = false;
@@ -284,12 +302,16 @@ export function VisitOutcomeDrawer({ stop, onClose, onSaved, showToast }) {
         <div className="flex items-start justify-between gap-2" style={{ marginBottom: 12 }}>
           <div>
             <h3 id="visit-outcome-title" style={{ margin: 0 }}>
-              {spotCash ? 'Spot Cash — not collected' : 'No Payment'}
+              {lockOutcome === 'not_available'
+                ? 'Customer Not Available'
+                : (spotCash ? 'Spot Cash not collected' : 'No Payment')}
             </h3>
             <p className="muted" style={{ margin: '4px 0 0' }}>
-              {spotCash
-                ? 'Spot Cash must be collected in full today. Recording no payment cancels this sale (stock returns).'
-                : 'Record what happened. This closes the stop, shows on Visit Outcomes, and does not post money or wait for Branch Manager approval.'}
+              {lockOutcome === 'not_available'
+                ? 'Attach a storefront photo showing the customer was not present during collection. This closes the stop and records the delay.'
+                : (spotCash
+                  ? 'Spot Cash must be collected in full today. Recording no payment cancels this sale (stock returns).'
+                  : 'Record what happened. This closes the stop, shows on Visit Outcomes, and does not post money or wait for Branch Manager approval.')}
             </p>
           </div>
           <button className="button ghost" type="button" style={{ minHeight: 44 }} disabled={saving} onClick={onClose}>
@@ -492,7 +514,13 @@ export function VisitOutcomeDrawer({ stop, onClose, onSaved, showToast }) {
                 </div>
                 {photoName ? <p className="muted" style={{ marginBottom: 0 }}>Selected: {photoName}</p> : null}
                 {photo ? (
-                  <img src={photo} alt="Visit evidence" style={{ marginTop: 8, maxWidth: '100%', maxHeight: 160, borderRadius: 8 }} />
+                  <img
+                    src={photo}
+                    alt="Visit evidence"
+                    width={320}
+                    height={160}
+                    style={{ marginTop: 8, maxWidth: '100%', maxHeight: 160, width: 'auto', height: 'auto', borderRadius: 8 }}
+                  />
                 ) : null}
               </div>
             ) : null}

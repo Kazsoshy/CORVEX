@@ -6,7 +6,7 @@ import {
   buildCustomerCreditEvidence,
   createCreditReview,
 } from './creditReview.js';
-import { OVERDUE_CUSTOMER_SQL } from './customerStanding.js';
+import { isDelinquentDays, OVERDUE_CUSTOMER_SQL, overdueBandLabel } from './customerStanding.js';
 
 export const RECOMMENDATION_TYPES = [
   'First Limit',
@@ -73,15 +73,18 @@ export function deriveRecommendationCandidates(evidence) {
     });
   }
 
-  if (overdueCount > 0) {
+  const daysOverdue = Number(financial.days_overdue || 0);
+  if (overdueCount > 0 && isDelinquentDays(daysOverdue)) {
     out.push({
       type: 'Delinquency',
-      trigger: `Customer has ${overdueCount} unpaid past-due invoice(s).`,
+      trigger: `${overdueBandLabel(daysOverdue)}: ${daysOverdue} days past due on ${overdueCount} unpaid invoice(s).`,
       suggestedAction: 'Review delinquency before extending additional credit.',
       riskLevel: risk.level || 'High',
       riskScore: risk.score ?? null,
       evidence: {
         outstanding,
+        days_overdue: daysOverdue,
+        delinquency_status: overdueBandLabel(daysOverdue),
         overdue_count: overdueCount,
         overdue_amount: money(financial.overdue_amount || 0),
       },
@@ -311,7 +314,8 @@ export async function listCreditRecommendations(pool, {
        COALESCE(NULLIF(TRIM(sa.full_name), ''), TRIM(CONCAT_WS(' ', sa.first_name, sa.last_name))) AS sales_agent_name,
        b.name AS branch_name,
        COALESCE(ca.outstanding_balance, 0)::float AS outstanding_balance,
-       COALESCE(cci.credit_limit, 0)::float AS credit_limit
+       COALESCE(cci.credit_limit, 0)::float AS credit_limit,
+       cci.payment_due_day
      FROM credit_recommendations cr
      JOIN customers c ON c.customer_id = cr.customer_id
      JOIN branches b ON b.id = cr.branch_id
@@ -367,7 +371,7 @@ export async function updateRecommendationStatus(client, {
   }
 
   const existing = await client.query(
-    `SELECT * FROM credit_recommendations WHERE recommendation_id = $1 AND ${scope}`,
+    `SELECT * FROM credit_recommendations WHERE recommendation_id = $1 AND ${scope} FOR UPDATE`,
     params
   );
   if (!existing.rows.length) {
@@ -375,14 +379,24 @@ export async function updateRecommendationStatus(client, {
     err.status = 404;
     throw err;
   }
+  if (existing.rows[0].status === 'Converted to CI' && existing.rows[0].converted_ci_id) {
+    const err = new Error('This recommendation was already converted to a credit investigation.');
+    err.status = 409;
+    throw err;
+  }
+  if (status === 'Converted to CI' && !convertedCiId) {
+    const err = new Error('Convert the recommendation through the credit investigation conversion.');
+    err.status = 400;
+    throw err;
+  }
 
   const result = await client.query(
     `UPDATE credit_recommendations SET
-       status = $1,
-       dismissed_reason = CASE WHEN $1 = 'Dismissed' THEN $2 ELSE dismissed_reason END,
-       dismissed_by = CASE WHEN $1 = 'Dismissed' THEN $3 ELSE dismissed_by END,
-       dismissed_at = CASE WHEN $1 = 'Dismissed' THEN CURRENT_TIMESTAMP ELSE dismissed_at END,
-       converted_ci_id = CASE WHEN $1 = 'Converted to CI' THEN $4 ELSE converted_ci_id END,
+       status = $1::text,
+       dismissed_reason = CASE WHEN $1::text = 'Dismissed' THEN $2::text ELSE dismissed_reason END,
+       dismissed_by = CASE WHEN $1::text = 'Dismissed' THEN $3::int ELSE dismissed_by END,
+       dismissed_at = CASE WHEN $1::text = 'Dismissed' THEN CURRENT_TIMESTAMP ELSE dismissed_at END,
+       converted_ci_id = CASE WHEN $1::text = 'Converted to CI' THEN $4::int ELSE converted_ci_id END,
        updated_at = CURRENT_TIMESTAMP
      WHERE recommendation_id = $5
      RETURNING *`,
@@ -419,7 +433,8 @@ export async function convertRecommendationToCi(client, {
     `SELECT cr.*, c.branch_id AS customer_branch_id
      FROM credit_recommendations cr
      JOIN customers c ON c.customer_id = cr.customer_id
-     WHERE cr.recommendation_id = $1 AND ${scope}`,
+     WHERE cr.recommendation_id = $1 AND ${scope}
+     FOR UPDATE OF cr`,
     params
   );
   if (!existing.rows.length) {
@@ -443,7 +458,7 @@ export async function convertRecommendationToCi(client, {
   const reasonMap = {
     'First Limit': 'First installment',
     'Limit Increase': 'Need higher limit',
-    Delinquency: 'Customer over limit but wants another sale',
+    Delinquency: 'Other',
     'Initial CI': 'First installment',
     KYC: 'Other',
     Exposure: 'Customer over limit but wants another sale',
@@ -453,17 +468,45 @@ export async function convertRecommendationToCi(client, {
   const remarks = requestRemarks
     || `Converted from recommendation #${rec.recommendation_id}: ${rec.trigger_reason}`;
 
-  const created = await createCreditReview(client, {
-    customerId: rec.customer_id,
-    branchId: rec.branch_id,
-    submittedBy,
-    requestReason: reason,
-    requestedCreditLimit,
-    requestedPaymentDueDay,
-    requestRemarks: remarks,
-    creditProfile,
-    creditConsent,
-  });
+  const evidence = await buildCustomerCreditEvidence(client, rec.customer_id);
+  const customer = evidence?.customer || {};
+  const financial = evidence?.financial || {};
+  const hasLimit = Number(financial.credit_limit) > 0;
+  const storedProfile = !hasLimit && !creditProfile
+    ? {
+      civil_status: customer.civil_status,
+      mothers_maiden_name: customer.mothers_maiden_name,
+      alternate_contact_name: [customer.contact_person_fname, customer.contact_person_mname, customer.contact_person_lname]
+        .filter(Boolean).join(' '),
+      alternate_contact_phone: customer.contact_person_phone,
+      alternate_contact_relationship: customer.contact_person_relationship,
+      employment_status: customer.employment?.status || financial.employment_status,
+      employer_or_occupation: customer.employment?.employer_or_occupation,
+      monthly_income: financial.monthly_income,
+      id_type: customer.id_type,
+      id_number: customer.id_number,
+    }
+    : null;
+
+  let created;
+  try {
+    created = await createCreditReview(client, {
+      customerId: rec.customer_id,
+      branchId: rec.customer_branch_id ?? rec.branch_id,
+      submittedBy,
+      requestReason: reason,
+      requestedCreditLimit: requestedCreditLimit ?? (hasLimit ? financial.credit_limit : null),
+      requestedPaymentDueDay: requestedPaymentDueDay ?? financial.payment_due_day,
+      requestRemarks: remarks,
+      creditProfile: creditProfile || storedProfile,
+      creditConsent,
+    });
+  } catch (err) {
+    if (storedProfile && err.status === 400 && /first credit|Alternate contact|Monthly income/i.test(err.message)) {
+      err.message = `${err.message} Ask the Sales Agent to complete the customer's first credit application.`;
+    }
+    throw err;
+  }
 
   await updateRecommendationStatus(client, {
     recommendationId: rec.recommendation_id,

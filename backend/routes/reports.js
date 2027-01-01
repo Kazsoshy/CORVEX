@@ -20,6 +20,16 @@ import {
   buildDelinquencyFilterOptions,
 } from '../lib/branchReports.js';
 import { resolveReportBranchScope, describeReportScope } from '../lib/reportBranchScope.js';
+import { loadInventoryAnalysis } from '../lib/inventoryAnalysis.js';
+import {
+  PAYMENT_LEDGER_DETAIL_SELECT,
+  PAYMENT_LEDGER_FROM,
+  PAYMENT_LEDGER_SELECT,
+  PAYMENT_LEDGER_SUMMARY_SQL,
+  PAYMENT_LEDGER_VISIBLE_SQL,
+  appendLedgerFilters,
+  ledgerOrderBy,
+} from '../lib/paymentLedgerQuery.js';
 import {
   loadBranchComparison,
   loadCollectionByBranch,
@@ -37,6 +47,7 @@ import { buildCreditAnalysis, readCreditExposure } from '../lib/creditExposure.j
 import {
   OVERDUE_CUSTOMER_SQL,
   overdueCustomerAsOfSql,
+  collectorCustomerScopeSql,
 } from '../lib/customerStanding.js';
 import { requireIsoDate, optionalBranchClause } from '../lib/sqlSafety.js';
 import { AUDIT_STATUS, writeAuditFromReq } from '../lib/auditLog.js';
@@ -86,100 +97,10 @@ router.use((req, res, next) => {
 router.use(requireAssignedBranch);
 
 /** Shared customer payment ledger SELECT (credit_history). */
-const CREDIT_HISTORY_SELECT = `
-  ch.credit_id,
-  ch.customer_id,
-  COALESCE(NULLIF(TRIM(CONCAT_WS(' ', c.first_name, c.middle_name, c.last_name)), ''), 'Customer') AS customer_name,
-  c.customer_code,
-  c.contact_phone,
-  c.assigned_sales_agent_id,
-  b.name AS branch_name,
-  c.branch_id,
-  ch.sales_id,
-  si.invoice_number,
-  si.total_amount AS invoice_amount,
-  si.original_total_amount,
-  si.discount_rate,
-  si.discount_amount,
-  si.final_obligation,
-  si.pay_type,
-  si.payment_arrangement,
-  si.spot_cash_settlement,
-  si.term_months,
-  si.monthly_amount,
-  si.first_due_date::text AS first_due_date,
-  si.due_date AS invoice_due_date,
-  si.invoices_date::text AS invoices_date,
-  ch.collection_id,
-  cp.receipt_number,
-  cp.notes AS collection_notes,
-  cp.status AS collection_status,
-  cp.branch_id AS payment_branch_id,
-  cp.reference_number,
-  cp.payment_date::text AS payment_date,
-  cp.payment_time::text AS payment_time,
-  cp.collector_id AS received_by_id,
-  pm.method_name AS payment_method,
-  COALESCE(NULLIF(TRIM(collector.full_name), ''), collector.email) AS collector_name,
-  COALESCE(NULLIF(TRIM(collector.full_name), ''), collector.email) AS received_by_name,
-  receiver_role.slug AS received_by_role_slug,
-  receiver_role.role_name AS received_by_role_name,
-  CASE
-    WHEN COALESCE(si.spot_cash_settlement, '') IN ('gcash_recorded', 'awaiting_pickup', 'collected')
-      OR (si.pay_type = 'full' AND COALESCE(cp.notes, '') ILIKE '%Spot Cash%')
-      THEN 'Spot Cash (at sale)'
-    WHEN si.pay_type = 'installment'
-      THEN 'Installment collection'
-    ELSE 'Field collection'
-  END AS payment_source,
-  CASE
-    WHEN receiver_role.slug = 'sales_staff' THEN 'Sales Agent'
-    WHEN receiver_role.slug = 'collector' THEN 'Collector'
-    WHEN receiver_role.role_name IS NOT NULL THEN receiver_role.role_name
-    ELSE NULL
-  END AS received_by_role_label,
-  ch.previous_balance,
-  ch.payment_amount,
-  ch.remaining_balance,
-  ch.payment_status,
-  CASE
-    WHEN ch.remaining_balance > 0
-      AND si.due_date IS NOT NULL
-      AND si.due_date < CURRENT_DATE
-    THEN 'Overdue'
-    WHEN ch.remaining_balance <= 0 THEN 'Paid'
-    WHEN ch.payment_status = 'Paid' AND ch.remaining_balance > 0 THEN 'Partial'
-    WHEN cp.status = 'Cancelled' THEN 'Void'
-    WHEN cp.status = 'Pending' THEN 'Pending'
-    ELSE ch.payment_status
-  END AS display_status,
-  CASE
-    WHEN ch.remaining_balance > 0
-      AND si.due_date IS NOT NULL
-      AND si.due_date < CURRENT_DATE
-    THEN (CURRENT_DATE - si.due_date)::int
-    ELSE NULL
-  END AS days_overdue,
-  ch.transaction_date,
-  CASE WHEN cp.payment_proof_image IS NOT NULL AND BTRIM(cp.payment_proof_image) <> '' THEN TRUE ELSE FALSE END AS has_payment_proof
-`;
-
+const CREDIT_HISTORY_SELECT = PAYMENT_LEDGER_SELECT;
 /** Detail-only: include proof image payload (can be large). */
-const CREDIT_HISTORY_DETAIL_SELECT = `
-  ${CREDIT_HISTORY_SELECT},
-  cp.payment_proof_image
-`;
-
-const CREDIT_HISTORY_FROM = `
-  FROM credit_history ch
-  JOIN customers c ON c.customer_id = ch.customer_id
-  JOIN branches b ON b.id = c.branch_id
-  LEFT JOIN sales_invoices si ON si.sales_invoices_id = ch.sales_id
-  LEFT JOIN collection_payment cp ON cp.collectionpayment_id = ch.collection_id
-  LEFT JOIN payment_methods pm ON pm.payment_method_id = cp.payment_method_id
-  LEFT JOIN users collector ON collector.id = cp.collector_id
-  LEFT JOIN roles receiver_role ON receiver_role.role_id = collector.role_id
-`;
+const CREDIT_HISTORY_DETAIL_SELECT = PAYMENT_LEDGER_DETAIL_SELECT;
+const CREDIT_HISTORY_FROM = PAYMENT_LEDGER_FROM;
 
 /**
  * Branch + role scope for the shared payment ledger.
@@ -202,6 +123,11 @@ function creditHistoryScope(user, { queryBranchId } = {}) {
     params.push(Number(user.id));
   }
 
+  if (user.roleSlug === 'collector') {
+    conditions.push(collectorCustomerScopeSql('c', `$${pIdx++}`));
+    params.push(Number(user.id));
+  }
+
   // Do not expose payments whose collection_payment belongs to another branch.
   conditions.push(`(cp.collectionpayment_id IS NULL OR cp.branch_id = c.branch_id)`);
   if (branchId !== null && Number.isFinite(Number(branchId))) {
@@ -212,7 +138,7 @@ function creditHistoryScope(user, { queryBranchId } = {}) {
   // Spot Cash GCash writes the ledger at sale time while the invoice is still
   // Pending Review. Keep those rows off Payment History until BM acknowledges
   // (Confirmed). Non-invoice collections (sales_id null) stay visible.
-  conditions.push(`(ch.sales_id IS NULL OR si.status = 'Confirmed')`);
+  conditions.push(PAYMENT_LEDGER_VISIBLE_SQL);
 
   return { conditions, params, pIdx, branchId };
 }
@@ -794,6 +720,36 @@ router.get('/inventory/movement', requireAuth, async (req, res) => {
   } catch (err) {
     console.error('[Reports] GET /inventory/movement error:', err.message);
     return res.status(500).json({ success: false, message: 'Failed to fetch product movement.' });
+  }
+});
+
+// GET /api/reports/inventory/analysis
+// Read-only inventory analysis. Branch roles stay on their assigned branch.
+router.get('/inventory/analysis', requireAuth, async (req, res) => {
+  try {
+    const pool = req.app.locals.pool;
+    const user = req.currentUser;
+    const scope = await resolveReportBranchScope(pool, user, req.query.branch_id);
+    if (!scope.ok) return res.status(scope.status).json({ success: false, message: scope.message });
+    const resolved = resolveReportsRange(req.query);
+    if (resolved.error) {
+      return res.status(400).json({ success: false, message: resolved.error });
+    }
+    const data = await loadInventoryAnalysis(pool, {
+      resolved,
+      branchScoped: scope.branchScoped,
+      bid: scope.bid,
+      category: req.query.category,
+      search: req.query.search || req.query.q,
+      includeBuyers: ROLE_SETS.branchOps.includes(user.roleSlug),
+    });
+    return res.status(200).json({
+      success: true,
+      data: { ...data, scope: describeReportScope(scope) },
+    });
+  } catch (err) {
+    console.error('[Reports] GET /inventory/analysis error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to fetch inventory analysis.' });
   }
 });
 
@@ -2602,102 +2558,17 @@ router.get('/credit-history', requireAuth, async (req, res) => {
       conditions.push(`ch.customer_id = $${pIdx++}`);
       params.push(Number(req.query.customer_id));
     }
-    if (req.query.payment_status && req.query.payment_status !== 'All') {
-      const status = String(req.query.payment_status).trim();
-      if (status === 'Overdue') {
-        conditions.push(`ch.remaining_balance > 0 AND si.due_date IS NOT NULL AND si.due_date < CURRENT_DATE`);
-      } else if (status === 'Partial') {
-        conditions.push(`ch.remaining_balance > 0 AND (
-          ch.payment_status = 'Partial'
-          OR (ch.payment_status = 'Paid' AND ch.remaining_balance > 0)
-        )`);
-      } else if (status === 'Paid') {
-        conditions.push(`ch.remaining_balance <= 0`);
-      } else {
-        conditions.push(`ch.payment_status = $${pIdx++}`);
-        params.push(status);
-      }
-    }
-    if (req.query.date_from) {
-      conditions.push(`ch.transaction_date >= $${pIdx++}`);
-      params.push(req.query.date_from);
-    }
-    if (req.query.date_to) {
-      conditions.push(`ch.transaction_date <= $${pIdx++}`);
-      params.push(req.query.date_to);
-    }
-    if (req.query.payment_method) {
-      conditions.push(`LOWER(COALESCE(pm.method_name, '')) = LOWER($${pIdx++})`);
-      params.push(String(req.query.payment_method).trim());
-    }
-    if (req.query.received_by_id) {
-      conditions.push(`cp.collector_id = $${pIdx++}`);
-      params.push(Number(req.query.received_by_id));
-    }
-    if (req.query.received_by) {
-      const receiver = String(req.query.received_by).trim();
-      if (receiver) {
-        conditions.push(`COALESCE(NULLIF(TRIM(collector.full_name), ''), collector.email, '') ILIKE $${pIdx++}`);
-        params.push(`%${receiver}%`);
-      }
-    }
-    if (req.query.payment_source) {
-      const source = String(req.query.payment_source).trim().toLowerCase();
-      if (source === 'spot_cash' || source === 'spot cash (at sale)') {
-        conditions.push(`(
-          COALESCE(si.spot_cash_settlement, '') IN ('gcash_recorded', 'awaiting_pickup', 'collected')
-          OR (si.pay_type = 'full' AND COALESCE(cp.notes, '') ILIKE '%Spot Cash%')
-        )`);
-      } else if (source === 'installment' || source === 'installment collection') {
-        conditions.push(`si.pay_type = 'installment'`);
-      } else if (source === 'field' || source === 'field collection') {
-        conditions.push(`(
-          COALESCE(si.pay_type, '') IS DISTINCT FROM 'installment'
-          AND COALESCE(si.spot_cash_settlement, '') NOT IN ('gcash_recorded', 'awaiting_pickup', 'collected')
-          AND COALESCE(cp.notes, '') NOT ILIKE '%Spot Cash%'
-        )`);
-      }
-    }
-    if (req.query.q || req.query.search) {
-      const q = String(req.query.q || req.query.search).trim();
-      if (q) {
-        conditions.push(`(
-          CONCAT_WS(' ', c.first_name, c.middle_name, c.last_name) ILIKE $${pIdx}
-          OR COALESCE(c.customer_code, '') ILIKE $${pIdx}
-          OR COALESCE(si.invoice_number, '') ILIKE $${pIdx}
-          OR COALESCE(cp.receipt_number, '') ILIKE $${pIdx}
-          OR COALESCE(cp.reference_number, '') ILIKE $${pIdx}
-          OR COALESCE(NULLIF(TRIM(collector.full_name), ''), collector.email, '') ILIKE $${pIdx}
-        )`);
-        params.push(`%${q}%`);
-        pIdx += 1;
-      }
-    }
+    pIdx = appendLedgerFilters(req.query, conditions, params, pIdx);
 
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
     const limit = Math.min(Math.max(Number(req.query.limit) || 500, 1), 1000);
     const page = Math.max(1, Number(req.query.page) || 1);
     const offset = (page - 1) * limit;
 
-    const sortKey = String(req.query.sort || 'date').toLowerCase();
-    const sortDir = String(req.query.sort_dir || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
-    const sortMap = {
-      date: `ch.transaction_date ${sortDir}, ch.credit_id ${sortDir}`,
-      paid: `ch.payment_amount ${sortDir}, ch.credit_id ${sortDir}`,
-      remaining: `ch.remaining_balance ${sortDir}, ch.credit_id ${sortDir}`,
-      status: `display_status ${sortDir}, ch.credit_id ${sortDir}`,
-    };
-    const orderBy = sortMap[sortKey] || sortMap.date;
+    const orderBy = ledgerOrderBy(req.query);
 
     const countResult = await pool.query(
-      `SELECT COUNT(*)::int AS total,
-              COALESCE(SUM(ch.payment_amount), 0)::float AS total_collected,
-              COALESCE(SUM(CASE WHEN ch.remaining_balance > 0 THEN ch.remaining_balance ELSE 0 END), 0)::float AS total_outstanding,
-              COUNT(*) FILTER (
-                WHERE ch.remaining_balance > 0
-                  AND si.due_date IS NOT NULL
-                  AND si.due_date < CURRENT_DATE
-              )::int AS overdue_count
+      `SELECT ${PAYMENT_LEDGER_SUMMARY_SQL}
        ${CREDIT_HISTORY_FROM} ${where}`,
       params
     );

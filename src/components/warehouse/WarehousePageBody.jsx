@@ -41,12 +41,14 @@ function ProductThumb({ src, alt = '', size }) {
   );
 }
 
-function transferWorkflowStepIndex(status) {
-  if (status === 'Rejected') return -1;
-  if (status === 'Pending Approval' || status === 'Submitted') return 0;
-  if (status === 'Approved') return 2;
-  if (status === 'Shipped') return 3;
-  if (status === 'Received' || status === 'Completed') return 4;
+function transferWorkflowStepIndex(transfer) {
+  const label = transferWorkflowStatus(transfer);
+  if (label === 'Rejected' || label === 'Cancelled') return -1;
+  if (label === 'Pending') return 0;
+  if (label === 'Approved') return 1;
+  if (label === 'Scheduled') return 2;
+  if (label === 'In Transit') return 3;
+  if (label === 'Delivered') return 4;
   return 0;
 }
 
@@ -66,6 +68,7 @@ import { formatCurrency, formatDisplayDate, formatDisplayDateTime, formatDocumen
 import { BranchInventoryViewPage } from '../inventory/BranchInventoryViewPage.jsx';
 import { ProductImagePicker } from '../shared/ProductImagePicker';
 import { TransferDocumentForm } from './TransferDocumentForm.jsx';
+import { transferWorkflowStatus } from '../../utils/transferStatus.js';
 import { TransferDeliveryPanel } from './TransferDeliveryPanel.jsx';
 import { RestockDocumentForm } from './RestockDocumentForm.jsx';
 import { StockCountDocumentForm } from './StockCountDocumentForm.jsx';
@@ -779,9 +782,16 @@ function ProductDetailPage({
                 type="button"
                 disabled={!canTransfer}
                 title={canTransfer ? 'Transfer stock' : 'No units available to transfer'}
-                onClick={() => goAction(`/warehouse/transfers/new?product=${productId}`)}
+                onClick={() => goAction(`/warehouse/transfers/new?intent=outbound&product=${productId}`)}
               >
-                Transfer
+                Send stock
+              </button>
+              <button
+                className="button"
+                type="button"
+                onClick={() => goAction(`/warehouse/transfers/new?intent=request&product=${productId}`)}
+              >
+                Request Inventory
               </button>
             </div>
           </div>
@@ -2164,11 +2174,13 @@ function MovementDetailPage({
 }
 function TransferRequestNewPage({ navigate, showToast }) {
   const params = new URLSearchParams(window.location.search);
+  const intent = params.get('intent') === 'outbound' ? 'outbound' : 'request';
   return (
     <TransferDocumentForm
       navigate={navigate}
       showToast={showToast}
       initialProductId={params.get('product') || ''}
+      intent={intent}
     />
   );
 }
@@ -2281,7 +2293,10 @@ function TransfersPage({
 
   const counts = useMemo(() => {
     const awaiting = transfers.filter((t) => isTransferPendingApproval(t.status)
-      && Number(t.source_branch_id) === Number(branchId)).length;
+      && (
+        Number(t.source_branch_id) === Number(branchId)
+        || (String(t.initiation_kind) === 'request' && Number(t.destination_branch_id) === Number(branchId))
+      )).length;
     const readyToShip = transfers.filter((t) => t.status === 'Approved'
       && Number(t.source_branch_id) === Number(branchId)).length;
     // Incoming = shipped inbound waiting for destination receive.
@@ -2306,7 +2321,10 @@ function TransfersPage({
       ));
     } else if (requestSegment === 'Awaiting approval') {
       list = transfers.filter((t) => isTransferPendingApproval(t.status)
-        && Number(t.source_branch_id) === Number(branchId));
+        && (
+          Number(t.source_branch_id) === Number(branchId)
+          || (String(t.initiation_kind) === 'request' && Number(t.destination_branch_id) === Number(branchId))
+        ));
     } else if (requestSegment === 'Incoming') {
       list = transfers.filter((t) => t.status === 'Shipped'
         && Number(t.destination_branch_id) === Number(branchId)
@@ -2330,17 +2348,9 @@ function TransfersPage({
   const historyFiltered = useMemo(() => {
     let list = transfers.filter((t) => transferTouchesBranch(t, branchId));
     if (statusFilter === 'Closed') {
-      list = list.filter((t) => transferIsFinalized(t.status) || t.status === 'Rejected');
-    } else if (statusFilter === 'Pending') {
-      list = list.filter((t) => isTransferPendingApproval(t.status));
-    } else if (statusFilter === 'Approved') {
-      list = list.filter((t) => t.status === 'Approved');
-    } else if (statusFilter === 'Shipped') {
-      list = list.filter((t) => t.status === 'Shipped');
-    } else if (statusFilter === 'Completed') {
-      list = list.filter((t) => transferIsFinalized(t.status));
-    } else if (statusFilter === 'Rejected') {
-      list = list.filter((t) => t.status === 'Rejected');
+      list = list.filter((t) => transferIsFinalized(t.status) || t.status === 'Rejected' || t.status === 'Cancelled');
+    } else if (statusFilter !== 'All') {
+      list = list.filter((t) => transferWorkflowStatus(t) === statusFilter);
     }
     const q = search.trim().toLowerCase();
     if (q) {
@@ -2372,27 +2382,27 @@ function TransfersPage({
       return {
         title: 'Nothing to ship or receive',
         description: 'Ship approved outbound transfers, or receive inbound transfers that the source already shipped.',
-        actionLabel: undefined,
+        actionLabel: 'Request Inventory',
       };
     }
     if (requestSegment === 'Awaiting approval') {
       return {
         title: 'No requests waiting on a manager',
-        description: 'Submitted transfers stay here until Branch Head or OM approves in Approval Center.',
-        actionLabel: 'New Transfer',
+        description: 'Submitted requests stay here until the supplying Branch Head or OM approves in Approval Center.',
+        actionLabel: 'Request Inventory',
       };
     }
     if (requestSegment === 'Incoming') {
       return {
         title: 'No inbound transfers to receive',
-        description: 'After the source warehouse ships, confirm receipt here to add destination stock.',
-        actionLabel: undefined,
+        description: 'After the supplying warehouse ships, confirm receipt here to add destination stock.',
+        actionLabel: 'Request Inventory',
       };
     }
     return {
-      title: 'No open transfers',
-      description: 'Open outbound and inbound transfers for your branch will appear here.',
-      actionLabel: 'New Transfer',
+      title: 'No inventory requests yet',
+      description: 'Create a request to pull stock from another branch. You can do this even when this list is empty.',
+      actionLabel: 'Request Inventory',
     };
   })();
 
@@ -2453,7 +2463,7 @@ function TransfersPage({
                 onChange={(e) => setStatusFilter(e.target.value)}
                 aria-label="Filter by status"
               >
-                {['Closed', 'All', 'Pending', 'Approved', 'Shipped', 'Completed', 'Rejected'].map((s) => (
+                {['Closed', 'All', 'Pending', 'Approved', 'Scheduled', 'In Transit', 'Delivered', 'Rejected', 'Cancelled'].map((s) => (
                   <option key={s} value={s}>{s === 'All' ? 'All statuses' : s}</option>
                 ))}
               </select>
@@ -2469,8 +2479,11 @@ function TransfersPage({
                 <option key={name} value={name}>{name}</option>
               ))}
             </select>
-            <button className="button whitespace-nowrap" type="button" onClick={() => navigate('/warehouse/transfers/new')}>
-              + New Transfer
+            <button className="button whitespace-nowrap" type="button" onClick={() => navigate('/warehouse/transfers/new?intent=request')}>
+              Request Inventory
+            </button>
+            <button className="button secondary whitespace-nowrap" type="button" onClick={() => navigate('/warehouse/transfers/new?intent=outbound')}>
+              Send stock
             </button>
           </div>
         </div>
@@ -2522,7 +2535,7 @@ function TransfersPage({
                           {formatDisplayDate(t.confirmed_delivery_date || t.requested_delivery_date) || '—'}
                         </td>
                         <td>{t.submitted_by_name || '—'}</td>
-                        <td><StatusBadge status={t.status} /></td>
+                        <td><StatusBadge status={transferWorkflowStatus(t)} /></td>
                         <td><StatusBadge status={t.delivery_status || 'Pending'} /></td>
                         <td className="table-actions cell-actions" onClick={(e) => e.stopPropagation()}>
                           <RowActionMenu
@@ -2545,7 +2558,7 @@ function TransfersPage({
             title={emptyCopy.title}
             description={emptyCopy.description}
             actionLabel={emptyCopy.actionLabel}
-            onAction={emptyCopy.actionLabel ? () => navigate('/warehouse/transfers/new') : undefined}
+            onAction={emptyCopy.actionLabel ? () => navigate('/warehouse/transfers/new?intent=request') : undefined}
           />
         )}
       </section>
@@ -2585,8 +2598,8 @@ function TransferDetailPage({
     return <EmptyState title="Transfer not found" actionLabel="Back" onAction={() => navigate(backPath)} />;
   }
 
-  const workflowSteps = ['Submitted', 'Manager approval', 'Approved', 'Shipped', 'Received'];
-  const activeStep = transferWorkflowStepIndex(transfer.status);
+  const workflowSteps = ['Pending', 'Approved', 'Scheduled', 'In Transit', 'Delivered'];
+  const activeStep = transferWorkflowStepIndex(transfer);
   const isSourceBranch = currentUser?.branch?.id != null
     && Number(transfer.source_branch_id) === Number(currentUser.branch.id);
   const isDestinationBranch = currentUser?.branch?.id != null
@@ -2599,10 +2612,13 @@ function TransferDetailPage({
       : (transfer.total_quantity || transfer.quantity || transfer.header_quantity || 0)
   );
   const isRejected = transfer.status === 'Rejected';
+  const isCancelled = transfer.status === 'Cancelled';
   const isPending = isTransferPendingApproval(transfer.status);
   const scheduleReady = transfer.delivery_status === 'Scheduled';
   const canShip = transfer.status === 'Approved' && isSourceBranch && lines.length > 0 && scheduleReady;
   const canReceive = transfer.status === 'Shipped' && isDestinationBranch && lines.length > 0;
+  const canCancel = !['Shipped', 'Received', 'Completed', 'Rejected', 'Cancelled'].includes(transfer.status)
+    && (isSourceBranch || isDestinationBranch);
 
   const confirmShip = async () => {
     if (!lines.length) {
@@ -2657,6 +2673,34 @@ function TransferDetailPage({
     }
   };
 
+  const confirmCancel = async () => {
+    const reason = window.prompt('Enter a cancellation reason (required):');
+    if (reason == null) return;
+    if (!String(reason).trim()) {
+      showToast('Cancellation reason is required.', 'error');
+      return;
+    }
+    const ok = await confirmAction({
+      title: 'Cancel inventory request',
+      message: 'This cancels the request before shipment. Inventory quantities stay unchanged.',
+      detail: String(reason).trim(),
+      confirmLabel: 'Cancel request',
+    });
+    if (!ok) return;
+    setCompleting(true);
+    const result = await patchInventoryTransfer(transferId, {
+      status: 'Cancelled',
+      approval_info: String(reason).trim(),
+    });
+    setCompleting(false);
+    if (result.success) {
+      showToast(result.message || 'Request cancelled.', 'success');
+      reload();
+    } else {
+      showToast(result.message || 'Cancel failed.', 'error');
+    }
+  };
+
   return (
     <div className="page">
       <section
@@ -2674,14 +2718,14 @@ function TransferDetailPage({
               {' · '}{totalQty} units
             </p>
           </div>
-          <StatusBadge status={transfer.status} />
+          <StatusBadge status={transferWorkflowStatus(transfer)} />
         </div>
 
-        {isRejected ? (
+        {isRejected || isCancelled ? (
           <div className="panel content-panel" style={{ marginBottom: 12, borderColor: '#dc2626' }}>
-            <p style={{ margin: 0, fontWeight: 600, color: '#dc2626' }}>Rejected</p>
+            <p style={{ margin: 0, fontWeight: 600, color: '#dc2626' }}>{isCancelled ? 'Cancelled' : 'Rejected'}</p>
             <p className="muted" style={{ margin: '4px 0 0' }}>
-              {transfer.approval_info || 'No rejection reason was provided.'}
+              {transfer.approval_info || (isCancelled ? 'No cancellation reason was provided.' : 'No rejection reason was provided.')}
             </p>
           </div>
         ) : (
@@ -2709,7 +2753,7 @@ function TransferDetailPage({
           },
           {
             label: 'Confirmed arrival',
-            value: formatDisplayDate(transfer.confirmed_delivery_date || transfer.requested_delivery_date) || '—',
+            value: formatDisplayDate(transfer.confirmed_delivery_date) || 'Not confirmed yet',
           },
           {
             label: 'Delivery status',
@@ -2850,6 +2894,11 @@ function TransferDetailPage({
         {canReceive ? (
           <button className="button" type="button" disabled={completing} onClick={confirmReceive}>
             {completing ? 'Receiving…' : 'Confirm receipt'}
+          </button>
+        ) : null}
+        {canCancel ? (
+          <button className="button secondary" type="button" disabled={completing} onClick={confirmCancel}>
+            Cancel request
           </button>
         ) : null}
       </div>
@@ -4003,6 +4052,7 @@ export function WarehousePageBody({
           showToast={showToast}
           initialProductId={props.productId}
           cancelTo={`/warehouse/product/${props.productId}`}
+          intent={new URLSearchParams(window.location.search).get('intent') === 'request' ? 'request' : 'outbound'}
         />
       );
     case 'movements':

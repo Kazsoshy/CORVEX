@@ -190,6 +190,37 @@ export function invoicePaymentProgress(sale) {
   };
 }
 
+export function customerIsOverdue(customer) {
+  if (customerPaymentStanding(customer) === 'Overdue') return true;
+  if (customer?.hasOverdueInvoice || customer?.has_overdue_invoice) return true;
+  return customerDaysOverdue(customer) > 0;
+}
+
+export function customerOverdueReasonText(customer) {
+  const recorded = customer?.recorded_overdue_reason;
+  return customer?.overdueReason
+    || customer?.overdue_reason
+    || recorded?.label
+    || recorded?.remarks
+    || 'No recorded explanation';
+}
+
+export function customerOverdueReasonDetail(customer) {
+  const recorded = customer?.recorded_overdue_reason;
+  return customer?.overdueReasonDetail
+    || customer?.overdue_reason_detail
+    || recorded?.remarks
+    || null;
+}
+
+export function customerOverdueReasonRecordedAt(customer) {
+  const recorded = customer?.recorded_overdue_reason;
+  return customer?.overdueReasonRecordedAt
+    || customer?.overdue_reason_recorded_at
+    || recorded?.recorded_at
+    || null;
+}
+
 export function isTerritoryExceptionHold(customer) {
   if (String(customer?.status || '') !== 'Pending Identity Review') return false;
   const profile = customer?.registration_profile_json || {};
@@ -203,4 +234,5 @@ export const CUSTOMER_DETAIL_ROLES = Object.freeze({
   sales: 'sales',
   branch_manager: 'branch_manager',
   operating_manager: 'operating_manager',
+  customer: 'customer',
 });

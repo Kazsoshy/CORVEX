@@ -13,6 +13,7 @@
  * Usage (deployed / non-localhost):
  *   CONFIRM_CONSOLIDATED_CI_SEED=YES npm run seed:consolidated-ci
  */
+import { backfillMissingInstallmentSchedules } from '../lib/collectionInstallmentTerms.js';
 import pkg from 'pg';
 import dotenv from 'dotenv';
 import path from 'path';
@@ -496,6 +497,7 @@ async function main() {
       submittedBy: salesDavao.id,
     });
 
+    await backfillMissingInstallmentSchedules(client);
     await client.query('COMMIT');
 
     console.log('');

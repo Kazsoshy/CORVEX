@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -18,6 +18,7 @@ import { EmptyState } from '../shared/EmptyState.jsx';
 import { InfoTip } from '../shared/InfoTip.jsx';
 import { Pagination } from '../shared/Pagination.jsx';
 import { TrendText } from './ReportsShared.jsx';
+import { OverdueAccountInspectDrawer } from './OrgDelinquencyView.jsx';
 import './BranchCollectionReportView.css';
 
 const BUCKET_COLORS = {
@@ -243,7 +244,7 @@ function flagPill(flag) {
 }
 
 /** Credit exposure for the branch plus customers flagged delinquent (61+ days past due). */
-function CreditAnalysisCard({ analysis, onViewCustomer }) {
+function CreditAnalysisCard({ analysis, onViewCustomer, onInspect }) {
   const exposure = analysis?.exposure || {};
   const flagged = analysis?.delinquent || {};
   const customers = flagged.customers || [];
@@ -357,7 +358,16 @@ function CreditAnalysisCard({ analysis, onViewCustomer }) {
                         )}
                       </td>
                       <td>{c.overdueReason || 'No recorded explanation'}</td>
-                      <td>
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        <button
+                          type="button"
+                          className="bcr-link-btn"
+                          style={{ marginRight: 10 }}
+                          aria-label={`Credit profile for ${c.customerName}`}
+                          onClick={() => onInspect(c)}
+                        >
+                          Credit profile
+                        </button>
                         <button
                           type="button"
                           className="bcr-link-btn"
@@ -394,6 +404,10 @@ export default function BranchDelinquencyReportView({
   const summary = data?.summary || {};
   const aging = data?.aging || [];
   const accounts = data?.accounts || data?.overdueAccounts || [];
+  const [inspectAccount, setInspectAccount] = useState(null);
+  const inspect = (row) => setInspectAccount(
+    accounts.find((a) => String(a.customerId) === String(row.customerId)) || row
+  );
 
   const overdueAmt = Number(exposure.overdueAmount) || 0;
   const overdueCount = Number(exposure.overdueAccounts) || 0;
@@ -683,7 +697,7 @@ export default function BranchDelinquencyReportView({
       </div>
 
       {data?.creditAnalysis ? (
-        <CreditAnalysisCard analysis={data.creditAnalysis} onViewCustomer={onViewCustomer} />
+        <CreditAnalysisCard analysis={data.creditAnalysis} onViewCustomer={onViewCustomer} onInspect={inspect} />
       ) : null}
 
       {/* Long-overdue account monitoring (shared BM / OM desk) */}
@@ -738,7 +752,15 @@ export default function BranchDelinquencyReportView({
                           <td style={{ color: r.lastPaymentDate ? 'inherit' : 'var(--text-secondary, #64748b)' }}>
                             {r.lastPaymentDate ? formatDisplayDate(r.lastPaymentDate) : 'No payment'}
                           </td>
-                          <td>
+                          <td style={{ whiteSpace: 'nowrap' }}>
+                            <button
+                              type="button"
+                              className="bcr-link-btn"
+                              style={{ marginRight: 10 }}
+                              onClick={() => inspect(r)}
+                            >
+                              Inspect
+                            </button>
                             <button
                               type="button"
                               className="bcr-link-btn"
@@ -758,6 +780,15 @@ export default function BranchDelinquencyReportView({
           )}
         </section>
       )}
+
+      {inspectAccount ? (
+        <OverdueAccountInspectDrawer
+          key={inspectAccount.customerId}
+          account={inspectAccount}
+          onClose={() => setInspectAccount(null)}
+          onViewCustomer={onViewCustomer}
+        />
+      ) : null}
     </div>
   );
 }

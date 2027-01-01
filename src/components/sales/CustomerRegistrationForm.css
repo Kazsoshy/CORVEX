@@ -83,6 +83,11 @@
   flex-shrink: 0;
 }
 
+.crf-step-btn:disabled {
+  cursor: default;
+  color: #667085;
+}
+
 /* White container card behind step content */
 .crf-card {
   background: #ffffff;
@@ -191,10 +196,38 @@
   color: #067647;
 }
 
-.crf-email-row {
+.crf-email-row,
+.crf-login-id-row {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.crf-login-id-row .crf-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.crf-login-id-domain {
+  flex-shrink: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: #344054;
+}
+
+.customer-login-account-step .credential-box {
+  flex-wrap: wrap;
+}
+
+.customer-login-account-step .credential-box code {
+  letter-spacing: 0.02em;
+}
+
+.crf-account-confirm {
+  margin: 0 0 16px;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: #027a48;
 }
 
 .crf-email-row .crf-input-wrap {
@@ -312,6 +345,13 @@
   }
 }
 
+.crf-page .button:not(.secondary):not(.outline):not(.ghost):not(.danger):not(.sidebar-logout),
+.crf-page .button.secondary,
+.crf-page .button.outline,
+.crf-page .button.ghost {
+  min-height: 44px !important;
+}
+
 @media (max-width: 680px) {
   .crf-card {
     padding: 18px 16px 20px;
@@ -324,5 +364,9 @@
 
   .crf-step-line {
     width: 16px;
+  }
+
+  .crf-login-id-row {
+    flex-wrap: wrap;
   }
 }

@@ -15,6 +15,7 @@ import {
   formatEveryNthOfMonth,
   mapCreditReviewRow,
   missingInfoLabel,
+  RECOMMENDATION_REASON_MAP as REC_REASON_MAP,
 } from '../../utils/creditReview';
 import { EmptyState } from '../shared/EmptyState';
 import { LoadingState } from '../shared/LoadingState';
@@ -24,15 +25,6 @@ import { StatusBadge } from '../StatusBadge';
 import { CreditReviewRequestModal } from '../shared/CreditReviewRequestModal';
 import { CreditInvestigationDetailPage } from '../branchManager/CreditInvestigationPages.jsx';
 
-const REC_REASON_MAP = {
-  'First Limit': 'First installment',
-  'Limit Increase': 'Need higher limit',
-  Delinquency: 'Customer over limit but wants another sale',
-  'Initial CI': 'First installment',
-  KYC: 'Other',
-  Exposure: 'Customer over limit but wants another sale',
-  'Collector Flag': 'Other',
-};
 
 function resolveSalesListApiStatus(mainTab, filter) {
   if (mainTab === 'history') {

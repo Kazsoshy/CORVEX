@@ -4,6 +4,8 @@ import {
   upsertOpenOperationalAlert,
   resolveAlertsBySourceKey,
 } from './operationalAlerts.js';
+import { APPROVAL_DEADLINE_TYPES, loadApprovalDeadlines } from './alertAgingPolicies.js';
+import { syncOverdueMonitoring } from './collectionFollowUp.js';
 
 function guard(label, work) {
   return async (...args) => {
@@ -274,6 +276,11 @@ export const notifyLowStockDigest = guard('stock digest', async (pool) => {
 });
 
 export const notifyOverdueAccounts = guard('overdue', async (pool) => {
+  try {
+    await syncOverdueMonitoring(pool);
+  } catch (err) {
+    console.error('[Notifications] overdue monitoring:', err.message);
+  }
   const today = manilaDateString();
   const overdue = await pool.query(
     `SELECT
@@ -804,6 +811,59 @@ export const notifyRouteCompletedIfDone = guard('route complete', async (pool, {
   );
 });
 
+export const notifyOverdueApprovals = guard('approval deadlines', async (pool) => {
+  const overdue = (await loadApprovalDeadlines(pool)).filter((item) => item.overdue);
+  const activeKeys = [];
+  const managers = overdue.length
+    ? (await pool.query(
+      `SELECT u.id FROM users u JOIN roles r ON r.role_id = u.role_id
+       WHERE u.status = 'Active' AND r.slug = 'operating_manager'`
+    )).rows
+    : [];
+
+  for (const item of overdue) {
+    const meta = APPROVAL_DEADLINE_TYPES[item.type];
+    const sourceKey = `approval-deadline:${item.type}:${item.id}:${item.deadline_at}`;
+    activeKeys.push(sourceKey);
+    const title = `Approval overdue: ${item.ref}`;
+    const due = new Date(item.deadline_at).toLocaleString('en-PH', {
+      timeZone: 'Asia/Manila', dateStyle: 'medium', timeStyle: 'short',
+    });
+    const message = `${meta.label} ${item.ref} passed its approval deadline on ${due}.`;
+    if (item.branch_id != null) {
+      await upsertOpenOperationalAlert(pool, {
+        branchId: item.branch_id,
+        alertType: 'Approval Deadline',
+        severity: 'High',
+        title,
+        message,
+        sourceKey,
+        entityType: meta.entityType,
+        entityId: item.id,
+        linkPath: `/operating-manager/operations/approval-center?tab=${meta.tab}&highlight=${item.id}`,
+      });
+    }
+    if (managers.length && await claimDedup(pool, sourceKey)) {
+      await Promise.all(managers.map((manager) => insertUserNotification(pool, {
+        userId: manager.id,
+        title,
+        message,
+        category: 'Approval',
+        relatedEntity: meta.entityType,
+        relatedId: item.id,
+      })));
+    }
+  }
+
+  const stale = await pool.query(
+    `SELECT source_key FROM operational_alerts
+     WHERE status = 'Open' AND source_key LIKE 'approval-deadline:%'
+       AND NOT (source_key = ANY($1::text[]))`,
+    [activeKeys]
+  );
+  for (const row of stale.rows) await resolveAlertsBySourceKey(pool, row.source_key);
+});
+
 export function startOperationalNotificationSweep(pool) {
   let running = false;
   const run = async () => {
@@ -814,6 +874,7 @@ export function startOperationalNotificationSweep(pool) {
       await notifyLowStockDigest(pool);
       await notifyOverdueAccounts(pool);
       await notifyCustomerUpcomingDues(pool);
+      await notifyOverdueApprovals(pool);
     } finally {
       running = false;
     }

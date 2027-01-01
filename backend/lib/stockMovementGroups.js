@@ -28,7 +28,7 @@ export function parseMovementDocument(movement) {
       kind: 'restock',
       document_ref: documentRef,
       group_key: `restock:${documentRef}`,
-      display_type: 'Restock',
+      display_type: ref.startsWith('OPEN-') ? 'Opening Stock' : 'Restock',
     };
   }
 
@@ -100,6 +100,11 @@ export function parseMovementDocument(movement) {
   };
 }
 
+function timeOf(value) {
+  const ms = value ? new Date(value).getTime() : 0;
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 function sortLines(a, b) {
   return String(a.product_name || '').localeCompare(String(b.product_name || ''))
     || Number(a.movement_id) - Number(b.movement_id);
@@ -132,8 +137,8 @@ export function groupStockMovements(rows) {
 
     group.lines.push(row);
 
-    const rowDate = String(row.movement_date || '');
-    const groupDate = String(group.movement_date || '');
+    const rowDate = timeOf(row.movement_date);
+    const groupDate = timeOf(group.movement_date);
     if (rowDate > groupDate
       || (rowDate === groupDate && Number(row.movement_id) < Number(group.representative_movement_id))) {
       group.movement_date = row.movement_date;
@@ -175,13 +180,9 @@ export function groupStockMovements(rows) {
   });
 
   groups.sort((a, b) => {
-    const da = String(a.movement_date || '');
-    const db = String(b.movement_date || '');
-    if (da !== db) return db.localeCompare(da);
-    const ca = String(a.created_at || '');
-    const cb = String(b.created_at || '');
-    if (ca !== cb) return cb.localeCompare(ca);
-    return Number(b.representative_movement_id) - Number(a.representative_movement_id);
+    return timeOf(b.movement_date) - timeOf(a.movement_date)
+      || timeOf(b.created_at) - timeOf(a.created_at)
+      || Number(b.representative_movement_id) - Number(a.representative_movement_id);
   });
 
   return groups;

@@ -18,6 +18,14 @@ const TAB_META = {
 
 /** Tabs visible for each role (Staffing is BM-only; collector labels are field-oriented). */
 export function tabsForRole(role) {
+  if (role === CUSTOMER_DETAIL_ROLES.customer) {
+    return [
+      TAB_META.overview,
+      { id: 'money', label: 'Payments' },
+      { id: 'activity', label: 'Standing' },
+      TAB_META.location,
+    ];
+  }
   if (role === CUSTOMER_DETAIL_ROLES.collector) {
     return [
       { id: 'overview', label: 'Overview' },

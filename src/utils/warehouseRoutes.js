@@ -147,7 +147,7 @@ export function buildWarehouseBreadcrumbs(pageType, params = {}) {
       return [
         ...crumbs,
         { label: 'Transfers', to: '/warehouse/transfers' },
-        { label: 'New Request', to: '/warehouse/transfers/new' },
+        { label: 'New Request', to: '/warehouse/transfers/new?intent=request' },
       ];
     case 'transfers':
       return [...crumbs, { label: 'Transfers', to: '/warehouse/transfers' }];
@@ -240,7 +240,7 @@ export function resolveWarehousePage(pathname, search = '') {
     addProduct: 'Add Product',
     editProduct: 'Edit Product',
     productDetail: 'Product Detail',
-    transferRequestNew: 'New Transfer Request',
+    transferRequestNew: 'Inventory Request',
     stockCount: 'Stock Count',
     stockCountHistory: 'Stock Counts',
     stockCountNew: 'New Stock Count',

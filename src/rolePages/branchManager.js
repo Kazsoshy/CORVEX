@@ -34,6 +34,7 @@ export const branchManagerRole = {
       title: 'Customers & Credit',
       items: [
         { label: 'Customers', to: '/branch-manager/customers' },
+        { label: 'Office Collection', to: '/branch-manager/office-collection' },
         { label: 'Payments & Ledger', to: '/branch-manager/ledger' },
         { label: 'Credit Investigations', to: '/branch-manager/ci-approvals' },
       ],
@@ -72,6 +73,7 @@ export const branchManagerRole = {
     { label: 'Territories', to: '/branch-manager/territories' },
     { label: 'User Management', to: '/branch-manager/users' },
     { label: 'Customers', to: '/branch-manager/customers' },
+    { label: 'Office Collection', to: '/branch-manager/office-collection' },
     { label: 'Payments & Ledger', to: '/branch-manager/ledger' },
     { label: 'Credit Investigations', to: '/branch-manager/ci-approvals' },
     { label: 'Approval Center', to: '/branch-manager/approval-center' },

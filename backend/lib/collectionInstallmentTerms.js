@@ -331,3 +331,96 @@ export function calculateCustomerMonthlyPayment(invoices = []) {
   };
 }
 
+
+/**
+ * Rebuild a missing installment schedule from the terms stored on the invoice.
+ * The earliest unpaid installment is aligned with the invoice's current due_date.
+ */
+export function buildScheduleFromInvoiceTerms({
+  obligation,
+  termMonths,
+  firstDueDate,
+  dueDate,
+  paid = 0,
+} = {}) {
+  const totalCents = Math.round(money(obligation) * 100);
+  const term = Number(termMonths) || 0;
+  const start = isoDate(firstDueDate) || isoDate(dueDate);
+  if (totalCents <= 0 || term <= 0 || !start) return [];
+
+  const baseCents = Math.floor(totalCents / term);
+  let paidLeft = Math.max(0, Math.round(money(paid) * 100));
+  const rows = Array.from({ length: term }, (_, index) => {
+    const cents = index === term - 1 ? totalCents - baseCents * (term - 1) : baseCents;
+    const applied = Math.min(cents, paidLeft);
+    paidLeft -= applied;
+    return {
+      installmentNumber: index + 1,
+      amount: cents / 100,
+      paidAmount: applied / 100,
+      status: applied >= cents ? 'Paid' : (applied > 0 ? 'Partial' : 'Open'),
+    };
+  });
+
+  const current = isoDate(dueDate);
+  const openIndex = rows.findIndex((row) => row.status !== 'Paid');
+  return rows.map((row, index) => ({
+    ...row,
+    dueDate: current && openIndex >= 0
+      ? addCalendarMonths(current, index - openIndex)
+      : addCalendarMonths(start, index),
+  }));
+}
+
+/** Insert schedules only for installment invoices that have none. Invoice rows are not changed. */
+export async function backfillMissingInstallmentSchedules(client, { invoiceIds = null, dryRun = false } = {}) {
+  const params = [];
+  let filter = '';
+  if (Array.isArray(invoiceIds)) {
+    params.push(invoiceIds.map(Number));
+    filter = 'AND si.sales_invoices_id = ANY($1::int[])';
+  }
+  const { rows } = await client.query(
+    `SELECT si.sales_invoices_id, si.invoice_number, si.term_months,
+            GREATEST(COALESCE(si.final_obligation, si.total_amount) - COALESCE(si.down_payment, 0), 0)::float AS obligation,
+            si.first_due_date::text AS first_due_date,
+            si.due_date::text AS due_date,
+            COALESCE((SELECT SUM(ch.payment_amount) FROM credit_history ch WHERE ch.sales_id = si.sales_invoices_id), 0)::float AS paid
+     FROM sales_invoices si
+     WHERE LOWER(COALESCE(si.pay_type, '')) IN ('installment', 'monthly')
+       AND si.status IN ('Confirmed', 'Pending Review')
+       AND NOT EXISTS (SELECT 1 FROM sales_invoice_installments i WHERE i.invoice_id = si.sales_invoices_id)
+       ${filter}
+     ORDER BY si.sales_invoices_id`,
+    params
+  );
+
+  const created = [];
+  const skipped = [];
+  for (const row of rows) {
+    const schedule = buildScheduleFromInvoiceTerms({
+      obligation: row.obligation,
+      termMonths: row.term_months,
+      firstDueDate: row.first_due_date,
+      dueDate: row.due_date,
+      paid: row.paid,
+    });
+    if (!schedule.length) {
+      skipped.push(row.invoice_number);
+      continue;
+    }
+    if (!dryRun) {
+      for (const item of schedule) {
+        await client.query(
+          `INSERT INTO sales_invoice_installments
+             (invoice_id, installment_number, due_date, scheduled_amount, paid_amount, status)
+           VALUES ($1, $2, $3::date, $4, $5, $6)
+           ON CONFLICT (invoice_id, installment_number) DO NOTHING`,
+          [row.sales_invoices_id, item.installmentNumber, item.dueDate, item.amount, item.paidAmount, item.status]
+        );
+      }
+    }
+    created.push(row.invoice_number);
+  }
+  return { created, skipped };
+}

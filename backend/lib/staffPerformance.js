@@ -3,6 +3,7 @@
  * Period-scoped, role-separated. Asia/Manila dates. No composite score.
  */
 import { manilaDateString } from './sawCollection.js';
+import { COUNTED_VISIT_SQL, DONE_VISIT_SQL, OPEN_VISIT_SQL } from './fieldVisitStatuses.js';
 import {
   loadStaffPerformanceTargets,
   resolveActiveBranchGoal,
@@ -24,6 +25,8 @@ export const PRODUCTIVE_OUTCOMES = Object.freeze([
 export const WORKED_NO_CASH_OUTCOMES = Object.freeze([
   'Promise to Pay',
   'Customer Unavailable',
+  'Customer Not Available',
+  'Customer Refused',
 ]);
 
 export const CONFIRMED_LEAVE_SQL = `
@@ -333,7 +336,7 @@ export async function loadStaffPerformance(pool, opts) {
 
   sortCollectors(collectors, opts.sort);
   sortSalesAgents(salesAgents, opts.sort);
-  assignRanks(collectors, (row) => row.hasAssignments);
+  assignRanks(collectors, isRankedCollector);
   assignRanks(salesAgents, (row) => row.hasAssignments);
 
   const targets = bid != null
@@ -390,8 +393,10 @@ export async function loadStaffPerformance(pool, opts) {
     }),
   );
 
-  const cashSeries = await loadBranchCashSeries(pool, range, branchScoped, bid);
-  const revenueSeries = await loadBranchRevenueSeries(pool, range, branchScoped, bid);
+  const collectorIds = collectors.map((c) => Number(c.id));
+  const salesIds = salesAgents.map((a) => Number(a.id));
+  const cashSeries = await loadBranchCashSeries(pool, range, branchScoped, bid, collectorIds);
+  const revenueSeries = await loadBranchRevenueSeries(pool, range, branchScoped, bid, salesIds);
   const useWeekly = resolved.dayCount > 31;
   const cashSeriesWeekly = useWeekly ? bucketCashSeriesByWeek(cashSeries) : null;
   const revenueSeriesWeekly = useWeekly ? bucketCashSeriesByWeek(revenueSeries) : null;
@@ -439,8 +444,8 @@ export async function loadStaffPerformance(pool, opts) {
 
   const collectorsWithAssignments = collectors.filter((c) => c.hasAssignments);
   let largestCollectorShare = null;
-  if (collectorsWithAssignments.length && totalCollected > 0) {
-    const top = [...collectorsWithAssignments].sort(
+  if (collectors.length && totalCollected > 0) {
+    const top = [...collectors].sort(
       (a, b) => (Number(b.collectedAmount) || 0) - (Number(a.collectedAmount) || 0),
     )[0];
     if (top && (Number(top.collectedAmount) || 0) > 0) {
@@ -479,6 +484,8 @@ export async function loadStaffPerformance(pool, opts) {
       end: resolved.previousEnd,
       branchScoped,
       bid,
+      collectorIds,
+      salesIds,
     }),
     loadBranchSalesComparisons(pool, {
       rangeStart: range.start,
@@ -645,13 +652,20 @@ export function mondayOfManilaDate(isoDate) {
  * Branch Completed collection cash by day for the staff-performance period.
  * Fills missing days with 0 so chart axes stay continuous.
  */
-export async function loadBranchCashSeries(pool, range, branchScoped, bid) {
+function staffScopeSql(params, column, ids) {
+  if (!Array.isArray(ids)) return '';
+  params.push(ids);
+  return ` AND ${column} = ANY($${params.length}::int[])`;
+}
+
+export async function loadBranchCashSeries(pool, range, branchScoped, bid, staffIds = null) {
   const params = [range.start, range.end];
   let branchSql = '';
   if (branchScoped && bid != null) {
     params.push(bid);
     branchSql = 'AND c.branch_id = $3';
   }
+  branchSql += staffScopeSql(params, 'cp.collector_id', staffIds);
   const result = await pool.query(
     `SELECT cp.payment_date::text AS day,
             COALESCE(SUM(cp.amount), 0)::float AS amount
@@ -685,13 +699,14 @@ export function bucketCashSeriesByWeek(dailySeries) {
 }
 
 /** Branch Confirmed sales revenue by invoice date. */
-export async function loadBranchRevenueSeries(pool, range, branchScoped, bid) {
+export async function loadBranchRevenueSeries(pool, range, branchScoped, bid, staffIds = null) {
   const params = [range.start, range.end];
   let branchSql = '';
   if (branchScoped && bid != null) {
     params.push(bid);
     branchSql = 'AND c.branch_id = $3';
   }
+  branchSql += staffScopeSql(params, 'si.sales_agent_id', staffIds);
   const result = await pool.query(
     `SELECT si.invoices_date::text AS day,
             COALESCE(SUM(si.total_amount), 0)::float AS amount
@@ -712,13 +727,17 @@ export async function loadBranchRevenueSeries(pool, range, branchScoped, bid) {
   }));
 }
 
-async function loadBranchPreviousTotals(pool, { start, end, branchScoped, bid }) {
+async function loadBranchPreviousTotals(pool, { start, end, branchScoped, bid, collectorIds, salesIds }) {
   const params = [start, end];
   let branchSql = '';
   if (branchScoped && bid != null) {
     params.push(bid);
     branchSql = 'AND c.branch_id = $3';
   }
+  const cashParams = [...params];
+  const revenueParams = [...params];
+  const cashScope = staffScopeSql(cashParams, 'cp.collector_id', collectorIds);
+  const revenueScope = staffScopeSql(revenueParams, 'si.sales_agent_id', salesIds);
   const [cash, revenue] = await Promise.all([
     pool.query(
       `SELECT COALESCE(SUM(cp.amount), 0)::float AS total
@@ -727,8 +746,8 @@ async function loadBranchPreviousTotals(pool, { start, end, branchScoped, bid })
        WHERE cp.status = 'Completed'
          AND cp.payment_date >= $1::date
          AND cp.payment_date <= $2::date
-         ${branchSql}`,
-      params
+         ${branchSql}${cashScope}`,
+      cashParams
     ),
     pool.query(
       `SELECT COALESCE(SUM(si.total_amount), 0)::float AS total
@@ -737,8 +756,8 @@ async function loadBranchPreviousTotals(pool, { start, end, branchScoped, bid })
        WHERE si.status = 'Confirmed'
          AND si.invoices_date >= $1::date
          AND si.invoices_date <= $2::date
-         ${branchSql}`,
-      params
+         ${branchSql}${revenueScope}`,
+      revenueParams
     ),
   ]);
   return {
@@ -765,32 +784,34 @@ async function buildCollectorMetrics(pool, u, range, today, branchScoped, bid) {
   const visits = await pool.query(
     `SELECT
        COUNT(*) FILTER (
-         WHERE fv.status IN ('Pending', 'Completed')
+         WHERE fv.status IN (${COUNTED_VISIT_SQL})
            AND NOT (${CONFIRMED_LEAVE_SQL})
        )::int AS valid_assigned,
        COUNT(*) FILTER (
-         WHERE fv.status = 'Completed'
+         WHERE fv.status IN (${DONE_VISIT_SQL})
            AND NOT (${CONFIRMED_LEAVE_SQL})
            AND fv.visit_outcome = ANY($${productiveIdx}::text[])
        )::int AS productive,
        COUNT(*) FILTER (
-         WHERE fv.status = 'Completed'
+         WHERE fv.status IN (${DONE_VISIT_SQL})
            AND NOT (${CONFIRMED_LEAVE_SQL})
            AND (
-             fv.visit_outcome = ANY($${workedIdx}::text[])
+             COALESCE(fv.visit_outcome, '') <> ALL($${productiveIdx}::text[])
+             AND (fv.visit_outcome = ANY($${workedIdx}::text[])
              OR EXISTS (
                SELECT 1 FROM field_activity_reports far
                WHERE far.visit_id = fv.visit_id
                  AND far.user_id = fv.user_id
                  AND far.activity_type = 'Customer Refused'
                  AND COALESCE(far.is_superseded, false) = false
-             )
+             ))
            )
        )::int AS worked_no_cash,
        COUNT(*) FILTER (
-         WHERE fv.status = 'Completed'
+         WHERE fv.status IN (${COUNTED_VISIT_SQL})
+           AND fv.status NOT IN (${OPEN_VISIT_SQL})
            AND NOT (${CONFIRMED_LEAVE_SQL})
-           AND COALESCE(fv.visit_outcome, '') <> ALL($${productiveIdx}::text[])
+           AND (fv.status NOT IN (${DONE_VISIT_SQL}) OR (COALESCE(fv.visit_outcome, '') <> ALL($${productiveIdx}::text[])
            AND COALESCE(fv.visit_outcome, '') <> ALL($${workedIdx}::text[])
            AND NOT EXISTS (
              SELECT 1 FROM field_activity_reports far
@@ -798,15 +819,15 @@ async function buildCollectorMetrics(pool, u, range, today, branchScoped, bid) {
                AND far.user_id = fv.user_id
                AND far.activity_type = 'Customer Refused'
                AND COALESCE(far.is_superseded, false) = false
-           )
+           )))
        )::int AS other_closes,
        COUNT(*) FILTER (
-         WHERE fv.status = 'Pending'
+         WHERE fv.status IN (${OPEN_VISIT_SQL})
            AND fv.scheduled_date < $4::date
            AND NOT (${CONFIRMED_LEAVE_SQL})
        )::int AS missed,
        COUNT(*) FILTER (
-         WHERE fv.status = 'Pending'
+         WHERE fv.status IN (${OPEN_VISIT_SQL})
            AND fv.scheduled_date >= $4::date
            AND NOT (${CONFIRMED_LEAVE_SQL})
        )::int AS not_yet_due
@@ -904,7 +925,7 @@ async function buildCollectorMetrics(pool, u, range, today, branchScoped, bid) {
        JOIN customers c ON c.customer_id = fv.customer_id
        WHERE fv.user_id = $1
          AND fv.visit_type = 'Collection'
-         AND fv.status = 'Completed'
+         AND fv.status IN (${DONE_VISIT_SQL})
          ${lastActivityBranch}`,
       lastActivityParams,
     ),
@@ -1009,11 +1030,11 @@ async function buildSalesAgentMetrics(pool, u, range, today, branchScoped, bid) 
   const visits = await pool.query(
     `SELECT
        COUNT(*) FILTER (
-         WHERE fv.status IN ('Pending', 'Completed')
+         WHERE fv.status IN (${COUNTED_VISIT_SQL})
        )::int AS valid_assigned,
-       COUNT(*) FILTER (WHERE fv.status = 'Completed')::int AS completed,
-       COUNT(*) FILTER (
-         WHERE fv.status = 'Completed'
+       COUNT(*) FILTER (WHERE fv.status IN (${DONE_VISIT_SQL}))::int AS completed,
+       COUNT(DISTINCT fv.customer_id) FILTER (
+         WHERE fv.status IN (${DONE_VISIT_SQL})
            AND NOT EXISTS (
              SELECT 1 FROM sales_invoices si
              WHERE si.customer_id = fv.customer_id
@@ -1036,8 +1057,8 @@ async function buildSalesAgentMetrics(pool, u, range, today, branchScoped, bid) 
   if (branchScoped) {
     farParams.push(bid);
     farBranchSql = `AND EXISTS (
-      SELECT 1 FROM customers c
-      WHERE c.customer_id = far.customer_id AND c.branch_id = $4
+      SELECT 1 FROM users agent
+      WHERE agent.id = far.user_id AND agent.branch_id = $4
     )`;
   }
   const farCompletedRes = await pool.query(
@@ -1113,7 +1134,7 @@ async function buildSalesAgentMetrics(pool, u, range, today, branchScoped, bid) 
        JOIN customers c ON c.customer_id = fv.customer_id
        WHERE fv.user_id = $1
          AND fv.visit_type = 'Sales'
-         AND fv.status = 'Completed'
+         AND fv.status IN (${DONE_VISIT_SQL})
          ${lastActivityBranch}`,
       lastActivityParams,
     ),
@@ -1164,11 +1185,16 @@ function compareNullablePctDesc(a, b) {
   return b - a;
 }
 
+/** Collectors with stops or completed collections in the period take part in ranking. */
+export function isRankedCollector(row) {
+  return Boolean(row.hasAssignments) || Number(row.collectedAmount) > 0;
+}
+
 export function sortCollectors(rows, sortKey = 'collected') {
   const key = String(sortKey || 'collected').toLowerCase();
   rows.sort((a, b) => {
-    if (Boolean(a.hasAssignments) !== Boolean(b.hasAssignments)) {
-      return a.hasAssignments ? -1 : 1;
+    if (isRankedCollector(a) !== isRankedCollector(b)) {
+      return isRankedCollector(a) ? -1 : 1;
     }
     if (key === 'productive' || key === 'visits') {
       if (key === 'visits' && b.productiveVisits !== a.productiveVisits) {

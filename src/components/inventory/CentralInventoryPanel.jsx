@@ -8,6 +8,8 @@ import { InfoHint } from '../shared/InfoHint';
 import { LoadingState } from '../shared/LoadingState';
 import { Pagination } from '../shared/Pagination';
 import { StatusBadge } from '../StatusBadge';
+import { InventoryAnalysisPanel } from './InventoryAnalysisPanel.jsx';
+import { BranchInventoryViewPage } from './BranchInventoryViewPage.jsx';
 
 export function CentralInventoryPanel({
   title = 'Inventory Overview',
@@ -20,6 +22,8 @@ export function CentralInventoryPanel({
   const [error, setError] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [search, setSearch] = useState('');
+  const [desk, setDesk] = useState('overview');
+  const [selectedBranchId, setSelectedBranchId] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -85,11 +89,83 @@ export function CentralInventoryPanel({
   });
   const paginatedMatrixRows = matrixPagination.paginatedData;
 
+  if (desk === 'branch') {
+    const activeBranch = branches.find((b) => String(b.branch_id) === String(selectedBranchId)) || branches[0];
+    return (
+      <div className="inv-central page">
+        <div className="segmented-control" role="tablist" aria-label="Inventory overview" style={{ marginBottom: 12 }}>
+          <button type="button" role="tab" aria-selected={false} className="segment" onClick={() => setDesk('overview')}>
+            Stock overview
+          </button>
+          <button type="button" role="tab" aria-selected className="segment active" onClick={() => setDesk('branch')}>
+            Branch stock
+          </button>
+          <button type="button" role="tab" aria-selected={false} className="segment" onClick={() => setDesk('analysis')}>
+            Stock analysis
+          </button>
+        </div>
+        {activeBranch ? (
+          <>
+            <select
+              className="filter-select"
+              style={{ marginBottom: 12 }}
+              value={activeBranch.branch_id}
+              onChange={(e) => setSelectedBranchId(e.target.value)}
+              aria-label="Select branch"
+            >
+              {branches.map((branch) => (
+                <option key={branch.branch_id} value={branch.branch_id}>{branch.branch_name}</option>
+              ))}
+            </select>
+            <BranchInventoryViewPage
+              key={activeBranch.branch_id}
+              showToast={_onToast}
+              branchId={activeBranch.branch_id}
+              branchName={activeBranch.branch_name}
+            />
+          </>
+        ) : (
+          <EmptyState title="No branches" description="No active branch has inventory yet." />
+        )}
+      </div>
+    );
+  }
+
+  if (desk === 'analysis') {
+    return (
+      <div className="inv-central page">
+        <div className="segmented-control" role="tablist" aria-label="Inventory overview" style={{ marginBottom: 12 }}>
+          <button type="button" role="tab" aria-selected={false} className="segment" onClick={() => setDesk('overview')}>
+            Stock overview
+          </button>
+          <button type="button" role="tab" aria-selected={false} className="segment" onClick={() => setDesk('branch')}>
+            Branch stock
+          </button>
+          <button type="button" role="tab" aria-selected className="segment active" onClick={() => setDesk('analysis')}>
+            Stock analysis
+          </button>
+        </div>
+        <InventoryAnalysisPanel showToast={_onToast} canPickBranch />
+      </div>
+    );
+  }
+
   if (loading) return <LoadingState variant="dashboard" message="Loading inventory overview…" />;
   if (error && !summary) return <EmptyState title="Inventory overview unavailable" description={error} />;
 
   return (
     <div className="inv-central page">
+      <div className="segmented-control" role="tablist" aria-label="Inventory overview" style={{ marginBottom: 12 }}>
+        <button type="button" role="tab" aria-selected className="segment active" onClick={() => setDesk('overview')}>
+          Stock overview
+        </button>
+        <button type="button" role="tab" aria-selected={false} className="segment" onClick={() => setDesk('branch')}>
+          Branch stock
+        </button>
+        <button type="button" role="tab" aria-selected={false} className="segment" onClick={() => setDesk('analysis')}>
+          Stock analysis
+        </button>
+      </div>
       <section className="panel content-panel relative overflow-hidden inv-branch-panel">
         <div className="list-section-header">
           <div>
@@ -238,6 +314,14 @@ export function CentralInventoryPanel({
                           return (
                             <td key={branch.branch_id}>
                               {quantity == null ? '—' : quantity}
+                              {Number(stock?.pending_outbound) > 0 ? (
+                                <div className="muted" style={{ fontSize: '0.75rem' }}>
+                                  {stock.available_to_transfer} available, {stock.pending_outbound} reserved
+                                </div>
+                              ) : null}
+                              {Number(stock?.in_transit) > 0 ? (
+                                <div className="muted" style={{ fontSize: '0.75rem' }}>{stock.in_transit} in transit</div>
+                              ) : null}
                             </td>
                           );
                         })}

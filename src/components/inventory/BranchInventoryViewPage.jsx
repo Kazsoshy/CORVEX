@@ -3,8 +3,11 @@ import apiClient from '../../api/apiClient.js';
 import {
   fetchBranchAvailability,
   fetchBranchInventory,
+  fetchInventoryBranches,
+  fetchInventoryTransfers,
   fetchStockMovements,
 } from '../../api/inventoryService.js';
+import { transferWorkflowStatus } from '../../utils/transferStatus.js';
 import { getCurrentUser } from '../../api/authService.js';
 import { formatSupplierCode } from '../../utils/catalogCodes.js';
 import { formatDisplayDate } from '../../utils/formatters.js';
@@ -17,6 +20,7 @@ import { Modal } from '../shared/Modal.jsx';
 import { StatusBadge } from '../StatusBadge';
 import { NavIcon } from '../../navIcons';
 import { BranchAvailabilityPanel } from './BranchAvailabilityPanel.jsx';
+import { InventoryAnalysisPanel } from './InventoryAnalysisPanel.jsx';
 
 const URGENCY_RANK = {
   'Out of Stock': 0,
@@ -31,6 +35,10 @@ function statusOf(row) {
   return String(row.stock_status || '');
 }
 
+function availableOf(row) {
+  return Number(row.available_to_transfer ?? Math.max(0, Number(row.available_stock || 0) - Number(row.pending_outbound || 0)));
+}
+
 function isAttention(status) {
   return status === 'Low Stock' || status === 'Critical Stock' || status === 'Out of Stock';
 }
@@ -43,6 +51,7 @@ function isAttention(status) {
 export function BranchInventoryViewPage({
   showToast,
   branchName,
+  branchId: selectedBranchId = null,
   navigate,
   opsBase,
   mode = 'readonly',
@@ -50,14 +59,17 @@ export function BranchInventoryViewPage({
 }) {
   const isWarehouse = mode === 'warehouse';
   const user = getCurrentUser();
-  const [desk, setDesk] = useState('own'); // 'own' | 'availability'
+  const branchId = selectedBranchId ?? user?.branch?.id ?? user?.branchId;
+  const [desk, setDesk] = useState('own'); // 'own' | 'availability' | 'analysis'
   const [availabilitySearch, setAvailabilitySearch] = useState('');
   const [detailProduct, setDetailProduct] = useState(null);
   const [detailBranches, setDetailBranches] = useState([]);
+  const [detailAvailabilityError, setDetailAvailabilityError] = useState('');
   const [detailMovements, setDetailMovements] = useState([]);
   const [detailLoading, setDetailLoading] = useState(false);
   const [records, setRecords] = useState([]);
   const [catalogExtras, setCatalogExtras] = useState([]);
+  const [openTransfers, setOpenTransfers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [search, setSearch] = useState('');
@@ -77,10 +89,9 @@ export function BranchInventoryViewPage({
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
-    const branchId = user?.branch?.id ?? user?.branchId;
     try {
-      const [invRes, prodRes] = await Promise.all([
-        fetchBranchInventory(),
+      const [invRes, prodRes, transferRes] = await Promise.all([
+        fetchBranchInventory(selectedBranchId != null ? { branch_id: selectedBranchId } : {}),
         apiClient.get('/products', {
           params: {
             product_status: 'Active',
@@ -88,11 +99,13 @@ export function BranchInventoryViewPage({
             ...(branchId != null ? { branch_id: branchId } : {}),
           },
         }).catch(() => null),
+        fetchInventoryTransfers(),
       ]);
 
       if (!invRes.success) {
         setRecords([]);
         setCatalogExtras([]);
+        setOpenTransfers([]);
         setError(invRes.message || 'Failed to load branch inventory.');
         showToast?.(invRes.message || 'Failed to load branch inventory.', 'error');
         setLoading(false);
@@ -101,6 +114,11 @@ export function BranchInventoryViewPage({
 
       const stockRows = invRes.data || [];
       setRecords(stockRows);
+      const transferRows = transferRes?.success ? (transferRes.data || []) : [];
+      setOpenTransfers(transferRows.filter((row) => (
+        ['Pending Approval', 'Submitted', 'Approved', 'Shipped'].includes(row.status)
+        && (branchId == null || Number(row.source_branch_id) === Number(branchId) || Number(row.destination_branch_id) === Number(branchId))
+      )));
 
       if (prodRes?.data?.success) {
         const stockIds = new Set(stockRows.map((r) => Number(r.product_id)));
@@ -129,11 +147,12 @@ export function BranchInventoryViewPage({
     } catch (err) {
       setRecords([]);
       setCatalogExtras([]);
+      setOpenTransfers([]);
       setError(err.message || 'Failed to load branch inventory.');
       showToast?.(err.message || 'Failed to load branch inventory.', 'error');
     }
     setLoading(false);
-  }, [showToast, user?.branch?.id, user?.branchId]);
+  }, [showToast, branchId, selectedBranchId]);
 
   useEffect(() => {
     load();
@@ -256,13 +275,19 @@ export function BranchInventoryViewPage({
   const openProductDetail = useCallback(async (row) => {
     setDetailProduct(row);
     setDetailBranches([]);
+    setDetailAvailabilityError('');
     setDetailMovements([]);
     setDetailLoading(true);
+    const ownBranchId = Number(branchId);
     try {
-      const [availRes, moveRes] = await Promise.all([
-        fetchBranchAvailability({ search: row.sku || row.product_name || '' }),
+      const [branchRes, availRes, moveRes] = await Promise.all([
+        fetchInventoryBranches(),
+        selectedBranchId != null
+          ? fetchBranchInventory()
+          : fetchBranchAvailability({ search: row.sku || row.product_name || '' }),
         fetchStockMovements({
           product_id: row.product_id,
+          ...(selectedBranchId != null ? { branch_id: selectedBranchId } : {}),
           flat: 1,
           date_from: (() => {
             const d = new Date();
@@ -275,20 +300,51 @@ export function BranchInventoryViewPage({
         const matches = (availRes.data || []).filter(
           (r) => Number(r.product_id) === Number(row.product_id)
         );
-        setDetailBranches(matches);
+        const byBranch = new Map(matches.map((r) => [Number(r.branch_id), r]));
+        const listed = (branchRes?.success ? branchRes.data || [] : []).map((branch) => {
+          const hit = byBranch.get(Number(branch.branch_id));
+          return {
+            branch_id: Number(branch.branch_id),
+            branch_name: branch.branch_name,
+            available_stock: hit ? availableOf(hit) : null,
+            stock_status: hit?.stock_status || null,
+            stocked: Boolean(hit),
+          };
+        });
+        const rows = listed.length
+          ? listed
+          : matches.map((r) => ({
+            branch_id: Number(r.branch_id),
+            branch_name: r.branch_name,
+            available_stock: availableOf(r),
+            stock_status: r.stock_status || null,
+            stocked: true,
+          }));
+        rows.sort((a, b) => {
+          const aOwn = Number.isFinite(ownBranchId) && a.branch_id === ownBranchId;
+          const bOwn = Number.isFinite(ownBranchId) && b.branch_id === ownBranchId;
+          if (aOwn !== bOwn) return aOwn ? -1 : 1;
+          return String(a.branch_name || '').localeCompare(String(b.branch_name || ''));
+        });
+        setDetailBranches(rows);
+        setDetailAvailabilityError('');
+      } else {
+        setDetailBranches([]);
+        setDetailAvailabilityError(availRes?.message || 'Could not load stock for each branch.');
       }
       if (moveRes?.success) {
         setDetailMovements((moveRes.data || []).slice(0, 20));
       }
     } catch {
       setDetailBranches([]);
+      setDetailAvailabilityError('Could not load stock for each branch.');
       setDetailMovements([]);
     } finally {
       setDetailLoading(false);
     }
-  }, []);
+  }, [branchId, selectedBranchId]);
 
-  const deskTabs = (
+  const deskTabs = selectedBranchId != null ? null : (
     <div className="segmented-control" role="tablist" aria-label="Stock desk" style={{ marginBottom: 12 }}>
       <button
         type="button"
@@ -297,7 +353,7 @@ export function BranchInventoryViewPage({
         className={desk === 'own' ? 'segment active' : 'segment'}
         onClick={() => setDesk('own')}
       >
-        My branch
+        {selectedBranchId != null ? 'Branch stock' : 'My branch'}
       </button>
       <button
         type="button"
@@ -311,6 +367,15 @@ export function BranchInventoryViewPage({
       >
         Branch availability
       </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={desk === 'analysis'}
+        className={desk === 'analysis' ? 'segment active' : 'segment'}
+        onClick={() => setDesk('analysis')}
+      >
+        Stock analysis
+      </button>
     </div>
   );
 
@@ -321,8 +386,22 @@ export function BranchInventoryViewPage({
         <BranchAvailabilityPanel
           showToast={showToast}
           navigate={isWarehouse ? navigate : undefined}
-          ownBranchId={user?.branch?.id ?? user?.branchId}
+          ownBranchId={branchId}
           initialSearch={availabilitySearch}
+        />
+      </div>
+    );
+  }
+
+  if (desk === 'analysis') {
+    return (
+      <div className="page">
+        {deskTabs}
+        <InventoryAnalysisPanel
+          showToast={showToast}
+          canPickBranch={selectedBranchId != null}
+          initialBranchId={selectedBranchId}
+          ownBranchName={branchName || user?.branch?.name || ''}
         />
       </div>
     );
@@ -353,6 +432,74 @@ export function BranchInventoryViewPage({
   return (
     <div className="page">
       {deskTabs}
+      <section className="panel content-panel relative overflow-hidden" style={{ marginBottom: 12 }}>
+        <div className="list-section-header" style={{ marginBottom: 12 }}>
+          <div>
+            <h3 style={{ margin: 0 }}>Inter-branch requests and transfers</h3>
+            <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
+              Pending requests, incoming stock, and expected delivery dates for this branch.
+            </p>
+          </div>
+          {isWarehouse && navigate ? (
+            <button
+              type="button"
+              className="button"
+              onClick={() => navigate('/warehouse/transfers/new?intent=request')}
+            >
+              Request Inventory
+            </button>
+          ) : navigate && opsBase ? (
+            <button
+              type="button"
+              className="button secondary"
+              onClick={() => navigate(`${opsBase}/approval-center?tab=transfers`)}
+            >
+              Review requests
+            </button>
+          ) : null}
+        </div>
+        {openTransfers.length ? (
+          <div className="corvex-table-wrapper">
+            <table className="corvex-table">
+              <thead>
+                <tr>
+                  <th>Ref</th>
+                  <th>Route</th>
+                  <th>Direction</th>
+                  <th>Expected delivery</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {openTransfers.slice(0, 8).map((row) => {
+                  const ownId = Number(branchId);
+                  const incoming = Number(row.destination_branch_id) === ownId;
+                  return (
+                    <tr key={row.transfer_id}>
+                      <td className="mono-cell">{row.transfer_ref}</td>
+                      <td>{row.source_branch} → {row.destination_branch}</td>
+                      <td>{incoming ? 'Incoming' : 'Outgoing'}</td>
+                      <td>{formatDisplayDate(row.confirmed_delivery_date || row.requested_delivery_date) || '—'}</td>
+                      <td><StatusBadge status={transferWorkflowStatus(row)} /></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <EmptyState
+            compact
+            icon="inventory"
+            title="No open inventory requests"
+            description={isWarehouse
+              ? 'Request stock from another branch when this branch is low or out of stock.'
+              : 'Warehouse staff can submit requests. Pending items that need your approval appear in Approval Center.'}
+            actionLabel={isWarehouse && navigate ? 'Request Inventory' : undefined}
+            onAction={isWarehouse && navigate ? () => navigate('/warehouse/transfers/new?intent=request') : undefined}
+          />
+        )}
+      </section>
       <section className="panel content-panel relative overflow-hidden">
         <div className="list-section-header" style={{ marginBottom: 12 }}>
           <div>
@@ -369,7 +516,7 @@ export function BranchInventoryViewPage({
               {triageCounts.attention ? ` · ${triageCounts.attention} need attention` : ''}
               {triageCounts.incoming ? ` · ${triageCounts.incoming} with incoming transfers` : ''}
               {catalogExtras.length ? ` · ${catalogExtras.length} never stocked in catalog` : ''}
-              . Stock is limited to your assigned branch.
+              {selectedBranchId != null ? '.' : '. Stock is limited to your assigned branch.'}
             </p>
           </div>
           {navigate && !isWarehouse ? (
@@ -413,7 +560,7 @@ export function BranchInventoryViewPage({
             className={`map-standing-chip${statusFilter === 'Pending' ? ' is-active' : ''}`}
             onClick={() => applyTriage('Pending')}
           >
-            Pending out
+            Reserved
             <em>{triageCounts.pending}</em>
           </button>
           <button
@@ -487,9 +634,16 @@ export function BranchInventoryViewPage({
               <button
                 className="button secondary"
                 type="button"
-                onClick={() => navigate('/warehouse/transfers/new')}
+                onClick={() => navigate('/warehouse/transfers/new?intent=request')}
               >
-                Transfer
+                Request Inventory
+              </button>
+              <button
+                className="button secondary"
+                type="button"
+                onClick={() => navigate('/warehouse/transfers/new?intent=outbound')}
+              >
+                Send stock
               </button>
               <button
                 className="button"
@@ -513,9 +667,11 @@ export function BranchInventoryViewPage({
                     <th>Category</th>
                     <th>Supplier</th>
                     <th style={{ textAlign: 'right' }}>On hand</th>
-                    <th style={{ textAlign: 'right' }}>Reorder</th>
-                    <th style={{ textAlign: 'right' }}>Pending out</th>
+                    <th style={{ textAlign: 'right' }}>Reserved</th>
+                    <th style={{ textAlign: 'right' }}>Available</th>
+                    <th style={{ textAlign: 'right' }}>In transit</th>
                     <th style={{ textAlign: 'right' }}>Incoming</th>
+                    <th style={{ textAlign: 'right' }}>Reorder</th>
                     <th>Next delivery</th>
                     <th>Alert</th>
                     <th className="cell-actions">Actions</th>
@@ -545,13 +701,19 @@ export function BranchInventoryViewPage({
                         {row.never_stocked ? '—' : (row.available_stock ?? 0)}
                       </td>
                       <td style={{ textAlign: 'right' }}>
-                        {row.reorder_level != null ? row.reorder_level : '—'}
+                        {row.never_stocked ? '—' : (Number(row.pending_outbound) || 0)}
+                      </td>
+                      <td style={{ fontWeight: 600, textAlign: 'right' }}>
+                        {row.never_stocked ? '—' : availableOf(row)}
                       </td>
                       <td style={{ textAlign: 'right' }}>
-                        {row.never_stocked ? '—' : (Number(row.pending_outbound) || 0)}
+                        {row.never_stocked ? '—' : (Number(row.in_transit) || 0)}
                       </td>
                       <td style={{ textAlign: 'right' }}>
                         {row.never_stocked ? '—' : (Number(row.pending_inbound) || 0)}
+                      </td>
+                      <td style={{ textAlign: 'right' }}>
+                        {row.reorder_level != null ? row.reorder_level : '—'}
                       </td>
                       <td>{row.next_delivery_date ? formatDisplayDate(row.next_delivery_date) : '—'}</td>
                       <td>{alertBadge(row)}</td>
@@ -570,7 +732,7 @@ export function BranchInventoryViewPage({
                                 label: 'View product details',
                                 onSelect: () => openProductDetail(row),
                               },
-                            {
+                            selectedBranchId == null && {
                               key: 'other-branches',
                               label: 'Check other branches',
                               onSelect: () => {
@@ -578,13 +740,6 @@ export function BranchInventoryViewPage({
                                 setDesk('availability');
                               },
                             },
-                            navigate && !isWarehouse
-                              ? {
-                                key: 'report',
-                                label: 'Open inventory report',
-                                onSelect: () => navigate(reportPath),
-                              }
-                              : null,
                           ].filter(Boolean)}
                         />
                       </td>
@@ -607,10 +762,9 @@ export function BranchInventoryViewPage({
 
       {detailProduct ? (
         <Modal
-          isOpen
+          open
           onClose={() => setDetailProduct(null)}
           title={detailProduct.product_name || 'Product details'}
-          size="lg"
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '10px 16px', fontSize: '0.88rem' }}>
@@ -640,11 +794,19 @@ export function BranchInventoryViewPage({
                 </div>
               </div>
               <div>
-                <div className="muted" style={{ fontSize: '0.74rem', textTransform: 'uppercase' }}>Reorder / Pending out</div>
+                <div className="muted" style={{ fontSize: '0.74rem', textTransform: 'uppercase' }}>Available / Reserved</div>
                 <div>
-                  {detailProduct.reorder_level != null ? detailProduct.reorder_level : '—'}
+                  {detailProduct.never_stocked ? '—' : availableOf(detailProduct)}
                   {' / '}
                   {detailProduct.never_stocked ? '—' : (Number(detailProduct.pending_outbound) || 0)}
+                </div>
+              </div>
+              <div>
+                <div className="muted" style={{ fontSize: '0.74rem', textTransform: 'uppercase' }}>In transit / Reorder</div>
+                <div>
+                  {detailProduct.never_stocked ? '—' : (Number(detailProduct.in_transit) || 0)}
+                  {' / '}
+                  {detailProduct.reorder_level != null ? detailProduct.reorder_level : '—'}
                 </div>
               </div>
               <div>
@@ -683,8 +845,8 @@ export function BranchInventoryViewPage({
                         const signed = qty > 0 ? `+${qty}` : String(qty);
                         return (
                           <tr key={m.movement_id || `${m.movement_ref}-${m.movement_date}-${qty}`}>
-                            <td>{m.movement_date ? String(m.movement_date).slice(0, 10) : '—'}</td>
-                            <td>{m.type || '—'}</td>
+                            <td>{m.movement_date ? formatDisplayDate(m.movement_date) : '—'}</td>
+                            <td>{String(m.movement_ref || '').startsWith('OPEN-') ? 'Opening Stock' : (m.type || '—')}</td>
                             <td style={{
                               textAlign: 'right',
                               fontWeight: 600,
@@ -709,8 +871,13 @@ export function BranchInventoryViewPage({
 
             <div>
               <h4 style={{ margin: '0 0 8px', fontSize: '0.9rem' }}>Availability across branches</h4>
+              <p className="muted" style={{ margin: '0 0 8px', fontSize: '0.8rem' }}>
+                Available stock after reserved transfers at each active branch.
+              </p>
               {detailLoading ? (
-                <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }}>Loading cross-branch stock…</p>
+                <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }}>Loading stock for each branch…</p>
+              ) : detailAvailabilityError ? (
+                <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }}>{detailAvailabilityError}</p>
               ) : detailBranches.length ? (
                 <table className="corvex-table" style={{ fontSize: '0.85rem' }}>
                   <thead>
@@ -724,14 +891,20 @@ export function BranchInventoryViewPage({
                     {detailBranches.map((b) => (
                       <tr key={b.branch_id}>
                         <td><strong>{b.branch_name}</strong></td>
-                        <td style={{ textAlign: 'right', fontWeight: 600 }}>{b.available_stock ?? 0}</td>
-                        <td><StatusBadge status={b.stock_status} /></td>
+                        <td style={{ textAlign: 'right', fontWeight: 600 }}>
+                          {b.stocked ? (b.available_stock ?? 0) : 'Not stocked'}
+                        </td>
+                        <td>
+                          {b.stocked && b.stock_status
+                            ? <StatusBadge status={b.stock_status} />
+                            : <span className="muted">Not stocked</span>}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               ) : (
-                <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }}>No cross-branch stock records found.</p>
+                <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }}>No active branches were returned.</p>
               )}
             </div>
           </div>

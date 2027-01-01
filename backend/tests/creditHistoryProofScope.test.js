@@ -6,10 +6,11 @@ import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const reports = fs.readFileSync(path.join(__dirname, '../routes/reports.js'), 'utf8');
+const ledgerSql = fs.readFileSync(path.join(__dirname, '../lib/paymentLedgerQuery.js'), 'utf8');
 
 test('payment detail returns proof only through branch-scoped credit history query', () => {
   assert.ok(reports.includes('CREDIT_HISTORY_DETAIL_SELECT'), 'detail select exists');
-  assert.ok(reports.includes('cp.payment_proof_image'), 'proof column selected on detail');
+  assert.ok(ledgerSql.includes('cp.payment_proof_image'), 'proof column selected on detail');
   assert.ok(reports.includes("router.get('/credit-history/:id'"), 'detail route exists');
   assert.ok(reports.includes('creditHistoryScope(user'), 'detail uses creditHistoryScope');
   assert.ok(
@@ -21,7 +22,8 @@ test('payment detail returns proof only through branch-scoped credit history que
     'payment branch must match customer/caller branch'
   );
   assert.ok(
-    reports.includes("(ch.sales_id IS NULL OR si.status = 'Confirmed')"),
+    reports.includes('conditions.push(PAYMENT_LEDGER_VISIBLE_SQL)')
+      && ledgerSql.includes("(ch.sales_id IS NULL OR si.status = 'Confirmed')"),
     'invoice-linked payments wait for BM Confirmed before Payment History'
   );
 });

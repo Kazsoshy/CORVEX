@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { register } from 'node:module';
 import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
@@ -43,4 +45,16 @@ test('CollectorDispatchDetailPage renders without throwing', () => {
   }));
   assert.match(html, /Loading collector dispatch/);
   assert.equal(html.includes('visitReasonChips'), false);
+});
+
+test('Daily Dispatch ranking rows open the SAW result breakdown in the table', () => {
+  const src = readFileSync(
+    fileURLToPath(new URL('../../src/components/branchManager/CollectorDispatchDetailPage.jsx', import.meta.url)),
+    'utf8',
+  );
+  assert.match(src, /toggleSawBreakdown/);
+  assert.match(src, /data-saw-breakdown=\{id\}/);
+  assert.match(src, /aria-label="SAW result breakdown"/);
+  assert.match(src, /<SawBreakdown row=\{row\} cohortLabel="this collector's customers" \/>/);
+  assert.equal(src.includes('SawBreakdownPanel'), false);
 });

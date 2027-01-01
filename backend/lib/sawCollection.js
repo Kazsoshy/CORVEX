@@ -3,6 +3,8 @@
  * Matches sawmodel.ipynb: balance 0.40, days overdue 0.30, distance 0.30.
  */
 
+import { hasUsableCustomerCoords } from './customerLocation.js';
+
 const WEIGHT_BALANCE = 0.4;
 const WEIGHT_DAYS = 0.3;
 const WEIGHT_DISTANCE = 0.3;
@@ -236,7 +238,7 @@ function isSawEligibleRow(row, { requireCollectorId, asOfDate } = {}) {
   if (asOfDate && !followUpReturn && !dueDateOnOrBefore(row.due_date, asOfDate)) return false;
   // Exclude precomputed future dues if days_overdue was set oddly; due-today (0) is allowed.
   if (Number.isFinite(Number(row.days_overdue)) && Number(row.days_overdue) < 0) return false;
-  if (row.cust_lat == null || row.cust_lon == null) return false;
+  if (!hasUsableCustomerCoords(row)) return false;
   if (row.branch_lat == null || row.branch_lon == null) return false;
   return true;
 }

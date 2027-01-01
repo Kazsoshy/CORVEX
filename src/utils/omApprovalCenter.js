@@ -118,6 +118,26 @@ export function omApprovalRuleCopy(tab, ceiling = DEFAULT_BM_CI_CEILING) {
   return 'You can decide a branch transfer once it reaches Pending OM, which happens after the source Branch Manager releases ownership.';
 }
 
+export const APPROVAL_DEADLINE_FIELDS = [
+  { key: 'credit', label: 'Escalated credit limit' },
+  { key: 'transfer', label: 'Stock transfer' },
+  { key: 'restock', label: 'Restock' },
+  { key: 'branch_transfer', label: 'Customer branch transfer' },
+];
+
+export function approvalDeadlineStatus(deadline, now = Date.now()) {
+  const due = new Date(deadline?.deadline_at || NaN).getTime();
+  if (!Number.isFinite(due)) return null;
+  const diff = due - now;
+  const minutes = Math.max(1, Math.floor(Math.abs(diff) / 60000));
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  const span = days > 0 ? `${days}d ${hours}h` : hours > 0 ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
+  return diff < 0
+    ? { overdue: true, label: `Overdue by ${span}` }
+    : { overdue: false, label: `${span} left` };
+}
+
 export function formatWaitingAge(fromIso) {
   if (!fromIso) return '—';
   const ms = Date.now() - new Date(fromIso).getTime();
